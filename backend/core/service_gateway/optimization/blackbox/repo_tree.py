@@ -73,6 +73,8 @@ def rule_block_record(reason: str) -> dict[str, Any]:
 # The shipped tree's commit. Versions diff against this ref rather than HEAD,
 # so an agent that commits in its checkout cannot hide those edits.
 BASE_REF = "refs/app/base"
+# The git pathspec form of :func:`is_bytecode_cache`; ``*`` does not cross a ``/``.
+_BYTECODE_CACHE_EXCLUDE = ":(exclude,glob)**/__pycache__/*.pyc"
 # The exploit suite ships in the improvement PR, so no version may rewrite it
 # (SKY-356). Same value as ``core.constants.HARDENING_EXPLOITS_DIR``; this
 # module is stdlib-only, so it cannot import that.
@@ -779,37 +781,27 @@ def unpack_tree(chunks: Iterable[str | Path], destination: Path) -> Path:
     return destination
 
 
-def exclude_paths(checkout: Path, paths: Iterable[str]) -> None:
-    """Keep files a proposer harness writes into a checkout out of every version.
+def is_bytecode_cache(path: str) -> bool:
+    """Report whether a path is Python bytecode directly in a ``__pycache__`` folder.
 
-    A harness's files can carry the proposer's credentials, so they must never
-    reach a patch the parent scores or opens as a pull request.
+    Versions leave such files out (SKY-1251), so the path rules skip them.
 
     Args:
-        checkout: Folder made by :func:`unpack_tree`; its worktrees share the exclusions.
-        paths: Checkout-relative files the harness writes.
+        path: Repository-relative path.
 
-    Raises:
-        ValueError: When a path is a file the repository tracks, which an exclusion cannot hide.
+    Returns:
+        Whether the path matches ``**/__pycache__/*.pyc``.
     """
-    paths = [path.strip("/") for path in paths if path.strip("/")]
-    if not paths:
-        return
-    tracked = _git(["ls-files", "--", *paths], checkout).splitlines()
-    if tracked:
-        raise ValueError(f"The proposer harness writes files the repository already has: {', '.join(tracked)}")
-    exclude = Path(_git(["rev-parse", "--git-common-dir"], checkout).strip())
-    exclude = (exclude if exclude.is_absolute() else checkout / exclude) / "info" / "exclude"
-    exclude.parent.mkdir(parents=True, exist_ok=True)
-    with exclude.open("a", encoding="utf-8") as stream:
-        stream.write("".join(f"\n/{path}" for path in paths) + "\n")
+    parts = path.split("/")
+    return len(parts) >= 2 and parts[-2] == "__pycache__" and parts[-1].endswith(".pyc")
 
 
 def version_patch(checkout: Path) -> str:
     """Return everything changed in a checkout since ``unpack_tree`` as one patch.
 
     Files the repository ignores are left out, so caches and build output an
-    agent leaves behind never bloat a version. Scoring rebuilds each version
+    agent leaves behind never bloat a version. Python bytecode in a
+    ``__pycache__`` folder is left out too. Scoring rebuilds each version
     from its patch alone, so nothing left out can affect a score.
 
     Args:
@@ -818,7 +810,11 @@ def version_patch(checkout: Path) -> str:
     Returns:
         ``git diff --binary`` output; empty when nothing changed.
     """
-    _git(["add", "--all"], checkout)
+    # Importing the [run] entry module writes __pycache__ into the tree, and the
+    # path rules then refuse the version (SKY-1251). Dropping the bytecode is
+    # safe: the scorer never sees it. Allowing it would let a version plant a
+    # .pyc that the scorer loads, and source files in __pycache__ still count.
+    _git(["add", "--all", "--", ".", _BYTECODE_CACHE_EXCLUDE], checkout)
     # The agent can set git config in its checkout; other path prefixes would
     # hide which files a version touches, so the scorer would refuse it.
     # A rename entry names no file mode, so a moved link would hide from the

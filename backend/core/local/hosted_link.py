@@ -1,7 +1,7 @@
 """Link the Mac app to one hosted Skynet account (SKY-124, addendum section 2).
 
 The local backend runs the client side of the desktop link: it starts a PKCE
-loopback flow, trades the returned code for a ``skyl_`` token pair, keeps the
+flow that returns to the Mac app's ``skynet://`` URL, trades the returned code for a ``skyl_`` token pair, keeps the
 pair encrypted in the connector vault under the reserved ``skynet_hosted``
 slug, refreshes it, and revokes it on unlink. Tokens never leave this module
 except as an ``Authorization`` header to the hosted API.
@@ -18,27 +18,31 @@ import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import httpx
 from cryptography.fernet import InvalidToken
-from sqlalchemy import Engine, text
+from sqlalchemy import Engine, or_, text
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
+from ..billing.mcp_oauth_client import KIND_DATASET
 from ..config import settings
 from ..connectors.vault import ConnectorVault, ConnectorView, vault_cipher
-from ..storage.models import UserConnectorModel
+from ..storage.models import McpServerConnectionModel, UserConnectorModel
 from . import hosted_dns
 
 logger = logging.getLogger(__name__)
 
 PROVIDER = "skynet_hosted"
 AUTH_METHOD = "desktop_link"
-RELAY_AUTH_METHOD = "oauth_relay"
+# The deleted connector relay (SKY-986) saved hosted OAuth tokens on the Mac under
+# this method; the Mac now reaches connectors through the hosted MCP proxy (SKY-1239).
+_OLD_RELAY_METHOD = "oauth_relay"
+# The Mac reads these hosts only with its own git, so it keeps no token for them (SKY-1265).
+_REPO_HOSTS = ("github", "gitlab", "bitbucket")
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
-CALLBACK_PATH = "/local/hosted-link/callback"
 # The Mac app opens the consent page in the default browser, which hands the
 # result back through this URL; the app then calls ``finish_link`` (SKY-228).
 APP_CALLBACK_URI = "skynet://link/callback"
@@ -111,21 +115,6 @@ def _client(timeout: httpx.Timeout = _TIMEOUT) -> httpx.Client:
     return httpx.Client(base_url=settings.hosted_api_url, timeout=timeout, transport=transport)
 
 
-def callback_uri() -> str:
-    """Return the exact loopback callback the hosted redirect rule accepts.
-
-    Returns:
-        ``http://127.0.0.1:<port>/local/hosted-link/callback`` or the ``[::1]`` form.
-    """
-    host = settings.api_host
-    if host == "localhost":
-        # The hosted rule takes only the IP literal forms (RFC 8252 section 7.3).
-        host = "127.0.0.1"
-    if ":" in host:
-        host = f"[{host}]"
-    return f"http://{host}:{settings.port}{CALLBACK_PATH}"
-
-
 def _challenge(verifier: str) -> str:
     """Return the PKCE S256 challenge of a verifier.
 
@@ -138,17 +127,18 @@ def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
 
 
-def start_link(username: str, *, device_name: str, app_callback: bool = False) -> str:
+def start_link(username: str, *, device_name: str, provider: str | None = None) -> str:
     """Begin a link and return the hosted consent URL to open in the browser.
 
     Args:
         username: The local user who will own the link.
         device_name: The Mac name shown on the hosted consent screen.
-        app_callback: Send the result to the Mac app's ``skynet://`` URL
-            instead of the loopback callback of this API.
+        provider: ``"google"`` or ``"github"``: sign in with that provider.
 
     Returns:
-        The hosted ``/desktop/link`` URL with PKCE and an encrypted state.
+        The hosted URL with PKCE and an encrypted state: ``/desktop/link``, or
+        ``/api/auth/desktop-link`` for a provider, which redirects to the
+        provider's sign-in page at once (SKY-1223).
 
     Raises:
         DomainError: 503 when the build has no hosted URL or the vault has no key.
@@ -156,22 +146,24 @@ def start_link(username: str, *, device_name: str, app_callback: bool = False) -
     if not settings.hosted_api_url or not settings.hosted_app_url:
         raise DomainError("hosted_link.not_configured", status=503)
     verifier = secrets.token_urlsafe(64)
-    redirect_uri = APP_CALLBACK_URI if app_callback else callback_uri()
+    redirect_uri = APP_CALLBACK_URI
     payload = {"t": _STATE_PURPOSE, "v": verifier, "n": secrets.token_urlsafe(16), "r": redirect_uri, "u": username}
     state = vault_cipher().encrypt(json.dumps(payload).encode("utf-8")).decode("ascii")
-    query = urlencode(
-        {
-            "response_type": "code",
-            "client_id": CLIENT_ID,
-            "redirect_uri": redirect_uri,
-            "code_challenge": _challenge(verifier),
-            "code_challenge_method": "S256",
-            "state": state,
-            "scope": SCOPES,
-            "device_name": device_name,
-        }
-    )
-    return f"{settings.hosted_app_url}/desktop/link?{query}"
+    params = {
+        "response_type": "code",
+        "client_id": CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "code_challenge": _challenge(verifier),
+        "code_challenge_method": "S256",
+        "state": state,
+        "scope": SCOPES,
+        "device_name": device_name,
+    }
+    path = "/desktop/link"
+    if provider:
+        params["provider"] = provider
+        path = "/api/auth/desktop-link"
+    return f"{settings.hosted_app_url}{path}?{urlencode(params)}"
 
 
 def _open_state(state: str) -> dict[str, str]:
@@ -280,11 +272,31 @@ def finish_link(engine: Engine, *, code: str, state: str) -> ConnectorView:
             refuses the code, 503 when hosted is unreachable or not configured.
     """
     payload = _open_state(state)
+    return _exchange_and_save(engine, payload["u"], code=code, verifier=payload["v"], redirect_uri=payload["r"])
+
+
+def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: str, redirect_uri: str) -> ConnectorView:
+    """Trade a hosted link code for a token pair and save it for ``username``.
+
+    Args:
+        engine: Local database.
+        username: The local user who will own the link.
+        code: The single-use link code from hosted.
+        verifier: The PKCE verifier whose challenge hosted holds.
+        redirect_uri: The redirect the code was issued for.
+
+    Returns:
+        The masked view of the saved link.
+
+    Raises:
+        DomainError: 400 ``hosted_link.failed`` when hosted refuses the code,
+            503 when hosted is unreachable or not configured.
+    """
     request = {
         "grant_type": "authorization_code",
         "code": code,
-        "code_verifier": payload["v"],
-        "redirect_uri": payload["r"],
+        "code_verifier": verifier,
+        "redirect_uri": redirect_uri,
         "client_id": CLIENT_ID,
     }
     try:
@@ -295,12 +307,104 @@ def finish_link(engine: Engine, *, code: str, state: str) -> ConnectorView:
     if response.status_code != 200:
         logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
         raise DomainError("hosted_link.failed", status=400)
-    view = _save_pair(engine, payload["u"], response.json())
-    # The new link may be to another hosted account; the old account's copies must not
-    # survive. Delete them only after the new pair is saved, so a bad answer keeps the old link.
-    _clear_relay_copies(engine, payload["u"])
+    view = _save_pair(engine, username, response.json())
     logger.info("Linked the Mac app to a hosted account")
     return view
+
+
+def _post_email_route(path: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Post to a hosted email sign-in route and pass its refusal through.
+
+    Args:
+        path: The hosted route.
+        body: The JSON body.
+
+    Returns:
+        The hosted JSON answer.
+
+    Raises:
+        DomainError: The hosted error code and status, so the Mac app can show
+            the right step (wrong code, second factor, use the browser); 503
+            when hosted is unreachable or not configured.
+    """
+    try:
+        with _client() as client:
+            response = client.post(path, json=body)
+    except httpx.HTTPError as exc:
+        raise DomainError("hosted_link.unreachable", status=503) from exc
+    if response.status_code != 200:
+        code = _hosted_code(response) or "hosted_link.failed"
+        # The code names the step for the Mac app. A hosted 401 or 403 must not
+        # reach the app as one, since there it means the local session ended.
+        status = 429 if response.status_code == 429 else 400 if response.status_code < 500 else 502
+        raise DomainError(code, status=status)
+    answer = response.json()
+    if not isinstance(answer, dict):
+        raise DomainError("hosted_link.failed", status=502)
+    return answer
+
+
+def start_email_sign_in(email: str) -> int:
+    """Ask hosted to email a one-time sign-in code.
+
+    Args:
+        email: The address to sign in with.
+
+    Returns:
+        The code lifetime in seconds.
+
+    Raises:
+        DomainError: See :func:`_post_email_route`.
+    """
+    answer = _post_email_route("/desktop/link/email/start", {"email": email})
+    return int(answer.get("expires_in") or 0)
+
+
+def verify_email_sign_in(
+    engine: Engine,
+    username: str,
+    *,
+    email: str,
+    code: str,
+    device_name: str,
+    totp_code: str = "",
+    recovery_code: str = "",
+) -> ConnectorView:
+    """Sign the Mac in with an emailed code and save the hosted token pair.
+
+    Args:
+        engine: Local database.
+        username: The local user who will own the link.
+        email: The address the code went to.
+        code: The emailed code.
+        device_name: The Mac name shown in Linked Macs.
+        totp_code: Authenticator code, when hosted asked for one.
+        recovery_code: Recovery code, used instead of ``totp_code``.
+
+    Returns:
+        The masked view of the saved link.
+
+    Raises:
+        DomainError: See :func:`_post_email_route` and :func:`_exchange_and_save`.
+    """
+    verifier = secrets.token_urlsafe(64)
+    answer = _post_email_route(
+        "/desktop/link/email/verify",
+        {
+            "email": email,
+            "code": code,
+            "totp_code": totp_code,
+            "recovery_code": recovery_code,
+            "code_challenge": _challenge(verifier),
+            "code_challenge_method": "S256",
+            "scope": SCOPES,
+            "device_name": device_name,
+        },
+    )
+    link_code = answer.get("code")
+    if not isinstance(link_code, str) or not link_code:
+        raise DomainError("hosted_link.failed", status=502)
+    return _exchange_and_save(engine, username, code=link_code, verifier=verifier, redirect_uri=APP_CALLBACK_URI)
 
 
 def link_status(engine: Engine, username: str) -> ConnectorView | None:
@@ -316,23 +420,48 @@ def link_status(engine: Engine, username: str) -> ConnectorView | None:
     return ConnectorVault(engine).get(username, PROVIDER)
 
 
-def _clear_relay_copies(engine: Engine, username: str) -> None:
-    """Delete every connector that came through the relay, and keep the link.
+def drop_old_mac_tokens(engine: Engine) -> int:
+    """Delete the provider tokens that the Mac no longer uses.
+
+    These are the tokens that the deleted connector relay copied to this Mac
+    (SKY-1239), and every GitHub, GitLab or Bitbucket token, because the Mac
+    reads repositories only with its own git (SKY-1265), with the dataset
+    connections that those tokens served. The local backend calls this once at start.
 
     Args:
         engine: Local database.
-        username: The local user.
+
+    Returns:
+        The number of deleted connector tokens.
     """
     with Session(engine) as session:
-        session.query(UserConnectorModel).filter(
-            UserConnectorModel.username == username,
-            UserConnectorModel.auth_method == RELAY_AUTH_METHOD,
-        ).delete(synchronize_session=False)
+        old = session.query(UserConnectorModel).filter(
+            or_(
+                UserConnectorModel.auth_method == _OLD_RELAY_METHOD,
+                UserConnectorModel.provider.in_(_REPO_HOSTS),
+            )
+        )
+        pairs = {
+            (row.username, row.provider)
+            for row in old.with_entities(UserConnectorModel.username, UserConnectorModel.provider)
+        }
+        deleted = old.delete(synchronize_session=False)
+        # A pasted token also made a dataset connection that serves nothing without it.
+        # A remote connection that serves the provider is not a dataset row, so it stays.
+        for username, provider in pairs:
+            session.query(McpServerConnectionModel).filter(
+                McpServerConnectionModel.username == username,
+                McpServerConnectionModel.preset == provider,
+                McpServerConnectionModel.kind == KIND_DATASET,
+            ).delete(synchronize_session=False)
         session.commit()
+    if deleted:
+        logger.info("Deleted %d connector tokens that this Mac no longer uses", deleted)
+    return deleted
 
 
 def clear_link(engine: Engine, username: str) -> None:
-    """Delete the hosted link and every connector that came through the relay.
+    """Delete the hosted link.
 
     Local runs, datasets and settings stay (addendum 2.8).
 
@@ -343,7 +472,7 @@ def clear_link(engine: Engine, username: str) -> None:
     with Session(engine) as session:
         session.query(UserConnectorModel).filter(
             UserConnectorModel.username == username,
-            (UserConnectorModel.provider == PROVIDER) | (UserConnectorModel.auth_method == RELAY_AUTH_METHOD),
+            UserConnectorModel.provider == PROVIDER,
         ).delete(synchronize_session=False)
         session.commit()
 
@@ -559,6 +688,44 @@ def hosted_get(engine: Engine, username: str, path: str, *, absent_code: str | N
     """
     body = hosted_request(engine, username, "GET", path, absent_code=absent_code)
     return body if isinstance(body, dict) else {}
+
+
+def mcp_connections(engine: Engine, username: str) -> list[dict[str, Any]]:
+    """List the linked account's MCP connections on hosted, without tokens (SKY-1236).
+
+    Args:
+        engine: Local database.
+        username: The local user.
+
+    Returns:
+        One item for each connection, with its id, name, status, ``enabled``
+        and ``tool_approvals``; items that are not objects are left out.
+
+    Raises:
+        DomainError: The errors of :func:`hosted_request`.
+    """
+    connections = hosted_get(engine, username, "/mcp/connections").get("connections")
+    return [item for item in connections if isinstance(item, dict)] if isinstance(connections, list) else []
+
+
+def mcp_proxy_url(connection_id: str) -> str:
+    """Return the hosted MCP proxy URL of one connection.
+
+    The Mac sends its runs' calls there with the desktop token, so the
+    provider token stays on hosted.
+
+    Args:
+        connection_id: Hosted connection id.
+
+    Returns:
+        ``<hosted api>/v1/mcp/<connection id>``.
+
+    Raises:
+        DomainError: 503 ``hosted_link.not_configured`` when the build has no hosted API URL.
+    """
+    if not settings.hosted_api_url:
+        raise DomainError("hosted_link.not_configured", status=503)
+    return f"{settings.hosted_api_url.rstrip('/')}/v1/mcp/{quote(connection_id, safe='')}"
 
 
 def unlink(engine: Engine, username: str) -> bool:

@@ -36,7 +36,8 @@ from pydantic import (
 )
 
 from ..config import settings
-from .common import ModelConfig, refuse_removed_cli
+from ..local.cli_catalog import MAX_MODEL_NAME_LENGTH, MODEL_NAME_PATTERN
+from .common import STORED_PAYLOAD_KEY, ModelConfig, SplitFractions, SubscriptionCli
 from .results import LMActivity, ModelTokenUsage
 from .scorer_dependencies import ScorerDependencyLock
 
@@ -50,9 +51,13 @@ BLACKBOX_TARGET_AGENT = "agent"
 BLACKBOX_TARGET_REPO = "repo"
 BLACKBOX_HARNESS_PI = "pi"
 BLACKBOX_HARNESS_CODEX = "codex"
-# Claude Code is closed source, so Skynet neither ships nor runs it. Stored
-# runs may still name it; new requests that do are rejected.
+# Claude Code is closed source, so Skynet does not ship it. Only the Mac app
+# runs it, with the user's own Claude sign-in from the login folder (SKY-1218).
+# It stays out of ``BLACKBOX_HARNESSES``: the web wizard does not offer it.
 BLACKBOX_HARNESS_CLAUDE_CODE = "claude_code"
+# Registered harnesses that run only in the Mac app, with the user's own CLI
+# sign-in. They are not in ``BLACKBOX_HARNESSES``, and the cloud refuses them.
+BLACKBOX_LOCAL_HARNESSES = (BLACKBOX_HARNESS_CLAUDE_CODE,)
 BLACKBOX_HARNESS_OPENCODE = "opencode"
 BLACKBOX_HARNESS_OPENCODE_V2 = "opencode_v2"
 BLACKBOX_HARNESS_PRIME = "prime"
@@ -62,6 +67,8 @@ BLACKBOX_HARNESS_SWE_AGENT = "swe_agent"
 BLACKBOX_HARNESS_OPENHANDS = "openhands"
 BLACKBOX_HARNESS_OPENHANDS_SDK = "openhands_sdk"
 BLACKBOX_HARNESS_ANTIGRAVITY_SDK = "antigravity_sdk"
+# Runs the agy CLI of the user's own Antigravity subscription in a Mac app box, with no gateway key (SKY-1217).
+BLACKBOX_HARNESS_ANTIGRAVITY_CLI = "antigravity_cli"
 BLACKBOX_HARNESS_GROK_BUILD = "grok_build"
 BLACKBOX_HARNESS_DEERFLOW = "deerflow"
 BLACKBOX_HARNESS_CLINE = "cline"
@@ -74,9 +81,6 @@ BLACKBOX_HARNESS_HERMES = "hermes"
 BLACKBOX_HARNESS_EVE = "eve"
 BLACKBOX_HARNESS_CODE_PUPPY = "code_puppy"
 BLACKBOX_HARNESS_CUSTOM = "custom"
-# Stored next to a ``host_cli`` that local mode filled in, not one the client
-# picked, so the stored request still lets ``[proposer] entry`` apply (SKY-753).
-HOST_CLI_AUTO_KEY = "host_cli_auto"
 BLACKBOX_HARNESSES = (
     BLACKBOX_HARNESS_PI,
     BLACKBOX_HARNESS_CODEX,
@@ -89,6 +93,7 @@ BLACKBOX_HARNESSES = (
     BLACKBOX_HARNESS_OPENHANDS,
     BLACKBOX_HARNESS_OPENHANDS_SDK,
     BLACKBOX_HARNESS_QWEN_CODE,
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
     BLACKBOX_HARNESS_ANTIGRAVITY_SDK,
     BLACKBOX_HARNESS_FABRIC,
     BLACKBOX_HARNESS_TERMINUS,
@@ -121,7 +126,27 @@ RETIRED_ENGINES = frozenset({"meta_harness", "autosaddler"})
 ENGINE_RETIRED = (
     "The Meta-Harness and AutoSaddler engines are removed. Choose GEPA, Best-of-N, AutoResearch, ShinkaEvolve or Auto."
 )
-CLAUDE_CODE_RETIRED = "Claude Code is no longer available as an agent harness. Choose another one, such as codex."
+CLAUDE_CODE_LOCAL_ONLY = (
+    "Claude Code is no longer available as a cloud agent harness. It runs only in the Mac app, with your Claude "
+    "subscription. Choose another harness, such as codex."
+)
+CLAUDE_CODE_NO_EFFORT = "claude_code does not take an effort level. Leave the effort empty."
+# The harness that runs each CLI subscription in a proposer box (SKY-1217, SKY-1218).
+SUBSCRIPTION_HARNESSES: dict[str, str] = {
+    "antigravity": BLACKBOX_HARNESS_ANTIGRAVITY_CLI,
+    "claude": BLACKBOX_HARNESS_CLAUDE_CODE,
+    "codex": BLACKBOX_HARNESS_CODEX,
+}
+# The harnesses that run only on a CLI subscription, with the subscription each one needs. Codex runs with a
+# model route or with the ChatGPT subscription, so it is not here.
+_SUBSCRIPTION_ONLY_HARNESSES = {
+    BLACKBOX_HARNESS_ANTIGRAVITY_CLI: "antigravity",
+    BLACKBOX_HARNESS_CLAUDE_CODE: "claude",
+}
+# The most proposer sessions that run at the same time on one CLI subscription, also the default (SKY-1248).
+# OpenAI's guidance is one auth.json per serialized stream, so Codex runs one; the plans assume ordinary,
+# individual use, so Claude and Antigravity run two.
+SUBSCRIPTION_MAX_PARALLEL_SESSIONS: dict[str, int] = {"antigravity": 2, "claude": 2, "codex": 1}
 # Every run optimizes a repository (SKY-834). A stored text or agent run still
 # loads for its history, but nothing starts or resumes it.
 TARGET_RETIRED = (
@@ -188,7 +213,6 @@ STOP_AT_SCORE_RETIRED = (
 # still hold the retired ``budget.stop_at_score``. The value leaves the public
 # model and stays private, so an older run keeps its stop score when its
 # snapshot has no ``[outcome] target`` (SKY-691).
-STORED_PAYLOAD_KEY = "stored_payload"
 STORED_PAYLOAD_CONTEXT = {STORED_PAYLOAD_KEY: True}
 
 
@@ -683,6 +707,20 @@ class BlackboxRepoSource(BaseModel):
         return self
 
 
+def _ensure_claude_code_is_local(info: ValidationInfo) -> None:
+    """Refuse Claude Code outside the Mac app, the only place with the user's Claude sign-in.
+
+    Args:
+        info: Validation context of the calling validator.
+
+    Raises:
+        ValueError: When the server does not run in local mode.
+    """
+    # The guest's preflight and stored history load outside local mode; the parent checked the mode first.
+    if not (info.context or {}).get(STORED_PAYLOAD_KEY) and not settings.local_mode:
+        raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
+
+
 # What the versions under optimization drive. A run request takes only
 # ``repo`` (SKY-834). ``text`` and ``agent`` stay in the type so stored runs
 # still load for their history; an ``agent`` target is also how a proposer
@@ -704,16 +742,20 @@ class BlackboxTarget(BaseModel):
     repo: BlackboxRepoSource | None = None
 
     @model_validator(mode="after")
-    def _ensure_agent_fields(self) -> BlackboxTarget:
+    def _ensure_agent_fields(self, info: ValidationInfo) -> BlackboxTarget:
         """Require what an agent or repository target needs to launch.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated target instance.
 
         Raises:
-            ValueError: When an agent target names no model or an unknown or
-                retired harness, a custom harness has no run command, or the
-                repository and target kind disagree.
+            ValueError: When an agent target names no model or an unknown
+                harness, names Claude Code outside the Mac app, a custom
+                harness has no run command, or the repository and target
+                kind disagree.
         """
         if (self.kind == BLACKBOX_TARGET_REPO) != (self.repo is not None):
             raise ValueError("A repository target needs a repo, and only a repository target takes one.")
@@ -721,9 +763,9 @@ class BlackboxTarget(BaseModel):
             return self
         if not (self.model or "").strip():
             raise ValueError("An agent target needs a model.")
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
+            _ensure_claude_code_is_local(info)
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(f"Unknown harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}.")
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom harness needs a run_command.")
@@ -734,67 +776,97 @@ class BlackboxTarget(BaseModel):
 # Auto lanes built from it). Any harness
 # Skynet offers for agent targets can be the proposer; the engine knobs mirror
 # the upstream engine configs and are ignored by engines that lack them.
-# ``host_cli`` offers Codex, Claude Code and Antigravity (SKY-1145): Droid has no
-# flag that skips the user's own config, hooks and MCP servers, so it cannot run isolated.
+# A new request may name only these fields (SKY-1219): the removed Mac host-CLI
+# settings get a 422, and a stored run that still holds them loads without them.
 class BlackboxProposer(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     # Pi is the default coding agent of the harness step (SKY-1090).
     harness: str = BLACKBOX_HARNESS_PI
     install_command: str | None = None
     run_command: str | None = None
     max_candidates_per_iter: int | None = Field(default=None, ge=1, le=8)
     ralph: bool = True
-    host_cli: Literal["codex", "claude", "antigravity"] | None = None
-    host_permission: Literal["workspace_only", "full_access"] = "workspace_only"
-    # Input only: the serializer below writes the mark from ``model_fields_set``.
-    host_cli_auto: bool = Field(
-        default=False,
-        exclude=True,
-        description=(
-            "Local mode only. True says that host_cli is the CLI that the server filled in, for example the "
-            "proposer_host_cli of a wizard check, not one the client picked. A filled-in CLI lets the repository's "
-            "[proposer] entry apply, and a picked CLI replaces it. Send it back with that CLI so a check on a "
-            "request that names no harness, run_command or install_command stays current."
-        ),
-    )
+    # The CLI subscription whose login the proposer box mounts (SKY-1217). Each one needs its own harness, in
+    # ``SUBSCRIPTION_HARNESSES``.
+    subscription_cli: SubscriptionCli | None = None
+    # The subscription CLI's own ``--model`` argument (SKY-1190); ``None`` runs the CLI's default model.
+    subscription_model: str | None = Field(default=None, max_length=MAX_MODEL_NAME_LENGTH, pattern=MODEL_NAME_PATTERN)
 
-    _refuse_removed_cli = field_validator("host_cli", mode="before")(refuse_removed_cli)
-
-    @model_validator(mode="wrap")
+    @model_validator(mode="before")
     @classmethod
-    def _keep_host_cli_auto(cls, data: Any, handler: ModelWrapValidatorHandler[BlackboxProposer]) -> BlackboxProposer:
-        """Keep a filled-in ``host_cli`` out of the client's choices when a stored request is read again.
+    def _drop_removed_stored_fields(cls, data: Any, info: ValidationInfo) -> Any:
+        """Drop the fields that a stored run holds but this model no longer has.
 
         Args:
             data: The raw proposer before field validation.
-            handler: The standard validation of the proposer fields.
+            info: Validation info; its context marks a stored run's payload.
 
         Returns:
-            The validated proposer.
+            For a stored payload, a copy with only the known fields; else the input unchanged.
         """
-        proposer = handler(data)
-        if proposer.host_cli_auto:
-            proposer.model_fields_set.discard("host_cli")
-        return proposer
+        if not isinstance(data, dict) or not (info.context or {}).get(STORED_PAYLOAD_KEY):
+            return data
+        return {key: value for key, value in data.items() if key in cls.model_fields}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _pair_subscription_harness(cls, data: Any) -> Any:
+        """Fill in the half of a subscription pair that the client left out.
+
+        A subscription with no harness gets its harness from
+        ``SUBSCRIPTION_HARNESSES``, and a subscription-only harness with no
+        subscription gets its subscription. A filled-in harness counts as the
+        client's choice, so a stored request keeps it.
+
+        Args:
+            data: The raw proposer before field validation.
+
+        Returns:
+            A copy with the missing half filled in, or the input unchanged.
+        """
+        if not isinstance(data, dict):
+            return data
+        cli, harness = data.get("subscription_cli"), data.get("harness")
+        if isinstance(cli, str) and cli in SUBSCRIPTION_HARNESSES and "harness" not in data:
+            return {**data, "harness": SUBSCRIPTION_HARNESSES[cli]}
+        needed = _SUBSCRIPTION_ONLY_HARNESSES.get(harness) if isinstance(harness, str) else None
+        if needed is not None and cli is None:
+            return {**data, "subscription_cli": needed}
+        return data
 
     @model_validator(mode="after")
-    def _ensure_launchable(self) -> BlackboxProposer:
+    def _ensure_launchable(self, info: ValidationInfo) -> BlackboxProposer:
         """Require a known harness and a run command for a custom one.
+
+        Args:
+            info: Validation context; a stored payload skips the Mac app check.
 
         Returns:
             The validated proposer instance.
 
         Raises:
-            ValueError: When the harness is unknown or retired, or a custom
-                harness has no run command.
+            ValueError: When the harness is unknown or retired, Claude Code
+                runs outside the Mac app, a custom harness has no run command,
+                the subscription CLI does not match the harness, or a
+                subscription model has no subscription CLI.
         """
-        if self.harness == BLACKBOX_HARNESS_CLAUDE_CODE:
-            raise ValueError(CLAUDE_CODE_RETIRED)
-        if self.harness not in BLACKBOX_HARNESSES:
+        if self.harness in BLACKBOX_LOCAL_HARNESSES:
+            _ensure_claude_code_is_local(info)
+        elif self.harness not in BLACKBOX_HARNESSES:
             raise ValueError(
                 f"Unknown proposer harness '{self.harness}'. Known harnesses: {', '.join(BLACKBOX_HARNESSES)}."
             )
         if self.harness == BLACKBOX_HARNESS_CUSTOM and not (self.run_command or "").strip():
             raise ValueError("A custom proposer harness needs a run_command.")
+        needed = _SUBSCRIPTION_ONLY_HARNESSES.get(self.harness)
+        if needed is not None and self.subscription_cli != needed:
+            raise ValueError(f"The {self.harness} harness runs only with subscription_cli '{needed}'.")
+        if self.subscription_cli is not None and SUBSCRIPTION_HARNESSES[self.subscription_cli] != self.harness:
+            paired = SUBSCRIPTION_HARNESSES[self.subscription_cli]
+            raise ValueError(f"The {self.subscription_cli} subscription_cli needs the {paired} harness.")
+        if self.subscription_model is not None and self.subscription_cli is None:
+            raise ValueError("A subscription_model needs a subscription_cli.")
         return self
 
     # No return annotation: with one, openapi.json would lose the model's own schema.
@@ -806,8 +878,6 @@ class BlackboxProposer(BaseModel):
         file, and the stored request still tells that apart from a chosen
         harness, also a chosen Pi, the default (SKY-753). Validating the dump
         gives the same default again.
-        A ``host_cli`` that local mode filled in gets :data:`HOST_CLI_AUTO_KEY`
-        for the same reason.
 
         Args:
             handler: Pydantic's default serializer.
@@ -818,8 +888,6 @@ class BlackboxProposer(BaseModel):
         data = handler(self)
         if "harness" not in self.model_fields_set and isinstance(data, dict):
             data.pop("harness", None)
-        if self.host_cli is not None and "host_cli" not in self.model_fields_set and isinstance(data, dict):
-            data[HOST_CLI_AUTO_KEY] = True
         return data
 
 
@@ -907,6 +975,9 @@ class BlackboxRunRequest(BaseModel):
     input_fields: list[str] = Field(default_factory=list)
     expected_field: str | None = None
     seed: int | None = None
+    # The train/validation/test fractions for ``cases`` (SKY-1196). Unset keeps
+    # 70/15/15. Any split that sums to 1.0 is valid, also train only.
+    split: SplitFractions | None = None
     budget: BlackboxBudget = Field(default_factory=BlackboxBudget)
     strategy: BlackboxStrategy = Field(default_factory=BlackboxStrategy)
     target: BlackboxTarget = Field(default_factory=BlackboxTarget)
@@ -932,7 +1003,7 @@ class BlackboxRunRequest(BaseModel):
         max_length=BLACKBOX_MAX_EXTRA_REFLECTION_MODELS,
     )
     shinka: BlackboxShinkaSettings | None = None
-    token_source: Literal["managed", "byok", "subscription"] = "managed"
+    token_source: Literal["managed", "byok"] = "managed"
     is_private: bool = True
     economy_mode: bool = Field(
         default=False,
@@ -1015,8 +1086,11 @@ class BlackboxRunRequest(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _ensure_starting_point(self) -> BlackboxRunRequest:
+    def _ensure_starting_point(self, info: ValidationInfo) -> BlackboxRunRequest:
         """Reject starting points and limits the selected engine cannot honor.
+
+        Args:
+            info: Validation info; its context marks a stored run's payload.
 
         Returns:
             The validated request instance.
@@ -1027,7 +1101,10 @@ class BlackboxRunRequest(BaseModel):
                 (``settings.local_sandbox_provider``); or when an iteration cap is
                 supplied outside a single ShinkaEvolve run; or when extra optimization models are sent
                 to a single run of another engine; or when a library dataset
-                comes with inline cases or a staged dataset.
+                comes with inline cases or a staged dataset; or when a
+                subscription proposer asks for more parallel proposals than
+                ``SUBSCRIPTION_MAX_PARALLEL_SESSIONS`` allows; or when a Claude
+                Code proposer gets an effort level, which it does not take.
         """
         if self.source_dataset_id and (self.cases or self.staged_dataset_id):
             raise ValueError(ONE_DATASET)
@@ -1048,7 +1125,38 @@ class BlackboxRunRequest(BaseModel):
             and self.strategy.engine != BLACKBOX_ENGINE_SHINKA_EVOLVE
         ):
             raise ValueError("Extra optimization models are only used by ShinkaEvolve and Auto runs.")
+        self._cap_subscription_proposals(stored=bool((info.context or {}).get(STORED_PAYLOAD_KEY)))
+        if self.proposer.harness == BLACKBOX_HARNESS_CLAUDE_CODE and self.reflection_model_settings.extra.get(
+            "reasoning_effort"
+        ):
+            raise ValueError(CLAUDE_CODE_NO_EFFORT)
         return self
+
+    def _cap_subscription_proposals(self, *, stored: bool) -> None:
+        """Hold a subscription proposer to its CLI's parallel session cap (SKY-1248).
+
+        A new request that sets ``max_parallel_proposals`` above the cap is refused.
+        The default value, and a stored run's value, drop to the cap, so those runs
+        still start or resume.
+
+        Args:
+            stored: Whether the request is a stored run's payload.
+
+        Raises:
+            ValueError: When the request sets more parallel proposals than the CLI allows.
+        """
+        # Staging can later replace the subscription proposer with the repository's ``[proposer]`` command, so this
+        # can refuse a value for a run that uses no CLI. The request cannot see the repository file, and the user can
+        # lower the value, so the cap accepts that edge case.
+        cli = self.proposer.subscription_cli
+        if cli is None or self.shinka is None:
+            return
+        cap = SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli]
+        if self.shinka.max_parallel_proposals <= cap:
+            return
+        if not stored and "max_parallel_proposals" in self.shinka.model_fields_set:
+            raise ValueError(f"A {cli} subscription runs at most {cap} parallel proposals. Set {cap} or fewer.")
+        self.shinka.max_parallel_proposals = cap
 
     def _ensure_repo_run(self) -> None:
         """Check the rules a repository target adds to a run.

@@ -118,7 +118,10 @@ export function TurnActivity({
   // turn never counts.
   const computedStart = earliestStart(startedAt, turnStart(thinking, steps));
   const [clock, setClock] = React.useState<TurnClock>(() => ({ start: computedStart, streaming }));
-  const nextClock = nextTurnClock(clock, computedStart, streaming);
+  const [clockTurns, setClockTurns] = React.useState(earlier.length);
+  if (clockTurns !== earlier.length) setClockTurns(earlier.length);
+  const turnJoined = earlier.length > clockTurns;
+  const nextClock = nextTurnClock(clock, computedStart, streaming, turnJoined);
   if (nextClock !== clock) setClock(nextClock);
   const { start } = nextClock;
 
@@ -313,10 +316,16 @@ export function TurnActivity({
   // Codex shows no header until the turn has history to show.
   if (isLive && !hasHistory) return thinkingLine || null;
 
+  // Between a wizard screen's turns the panel keeps the block live after the
+  // turn ended (its measured duration is in). The time holds still there: if it
+  // counted the wait, it would drop back when the next turn joins the block.
+  // A stopped or failed turn has no measured duration, so its time counts on
+  // while the wizard still holds a move (a known gap of SKY-1206).
+  const held = streaming && durationMs != null;
   const workedMs = blockWorkMs(
     earlier,
     { thinking, steps, durationMs, start: isLive ? (start ?? mountedAt) : start },
-    isLive ? nowTs : null,
+    isLive && !held ? nowTs : null,
   );
   const label = !isLive
     ? formatMsg("shared.agent.worked_for", { duration: formatSpan(workedMs) })

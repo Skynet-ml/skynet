@@ -19,13 +19,13 @@ Hidden from the public Scalar reference (not in ``_SCALAR_PUBLIC_PATHS``).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from typing import Any, Literal, get_args
 
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
-from ...config import settings
 from ...models import DataMode, ModelConfig, OptimizerChoice, optimizers_for
 from ...models.blackbox import BlackboxCandidate
 from ...service_gateway.optimization.blackbox.repo_constraints import ConstraintsError, Diagnostic, parse_constraints
@@ -72,6 +72,14 @@ class WizardUpdateRequest(BaseModel):
         pattern=r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$",
         description="Task step: the GitHub repository a 'repo' run optimizes, as owner/name.",
     )
+    repo_branch: str | None = Field(
+        default=None,
+        max_length=255,
+        description=(
+            "Task step: the branch of ``repository`` the run starts from. Send an empty string for the "
+            "repository's default branch. A new branch clears a pinned commit."
+        ),
+    )
 
     data_mode: DataMode | None = Field(
         default=None,
@@ -85,7 +93,10 @@ class WizardUpdateRequest(BaseModel):
     )
     split_fractions: dict[str, float] | None = Field(
         default=None,
-        description="Inputs step: train/val/test fractions. Must sum to 1.0 and be non-negative.",
+        description=(
+            "Inputs step: train/val/test fractions. Must sum to 1.0 and be non-negative. "
+            'A missing key counts as 0, so {"train": 1.0} is a train-only split.'
+        ),
     )
     shuffle: bool | None = Field(default=None)
     seed: int | None = Field(default=None, description="Shuffle/split seed.")
@@ -239,7 +250,6 @@ def validate_model_config_dict(v: Any, field_name: str) -> dict[str, Any]:
     Raises:
         DomainError: 422 with a wizard-prefixed key when the input is not
             a JSON object, has a key that ``ModelConfig`` does not define,
-            names a subscription model that this build or its CLI cannot run,
             or any field fails type validation.
     """
     if not isinstance(v, dict):
@@ -271,7 +281,7 @@ def validate_model_config_dict(v: Any, field_name: str) -> dict[str, Any]:
                 name=cleaned,
             )
         out["name"] = cleaned
-    for key in ("token_source", "byok_provider", "cli_provider"):
+    for key in ("token_source", "byok_provider"):
         value = v.get(key)
         if value is not None:
             if not isinstance(value, str):
@@ -288,12 +298,6 @@ def validate_model_config_dict(v: Any, field_name: str) -> dict[str, Any]:
                     allowed=", ".join(allowed),
                 )
             out[key] = value
-    # Submit refuses these pairs; refuse them here so the agent sees the error, not the user.
-    if out.get("token_source") == "subscription":
-        if not settings.local_mode:
-            raise DomainError("wizard.model_subscription_local_only", status=422, field=field_name)
-        if "cli_provider" not in out:
-            raise DomainError("wizard.model_subscription_needs_cli", status=422, field=field_name)
     base_url = v.get("base_url")
     if base_url is not None:
         if not isinstance(base_url, str):
@@ -397,6 +401,10 @@ def create_wizard_router() -> APIRouter:
             if supplied.get(literal_key) is not None:
                 patch[literal_key] = supplied[literal_key]
 
+        # After ``repository`` in the patch: the client applies keys in order, and a new repository resets the branch.
+        if supplied.get("repo_branch") is not None:
+            patch["repo_branch"] = supplied["repo_branch"].strip()
+
         if supplied.get("starting_version") is not None:
             patch["starting_version"] = supplied["starting_version"]
 
@@ -432,11 +440,14 @@ def create_wizard_router() -> APIRouter:
             if not isinstance(sf, dict):
                 raise DomainError("wizard.split_fractions_not_object", status=422)
             try:
-                train = float(sf.get("train", 0.7))
-                val = float(sf.get("val", 0.15))
-                test = float(sf.get("test", 0.15))
+                train = float(sf.get("train", 0))
+                val = float(sf.get("val", 0))
+                test = float(sf.get("test", 0))
             except (TypeError, ValueError) as exc:
                 raise DomainError("wizard.split_fractions_not_number", status=422, error=str(exc)) from exc
+            # float() accepts "NaN" and "inf", and NaN passes every comparison below (SKY-1196).
+            if not all(math.isfinite(v) for v in (train, val, test)):
+                raise DomainError("wizard.split_fractions_not_number", status=422, error="not a finite number")
             if any(v < 0 for v in (train, val, test)):
                 raise DomainError("wizard.split_fractions_negative", status=422)
             total = train + val + test

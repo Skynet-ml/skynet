@@ -79,7 +79,7 @@ from ....models.blackbox import (
     BlackboxTarget,
     BlackboxVersion,
 )
-from ....models.common import ModelConfig, SplitFractions
+from ....models.common import ModelConfig
 from ....models.results import LMActivity, LMStageStats, ModelTokenUsage
 from ....sandbox.timeouts import Phase
 from ...language_models import (
@@ -93,7 +93,7 @@ from ..budget_stop import BudgetReached
 from ..cost_ceiling import CostCeilingCallback
 from ..timing import STAGE_BASELINE, STAGE_EVALUATION, STAGE_TRAINING
 from ..trajectory import MINIBATCH_FEEDBACK_CHAR_CAP
-from ..unified.split import CaseSplits, report_cases, selection_cases, split_cases
+from ..unified.split import CaseSplits, legacy_case_splits, report_cases, selection_cases
 from .agent_eval import agent_target_unavailable_reason, gateway_from_settings
 from .agent_runs import PHASE_BASELINE, PHASE_FINAL
 from .auto import LaneOutcome, run_strategy
@@ -287,19 +287,6 @@ def job_spec_from_payload(payload: BlackboxRunRequest) -> JobSpec:
         execution_budget_id=payload.execution_budget_id,
         optimizer_name=payload.strategy.engine or payload.strategy.mode,
     )
-
-
-def legacy_case_splits(cases: list[Any], seed: int | None) -> CaseSplits:
-    """Split a legacy black-box job's cases with the default fractions.
-
-    Args:
-        cases: The job's cases, in submitted order.
-        seed: The job's seed; 0 when unset.
-
-    Returns:
-        Train, validation and held-out test cases.
-    """
-    return split_cases(cases, "pairs" if len(cases) > 1 else "single", SplitFractions(), shuffle=True, seed=seed or 0)
 
 
 def case_split_positions(cases: list[Any], splits: CaseSplits, seed: int | None) -> dict[str, Any]:
@@ -532,7 +519,7 @@ def validate_job(payload: BlackboxRunRequest | JobSpec, *, api_bases: dict[str, 
 def _check_proposer_effort(proposer: BlackboxProposer, effort: str | None) -> None:
     """Refuse an effort level the proposer harness does not support.
 
-    A host CLI and a custom command have no registry entry, so they accept every level.
+    A custom command has no registry entry, so it accepts every level.
 
     Args:
         proposer: The job's proposer.
@@ -542,13 +529,15 @@ def _check_proposer_effort(proposer: BlackboxProposer, effort: str | None) -> No
         ServiceError: When the harness declares its levels and ``effort`` is not one of them.
     """
     spec = REGISTRY.get(proposer.harness)
-    if not effort or proposer.host_cli is not None or spec is None or spec.supported_efforts is None:
+    if not effort or spec is None or spec.supported_efforts is None:
         return
     if effort not in spec.supported_efforts:
-        raise ServiceError(
-            f"The {proposer.harness} proposer does not support the '{effort}' effort level. "
+        supported = (
             f"Supported levels: {', '.join(spec.supported_efforts)}."
+            if spec.supported_efforts
+            else "It takes no effort level."
         )
+        raise ServiceError(f"The {proposer.harness} proposer does not support the '{effort}' effort level. {supported}")
 
 
 @dataclass
@@ -1223,7 +1212,7 @@ def run_blackbox_optimization(
         trusted_reply=True,
     )
     cases = list(payload.cases or [])
-    splits = legacy_case_splits(cases, payload.seed)
+    splits = legacy_case_splits(cases, payload.seed, payload.split)
     # The parent's run record (SKY-694) reads these positions; a run with no cases has no split.
     case_split = {CASE_SPLIT_KEY: case_split_positions(cases, splits, payload.seed)} if cases else {}
     try:

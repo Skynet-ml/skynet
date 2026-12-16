@@ -126,7 +126,8 @@ class RemoteSandboxRuntime:
             A guest handle containing only an opaque broker identity.
 
         Raises:
-            ServiceError: When the spec asks for a GPU, or for injected headers, which the parent's box never takes.
+            ServiceError: When the spec asks for a GPU, injected headers or host mounts, which the parent's box
+                never takes.
         """
         if spec.gpu is not None:
             # The parent's open request has no GPU field, so the box would start without the GPU.
@@ -134,6 +135,9 @@ class RemoteSandboxRuntime:
         # Refuse here, so a credential grant's headers never cross the relay to the parent.
         if spec.inject_headers:
             raise ServiceError("The protected sandbox cannot add egress headers; it reaches models through the parent.")
+        # The open request has no mounts field, so the box would start without the host folders (SKY-1215).
+        if spec.mounts:
+            raise ServiceError("The parent sandbox cannot mount host folders.")
         request_id = spec.operation_key or uuid.uuid4().hex
         value = self._request(
             "open",
@@ -146,6 +150,7 @@ class RemoteSandboxRuntime:
                     "vcpus": spec.vcpus,
                     "inject_headers": {},
                     "allowed_hosts": list(spec.allowed_hosts),
+                    "login": spec.login,
                 },
             },
             timeout=max(90, spec.lifetime_seconds + 60),

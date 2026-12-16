@@ -227,6 +227,16 @@ class RuntimeBoxSource:
         spec = replace(self._spec, lifetime_seconds=self._command_lifetime(timeout_seconds))
         return RuntimeBoxSource(self._runtime, spec, self._registry)
 
+    def for_login(self) -> RuntimeBoxSource:
+        """Return a source whose boxes mount a private copy of the run's CLI subscription login.
+
+        Returns:
+            A source with the same lifetime rules; its spec asks the broker for the login mount.
+        """
+        return RuntimeBoxSource(
+            self._runtime, replace(self._spec, login=True), self._registry, command_lifetime=self._command_lifetime
+        )
+
     def acquire(self, agent_id: str, grants: Sequence[Grant]) -> SandboxSession:
         """Open a new box whose network is the grant list.
 
@@ -714,6 +724,7 @@ class TreeSandbox:
         refuse: Callable[[str], bool] | None = None,
         timeout_seconds: float | None = None,
         env: Mapping[str, str] | None = None,
+        login: bool = False,
     ) -> tuple[CommandResult, str]:
         """Run one command in a candidate box over a tree.
 
@@ -726,6 +737,8 @@ class TreeSandbox:
             timeout_seconds: The limit of this command; ``None`` keeps the sandbox's limit.
             env: Extra environment for the command only; ``None`` adds none. Each value is a secret, so the
                 result's output holds ``[redacted]`` in place of each value of 8 or more characters.
+            login: Open the box with a private copy of the run's CLI subscription login; only a
+                :class:`RuntimeBoxSource` can.
 
         Returns:
             The command's result and the tree id after the command. A
@@ -741,7 +754,14 @@ class TreeSandbox:
             StepCommittedError: When the step committed and then did not become durable.
             LookupError: When the run cannot see the tree.
             BudgetReached: And the other budget errors; the run stops.
+            ValueError: When ``login`` is set and the candidate source is not a :class:`RuntimeBoxSource`.
         """
+        source = self._candidates
+        if login:
+            # A box that a lease keeps warm would carry the login copy into the next step's box.
+            if not isinstance(source, RuntimeBoxSource):
+                raise ValueError("Only a fresh-box source can mount a CLI login.")
+            source = source.for_login()
         grant_list_id = self._grant_list_id(step, grants)
         archive = tree_to_tar(self._trees, step.run_id, tree_id)
         timeout = self._timeout if timeout_seconds is None else timeout_seconds
@@ -773,7 +793,6 @@ class TreeSandbox:
             after = _processes(box)
             return (result, new_tree_id), before is not None and after is not None and after <= before
 
-        source = self._candidates
         if timeout_seconds is not None and isinstance(source, RuntimeBoxSource):
             source = source.for_command(timeout_seconds)
         result, new_tree_id = self._in_box(source, step, grants, work)

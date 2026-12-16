@@ -5,8 +5,7 @@ unified exec: ``exec_command`` starts a command and waits a short time for
 its output, and ``write_stdin`` sends input to a command that still runs or
 reads its newer output. The web app runs the commands in a Vercel Sandbox
 (:mod:`.attachment_sandbox`). The Mac app runs them here, on the user's own
-machine, under a ``sandbox-exec`` profile like the one of
-:mod:`core.billing.host_agent`: writes only in the chat's workspace, no
+machine, under a ``sandbox-exec`` profile: writes only in the chat's workspace, no
 network, no reads in the home folder outside the workspace and the Python
 install, and a clean environment without the backend's keys.
 
@@ -340,8 +339,7 @@ def _python_root(path: str, home: str, workspace: str) -> str:
 
     Returns:
         ``path``, or ``workspace`` when ``path`` is the home, holds it, or is a
-        folder directly in it (``~/.cargo`` holds ``credentials.toml``), as
-        ``host_agent`` rules for a CLI's install folder.
+        folder directly in it (``~/.cargo`` holds ``credentials.toml``).
     """
     common = os.path.commonpath([path, home])
     if common == path or (common == home and len(Path(path).relative_to(home).parts) < 2):

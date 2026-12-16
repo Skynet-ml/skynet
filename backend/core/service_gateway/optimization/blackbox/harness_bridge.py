@@ -297,50 +297,6 @@ def parse_opencode_output(stdout: str) -> tuple[str | None, Usage]:
     return text, usage
 
 
-def parse_host_agent_output(stdout: str) -> tuple[str | None, Usage]:
-    """Read the summary line the host-agent shim prints after a host CLI turn.
-
-    Args:
-        stdout: Captured shim output.
-
-    Returns:
-        The CLI's final text (``None`` when absent) and its reported usage.
-    """
-    text: str | None = None
-    usage: Usage = {}
-    for event in _json_lines(stdout):
-        if event.get("type") != "host_agent.result":
-            continue
-        text = str(event.get("text") or "").strip() or None
-        used = event.get("usage") or {}
-        usage = _add_usage(usage, _usage(used.get("input_tokens"), used.get("output_tokens")))
-    return text, usage
-
-
-def parse_host_agent_refusals(stdout: str) -> list[dict[str, str]]:
-    """Read the hidden-path refusals the host-agent shim reports for a host CLI turn.
-
-    The parent runs the host CLI, so its refusals reach the session only
-    through the shim's summary line, not through the session's guard log.
-
-    Args:
-        stdout: Captured shim output.
-
-    Returns:
-        One ``{"tool", "kind"}`` entry per refusal.
-    """
-    refusals: list[dict[str, str]] = []
-    for event in _json_lines(stdout):
-        if event.get("type") != "host_agent.result" or not isinstance(event.get("refusals"), list):
-            continue
-        refusals.extend(
-            {"tool": entry["tool"], "kind": entry["kind"]}
-            for entry in event["refusals"]
-            if isinstance(entry, dict) and isinstance(entry.get("tool"), str) and isinstance(entry.get("kind"), str)
-        )
-    return refusals
-
-
 # Codex items that are the agent acting rather than talking or thinking; each
 # is announced on ``item.started`` and settled on ``item.completed``.
 _CODEX_TOOL_ITEMS = frozenset({"command_execution", "file_change", "mcp_tool_call", "web_search"})
@@ -379,7 +335,6 @@ PARSERS = {
     "pi": parse_pi_output,
     "codex": parse_codex_output,
     "opencode": parse_opencode_output,
-    "host_agent": parse_host_agent_output,
 }
 
 
@@ -1269,6 +1224,12 @@ GUARD_DIR = "guard"
 GUARD_REFUSAL = (
     "Refused: this path is hidden from the agent. It belongs to the run's scoring side. Continue the task without it."
 )
+# A call above a cost cap names no hidden path that the guard found, so the
+# agent gets a reason it can act on instead of the hidden-path text (SKY-1170).
+GUARD_COST_REFUSAL = (
+    "Refused: this call was too large or too slow to check. Retry with a smaller call, "
+    "for example fewer paths, a shorter command or a simpler path."
+)
 # Prime Agent has one tool, ``ipython``, whose ``code`` is Python, not a shell command.
 _GUARD_COMMAND_KEYS = frozenset({"command", "cmd", "script", "code"})
 _GUARD_PATH_KEYS = frozenset({"pattern", "glob", "dir", "directory", "include", "target"})
@@ -1357,6 +1318,10 @@ export const AppGuard = async () => ({
 _GUARD_EVE_MODULE = """
 export { appGuardReason };
 """
+
+
+class GuardCostError(ValueError):
+    """A tool call is above a guard cost cap, so the guard refuses it without an answer."""
 
 
 def hidden_kind(path: str) -> str:
@@ -1518,7 +1483,7 @@ def _dynamic_match(text: str, hashes: dict[str, str], fold: bool) -> str | None:
         parts = [part for part in run.split("/") if part not in ("", ".")]
         # The check below is quadratic in the parts of one run.
         if len(parts) > _GUARD_MAX_PARTS:
-            raise ValueError("path after an expansion too deep to check")
+            raise GuardCostError("path after an expansion too deep to check")
         for start in range(len(parts)):
             for end in range(start + 1, len(parts) + 1):
                 key = "/".join(parts[start:end])
@@ -1558,7 +1523,7 @@ class _LinkResolver:
             exist stays as it is, as in ``os.path.realpath``.
 
         Raises:
-            ValueError: When the path needs too many steps, a chain is longer
+            GuardCostError: When the path needs too many steps, a chain is longer
                 than the system allows, or the deadline passes.
         """
         return self._walk("/", path, 0)
@@ -1575,13 +1540,13 @@ class _LinkResolver:
             The resolved path.
 
         Raises:
-            ValueError: When the call needs too many steps, or the deadline passes.
+            GuardCostError: When the call needs too many steps, or the deadline passes.
         """
         resolved = "/" if path.startswith("/") else start
         for part in path.split("/"):
             self._steps_left -= 1
             if self._steps_left < 0:
-                raise ValueError("too many symbolic links to check")
+                raise GuardCostError("too many symbolic links to check")
             if part in ("", "."):
                 continue
             if part == "..":
@@ -1601,21 +1566,21 @@ class _LinkResolver:
             The link's resolved target, or ``path`` when it is not a link.
 
         Raises:
-            ValueError: When the call needs too many steps, a chain is longer
+            GuardCostError: When the call needs too many steps, a chain is longer
                 than the system allows, or the deadline passes.
         """
         known = self._paths.get(path)
         if known is not None:
             return known
         if time.monotonic() > self._deadline:
-            raise ValueError("tool call took too long to check")
+            raise GuardCostError("tool call took too long to check")
         try:
             target = str(Path(path).readlink())
         except OSError:
             self._paths[path] = path
             return path
         if depth >= _GUARD_MAX_LINK_DEPTH:
-            raise ValueError("too many symbolic links to check")
+            raise GuardCostError("too many symbolic links to check")
         result = self._walk(str(Path(path).parent), target, depth + 1)
         self._paths[path] = result
         return result
@@ -1747,7 +1712,7 @@ def _guard_candidates(
             texts.append(value)
             # Checked before the shell parse, which is the slow step on a long command.
             if sum(map(len, texts)) > _GUARD_MAX_TEXT:
-                raise ValueError("tool call too long to check")
+                raise GuardCostError("tool call too long to check")
         if "*** Begin Patch" in value:
             yield from _GUARD_PATCH_RE.findall(value)
         if name in _GUARD_COMMAND_KEYS:
@@ -1777,8 +1742,9 @@ def guard_check(policy: dict[str, Any], tool: str, tool_input: Any, cwd: str | N
         The hidden kind the call names, or ``None`` to let it run.
 
     Raises:
-        ValueError: When the policy has no hashes, or the call is above a
-            cost cap, so the guard cannot answer in time.
+        ValueError: When the policy has no hashes.
+        GuardCostError: When the call is above a cost cap, so the guard
+            cannot answer in time.
     """
     hashes = policy.get("hashes")
     # A session gets a guard only when it has hidden paths, so an empty table is a broken policy.
@@ -1798,7 +1764,7 @@ def guard_check(policy: dict[str, Any], tool: str, tool_input: Any, cwd: str | N
         if kind:
             return kind
     if len(named) > _GUARD_MAX_BASES:
-        raise ValueError("too many directory changes to check")
+        raise GuardCostError("too many directory changes to check")
     # A later cd is relative to an earlier one, so each one extends every known directory.
     bases = list(dict.fromkeys(roots + start))
     for directory in named:
@@ -1806,13 +1772,13 @@ def guard_check(policy: dict[str, Any], tool: str, tool_input: Any, cwd: str | N
         bases = list(dict.fromkeys(bases))
     candidates = list(dict.fromkeys(candidates))
     if len(bases) * sum(1 + candidate.count("/") for candidate in candidates) > _GUARD_MAX_CHECKS:
-        raise ValueError("tool call too large to check")
+        raise GuardCostError("tool call too large to check")
     # A backstop for a cost the caps above miss, such as a slow file system.
     deadline = time.monotonic() + _GUARD_DEADLINE_SECONDS
     links = _LinkResolver(deadline)
     for candidate in candidates:
         if time.monotonic() > deadline:
-            raise ValueError("tool call took too long to check")
+            raise GuardCostError("tool call took too long to check")
         kind = _hidden_match(candidate, roots, bases, hashes, fold, links)
         if kind:
             return kind
@@ -1828,6 +1794,8 @@ def guard_main(argv: list[str]) -> int:
     ``null`` reason to let the call run. Each refusal appends only the tool
     and the path kind to the policy log. A guard that cannot answer (a
     missing, changed or broken policy, unreadable input) refuses the call.
+    A call above a cost cap gets :data:`GUARD_COST_REFUSAL`, so the agent
+    retries a smaller call instead of looking for a hidden path.
 
     Args:
         argv: ``[mode, policy_file, digest]``, where ``digest`` is the
@@ -1840,7 +1808,7 @@ def guard_main(argv: list[str]) -> int:
         print("usage: harness_bridge.py guard <hook|check> <policy.json> <sha256>", file=sys.stderr)
         return 2
     mode, policy_file, digest = argv
-    tool, kind = "", None
+    tool, kind, refusal = "", None, GUARD_REFUSAL
     try:
         raw = Path(policy_file).read_bytes()
         # The agent can write the session folder; a policy it rewrote must not answer.
@@ -1857,17 +1825,20 @@ def guard_main(argv: list[str]) -> int:
         if kind and policy.get("log"):
             with Path(policy["log"]).open("a", encoding="utf-8") as handle:
                 handle.write(json.dumps({"tool": tool, "kind": kind}) + "\n")
+    except GuardCostError:
+        print("guard error: call above a cost cap", file=sys.stderr)
+        kind, refusal = "unknown", GUARD_COST_REFUSAL
     # Every failure refuses: a crashed hook lets the call run.
     except Exception as error:
         print(f"guard error: {type(error).__name__}", file=sys.stderr)
         kind = kind or "unknown"
     if mode == "check":
-        print(json.dumps({"reason": GUARD_REFUSAL if kind else None}))
+        print(json.dumps({"reason": refusal if kind else None}))
     elif kind:
         decision = {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": GUARD_REFUSAL,
+            "permissionDecisionReason": refusal,
         }
         print(json.dumps({"hookSpecificOutput": decision}))
     return 0
@@ -2527,8 +2498,6 @@ def run_session(
         output_format = proposer.get("output_format", "plain")
         text, usage = parse_output(output_format, stdout)
         refusals = read_refusals(session_dir) if hashes else []
-        if output_format == "host_agent":
-            refusals += parse_host_agent_refusals(stdout)
         return SessionOutcome(
             text=text,
             stdout=stdout,

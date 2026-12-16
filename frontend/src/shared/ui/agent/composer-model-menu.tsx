@@ -3,8 +3,6 @@
 import * as React from "react";
 import { Collapsible } from "radix-ui";
 import {
-  cliLabel,
-  isCliProvider,
   MENU_GROUP_LABELS,
   menuModelGroup,
   menuPickState,
@@ -15,15 +13,13 @@ import { Check, CaretUp, Lightning, MagnifyingGlass, SealCheck, SquaresFour, X }
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 
 import { cachedCatalog, getModelCatalog, getModelFastMode } from "@/shared/lib/model-catalog";
-import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
+import { liveEffort } from "@/shared/lib/effort-slider";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
-import { CliLogo } from "@/shared/ui/cli-logo";
-import type { CliProvider } from "@/shared/lib/cli-providers";
 import {
   catalogFallbackModel,
   modelDisplayName,
@@ -47,7 +43,7 @@ interface ComposerModelMenuProps {
   /** Reasoning-effort level for the chosen model; ``null`` runs its default. */
   effort: string | null;
   onEffortChange: (effort: string | null) => void;
-  /** Fast mode for the next turn, when the selected CLI or OpenRouter model supports it. */
+  /** Fast mode for the next turn, when the selected OpenRouter model supports it. */
   fast?: boolean;
   onFastChange?: (on: boolean) => void;
   disabled?: boolean;
@@ -58,7 +54,7 @@ interface ComposerModelMenuProps {
   defaultFlag?: DefaultModelFlag;
   /**
    * Lists exactly these models instead of the catalog, e.g. the local build's
-   * subscription models. The first one runs with no pick.
+   * own-key models. The first one runs with no pick.
    */
   models?: CatalogModel[];
   /** Full side-scoped catalog for search and resolving saved selections. */
@@ -187,7 +183,7 @@ export function ComposerModelMenu({
   }, [models, available]);
   // A list that mixes credits and a key names the key rows, since both can
   // list the same model.
-  const mixedBilling = new Set(available.filter((m) => !isCliProvider(menuModelGroup(m))).map(menuModelGroup)).size > 1;
+  const mixedBilling = new Set(available.map(menuModelGroup)).size > 1;
   // A previously chosen model outside the shortlist keeps its checkmarked
   // row next time the menu opens.
   const currentExtra =
@@ -214,9 +210,7 @@ export function ComposerModelMenu({
     current,
     efforts,
   );
-  const cliRow = !!current && isCliProvider(menuModelGroup(current));
-  // A CLI row shows the level the backend runs, so Max on a model whose top is lower shows that top.
-  const shownEffort = effortStale ? null : cliRow ? cliEffort(savedEffort, efforts) : effort;
+  const shownEffort = effortStale ? null : effort;
   const [fastCheck, setFastCheck] = React.useState<{ model: string; supported: boolean } | null>(null);
   const hasFastControl = !!onFastChange;
   React.useEffect(() => {
@@ -233,11 +227,9 @@ export function ComposerModelMenu({
       cancelled = true;
     };
   }, [effective, hasFastControl]);
-  const fastShown =
-    !!onFastChange &&
-    (cliRow ? !!current?.supports_fast : fastCheck?.model === effective && fastCheck.supported);
+  const fastShown = !!onFastChange && fastCheck?.model === effective && fastCheck.supported;
   // OpenRouter rows carry no fast flag; the async check decides once it answers for this model.
-  const fastRefused = !cliRow && fastCheck?.model === effective && !fastCheck.supported;
+  const fastRefused = fastCheck?.model === effective && !fastCheck.supported;
   React.useEffect(() => {
     if (fast && fastRefused) onFastChange?.(false);
   }, [fast, fastRefused, onFastChange]);
@@ -278,9 +270,7 @@ export function ComposerModelMenu({
     ) {
       onEffortChange(null);
     }
-    const row = available.find((m) => m.value === target);
-    const keepsFast = row && isCliProvider(menuModelGroup(row)) ? !!row.supports_fast : !!target?.startsWith("openrouter/");
-    if (fast && !keepsFast) onFastChange?.(false);
+    if (fast && !target?.startsWith("openrouter/")) onFastChange?.(false);
   };
 
   const choose = (model: string | null) => {
@@ -436,7 +426,7 @@ export function ComposerModelMenu({
             />
           )}
           {sections.map(({ key, rows }) => {
-            const header = sections.length > 1 ? sectionHeader(key, rows[0]!) : null;
+            const header = sections.length > 1 ? sectionHeader(rows[0]!) : null;
             const items = rows.map((m) => (
               <MenuItem
                 key={m.value}
@@ -454,11 +444,7 @@ export function ComposerModelMenu({
             return (
               <div key={key} role="group" aria-label={header.label} className="model-section">
                 <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-2 pb-1.5 pt-3 text-sm font-semibold text-foreground">
-                  {header.cli ? (
-                    <CliLogo cli={header.cli} size={16} />
-                  ) : (
-                    <ProviderLogo slug={header.slug} size={16} />
-                  )}
+                  <ProviderLogo slug={header.slug} size={16} />
                   <span dir="ltr">{header.label}</span>
                 </DropdownMenuLabel>
                 {items}
@@ -584,27 +570,20 @@ export function ComposerModelMenu({
 }
 
 /**
- * Split rows into sections in first-seen order: one per CLI in Local mode,
- * one per lab otherwise. The order keeps the default model's section first.
+ * Split rows into sections in first-seen order, one per lab. The order keeps
+ * the default model's section first.
  */
 export function modelSections(rows: readonly CatalogModel[]): Array<{ key: string; rows: CatalogModel[] }> {
   const sections = new Map<string, CatalogModel[]>();
   for (const row of rows) {
-    const group = menuModelGroup(row);
-    const key = isCliProvider(group) ? `cli:${group}` : `lab:${modelProviderSlug(row.value)}`;
+    const key = `lab:${modelProviderSlug(row.value)}`;
     sections.set(key, [...(sections.get(key) ?? []), row]);
   }
   return [...sections].map(([key, rows]) => ({ key, rows }));
 }
 
-function sectionHeader(
-  key: string,
-  first: CatalogModel,
-): { label: string; slug: string; cli?: CliProvider } {
+function sectionHeader(first: CatalogModel): { label: string; slug: string } {
   const slug = modelProviderSlug(first.value);
-  const group = menuModelGroup(first);
-  // A CLI section shows the CLI's own mark, not the lab of its first model.
-  if (key.startsWith("cli:") && isCliProvider(group)) return { label: cliLabel(group), slug, cli: group };
   return { label: modelLabName(slug), slug };
 }
 

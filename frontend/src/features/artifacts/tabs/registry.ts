@@ -27,7 +27,7 @@ export const TAB_KINDS: readonly TabKind[] = [
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
-export const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
+const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
 
 /** One opened tab, as `pane_tabs` stores it. */
 export interface OpenTab {
@@ -92,13 +92,10 @@ const CONNECTOR_IMPORT_PROVIDERS: Record<ConnectorProvider, true> = {
   kaggle: true,
   google_sheets: true,
   google_drive: true,
-  onedrive: true,
   github: true,
   gitlab: true,
   bitbucket: true,
-  s3: true,
   gcs: true,
-  azure_blob: true,
   postgres: true,
   mysql: true,
   supabase: true,
@@ -123,7 +120,7 @@ const CONNECTOR_IMPORT_TOOLS: ReadonlySet<string> = new Set(
  * Returns:
  *   True for one of `TAB_KINDS`.
  */
-export function isTabKind(value: unknown): value is TabKind {
+function isTabKind(value: unknown): value is TabKind {
   return typeof value === "string" && (TAB_KINDS as readonly string[]).includes(value);
 }
 
@@ -286,7 +283,7 @@ export function closeTab(state: PaneTabs, id: string): PaneTabs {
  * Returns:
  *   The new state; the same state for an id that is not a tab.
  */
-export function selectTab(state: PaneTabs, id: string | null): PaneTabs {
+function selectTab(state: PaneTabs, id: string | null): PaneTabs {
   if (state.active === id) return state;
   const known = id === null || state.tabs.some((t) => t.id === id);
   return known ? { ...state, active: id } : state;
@@ -317,7 +314,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
  * Returns:
  *   The request, or null when the kind is unknown or an Artifact or File tab has no ref.
  */
-export function parseTabRequest(raw: unknown): TabRequest | null {
+function parseTabRequest(raw: unknown): TabRequest | null {
   const tab = asRecord(raw);
   if (!tab || !isTabKind(tab.kind)) return null;
   const ref = typeof tab.ref === "string" && tab.ref ? tab.ref : null;

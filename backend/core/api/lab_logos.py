@@ -58,7 +58,7 @@ def lab_slug(model_id: str) -> str:
     Returns:
         The lab slug, for example ``meta``.
     """
-    parts = (model_id.split("/")[2:] if model_id.startswith("subscription/") else model_id.split("/")) or [model_id]
+    parts = model_id.split("/")
     slug = parts[1] if parts[0] == "openrouter" and len(parts) > 2 else parts[0]
     return _BRAND_SLUGS.get(slug, slug)
 

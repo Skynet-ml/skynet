@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { ConnectorStatus } from "@/shared/lib/api";
+import type { ConnectorStatus, McpConnection } from "@/shared/lib/api";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/#oauth_flow=connector%3Agithub&oauth_state=s&oauth_code=c",
@@ -55,11 +55,15 @@ Object.assign(globalThis, {
   HTMLStyleElement: dom.window.HTMLStyleElement,
   DocumentFragment: dom.window.DocumentFragment,
   ShadowRoot: dom.window.ShadowRoot,
+  // The spotlight mask animates an SVG cut-out.
+  SVGElement: dom.window.SVGElement,
 });
+// A focused connect button scrolls itself into view; jsdom has no layout to scroll.
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
-/** A connector list where only GitHub can be linked, linked or not. */
+/** A link list where only GitHub can be linked, linked or not. */
 function list(linked: boolean): { connectors: ConnectorStatus[] } {
   return {
     connectors: [
@@ -70,7 +74,6 @@ function list(linked: boolean): { connectors: ConnectorStatus[] } {
         account_label: linked ? "octo-linked" : null,
         auth_method: linked ? "oauth" : null,
         oauth_available: true,
-        relay_available: false,
         picker_available: false,
         connected_at: linked ? "2026-11-07T10:00:00Z" : null,
       },
@@ -78,14 +81,26 @@ function list(linked: boolean): { connectors: ConnectorStatus[] } {
   };
 }
 
-/** A fetch answer that the test sends by hand. */
+/** The dataset row that the backend lists for a linked GitHub. */
+const GITHUB_ROW: McpConnection = {
+  id: "ds-github",
+  name: "github",
+  title: "GitHub",
+  server_url: "",
+  status: "connected",
+  enabled: true,
+  last_error: null,
+  tool_approvals: {},
+};
+
+/** A fetch answer that the test sends by hand, as a success or a server error. */
 function deferred() {
-  let resolve: (body: unknown) => void = () => {};
+  let resolve: (body: unknown, status?: number) => void = () => {};
   const promise = new Promise<Response>((done) => {
-    resolve = (body) =>
+    resolve = (body, status = 200) =>
       done(
         new Response(JSON.stringify(body), {
-          status: 200,
+          status,
           headers: { "Content-Type": "application/json" },
         }),
       );
@@ -95,25 +110,28 @@ function deferred() {
 
 const gets: Array<ReturnType<typeof deferred>> = [];
 const finishes: Array<ReturnType<typeof deferred>> = [];
-const relays: Array<ReturnType<typeof deferred>> = [];
+let connections: McpConnection[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const answer = deferred();
   if (path === "/connectors" && (init?.method ?? "GET") === "GET") gets.push(answer);
   else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
-  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST") relays.push(answer);
+  // mcp-connections-list.client.test.tsx covers the list itself.
+  else if (path === "/mcp/connections") answer.resolve({ connections });
+  else if (path === "/mcp/connections/directory") answer.resolve({ presets: [] });
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { SettingsModalProvider } = await import("@/features/settings");
+const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ConnectorsTab } = await import("./ConnectorsTab");
+const { importProviders } = await import("./providers");
 
 after(() => dom.window.close());
 
-void test("a mount GET that answers after the finish does not hide the new link", async () => {
+void test("a sign-in finish shows a spinner, then the list loads the new link", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -127,77 +145,97 @@ void test("a mount GET that answers after the finish does not hide the new link"
         </SettingsModalProvider>,
       );
     });
-    assert.equal(gets.length, 1);
+    // The fragment is read after the first render, so one list read starts before
+    // the spinner replaces the list. The spinner shows until the finish answers.
     assert.equal(finishes.length, 1);
+    assert.equal(gets.length, 1);
+    assert.ok(!container.querySelector("#mcp-connections-heading"));
+    assert.equal(dom.window.location.hash, "");
 
-    // The finish answers first with the linked list. The tab loads the list again.
+    connections = [GITHUB_ROW];
     await React.act(async () => finishes[0]!.resolve(list(true)));
+    await React.act(() => new Promise((done) => setTimeout(done, 0)));
+    // The list mounts again and reads the links as they are after the finish.
     assert.equal(gets.length, 2);
-
-    // The mount GET started before the link, so it answers with the old list.
-    await React.act(async () => gets[0]!.resolve(list(false)));
-    assert.doesNotMatch(container.textContent ?? "", /octo-linked/);
     await React.act(async () => gets[1]!.resolve(list(true)));
-    assert.match(container.textContent ?? "", /octo-linked/);
+    // The early read answers last, with the old links; the unmounted list drops it.
+    await React.act(async () => gets[0]!.resolve(list(false)));
+    const row = container.querySelector('[data-mcp-connection="ds-github"]');
+    assert.ok(row, "the GitHub row shows");
+    assert.match(row.textContent ?? "", /Connected/);
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+    connections = [];
   }
 });
 
-/** A Mac app list: GitHub has no local OAuth app, and the hosted account can relay it. */
-function relayList(linked: boolean): { connectors: ConnectorStatus[] } {
-  const [github] = list(linked).connectors;
-  return { connectors: [{ ...github!, oauth_available: false, relay_available: !linked }] };
-}
-
-void test("the Mac app Connect button copies the hosted link, and opens hosted when there is none", async () => {
-  const opened: string[] = [];
-  dom.window.open = ((url: string) => {
-    opened.push(url);
-    return null;
-  }) as typeof dom.window.open;
-  gets.length = 0;
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await React.act(async () => {
-      root.render(
-        <SettingsModalProvider>
-          <TooltipProvider>
-            <ConnectorsTab />
-          </TooltipProvider>
-        </SettingsModalProvider>,
-      );
-    });
-    await React.act(async () => gets[0]!.resolve(relayList(false)));
-    assert.doesNotMatch(container.textContent ?? "", /isn't set up/);
-    const button = container.querySelector<HTMLButtonElement>(
-      `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
+void test("a sign-in deep link frames the dataset connect button until the first press or key", async () => {
+  for (const end of ["pointerdown", "keydown"] as const) {
+    gets.length = 0;
+    let settings: ReturnType<typeof useSettingsModal> | null = null;
+    function Probe() {
+      settings = useSettingsModal();
+      return null;
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const tree = (showTab: boolean) => (
+      <SettingsModalProvider>
+        <Probe />
+        <TooltipProvider>{showTab && <ConnectorsTab />}</TooltipProvider>
+      </SettingsModalProvider>
     );
-    assert.ok(button, "the relay Connect button shows");
+    try {
+      await React.act(async () => root.render(tree(false)));
+      // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
+      await React.act(async () => settings!.openTo("connectors", "github"));
+      await React.act(async () => root.render(tree(true)));
+      await React.act(async () => gets[0]!.resolve(list(false)));
+      await React.act(() => new Promise((done) => setTimeout(done, 50)));
+      const button = container.querySelector<HTMLButtonElement>('[data-dataset-connect="github"]');
+      assert.ok(button, "the GitHub connect button shows");
+      assert.match(button.className, /ring-2/);
+      const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
+      assert.ok(mask(), "the spotlight dims the page");
+      // A boolean check: a failed equal on two jsdom nodes prints both trees and does not finish.
+      assert.ok(document.activeElement === button, "focus is not on the connect button");
 
-    // Hosted has no GitHub link yet: the tab opens the hosted connectors page.
-    await React.act(async () => button.click());
-    await React.act(async () => relays[0]!.resolve({ connected: false }));
-    assert.equal(opened.length, 1);
-    assert.match(opened[0]!, /\?settings=connectors$/);
-
-    // Back in the app without connecting: one focus tries one copy, later focuses send none.
-    await React.act(async () => dom.window.dispatchEvent(new dom.window.Event("focus")));
-    await React.act(async () => relays[1]!.resolve({ connected: false }));
-    await React.act(async () => dom.window.dispatchEvent(new dom.window.Event("focus")));
-    assert.equal(relays.length, 2);
-
-    // After connecting on hosted, a click copies the link.
-    await React.act(async () => button.click());
-    await React.act(async () => relays[2]!.resolve({ connected: true }));
-    await React.act(async () => gets[1]!.resolve(relayList(true)));
-    assert.match(container.textContent ?? "", /octo-linked/);
-    assert.equal(opened.length, 1);
-  } finally {
-    await React.act(async () => root.unmount());
-    container.remove();
+      // The first press, a pointer or a key, ends the spotlight.
+      await React.act(async () => {
+        dom.window.dispatchEvent(
+          end === "keydown"
+            ? new dom.window.KeyboardEvent("keydown", { key: "Tab" })
+            : new dom.window.Event("pointerdown"),
+        );
+      });
+      assert.ok(!mask(), `${end} leaves the page dimmed`);
+      assert.doesNotMatch(button.className, /ring-2/, end);
+    } finally {
+      await React.act(async () => root.unmount());
+      container.remove();
+    }
   }
+});
+
+void test("the import menu lists linked providers from the link status, and always Hugging Face", () => {
+  const linked = list(true).connectors[0]!;
+  const byProvider = (statuses: ConnectorStatus[]) => (id: string) =>
+    statuses.find((s) => s.provider === id) ?? null;
+  // Hugging Face imports public datasets with no link.
+  assert.deepEqual([...importProviders([], byProvider([]))], ["huggingface"]);
+  // A Mac copy of the web link makes no dataset row; the link status lists it.
+  assert.ok(importProviders([], byProvider([linked])).has("github"));
+  // A remote connection or a custom server with the provider's name does not hide the link.
+  const remote = { ...GITHUB_ROW, id: "remote", server_url: "https://mcp.example.test/mcp" };
+  assert.ok(importProviders([remote], byProvider([linked])).has("github"));
+  // A dataset row that the user switched off or that needs sign-in does not import.
+  assert.ok(importProviders([GITHUB_ROW], byProvider([])).has("github"));
+  assert.ok(
+    !importProviders([{ ...GITHUB_ROW, enabled: false }], byProvider([linked])).has("github"),
+  );
+  assert.ok(
+    !importProviders([{ ...GITHUB_ROW, status: "needs_auth" }], byProvider([linked])).has("github"),
+  );
 });

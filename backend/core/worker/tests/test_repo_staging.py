@@ -20,7 +20,7 @@ import sys
 import tarfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -43,7 +43,7 @@ from core.api.model_catalog import CatalogModel, ModelCatalogResponse
 from core.api.routers import wizard_preflight
 from core.billing import model_mailbox, protected_execution
 from core.billing.budgets import BudgetError
-from core.billing.host_agent import attach_host_agent_token
+from core.billing.env_connectors import CONNECTOR_ROUTES_KEY
 from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from core.billing.model_mailbox import mailbox_empty_command, root_empty_command
@@ -54,18 +54,19 @@ from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
-from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
-from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, RepoSnapshot
+from core.connectors import github_repo, repo_hosts
+from core.connectors.github_publish import BranchConflictError, HardeningSummary, PublishedChange, RepoPublishError
+from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
-from core.local import folder_tree
+from core.local import folder_tree, git_access
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_HARNESS_CUSTOM,
     BLACKBOX_HARNESS_PI,
-    HOST_CLI_AUTO_KEY,
+    BLACKBOX_LOCAL_HARNESSES,
     BlackboxProposer,
 )
 from core.models.hardening import HardeningExploit, HardeningJob, HardeningJobModel, HardeningRound
@@ -118,6 +119,17 @@ from core.worker import local_folder, repo_staging, scoped_relay
 from core.worker.repo_gate import RepoGateError, check_hidden
 from core.worker.scoped_relay import McpRelay
 from core.worker.tests.conftest import PINNED_STEP_ENGINES
+
+
+@pytest.fixture(autouse=True)
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own git config out of the real git commands; a test may set its own.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
 @pytest.fixture(autouse=True)
@@ -250,6 +262,8 @@ def _stage_with(
     """
     monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {"API_KEY": "secret-value"})
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: "gh-token")
+    # The fake fetch stands for the clone; the Mac's own git path has its own tests.
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
     monkeypatch.setattr(
         repo_staging,
         "fetch_snapshot",
@@ -579,6 +593,27 @@ def test_a_run_that_writes_harness_steps_passes_the_setup_check_with_a_files_pro
     ]
 
 
+def test_the_files_proposer_drops_the_picked_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The file's proposer command replaces the subscription, so the picked CLI model goes too (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the fake fetch and the Mac app mode.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    payload = {
+        **_payload("c" * 40),
+        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
+        "proposer": {"subscription_cli": "codex", "subscription_model": "gpt-6.3-astra"},
+    }
+
+    staged_payload, staged = _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
+    staged.cleanup()
+
+    assert staged_payload["proposer"]["subscription_cli"] is None
+    assert staged_payload["proposer"]["subscription_model"] is None
+    assert staged_payload["proposer"]["run_command"] == "node agent.js"
+
+
 @pytest.mark.parametrize(
     "engine", ["gepa", "best_of_n", BLACKBOX_ENGINE_SHINKA_EVOLVE, "auto"], ids=lambda engine: engine
 )
@@ -624,21 +659,18 @@ def test_a_run_whose_engine_writes_no_harness_step_refuses_a_harness_step(
     )
 
 
-def test_a_host_cli_that_local_mode_filled_in_keeps_the_files_proposer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A filled-in host CLI is not the run's own proposer, and the staged proposer drops it (SKY-753).
+def test_a_stored_proposer_field_that_the_model_no_longer_has_does_not_stop_staging(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run stored before a proposer field left the model still stages, and the file's proposer runs (SKY-1219).
 
     Args:
         monkeypatch: Pytest fixture for the fake fetch.
     """
-    proposer = BlackboxProposer()
-    proposer.host_cli = "codex"
-    proposer.model_fields_set.discard("host_cli")
-    stored = proposer.model_dump(mode="json")
-    assert stored[HOST_CLI_AUTO_KEY] is True
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        "proposer": stored,
+        "proposer": {**BlackboxProposer().model_dump(mode="json"), "retired_setting": "codex"},
     }
 
     staged_payload, staged = _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
@@ -646,82 +678,6 @@ def test_a_host_cli_that_local_mode_filled_in_keeps_the_files_proposer(monkeypat
 
     assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is True
     assert staged_payload["proposer"]["harness"] == BLACKBOX_HARNESS_CUSTOM
-    assert staged_payload["proposer"]["host_cli"] is None
-    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
-
-
-def test_a_host_cli_the_client_picked_fails_the_setup_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a host CLI in the request, with no marker: the engine loop runs no host CLI (SKY-753, SKY-728).
-
-    Args:
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {**_payload("c" * 40), "proposer": {"host_cli": "codex"}}
-
-    with pytest.raises(ConstraintsError, match="host_cli") as caught:
-        _stage_with(_ENTRY_ONLY, monkeypatch, payload=payload)
-
-    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
-
-
-def _filled_in_proposer() -> dict[str, Any]:
-    """Return a stored proposer whose host CLI local mode filled in, with its ``host_cli_auto`` mark.
-
-    Returns:
-        The proposer as the stored run request saves it.
-    """
-    proposer = BlackboxProposer()
-    proposer.host_cli = "claude"
-    proposer.model_fields_set.discard("host_cli")
-    stored = proposer.model_dump(mode="json")
-    assert stored[HOST_CLI_AUTO_KEY] is True
-    return stored
-
-
-@pytest.mark.parametrize(
-    "strategy",
-    [
-        {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        {"mode": "single", "engine": "gepa"},
-        {"mode": "auto"},
-    ],
-)
-def test_a_filled_in_host_cli_with_no_files_proposer_is_cleared_from_the_staged_payload(
-    strategy: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Clear a filled-in host CLI and its mark: no engine loop runs a host CLI, so the run binds none (SKY-978).
-
-    Args:
-        strategy: A run strategy whose engine runs its built-in proposer.
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {**_payload("c" * 40), "strategy": strategy, "proposer": _filled_in_proposer()}
-
-    staged_payload, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
-    staged.cleanup()
-
-    assert staged_payload[repo_staging.REPO_SNAPSHOT_KEY]["file_proposer"] is False
-    assert staged_payload["proposer"]["host_cli"] is None
-    assert HOST_CLI_AUTO_KEY not in staged_payload["proposer"]
-
-
-def test_a_picked_host_cli_with_no_files_proposer_fails_the_setup_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a host CLI that the client picked, also on an engine-loop run with no [proposer] entry (SKY-978).
-
-    Args:
-        monkeypatch: Pytest fixture for the fake fetch.
-    """
-    payload = {
-        **_payload("c" * 40),
-        "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
-        "proposer": {"host_cli": "claude"},
-    }
-
-    with pytest.raises(ConstraintsError, match="one harness step") as caught:
-        _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
-
-    assert (caught.value.section, caught.value.key) == ("proposer", "host_cli")
-    assert payload["proposer"] == {"host_cli": "claude"}
 
 
 _RUN_ONLY = 'version = 1\n[run]\nentry = "run.py:main"\n'
@@ -739,7 +695,6 @@ _ENTRY_AND_MCP = {
 _STEP_ENGINES = " or ".join(ENGINES[step].label for step in sorted(PINNED_STEP_ENGINES))
 _STEP_REFUSALS = [
     ({"install_command": "npm ci"}, {}, "install_command", "one harness step"),
-    ({"host_cli": "codex"}, {}, "host_cli", "one harness step"),
     ({}, _PROPOSER_MCP, "mcp", "cannot load the \\[proposer\\] mcp servers"),
     ({}, _PROPOSER_SERVICES, "services", "one harness step"),
 ]
@@ -914,13 +869,15 @@ def test_staging_accepts_a_registered_harness_only_when_its_launch_reads_the_har
 
     Args:
         harness: A registered harness id.
-        monkeypatch: Pytest fixture for the fake fetch.
+        monkeypatch: Pytest fixture for the fake fetch and the server mode.
     """
     payload = {
         **_payload("c" * 40),
         "strategy": {"mode": "single", "engine": BLACKBOX_ENGINE_AUTORESEARCH},
         "proposer": {"harness": harness},
     }
+    # A local-only harness is valid only in the Mac app, so stage it there (SKY-1218).
+    monkeypatch.setattr(repo_staging.settings, "local_mode", harness in BLACKBOX_LOCAL_HARNESSES)
 
     if reads_harness_dir(REGISTRY[harness]):
         _, staged = _stage_with({"ascent.toml": _RUN_ONLY}, monkeypatch, payload=payload)
@@ -1579,6 +1536,393 @@ def test_a_failed_anonymous_clone_says_to_connect(tmp_path: Path, monkeypatch: p
 
     assert workdirs
     assert not workdirs[0].exists()
+
+
+def _no_hosted_token(*_: Any) -> str:
+    """Fail the test when staging asks for a hosted token, a GitHub API lookup or a token clone.
+
+    Args:
+        *_: Ignored arguments.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("A run with the Mac's own git must not use a Skynet token.")
+
+
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a saved method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    lookups: list[tuple[str, str, str | None]] = []
+    fetches: list[dict[str, Any]] = []
+
+    def resolve(used: str, repository: str, branch: str | None) -> str:
+        """Record the local lookup and pin the branch.
+
+        Args:
+            used: The git method.
+            repository: The repository to look up.
+            branch: The branch to pin.
+
+        Returns:
+            The pinned commit.
+        """
+        lookups.append((used, repository, branch))
+        return "a" * 40
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Record the clone settings and pack an empty tree.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        fetches.append({"remote": remote, "environment": environment, **options})
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    staged_payload, staged = repo_staging.stage_repository(
+        _payload(None), username="alice", binding_id="b", engine=None
+    )
+
+    assert lookups == [(method, "acme/app", "main")]
+    assert staged_payload["target"]["repo"]["commit"] == "a" * 40
+    remote, environment = git_access.remote_and_env(method, "acme/app")
+    assert fetches == [
+        {
+            "remote": remote,
+            "environment": environment,
+            "lfs_url": git_access.lfs_url(method, "acme/app"),
+            "allow_local_submodules": False,
+            "github_submodules_only": True,
+        }
+    ]
+    assert not any("extraheader" in value for value in environment.values())
+    staged.cleanup()
+
+
+def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A clone that the Mac's git cannot do stops the run with the method and the ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Refuse the clone the way ssh does without a working key.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+        """
+        raise RepoFetchError("git fetch failed: git@github.com: Permission denied (publickey).")
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    message = str(raised.value)
+    assert "Permission denied (publickey)" in message
+    assert "the SSH key" in message
+    assert "gh auth login" in message
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "The repository is larger than 100 MB compressed.",
+        "The repository uses Git LFS, which this server cannot fetch.",
+    ],
+)
+def test_a_mac_clone_content_failure_keeps_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A failure that is not about sign-in keeps its own message, with no ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+        reason: Why the snapshot failed after git read the repository.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Fail after git read the repository.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+        """
+        raise RepoContentError(reason)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    assert str(raised.value) == reason
+
+
+def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved method, a Mac GitHub run pins and clones with the Mac's git and never reads the vault (SKY-1265).
+
+    Args:
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "gh_signed_in", lambda: False)
+    monkeypatch.setattr(git_access, "ssh_signed_in", lambda: False)
+    monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    lookups: list[str] = []
+    remotes: list[str] = []
+
+    def resolve(used: str, repository: str, branch: str | None) -> str:
+        """Record the lookup method and pin the branch.
+
+        Args:
+            used: The git method.
+            repository: The repository to look up.
+            branch: The branch to pin.
+
+        Returns:
+            The pinned commit.
+        """
+        lookups.append(used)
+        return "a" * 40
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **_: bool) -> RepoSnapshot:
+        """Record the clone URL and pack an empty tree.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **_: The clone options.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        remotes.append(remote)
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    staged_payload, staged = repo_staging.stage_repository(
+        _payload(None), username="alice", binding_id="b", engine=None
+    )
+
+    assert lookups == ["credential_helper"]
+    assert remotes == [git_access.remote_and_env("credential_helper", "acme/app")[0]]
+    assert staged_payload["target"]["repo"]["commit"] == "a" * 40
+    staged.cleanup()
+
+
+def test_a_mac_gitlab_run_reads_with_no_token_and_no_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac GitLab run clones with no Skynet token and never reads the vault (SKY-1239).
+
+    Args:
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_hosts, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    tokens: list[str | None] = []
+
+    def fetch(repository: str, pinned: str, token: str | None, workdir: Path, **_: str) -> RepoSnapshot:
+        """Record the clone token and pack an empty tree.
+
+        Args:
+            repository: The repository to clone.
+            pinned: The pinned commit.
+            token: The clone token.
+            workdir: The scratch folder.
+            **_: The host keyword.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        tokens.append(token)
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", fetch)
+    payload = _payload("c" * 40)
+    payload["target"]["repo"]["provider"] = "gitlab"
+
+    staged_payload, staged = repo_staging.stage_repository(payload, username="alice", binding_id="b", engine=None)
+
+    assert tokens == [None]
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
+
+
+def test_a_private_mac_repository_without_git_access_gives_the_gh_advice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A private repository that the Mac's default git cannot read stops the run with the ``gh auth login`` advice.
+
+    Args:
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "gh_signed_in", lambda: False)
+    monkeypatch.setattr(git_access, "ssh_signed_in", lambda: False)
+    monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+
+    def resolve(used: git_access.GitMethod, repository: str, branch: str | None) -> str:
+        """Refuse the lookup the way git hides a private repository.
+
+        Args:
+            used: The git method.
+            repository: The repository to look up.
+            branch: The branch to pin.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise git_access.access_error(RepoFetchError("git ls-remote failed: repository not found"), used)
+
+    monkeypatch.setattr(git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", _no_hosted_token)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload(None), username="alice", binding_id="b", engine=None)
+
+    message = str(raised.value)
+    assert "repository not found" in message
+    assert "gh auth login" in message
+    assert "Connect GitHub" not in message
+
+
+def test_a_saved_git_method_outside_local_mode_keeps_the_token_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hosted worker ignores a git-access file, so only the Mac app uses the Mac's own git.
+
+    Args:
+        tmp_path: A state folder that holds a saved method.
+        monkeypatch: Pytest monkeypatch.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", False)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", _no_hosted_token)
+
+    staged_payload, staged = _stage_with({}, monkeypatch)
+
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    staged.cleanup()
+
+
+def _fixture_git(cwd: Path, *arguments: str) -> str:
+    """Run git in a fixture repository.
+
+    Args:
+        cwd: Repository root.
+        *arguments: Arguments after ``git``.
+
+    Returns:
+        Standard output, stripped.
+    """
+    command = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *arguments]
+    return subprocess.run(command, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hostile repository cannot copy another repository from the Mac into the run through a submodule.
+
+    The Mac's own git reaches more than a scoped token does, so its clone fetches submodules only from
+    github.com. The refusal is not a sign-in problem, so it carries no sign-in advice.
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    private = tmp_path / "private"
+    private.mkdir()
+    _fixture_git(private, "init", "--quiet")
+    (private / "secret.txt").write_text("private\n")
+    _fixture_git(private, "add", "--all")
+    _fixture_git(private, "commit", "--quiet", "-m", "private")
+    app = tmp_path / "app"
+    app.mkdir()
+    _fixture_git(app, "init", "--quiet")
+    _fixture_git(app, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (app / "main.py").write_text("x = 1\n")
+    _fixture_git(app, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", f"file://{private}", "lib")
+    _fixture_git(app, "add", "--all")
+    _fixture_git(app, "commit", "--quiet", "-m", "app")
+    pinned = _fixture_git(app, "rev-parse", "HEAD")
+    state = tmp_path / "state"
+    git_access.save_method(str(state), "credential_helper")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(state))
+    _, environment = git_access.remote_and_env("credential_helper", "acme/app")
+    monkeypatch.setattr(git_access, "remote_and_env", lambda method, repository: (f"file://{app}", environment))
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+
+    with pytest.raises(RepoFetchError, match=r"fetches submodules only from github\.com") as refused:
+        repo_staging.stage_repository(_payload(pinned), username="alice", binding_id="b", engine=None)
+    assert "gh auth login" not in str(refused.value)
 
 
 def test_a_failure_with_a_connection_keeps_the_original_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2298,6 +2642,27 @@ def test_binding_hands_the_guest_a_route_and_closes_the_box(tmp_path: Path) -> N
     assert box.closed
 
 
+@pytest.mark.parametrize("cli", [None, "antigravity", "claude", "codex"])
+def test_binding_mounts_no_login_in_candidate_or_metric_boxes(tmp_path: Path, cli: str | None) -> None:
+    """Mount no CLI login in a candidate or metric box, also for a stored task subscription (SKY-1247).
+
+    Args:
+        tmp_path: Scratch folder.
+        cli: The stored run's task model subscription, or ``None``.
+    """
+    payload, staged = _binding(tmp_path, None)
+    payload["task_subscription_cli"] = cli
+    gateway = _Gateway()
+
+    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
+
+    assert gateway.boxes[0].spec.login is False
+    workspace = gateway.evaluator._workspace
+    workspace.open_candidate("").close()
+    assert gateway.boxes[-1].spec.login is False
+    assert workspace._box_spec("metric", None, services=False).login is False
+
+
 def test_binding_starts_the_base_compose_services_next_to_the_scorer(tmp_path: Path) -> None:
     """Each candidate box gets the base commit's ``[sandbox] compose`` services; the setup box starts none.
 
@@ -2446,11 +2811,12 @@ def test_binding_hands_the_proposer_route_its_own_mcp_relay(tmp_path: Path) -> N
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back a fake route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             A fake relay route.
@@ -2462,7 +2828,7 @@ def test_binding_hands_the_proposer_route_its_own_mcp_relay(tmp_path: Path) -> N
 
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
 
-    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": ["web"], "services": []}
+    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": ["web"], "services": [], "connectors": []}
     [relay] = relays
     assert relay._label == "[proposer]"
     assert relay._role is proposer
@@ -2492,11 +2858,12 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back a fake route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             A fake relay route.
@@ -2508,7 +2875,7 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
 
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
 
-    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": [], "services": ["maps"]}
+    assert route[MCP_RELAY_ROUTE_KEY] == {"token": "mcp-token", "servers": [], "services": ["maps"], "connectors": []}
     [relay] = relays
     assert relay._services == services
     assert relay._secrets == {"API_KEY": "secret-value"}
@@ -2518,9 +2885,55 @@ def test_binding_hands_the_proposer_route_a_relay_for_its_services(tmp_path: Pat
     staged.close_scorers()
 
 
+class _ConnectorGateway(_Gateway):
+    """Record the account connectors each MCP relay token opens."""
+
+    def __init__(self) -> None:
+        """Start with no relay bound."""
+        super().__init__()
+        self.bound: list[list[str]] = []
+
+    def bind_mcp_relay(self, relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
+        """Keep the connector names and hand back a fake route.
+
+        Args:
+            relay: The MCP relay.
+            connectors: The account connectors the token also opens.
+
+        Returns:
+            A fake relay route.
+        """
+        self.bound.append(list(connectors))
+        return {"url": "http://127.0.0.1:1/v1", "token": "mcp-token"}
+
+
+def test_binding_hands_only_the_proposer_route_the_account_connectors(tmp_path: Path) -> None:
+    """The proposer's relay also opens the account connectors; a repo server of the same name wins (SKY-1236).
+
+    Args:
+        tmp_path: Scratch folder.
+    """
+    payload, bare = _binding(tmp_path, None)
+    route: dict[str, Any] = {"url": "http://127.0.0.1:1/v1", "token": "proposer-token"}
+    payload["reflection_model_config"] = {"name": "vendor/m", "extra": {ROUTE_KEY: route}}
+    payload[CONNECTOR_ROUTES_KEY] = {
+        name: {"url": "http://127.0.0.1:1/v1", "token": f"{name}-token"} for name in ("linear", "web")
+    }
+    proposer = RoleEnvironment(
+        mcp="agent.mcp.json", mcp_servers=(McpServer(name="web", url="https://web.example.com/mcp"),)
+    )
+    staged = dataclasses.replace(bare, proposer_role=proposer)
+    gateway = _ConnectorGateway()
+
+    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
+
+    assert gateway.bound == [["linear"]]
+    assert route[MCP_RELAY_ROUTE_KEY]["connectors"] == ["linear"]
+    staged.close_scorers()
+
+
 _BOX_TOKENS = {
     "model": "model-route-token-0123456789",
-    "host_agent": "host-agent-token-0123456789",
     "embedding": "embedding-token-0123456789",
     "mcp_relay": "mcp-relay-token-0123456789",
     "extra_reflection": "extra-reflection-token-0123456789",
@@ -2532,8 +2945,6 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
     """Each token on the proposer's route is masked in a service call that carries it (SKY-640).
-
-    The host agent token joins the route after binding, as the worker attaches it.
 
     Args:
         tmp_path: Scratch folder.
@@ -2561,11 +2972,12 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
     gateway = _Gateway()
     relays: list[McpRelay] = []
 
-    def bind_mcp_relay(relay: McpRelay) -> dict[str, str]:
+    def bind_mcp_relay(relay: McpRelay, connectors: Collection[str] = ()) -> dict[str, str]:
         """Keep the relay and hand back its route.
 
         Args:
             relay: The MCP relay.
+            connectors: The account connectors the token also opens.
 
         Returns:
             The relay route.
@@ -2575,7 +2987,6 @@ def test_every_token_the_proposer_box_holds_is_masked_in_its_service_record(
 
     gateway.bind_mcp_relay = bind_mcp_relay  # type: ignore[attr-defined]
     repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
-    attach_host_agent_token(payload, _BOX_TOKENS["host_agent"])
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     store = PostgresRunCallStore(engine)
@@ -3499,6 +3910,186 @@ def test_publishing_pushes_the_version_and_records_the_pull_request(
         "number": 7,
         "branch": "skynet/optimize-0123456789ab",
         "draft": True,
+    }
+
+
+def _mac_publish(
+    method: git_access.GitMethod,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None = None,
+) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
+    """Publish an improved result in local mode with a saved Mac git method and fake pushes.
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder and scratch folder.
+        monkeypatch: Pytest monkeypatch.
+        failure: The error each push raises; ``None`` lets it succeed.
+
+    Returns:
+        The outcome, the push calls, and the gh pull request calls.
+    """
+    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "open_pull_request", _no_hosted_token)
+    pushes: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    opened: list[dict[str, Any]] = []
+
+    def fake_push(*args: Any, **kwargs: Any) -> None:
+        """Record the push, then raise ``failure`` when it is set.
+
+        Args:
+            *args: The push arguments.
+            **kwargs: The push options.
+
+        Raises:
+            Exception: ``failure``.
+        """
+        pushes.append((args, kwargs))
+        if failure is not None:
+            raise failure
+
+    monkeypatch.setattr(repo_staging, "push_version", fake_push)
+
+    def fake_open(repository: str, **fields: Any) -> PublishedChange:
+        """Record the gh pull request instead of opening it.
+
+        Args:
+            repository: The target repository.
+            **fields: The pull request fields.
+
+        Returns:
+            A fixed draft pull request.
+        """
+        opened.append({"repository": repository, **fields})
+        return PublishedChange(branch=fields["head"], url="https://github.com/acme/app/pull/9", number=9, draft=True)
+
+    monkeypatch.setattr(git_access, "open_pull_request", fake_open)
+    return _publish(_result(0.5, 0.8), _staged(tmp_path)), pushes, opened
+
+
+@pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
+def test_a_mac_publish_pushes_with_the_macs_own_git(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a saved method in local mode, the push uses the Mac's git and no Skynet token (SKY-1259).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    _, pushes, _ = _mac_publish(method, tmp_path, monkeypatch)
+
+    remote, environment = git_access.host_remote_and_env(method, "acme/app")
+    [(arguments, options)] = pushes
+    assert arguments[:4] == ("acme/app", "c" * 40, _EDIT, "skynet/optimize-0123456789ab")
+    assert arguments[5] is None
+    assert options["remote"] == remote
+    assert options["git_env"] == environment
+
+
+def _git_push_failure(message: str) -> RepoPublishError:
+    """Build a push error that a failed git command caused, as ``push_version`` raises it.
+
+    Args:
+        message: The push error message.
+
+    Returns:
+        The error, with the git failure as its cause.
+    """
+    error = RepoPublishError(message)
+    error.__cause__ = RepoFetchError("git push failed: denied")
+    return error
+
+
+@pytest.mark.parametrize("failure", [_git_push_failure("push refused"), RepoFetchError("fetch refused")])
+def test_a_failed_mac_push_names_the_method_and_the_advice(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed git push with the Mac's own git names the method and how to fix the sign-in, as a failed clone does.
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome is not None
+    assert str(failure) in outcome["error"]
+    assert "the SSH key" in outcome["error"]
+    assert git_access.NO_ACCESS_ADVICE in outcome["error"]
+    assert opened == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        BranchConflictError("The branch 'skynet/optimize-0123456789ab' already holds other content."),
+        RepoPublishError("The best version no longer applies to the commit the run started from."),
+    ],
+)
+def test_a_mac_push_refused_for_its_content_keeps_its_own_message(
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push that fails for its content, not in git, gives no sign-in advice (SKY-1259).
+
+    Args:
+        failure: The push error.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish("ssh", tmp_path, monkeypatch, failure)
+
+    assert outcome == {"error": str(failure)}
+    assert opened == []
+
+
+def test_a_mac_publish_with_gh_opens_the_pull_request_with_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The gh method opens the pull request with the Mac's gh login (SKY-1259).
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    outcome, _, opened = _mac_publish("gh", tmp_path, monkeypatch)
+
+    assert opened[0]["repository"] == "acme/app"
+    assert opened[0]["head"] == "skynet/optimize-0123456789ab"
+    assert opened[0]["base_branch"] == "main"
+    assert outcome == {
+        "url": "https://github.com/acme/app/pull/9",
+        "number": 9,
+        "branch": "skynet/optimize-0123456789ab",
+        "draft": True,
+    }
+
+
+@pytest.mark.parametrize("method", ["credential_helper", "ssh"])
+def test_a_mac_publish_without_gh_records_the_branch_and_its_link(
+    method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plain git cannot open a pull request, so the outcome links GitHub's page that opens one (SKY-1259).
+
+    Args:
+        method: The saved git access method.
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outcome, _, opened = _mac_publish(method, tmp_path, monkeypatch)
+
+    assert opened == []
+    assert outcome == {
+        "branch": "skynet/optimize-0123456789ab",
+        "url": "https://github.com/acme/app/pull/new/skynet/optimize-0123456789ab",
     }
 
 

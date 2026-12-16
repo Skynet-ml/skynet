@@ -189,6 +189,8 @@ export function WorkspaceStrip() {
       )
     : 0;
 
+  // The Mac app has no storage budget, so it shows only the used bytes (SKY-1187).
+  const showQuota = !isLocalMode();
   const sections: ReactElement[] = [];
   if (datasets) {
     sections.push(
@@ -212,20 +214,23 @@ export function WorkspaceStrip() {
           ))
         )}
         <div className="mt-1 flex items-center gap-2">
-          <StorageUsageBar
-            value={usagePct}
-            over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
-            size="sm"
-            className="w-auto flex-1"
-          />
+          {showQuota && (
+            <StorageUsageBar
+              value={usagePct}
+              over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
+              size="sm"
+              className="w-auto flex-1"
+            />
+          )}
           <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums" dir="ltr">
-            {formatBytes(datasets.usage.used_bytes)} / {formatBytes(datasets.usage.quota_bytes)}
+            {formatBytes(datasets.usage.used_bytes)}
+            {showQuota && ` / ${formatBytes(datasets.usage.quota_bytes)}`}
           </span>
         </div>
       </WorkspaceSection>,
     );
   }
-  // The local build runs on the user's CLI subscriptions; there is nothing to fund.
+  // The local build runs on the user's own keys and host CLI; there is nothing to fund.
   const showFundHint = !isLocalMode();
   // An unlinked Mac app has no wallet, so the strip leaves the balance tile out.
   if (hostedAvailable && walletLoading) {

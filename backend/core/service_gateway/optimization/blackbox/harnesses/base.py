@@ -19,6 +19,10 @@ ENV_ANSWER_FILE = "APP_ANSWER_FILE"
 # The folder that a harness step writes ``HarnessLaunch.files`` into (SKY-1090). The proposer step puts it under its
 # lab folder, which leaves every version, so the agent's config never enters the repository tree.
 ENV_HARNESS_DIR = "APP_HARNESS_DIR"
+# A subscription proposer's picked CLI model (SKY-1190). The subscription harnesses pass it as ``--model``, and with
+# no pick they pass no flag, so the CLI runs its own default model.
+ENV_CLI_MODEL = "APP_CLI_MODEL"
+CLI_MODEL_ARG = f'${{{ENV_CLI_MODEL}:+--model "${ENV_CLI_MODEL}"}}'
 # A custom ``[proposer] entry`` command reads the run's reasoning effort here; a built-in harness gets it in its launch.
 ENV_REASONING_EFFORT = "APP_REASONING_EFFORT"
 # The box image (backend/Dockerfile) ships the wheels of the uv-script harnesses here. A harness step box has

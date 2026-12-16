@@ -28,8 +28,6 @@ TAG_KEYS = ("stage", "candidate", "case", "caller", "kind", "lane", "box", "for_
 # ``caller`` values: which optimizer drove an optimization-route call.
 CALLER_PROPOSER = "proposer"
 CALLER_REFLECTION = "reflection"
-# ``kind`` values: what an engine that makes several sorts of model calls used one for.
-KIND_MUTATION = "mutation"
 # ``lane`` names the Auto lane (``<phase>-<engine>``) a call ran in. Unlike the
 # other keys it follows the call into threads started inside the lane, because
 # engines score and reflect on their own pools where the lane's context is gone.

@@ -20,7 +20,6 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...config import settings
-from ...local.cli_catalog import current_cli_slug, parse_subscription_model_id
 from ...models.blackbox import BlackboxScorer
 from ...models.hardening import (
     ACTIVE_STATUSES,
@@ -84,15 +83,8 @@ def _require_model(model: str, *, role: str | None = None) -> None:
         role: The role the model fills; ``judge`` also accepts the classifier-only models.
 
     Raises:
-        DomainError: 422 when the id is not a catalog model, or names a
-            subscription model its CLI cannot run.
+        DomainError: 422 when the id is not a catalog model.
     """
-    subscription = parse_subscription_model_id(model) if settings.local_mode else None
-    if subscription is not None:
-        cli, slug = subscription
-        if current_cli_slug(cli, slug) is None:
-            raise DomainError("billing.subscription_unmapped_model", status=422, provider=cli)
-        return
     require_known_model(model, role=role)
 
 

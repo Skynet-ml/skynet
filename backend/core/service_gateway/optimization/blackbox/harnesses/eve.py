@@ -18,6 +18,7 @@ from .....models.blackbox import BLACKBOX_HARNESS_EVE
 from ..harness_bridge import parse_pi_output
 from . import HarnessSpec, register
 from .base import ENV_HARNESS_DIR, PROVIDER, GatewayConfig, HarnessLaunch, _base_env, _npm_install, _temp_root
+from .pi import model_limits
 
 EVE_VERSION = "1.0.0-rc.6"
 # eve takes ``ai`` as a peer dependency, and the gateway provider needs zod as
@@ -253,7 +254,7 @@ async function stopServer(child) {
 # keep ASCENT_MODEL_KEY (agent.ts reads it) and EVE_RUNNER_TOKEN (the channel
 # reads it), so the provider removes them, with the project paths, only from
 # the env of the commands it starts. The box process can also hold the tool
-# relay, package relay, candidate and host agent tokens, the task and metric
+# relay, package relay and candidate tokens, the task and metric
 # keys and the ShinkaEvolve route keys, so the provider removes them and their
 # SKYNET_ twins. The native runtime also puts the gateway key in
 # ANTHROPIC_AUTH_TOKEN, so the provider removes it too. eve's contract says
@@ -277,8 +278,6 @@ const DROPPED_ENV = [
   "ASCENT_MODEL_KEY",
   "APP_CANDIDATE_TOKEN",
   "SKYNET_CANDIDATE_TOKEN",
-  "APP_HOST_AGENT_TOKEN",
-  "SKYNET_HOST_AGENT_TOKEN",
   "APP_PACKAGE_RELAY_TOKEN",
   "SKYNET_PACKAGE_RELAY_TOKEN",
   "APP_TOOL_RELAY_TOKEN",
@@ -473,7 +472,8 @@ def _agent_source(model: str, gateway: GatewayConfig, reasoning: str | None = No
     """
     # The gateway's model ids are not in the AI Gateway catalog that ``eve
     # build`` reads, so the build fails unless the agent states a context window.
-    options = f"model: gateway({json.dumps(model)}), modelContextWindowTokens: 200_000"
+    context_window, _ = model_limits(model)
+    options = f"model: gateway({json.dumps(model)}), modelContextWindowTokens: {context_window}"
     if reasoning:
         options += f", reasoning: {json.dumps(reasoning)}"
     return (

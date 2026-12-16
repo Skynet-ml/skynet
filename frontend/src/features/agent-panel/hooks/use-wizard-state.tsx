@@ -6,7 +6,7 @@ import { storedOptimizerChoice, type DataMode } from "@/shared/types/unified-run
 import { carryLineCommentId, type LineComment } from "@/shared/ui/agent/line-comments";
 
 import type { ScreenNav, ScreenNavigator } from "../lib/screen-agent";
-import { nextReturnScreen, reachedReturnScreen, runScreenNav } from "../lib/screen-agent";
+import { nextReturnScreen, reachedReturnScreen, runPendingScreenNavs } from "../lib/screen-agent";
 import type { FileEdit } from "../lib/turn-edits";
 import { appendPulse, type AgentPulse } from "../lib/agent-pulse";
 import { mergedPatch, rolesFields } from "../lib/wizard-write";
@@ -207,7 +207,11 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   const [pulseLog, setPulseLog] = React.useState<readonly AgentPulse[]>([]);
   const pulseTick = pulseLog.at(-1)?.tick ?? 0;
   const pulseKeys = pulseLog.at(-1)?.keys ?? NO_KEYS;
+  // The tick the next render shows, known at once: a move that comes with
+  // the write it follows reads it before that render.
+  const pulseTickRef = React.useRef(0);
   const pushPulse = React.useCallback((keys: readonly string[]) => {
+    pulseTickRef.current += 1;
     setPulseLog((prev) => {
       return appendPulse(prev, keys);
     });
@@ -317,8 +321,36 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
   // handlers, and the agent reads it only when a move arrives.
   const navigatorRef = React.useRef<ScreenNavigator | null>(null);
   const [returnScreen, setReturnScreen] = React.useState<string | null>(null);
+  // A move from the same tool result as a write waits until the form holds
+  // that write: the Continue handlers read the form, and a Continue on the
+  // older form holds on a field the agent already filled. Moves that wait
+  // together run in order, one for each registration of the navigator. A held
+  // Continue opens no screen and so brings no registration: the provider's
+  // own render, in the same batch as the move's updates, runs the next move
+  // after that commit, as the moves ran before the wait.
+  const pendingNavsRef = React.useRef<readonly ScreenNav[]>([]);
+  const [navRun, setNavRun] = React.useState(0);
+  const navRunRef = React.useRef(0);
+  const runPendingNavs = React.useCallback((navigator: ScreenNavigator | null) => {
+    const pending = pendingNavsRef.current;
+    if (pending.length === 0) return;
+    // Clear before the run: a Continue can register the next screen's navigator
+    // synchronously, and that call must not run the same moves again.
+    pendingNavsRef.current = [];
+    const rest = runPendingScreenNavs(pending, navigator, pulseTickRef.current);
+    pendingNavsRef.current = rest;
+    if (rest.length === pending.length || rest.length === 0) return;
+    navRunRef.current += 1;
+    setNavRun(navRunRef.current);
+  }, []);
+  React.useEffect(() => {
+    // A registration in the same commit already ran the next move.
+    if (navRun === navRunRef.current) runPendingNavs(navigatorRef.current);
+  }, [navRun, runPendingNavs]);
   const setScreenNavigator = React.useCallback((navigator: ScreenNavigator | null) => {
     navigatorRef.current = navigator;
+    if (navigator === null) pendingNavsRef.current = [];
+    else runPendingNavs(navigator);
     // Null means the wizard unmounted. The provider outlives it, so the next
     // setup must not inherit this one's return screen. The screen alone cannot
     // say so: on an account switch the new frame's screen lands in the same
@@ -340,8 +372,12 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     // Continue still sees the screen the user is on.
     const shown = navigatorRef.current?.screen ?? null;
     setReturnScreen((prev) => nextReturnScreen(prev, nav, shown));
-    runScreenNav(nav, navigatorRef.current);
-  }, []);
+    // With no wizard on view the move has no screen to act on; a wizard that
+    // mounts later must not run it.
+    if (!navigatorRef.current) return;
+    pendingNavsRef.current = [...pendingNavsRef.current, nav];
+    runPendingNavs(navigatorRef.current);
+  }, [runPendingNavs]);
   const setField = React.useCallback<WizardStateContextValue["setField"]>(
     (key, value, source = "user") => {
       setState((prev) => {
@@ -385,7 +421,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
           changed = true;
         }
       }
-      return changed ? next : prev;
+      return changed ? withoutStaleBranch(prev, next, patch) : prev;
     });
     for (const k of keys) agentWrittenRef.current.add(k);
     setOverridden((prev) => {
@@ -432,6 +468,7 @@ export function WizardStateProvider({ children }: { children: React.ReactNode })
     setWriteBefore({});
     setLineComments([]);
     setReturnScreen(null);
+    pendingNavsRef.current = [];
   }, []);
 
   const overriddenFields = React.useMemo(() => Array.from(overridden).sort(), [overridden]);
@@ -569,6 +606,29 @@ export function useAgentFieldLock(
 
 const DATA_MODES: readonly DataMode[] = ["single", "pairs"];
 
+/**
+ * Drop the held branch when an agent write picks another repository and names no branch.
+ *
+ * Args:
+ *   prev: The shared state before the write.
+ *   next: The shared state with the write merged in.
+ *   patch: The agent's write.
+ *
+ * Returns:
+ *   ``next`` without ``repo_branch`` when the branch belonged to the old repository.
+ */
+export function withoutStaleBranch(
+  prev: WizardState,
+  next: WizardState,
+  patch: Partial<WizardState>,
+): WizardState {
+  if (!patch.repository || patch.repository === prev.repository || "repo_branch" in patch) return next;
+  if (!("repo_branch" in next)) return next;
+  const rest = { ...next };
+  delete rest.repo_branch;
+  return rest;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -614,6 +674,8 @@ export function extractWizardPatch(result: unknown): Partial<WizardState> {
     "run_code",
     "metric_code",
     "ascent_toml",
+    // An empty branch is the repository's default branch.
+    "repo_branch",
   ] as const) {
     if (typeof wrap[key] === "string") patch[key] = wrap[key] as string;
   }

@@ -15,34 +15,23 @@ L'équipe s'efforce d'accuser réception de chaque signalement sous cinq jours o
 
 Vous pouvez vous connecter avec :
 
-- Une adresse e-mail et un mot de passe.
+- Votre adresse e-mail. Skynet y envoie un code de connexion à 6 chiffres. Il n'y a pas de mot de passe.
 - **Continuer avec Google** ou **Continuer avec GitHub**.
 - **Se connecter avec une clé d'accès**. Une clé d'accès utilise Face ID, Touch ID ou une clé matérielle.
 
 Vous pouvez gérer les fournisseurs que vous utilisez sous **Comptes associés**.
 
-### Règles des mots de passe
+### Codes de connexion
 
-Un mot de passe doit :
+Votre première connexion avec une adresse e-mail crée votre compte. Il n'y a pas d'inscription séparée.
 
-- Comporter au moins 8 caractères.
-- Comporter au plus 128 caractères.
-- Ne pas contenir votre adresse e-mail.
-
-Un nouveau compte doit vérifier son adresse e-mail avec un code. Une réinitialisation du mot de passe utilise aussi un code que Skynet envoie par e-mail.
-
-Après plusieurs tentatives échouées, Skynet bloque la connexion pour cette adresse e-mail pendant un certain temps.
+Un code de connexion ne fonctionne qu'une seule fois, pendant 30 minutes. Après 5 tentatives erronées, le code cesse de fonctionner. Demandez alors un nouveau code.
 
 ### Vérification en deux étapes
 
-Activez la vérification en deux étapes pour une meilleure protection. Choisissez une méthode :
+Activez la vérification en deux étapes pour une meilleure protection. Après avoir saisi le code reçu par e-mail, saisissez un code à 6 chiffres issu de votre application d'authentification.
 
-| Méthode                              | Fonctionnement                                                    |
-| ------------------------------------ | ----------------------------------------------------------------- |
-| **Application d'authentification**   | Saisissez un code à 6 chiffres issu de votre application d'authentification. |
-| **Codes par e-mail**                 | Saisissez un code à 6 chiffres que Skynet envoie à chaque connexion. |
-
-Skynet vous fournit aussi des codes de récupération. Conservez-les en lieu sûr. Utilisez-en un si vous perdez l'accès à votre méthode.
+Skynet vous fournit aussi des codes de récupération. Conservez-les en lieu sûr. Utilisez-en un si vous perdez l'accès à votre application d'authentification.
 
 > [!NOTE]
 > Si vous vous connectez avec Google ou GitHub, c'est ce fournisseur qui gère votre vérification en deux étapes.
@@ -123,7 +112,7 @@ Cliquez sur **Exporter** sous **Exporter mes données**. L'export contient toute
 
 ### Supprimer votre compte
 
-Cliquez sur **Supprimer le compte**. Saisissez votre mot de passe actuel et tapez votre adresse e-mail pour confirmer.
+Cliquez sur **Supprimer le compte**. Tapez `DELETE` pour confirmer.
 
 > [!WARNING]
 > Cette action supprime définitivement votre compte et toutes ses données. Elle est irréversible.

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from core.exceptions import ServiceError
+from core.sandbox.resources import HostMount
 from core.sandbox.snapshots import refuse_secrets
 
 from .. import sandbox, sandbox_runtime
@@ -256,6 +257,14 @@ def test_the_remote_and_parent_runtimes_refuse_a_gpu() -> None:
     parent = _ParentSandboxRuntime(_NoBroker(), ())  # type: ignore[arg-type]
     with pytest.raises(ServiceError, match="parent's box cannot start with GPU type 'a100'"):
         parent.open(_GPU_SPEC)
+
+
+def test_the_remote_runtime_refuses_host_mounts() -> None:
+    """Refuse a spec with host mounts on the guest path, whose open request carries no mounts (SKY-1215)."""
+    remote = RemoteSandboxRuntime("http://127.0.0.1:9000", "opaque-control")
+    spec = SandboxSpec(lifetime_seconds=60, mounts=(HostMount("/Users/me/login-copy", "/home/user"),))
+    with pytest.raises(ServiceError, match="cannot mount host folders"):
+        remote.open(spec)
 
 
 def test_async_spec_adds_no_env_so_a_box_can_become_a_snapshot() -> None:

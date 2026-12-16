@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, STARTUP_STEPS } from "../src/main/step-timing";
-import { formatClock, runningView, shortSeconds, stepPhase, totalElapsed, type Timeline } from "../src/renderer/timeline";
+import { formatClock, runningView, shortSeconds, stepPhase, type Timeline } from "../src/renderer/timeline";
 
 let dir: string;
 
@@ -52,7 +52,7 @@ describe("step history", () => {
 });
 
 describe("timeline display", () => {
-  // Simulated state: postgres done in 4s, sandbox at 1:12 of an estimated 3:40.
+  // Simulated state: postgres done in 4s, sandbox running against an estimate of 3:40.
   const timeline: Timeline = {
     firstLaunch: false,
     steps: [
@@ -61,7 +61,6 @@ describe("timeline display", () => {
       { name: "python", estimateMs: 48_000 },
     ],
   };
-  const now = 4_000 + 72_000;
 
   it("formats a stopwatch clock", () => {
     expect(formatClock(0)).toBe("0:00");
@@ -87,10 +86,6 @@ describe("timeline display", () => {
 
   it("tells each step's phase", () => {
     expect(timeline.steps.map(stepPhase)).toEqual(["done", "active", "pending"]);
-  });
-
-  it("sums elapsed time", () => {
-    expect(totalElapsed(timeline, now)).toBe(76_000);
   });
 });
 

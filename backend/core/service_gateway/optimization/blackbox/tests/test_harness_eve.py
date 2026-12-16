@@ -12,6 +12,7 @@ import threading
 import time
 from pathlib import Path
 
+import litellm
 import pytest
 
 from core.exceptions import ServiceError
@@ -106,6 +107,24 @@ def test_reasoning_levels_match_eve() -> None:
     assert EVE_REASONING_LEVELS == ("none", "minimal", "low", "medium", "high", "xhigh")
     # Submit offers and checks these levels before the run reserves budget (SKY-585).
     assert REGISTRY[BLACKBOX_HARNESS_EVE].supported_efforts == EVE_REASONING_LEVELS
+
+
+def test_agent_states_the_context_window_of_the_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A known model gets its own context window in agent.ts, and an unknown one keeps 200,000 (SKY-1170).
+
+    Args:
+        monkeypatch: Puts one model into LiteLLM's table.
+    """
+    monkeypatch.setitem(
+        litellm.model_cost, "openrouter/lab/big-window", {"max_input_tokens": 1_000_000, "max_output_tokens": 64_000}
+    )
+    gateway = GatewayConfig(url="https://gw.example/v1", api_key="k")
+
+    known = SPEC.launch("lab/big-window", gateway).files["eve/agent/agent.ts"]
+    unknown = SPEC.launch("lab/unknown", gateway).files["eve/agent/agent.ts"]
+
+    assert "modelContextWindowTokens: 1000000" in known
+    assert "modelContextWindowTokens: 200000" in unknown
 
 
 def test_sandbox_runs_tools_in_the_run_workspace_without_the_gateway_key() -> None:
@@ -396,7 +415,7 @@ console.log(JSON.stringify({
 """
 
 
-_BOX_TOKENS = ("CANDIDATE_TOKEN", "HOST_AGENT_TOKEN", "PACKAGE_RELAY_TOKEN", "TOOL_RELAY_TOKEN")
+_BOX_TOKENS = ("CANDIDATE_TOKEN", "PACKAGE_RELAY_TOKEN", "TOOL_RELAY_TOKEN")
 # The task key and the ShinkaEvolve route keys that a box can also hold.
 _BOX_KEYS = (
     "TASK_API_KEY",

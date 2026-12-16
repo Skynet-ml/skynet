@@ -29,6 +29,8 @@ const {
   objectiveIssue,
   repoTaskIssue,
   taskIssue,
+  branchLast,
+  withBranch,
   withRepository,
   withTaskPatch,
   wizardSteps,
@@ -38,7 +40,7 @@ const {
   workspacePathIssue,
   writeWorkspaceFile,
 } = await import("./wizard-v2.ts");
-const { optimizerHeaderKey, stepPages } = await import("./wizard-pages.ts");
+const { optimizerTitleKey, stepPages } = await import("./wizard-pages.ts");
 const { agentRepoFields, isLocalRepo, repoIssue, sandboxCatalogForRepo, withLocalFolder } = await import("./wizard-v2.ts");
 const { agentRepoCheckFields, repoCheckIssue, repoCheckRefused, repoCheckTarget } = await import("./wizard-v2.ts");
 
@@ -236,11 +238,11 @@ test("Optimizer screens: Standard sees the plan and budget screens, Expert and a
   ]);
 });
 
-test("the optimizer header copy follows the screen on view", () => {
-  assert.equal(optimizerHeaderKey("plan"), "submit.v2.optimizer.plan.desc");
-  assert.equal(optimizerHeaderKey("budget"), "submit.v2.optimizer.budget.header");
-  assert.equal(optimizerHeaderKey("optimizer"), "submit.v2.optimizer.desc");
-  assert.equal(optimizerHeaderKey("models"), "submit.v2.optimizer.desc");
+test("the optimizer step title follows the screen on view", () => {
+  assert.equal(optimizerTitleKey("plan"), "submit.v2.optimizer.title");
+  assert.equal(optimizerTitleKey("optimizer"), "submit.v2.optimizer.title");
+  assert.equal(optimizerTitleKey("models"), "submit.v2.optimizer.models.title");
+  assert.equal(optimizerTitleKey("budget"), "submit.v2.optimizer.budget.question");
 });
 
 test("switching to Guided on the Optimizer step moves on to the next step", () => {
@@ -420,6 +422,11 @@ test("a repository that needs data keeps Inputs", () => {
   );
 });
 
+test("branchLast applies a branch after the repository of a later write", () => {
+  assert.deepEqual(branchLast(["repo_branch", "repository"]), ["repository", "repo_branch"]);
+  assert.deepEqual(branchLast(["job_name", "repository"]), ["job_name", "repository"]);
+});
+
 test("withRepository picks a repository from its default branch", () => {
   const pinned = { ...emptyRepoDraft(), repository: "acme/old", branch: "dev", commit: "abc1234" };
   assert.deepEqual(withRepository(pinned, "acme/bot"), {
@@ -429,6 +436,15 @@ test("withRepository picks a repository from its default branch", () => {
     commit: "",
   });
   assert.equal(withRepository(pinned, "acme/old"), pinned);
+});
+
+test("withBranch moves the draft to the agent's branch and drops a pinned commit", () => {
+  const pinned = { ...emptyRepoDraft(), repository: "acme/bot", branch: "main", commit: "abc1234" };
+  assert.deepEqual(withBranch(pinned, "feat/x"), { ...pinned, branch: "feat/x", commit: "" });
+  assert.deepEqual(withBranch(pinned, "main"), { ...pinned, commit: "" });
+  assert.deepEqual(withBranch(pinned, ""), { ...pinned, branch: "", commit: "" });
+  const unpinned = { ...pinned, commit: "" };
+  assert.equal(withBranch(unpinned, "main"), unpinned);
 });
 
 test("withTaskPatch drops the draft files when the repository, branch or commit moves", () => {
@@ -499,9 +515,8 @@ test("the contract file's proposer runs until the user picks a built-in agent (S
   const { proposer } = initialWizardV2State().optimizer;
   // A fresh setup picks no agent, so the file's command is selected by default.
   assert.deepEqual(fileProposerCommand(proposer, command, "autoresearch"), command);
-  // A picked agent or host CLI replaces the file's command (SKY-753).
+  // A picked agent replaces the file's command (SKY-753).
   assert.equal(fileProposerCommand({ ...proposer, harness: "codex" }, command, "autoresearch"), null);
-  assert.equal(fileProposerCommand({ ...proposer, host_cli: "claude" }, command, "autoresearch"), null);
   // A contract with no command, or no answer yet, keeps today's picker.
   assert.equal(fileProposerCommand(proposer, null, "autoresearch"), null);
   assert.equal(fileProposerCommand(proposer, [], "autoresearch"), null);
@@ -611,3 +626,4 @@ test("withTaskPatch drops the draft files when the local folder changes, and kee
   assert.deepEqual(withTaskPatch(base, { repo: localRepo("/Users/me/b") }).workspace.files, {});
   assert.deepEqual(withTaskPatch(base, { repo: { ...emptyRepoDraft(), repository: "acme/bot" } }).workspace.files, {});
 });
+

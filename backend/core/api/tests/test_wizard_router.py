@@ -94,6 +94,26 @@ def test_repo_target_round_trips_without_a_starting_version(wizard_client: TestC
     assert patch == {"repository": "acme/support-bot"}
 
 
+def test_repo_branch_round_trips_after_the_repository(wizard_client: TestClient) -> None:
+    """The agent sets the branch the user named; the patch puts it after the repository, which resets it."""
+    resp = wizard_client.post(
+        "/wizard/update", json={"repo_branch": " feat/skynet-relay-base-urls ", "repository": "acme/bot"}
+    )
+
+    assert resp.status_code == 200, resp.text
+    patch = resp.json()["wizard_state"]
+    assert patch == {"repository": "acme/bot", "repo_branch": "feat/skynet-relay-base-urls"}
+    assert list(patch) == ["repository", "repo_branch"]
+
+
+def test_an_empty_repo_branch_selects_the_default_branch(wizard_client: TestClient) -> None:
+    """An empty branch goes back to the repository's default branch."""
+    resp = wizard_client.post("/wizard/update", json={"repo_branch": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["wizard_state"] == {"repo_branch": ""}
+
+
 @pytest.mark.parametrize("name", ["acme", "acme/bot/extra", "https://github.com/acme/bot", "acme/ bot"])
 def test_malformed_repository_rejected(wizard_client: TestClient, name: str) -> None:
     """Only a bare owner/name reaches the repository picker."""
@@ -215,6 +235,54 @@ def test_optimizer_choice_alone_is_echoed(wizard_client: TestClient) -> None:
 def test_invalid_values_rejected(wizard_client: TestClient, body: dict) -> None:
     """Unknown kinds, modes, optimizers, negative limits and bad splits are 422."""
     resp = wizard_client.post("/wizard/update", json=body)
+
+    assert resp.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("split", "expected"),
+    [
+        ({"train": 1.0}, {"train": 1.0, "val": 0.0, "test": 0.0}),
+        ({"val": 1.0}, {"train": 0.0, "val": 1.0, "test": 0.0}),
+        ({"train": 0.8, "test": 0.2}, {"train": 0.8, "val": 0.0, "test": 0.2}),
+    ],
+)
+def test_partial_split_counts_missing_keys_as_zero(wizard_client: TestClient, split: dict, expected: dict) -> None:
+    """A partial split takes 0 for each missing key, not the 70/15/15 default (SKY-1196).
+
+    Args:
+        wizard_client: The wizard test client.
+        split: The partial split the caller sends.
+        expected: The full split the patch echoes.
+    """
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": split})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["wizard_state"]["split_fractions"] == expected
+
+
+@pytest.mark.parametrize("value", ["NaN", "inf", "-inf"])
+@pytest.mark.parametrize("part", ["train", "val", "test"])
+def test_non_finite_split_fraction_is_rejected(wizard_client: TestClient, part: str, value: str) -> None:
+    """A NaN or infinite split part is 422, not a stored split (SKY-1196).
+
+    Args:
+        wizard_client: The wizard test client.
+        part: The split part that gets the non-finite value.
+        value: A string that ``float()`` turns into NaN or infinity.
+    """
+    split: dict[str, object] = {"train": 1.0, "val": 0, "test": 0}
+    split[part] = value
+
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": split})
+
+    assert resp.status_code == 422, resp.text
+    assert "split_fractions" in resp.text
+
+
+def test_partial_split_that_does_not_sum_to_one_is_rejected(wizard_client: TestClient) -> None:
+    """A partial split whose given keys sum to less than 1.0 is 422: nothing fills the gap."""
+    resp = wizard_client.post("/wizard/update", json={"split_fractions": {"train": 0.7}})
 
     assert resp.status_code == 422
 
@@ -460,7 +528,7 @@ def test_unknown_model_config_key_steers_to_extra(wizard_client: TestClient, fie
     assert resp.status_code == 422
     detail = resp.json()["detail"]
     assert "reasoning_effort" in detail
-    assert "name, token_source, byok_provider, cli_provider, base_url, temperature, max_tokens, extra" in detail
+    assert "name, token_source, byok_provider, base_url, temperature, max_tokens, extra" in detail
     assert f"{field}.extra.reasoning_effort" in detail
 
 
@@ -530,7 +598,6 @@ def test_ui_model_config_keys_are_kept(wizard_client: TestClient) -> None:
         "name": "openai/gpt-4o-mini",
         "token_source": "byok",
         "byok_provider": "openai",
-        "cli_provider": None,
         "base_url": None,
         "temperature": 0.2,
         "max_tokens": 100,
@@ -545,7 +612,7 @@ def test_ui_model_config_keys_are_kept(wizard_client: TestClient) -> None:
     assert echoed["byok_provider"] == "openai"
 
 
-@pytest.mark.parametrize("key", ["token_source", "byok_provider", "cli_provider"])
+@pytest.mark.parametrize("key", ["token_source", "byok_provider"])
 def test_non_string_ui_model_config_key_rejected(wizard_client: TestClient, key: str) -> None:
     """A UI key with a non-string value fails with 422."""
     resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, key: 5}})
@@ -554,46 +621,25 @@ def test_non_string_ui_model_config_key_rejected(wizard_client: TestClient, key:
     assert key in resp.json()["detail"]
 
 
-@pytest.mark.parametrize(("key", "value"), [("token_source", "paid"), ("cli_provider", "gemini")])
-def test_ui_model_config_key_outside_its_values_rejected(wizard_client: TestClient, key: str, value: str) -> None:
-    """A token_source or cli_provider that ModelConfig does not allow fails with the allowed values."""
-    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, key: value}})
+@pytest.mark.parametrize("value", ["paid", "subscription"])
+def test_ui_model_config_key_outside_its_values_rejected(wizard_client: TestClient, value: str) -> None:
+    """A token_source that ModelConfig does not allow fails with the allowed values."""
+    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "token_source": value}})
 
     assert resp.status_code == 422
     detail = resp.json()["detail"]
     assert f"'{value}'" in detail
-    assert ("managed, byok, subscription" if key == "token_source" else "codex, claude") in detail
+    assert "Allowed values: managed, byok." in detail
 
 
-def test_subscription_without_cli_provider_rejected(wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subscription model with no cli_provider fails now, not later at submit."""
-    monkeypatch.setattr(settings, "local_mode", True)
+@pytest.mark.parametrize("local_mode", [True, False], ids=["local_mode", "hosted"])
+def test_removed_cli_provider_key_rejected(
+    wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch, local_mode: bool
+) -> None:
+    """The removed cli_provider key fails in every build (SKY-1208)."""
+    monkeypatch.setattr(settings, "local_mode", local_mode)
 
-    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "token_source": "subscription"}})
+    resp = wizard_client.post("/wizard/update", json={"model_config": {"name": _OPUS, "cli_provider": "codex"}})
 
     assert resp.status_code == 422
     assert "cli_provider" in resp.json()["detail"]
-
-
-def test_subscription_with_cli_provider_kept_in_local_mode(
-    wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A local build keeps a subscription model that names its CLI."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    config = {"name": _OPUS, "token_source": "subscription", "cli_provider": "codex"}
-
-    resp = wizard_client.post("/wizard/update", json={"model_config": config})
-
-    assert resp.status_code == 200
-    assert resp.json()["wizard_state"]["model_config"]["cli_provider"] == "codex"
-
-
-def test_subscription_rejected_on_hosted_build(wizard_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A hosted build refuses a subscription model, as submit does."""
-    monkeypatch.setattr(settings, "local_mode", False)
-    config = {"name": _OPUS, "token_source": "subscription", "cli_provider": "codex"}
-
-    resp = wizard_client.post("/wizard/update", json={"model_config": config})
-
-    assert resp.status_code == 422
-    assert "subscription" in resp.json()["detail"]

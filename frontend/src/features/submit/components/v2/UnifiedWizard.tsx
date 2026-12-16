@@ -44,6 +44,7 @@ import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, objectiveIssue, type WizardStepId } from "../../lib/wizard-v2";
 import { closedSetupScreen, setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
+import { watchToastClearance } from "../../lib/toast-clearance";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
@@ -410,8 +411,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   useEffect(() => {
     if (waitingOn === null || pricing) return;
     setWaitingOn(null);
-    forward();
-  }, [waitingOn, pricing, forward]);
+    // An agent's move skips the setup check, as it does when nothing holds it.
+    if (waitingOn.agent) agentForward();
+    else forward();
+  }, [waitingOn, pricing, forward, agentForward]);
   const [reopenedScreen, setReopenedScreen] = useState(() => (w.restored ? visibleScreen : null));
   if (reopenedScreen !== null && reopenedScreen !== visibleScreen) setReopenedScreen(null);
 
@@ -546,8 +549,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       forward: agentForward,
       goToScreen,
       goForwardTo,
+      pulse: w.appliedPulse,
     });
-  }, [visibleScreen, agentForward, goToScreen, goForwardTo, setScreenNavigator]);
+  }, [visibleScreen, agentForward, goToScreen, goForwardTo, w.appliedPulse, setScreenNavigator]);
   // A layout cleanup: a new frame (an account switch remounts it) registers in
   // layout effects, and this old frame's nulls must land before them.
   useLayoutEffect(
@@ -577,6 +581,13 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [forward, back, submitting, lastScreen]);
+
+  // A pane's footer moves with its card, so a corner toast is lifted only while it would cover the buttons.
+  const footerRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!pane || !footerRef.current) return;
+    return watchToastClearance(footerRef.current);
+  }, [pane]);
 
   const reachable = (step: WizardStepId) =>
     WIZARD_STAGE[step] <= WIZARD_STAGE[current] ||
@@ -610,9 +621,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         <SubmitStepper w={stepper} />
       </div>
 
-      {/* The summary screen sizes to its card, so Back and Run sit right under it. */}
+      {/* Every screen sizes to its card, so Back and Continue sit right under it;
+          a tall card shrinks to the space left and scrolls inside. */}
       <div
-        className={`relative min-h-0 overflow-hidden pt-[10px] ${lastScreen ? "flex-initial" : "flex-1"}`}
+        className="relative min-h-0 flex-initial overflow-hidden pt-[10px]"
         data-tutorial="submit-wizard"
         inert={readOnly}
       >
@@ -637,8 +649,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       </div>
 
       <div
+        ref={footerRef}
         className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
-        data-toast-clearance
+        data-toast-clearance={pane ? undefined : ""}
         inert={readOnly}
       >
         <SubmitNav

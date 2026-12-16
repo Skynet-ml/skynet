@@ -35,8 +35,9 @@ from ...api.errors import DomainError
 from ...brand import APP_NAME
 from ...config import settings
 from ...connectors import github, repo_hosts
-from ...connectors.github_repo import RepoRateLimitError, rate_limit_message
+from ...connectors.github_repo import RepoFetchError, RepoRateLimitError, rate_limit_message
 from ...connectors.transport import label
+from ...local import git_access
 from ...local.folder_tree import FolderTreeError
 from ...local.picked_folders import is_picked
 from ...models.blackbox import (
@@ -54,7 +55,15 @@ from .folder_workspace import CLOSED as FOLDER_COPY_CLOSED
 from .folder_workspace import NOT_PICKED, AttachmentLoader, FolderWorkspace, open_workspace
 from .local_egress_proxy import SetupSecret
 from .repo_browser import (
+    FILE_BYTES,
+    FILE_LINES,
+    FILES_PER_FOLDER,
+    FOLDER_DEPTH,
+    READS_PER_TURN,
+    TREE_DEPTH,
+    TREE_LINE_BUDGET,
     LocalFolderBrowser,
+    MacGitBrowser,
     RepoBrowser,
     RepoRead,
     folder_root,
@@ -298,6 +307,45 @@ def open_folder(state: dict[str, Any]) -> tuple[RepoBrowser | None, str]:
     return browser, ""
 
 
+def _draft_ref(state: dict[str, Any]) -> str:
+    """Return the ref the agent reads: the drafts' commit once drafts exist, else the run's branch.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        A commit id, a branch, or empty for the default branch.
+    """
+    # A draft is a whole-file copy, so it must start from the ref the run uses, not the default branch.
+    # Drafts already written stay on the commit they were read at, so the next edit matches them.
+    base = str(state.get(DRAFT_BASE_FIELD) or "")
+    return base if base and has_drafts(state) else str(state.get("repo_branch") or "").strip()
+
+
+def _open_with_mac_git(
+    state: dict[str, Any], method: git_access.GitMethod, repository: str
+) -> tuple[RepoBrowser | None, str]:
+    """Open a GitHub repository with the Mac's own git access, never a Skynet token (SKY-1249).
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+        method: The git access method the user picked in the Mac app.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        The browser, or ``None`` with git's reason, which names the method and the sign-in advice.
+    """
+    try:
+        commit = git_access.pin(method, repository, _draft_ref(state))
+        tree = git_access.tree_entries(method, repository, commit)
+    except RepoFetchError as exc:
+        logger.info("Setup agent cannot open %s with the Mac's git: %s", repository, type(exc).__name__)
+        return None, str(exc)
+    browser = MacGitBrowser(method=method, repository=repository, commit=commit, entries=tree["entries"])
+    browser.preload_key_files()
+    return browser, ""
+
+
 def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | None) -> tuple[RepoBrowser | None, str]:
     """Open the repository a repository run optimizes, for the agent's read tools.
 
@@ -321,7 +369,10 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
     if provider not in repo_hosts.HOSTS:
         return None, "The repository host is not supported."
     host = label(provider)
-    # GitHub serves a public repository without a token (SKY-568); the other hosts still need a link.
+    if (mac_git := git_access.method_for(provider)) is not None:
+        return _open_with_mac_git(state, mac_git, repository)
+    # GitHub serves a public repository without a token (SKY-568); the other hosts still need a link,
+    # except on the Mac, which links no host and reads them anonymously (SKY-1265).
     anonymous_ok = provider == github.PROVIDER
     token: str | None = None
     if github_token is not None:
@@ -329,14 +380,9 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             token = github_token() or None
         except Exception as exc:  # a vault or database failure must not fail the whole turn
             logger.info("Setup agent cannot load the %s token: %s", host, type(exc).__name__)
-    if token is None and not anonymous_ok:
+    if token is None and not anonymous_ok and not settings.local_mode:
         return None, f"{host} is not linked, so the repository cannot be read."
-    # A draft is a whole-file copy, so it must start from the ref the run uses, not the default branch.
-    # Drafts already written stay on the commit they were read at, so the next edit matches them.
-    ref = str(state.get("repo_branch") or "").strip()
-    base = str(state.get(DRAFT_BASE_FIELD) or "")
-    if base and has_drafts(state):
-        ref = base
+    ref = _draft_ref(state)
     try:
         # A pinned commit lets the run refuse drafts once the branch moves past it.
         if re.fullmatch(REPO_COMMIT_PATTERN, ref):
@@ -353,6 +399,8 @@ def open_repo(state: dict[str, Any], github_token: Callable[[], str | None] | No
             return None, str(exc)
         if isinstance(exc, DomainError) and exc.code == "connectors.rate_limited":
             return None, rate_limit_message(host, token is None)
+        if settings.local_mode:
+            return None, f"{host} refused to list {repository}. {repo_hosts.mac_advice(provider)}"
         if token is None:
             return None, (
                 f"{host} refused to list {repository}. Without a {host} connection, only a public repository"
@@ -748,15 +796,18 @@ def workspace_tools(
         """Return the state the read tools read: the snapshot with this turn's writes merged in.
 
         Returns:
-            The merged state. Once the turn picked another repository, it has
-            no draft fields and no ``repo_branch``.
+            The merged state. Once the turn picked another repository or
+            branch, it has no draft fields, and ``repo_branch`` only when
+            this turn wrote it after the last repository change.
         """
         current = cast(dict[str, Any], {**state, **turn.wizard_patch})
         if turn.source_changed:
-            # The Repository agent can pick another repository mid-turn (SKY-756). The drafts and
-            # their base commit belong to the old one, and the new one has no such commit. The old
-            # branch goes too, as the form's withRepository() clears it: the new one opens at its default.
-            return {key: value for key, value in current.items() if key not in _DRAFT_FIELDS | {"repo_branch"}}
+            # The Repository agent can pick another repository or branch mid-turn (SKY-756). The drafts
+            # and their base commit belong to the old tree. The old branch goes too, as the form's
+            # withRepository() clears it: the new repository opens at its default, or at the branch
+            # this turn wrote for it.
+            dropped = _DRAFT_FIELDS if "repo_branch" in turn.wizard_patch else _DRAFT_FIELDS | {"repo_branch"}
+            return {key: value for key, value in current.items() if key not in dropped}
         return current
 
     async def browse(read: Callable[[RepoBrowser], RepoRead]) -> RepoRead:
@@ -809,12 +860,13 @@ def workspace_tools(
             return await browse(RepoBrowser.overview)
         return await browse(lambda browser: browser.list_repo_folder(clean))
 
-    async def read_repo_file(path: str, start_line: int = 1) -> RepoRead:
+    async def read_repo_file(path: str, start_line: int = 1, limit: int | None = None) -> RepoRead:
         """Read one part of one file of the repository with line numbers.
 
         Args:
             path: File path as the tree shows it.
             start_line: The first line of the part, counted from 1.
+            limit: The most lines of the part; ``None`` for the most one read returns.
 
         Returns:
             The text with line numbers, or ``{"error": ...}`` for a missing file,
@@ -823,7 +875,7 @@ def workspace_tools(
         """
         if (gone := deleted_error(path.strip().strip("/"))) is not None:
             return gone
-        return await browse(lambda browser: browser.read_repo_file(path, start_line))
+        return await browse(lambda browser: browser.read_repo_file(path, start_line, limit))
 
     def target(path: str) -> tuple[str, str | None] | str:
         """Check one path the agent names and find where its text lives.
@@ -1353,20 +1405,32 @@ def workspace_tools(
                 "'*** Add File: <path>' (each line starts with +), '*** Delete File: <path>' or "
                 "'*** Update File: <path>' (an optional '*** Move to: <path>', then @@ hunks with ' ', - and + "
                 "lines), then '*** End Patch'. Paths are relative to the folder. A hunk that does not match "
-                "changes nothing and returns the reason. The changed files become draft files."
+                "changes nothing and returns the reason. The changed files become draft files. Use it to add, "
+                f"delete, move or change many files in one call; use {EDIT_FILE_TOOL} for one change in one file."
             ),
             arg_desc={"patch": "The whole patch text."},
         ),
     ]
 
     file_arg = f"metric.py, or the path of any file of the {noun}, relative to its root, for example ascent.toml."
+    read_limit = (
+        f"Each turn allows {READS_PER_TURN} reads of {LIST_REPO_TOOL} and {READ_REPO_TOOL} together; "
+        "a failed read counts too."
+    )
+    size_limit = (
+        f"One file can be at most {DRAFT_FILE_BYTES} bytes. All changed files together, with ascent.toml, can be at "
+        f"most {DRAFT_FILES_TOTAL_BYTES} bytes, and a run takes at most {DRAFT_FILES_MAX - len(WORKSPACE_FILES)} "
+        "changed files besides metric.py and ascent.toml."
+    )
     reads = [
         dspy.Tool(
             list_repo_folder,
             name=LIST_REPO_TOOL,
             desc=(
-                f'List one folder of the run\'s {noun} two levels deep. Use "" for the root: it also '
-                "returns the README and the build manifest. Reads count toward the turn's read limit."
+                f'List one folder of the run\'s {noun} {FOLDER_DEPTH} levels deep. Use "" for the root: it goes '
+                f"{TREE_DEPTH} levels deep and also returns the README and the build manifest. A listing shows at "
+                f"most {FILES_PER_FOLDER} files of each folder and {TREE_LINE_BUDGET} lines; a deeper folder "
+                f"shows only its file count, so list it on its own. {read_limit}"
             ),
             arg_desc={"path": f'Folder path inside the {noun}; "" for the root.'},
         ),
@@ -1374,12 +1438,15 @@ def workspace_tools(
             read_repo_file,
             name=READ_REPO_TOOL,
             desc=(
-                f"Read one file of the run's {noun}, with line numbers. A long file comes back one part at a "
-                "time: the cut note names the start_line of the next part. Reads count toward the turn's read limit."
+                f"Read one file of the run's {noun}, with line numbers. One read returns at most {FILE_LINES} "
+                f"lines and {FILE_BYTES} bytes. A longer file comes back one part at a time: the cut note says "
+                "which lines came back and names the start_line of the next part. It returns the "
+                f"{noun}'s text, never your changes from this chat; the editor holds them. {read_limit}"
             ),
             arg_desc={
                 "path": f"File path inside the {noun}, exactly as the tree shows it.",
                 "start_line": "The first line to return, counted from 1. Leave it out to read from the top.",
+                "limit": f"The most lines to return, at most {FILE_LINES}. Leave it out for {FILE_LINES}.",
             },
         ),
     ]
@@ -1397,7 +1464,7 @@ def workspace_tools(
                 "ascent.toml the result has ascent_toml_diagnostics: the parser's errors, then its warnings, "
                 "each with its level, line, section, key and message. It holds at most 20; "
                 "ascent_toml_diagnostics_omitted counts the rest. Fix every error in one write; a warning "
-                "blocks nothing."
+                f"blocks nothing. {size_limit}"
             ),
             arg_desc={"path": file_arg, "text": "The whole file text."},
         ),
@@ -1407,7 +1474,8 @@ def workspace_tools(
             desc=(
                 f"Change part of one file: metric.py, or any file of the run's {noun}. Replace old_text, "
                 "which must be in the file exactly once, with new_text. A file you did not write yet starts "
-                f"from the {noun}'s text. It goes into the editor at once, like write_workspace_file."
+                f"from the {noun}'s text. It goes into the editor at once, like write_workspace_file. Use it for "
+                f"one change in one file. {size_limit}"
             ),
             arg_desc={
                 "path": file_arg,

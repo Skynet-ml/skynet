@@ -35,8 +35,9 @@ function sources(dir: string): string[] {
 const MAX_SETUP_STOPS = 10;
 
 test("the setup stays short and every stop is unique", () => {
-  for (const billing of ["platform", "byok", "subscription"] as const) {
+  for (const billing of ["platform", "byok"] as const) {
     assert.ok(setupStops(billing).length <= MAX_SETUP_STOPS, `${billing}: too many stops`);
+    assert.ok(setupStops(billing, true).length <= MAX_SETUP_STOPS, `${billing}: too many Mac stops`);
   }
   assert.equal(new Set(SETUP_STOPS.map((s) => s.id)).size, SETUP_STOPS.length);
 });
@@ -77,6 +78,7 @@ const HANDS_ON: Record<string, string> = {
   providers: "features/billing/components/ByokKeysSection.tsx",
   connectors: "features/connectors/components/ConnectorsTab.tsx",
   notifications: "features/settings/components/NotificationsTab.tsx",
+  subscriptions: "features/local-usage/components/LocalCliUsagePanel.tsx",
 };
 
 test("each hands-on stop opens its Settings tab on the real controls, with no question", () => {
@@ -114,16 +116,12 @@ test("the model key stop shows only after a bring-your-own-key answer", () => {
   assert.ok(setupStops("byok").length <= MAX_SETUP_STOPS);
 });
 
-test("a CLI subscription answer adds no stop", () => {
-  assert.deepEqual(setupStops("subscription"), setupStops("platform"));
-});
-
 test("the web app asks credits or an own key; the Mac app asks no billing question", () => {
   assert.deepEqual(
     billingChoices().map((c) => c.value),
     ["platform", "byok"],
   );
-  for (const billing of ["platform", "byok", "subscription"] as const) {
+  for (const billing of ["platform", "byok"] as const) {
     const ids = setupStops(billing, true).map((s) => s.id);
     assert.ok(!ids.includes("billing") && !ids.includes("providers"), `${billing}: ${ids}`);
   }
@@ -134,6 +132,30 @@ test("the web app asks credits or an own key; the Mac app asks no billing questi
       assert.ok(catalog[choice.label], `${locale}: missing ${choice.label}`);
       assert.ok(catalog[choice.description], `${locale}: missing ${choice.description}`);
     }
+  }
+});
+
+test("the Mac app asks no privacy question: its runs make no managed model calls", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(setupStops(billing).some((s) => s.id === "privacy"), `${billing}: web lacks privacy`);
+    assert.ok(!setupStops(billing, true).some((s) => s.id === "privacy"), `${billing}: Mac asks privacy`);
+  }
+});
+
+test("the Mac app's connectors stop says where sign-in services connect", () => {
+  const web = setupStops("platform").find((s) => s.id === "connectors")!;
+  const mac = setupStops("platform", true).find((s) => s.id === "connectors")!;
+  assert.equal(web.body, "experience.setup.connectors.body");
+  assert.equal(mac.body, "experience.setup.connectors.body_local");
+  // The Mac line is the only change; the stop still frames the same tab.
+  assert.deepEqual({ ...mac, body: web.body }, web);
+});
+
+test("only the Mac app shows the subscriptions stop", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(!setupStops(billing).some((s) => s.id === "subscriptions"), `${billing}: web shows it`);
+    assert.ok(!setupStops(billing, false).some((s) => s.localOnly), `${billing}: web shows a Mac stop`);
+    assert.equal(setupStops(billing, true).filter((s) => s.id === "subscriptions").length, 1);
   }
 });
 
@@ -176,6 +198,7 @@ test("every stop's copy exists in the base and English catalogs", () => {
     for (const stop of SETUP_STOPS) {
       assert.ok(catalog[stop.title], `${locale}: missing ${stop.title}`);
       if (stop.body) assert.ok(catalog[stop.body], `${locale}: missing ${stop.body}`);
+      if (stop.localBody) assert.ok(catalog[stop.localBody], `${locale}: missing ${stop.localBody}`);
     }
   }
 });

@@ -1,98 +1,30 @@
 import fs from "node:fs";
 import path from "node:path";
+import { transformSync } from "esbuild";
 import { describe, expect, it } from "vitest";
-import type { CliStatus } from "../src/main/cli-detect";
 import type { RuntimeStatus } from "../src/main/container-runtime";
 import { STARTUP_STEPS } from "../src/main/step-timing";
 import { computeOnboardingState, type Inputs } from "../src/main/supervisor";
 import en from "../src/renderer/locales/en.json";
-import he from "../src/renderer/locales/he.json";
 
-const NOW = new Date("2026-10-21T12:00:00Z");
 const RUNTIME_OK: RuntimeStatus = { macos: "26.1.0", macosOk: true, path: "/Applications/Skynet.app/Contents/Resources/container/bin/container", running: true, error: null };
-
-function cli(id: CliStatus["id"], over: Partial<CliStatus> = {}): CliStatus {
-  return {
-    id,
-    path: `/opt/homebrew/bin/${id}`,
-    version: "9.9.9",
-    minVersion: "0.0.0",
-    versionOk: true,
-    loggedIn: true,
-    loginCommand: `${id} login`,
-    upgradeCommand: `${id} update`,
-    ...over,
-  };
-}
-
-const MISSING = { path: null, version: null, versionOk: false, loggedIn: null };
 
 function state(over: Partial<Inputs>) {
   return computeOnboardingState({
     runtime: RUNTIME_OK,
-    clis: [cli("claude"), cli("codex", MISSING)],
-    limits: {},
-    now: NOW,
-    acceptedRateCap: false,
     ...over,
   });
 }
 
 describe("computeOnboardingState", () => {
   it("checks the container runtime first", () => {
-    expect(state({ runtime: { ...RUNTIME_OK, macos: "14.6.1", macosOk: false, path: null, running: false }, clis: [] }).kind).toBe("macos_too_old");
-    expect(state({ runtime: { ...RUNTIME_OK, path: null, running: false }, clis: [] }).kind).toBe("runtime_stopped");
+    expect(state({ runtime: { ...RUNTIME_OK, macos: "14.6.1", macosOk: false, path: null, running: false } }).kind).toBe("macos_too_old");
+    expect(state({ runtime: { ...RUNTIME_OK, path: null, running: false } }).kind).toBe("runtime_stopped");
     expect(state({ runtime: { ...RUNTIME_OK, running: false, error: "kernel download failed" } }).kind).toBe("runtime_stopped");
   });
 
-  it("asks for a CLI when none is installed", () => {
-    expect(state({ clis: [cli("claude", MISSING), cli("codex", MISSING)] }).kind).toBe("no_cli");
-  });
-
-  it("asks for an upgrade when every installed CLI is too old", () => {
-    const s = state({ clis: [cli("codex", { version: "0.157.0", versionOk: false, loggedIn: null }), cli("claude", MISSING)] });
-    expect(s.kind).toBe("cli_too_old");
-  });
-
-  it("does not block on a too-old CLI when another one works", () => {
-    const s = state({ clis: [cli("codex", { versionOk: false, loggedIn: null }), cli("claude")] });
-    expect(s.kind).toBe("starting");
-  });
-
-  it("asks for sign-in when no current CLI is signed in", () => {
-    expect(state({ clis: [cli("claude", { loggedIn: false }), cli("codex", { loggedIn: false })] }).kind).toBe("not_logged_in");
-  });
-
-  it("treats an unreadable login check as signed out", () => {
-    expect(state({ clis: [cli("claude", { loggedIn: false }), cli("codex", { loggedIn: null })] }).kind).toBe("not_logged_in");
-    expect(state({ clis: [cli("claude", { loggedIn: null }), cli("codex", { loggedIn: true })] }).kind).toBe("starting");
-  });
-
-  it("reports the earliest reset when every usable CLI is capped", () => {
-    const s = state({
-      clis: [cli("claude"), cli("codex")],
-      limits: {
-        claude: { reset_at: "2026-10-21T18:00:00Z", message: "Claude 5-hour limit" },
-        codex: { reset_at: "2026-10-21T15:00:00Z", message: "Codex weekly limit" },
-      },
-    });
-    expect(s).toMatchObject({ kind: "rate_capped", resetAt: "2026-10-21T15:00:00Z", limitMessage: "Codex weekly limit" });
-  });
-
-  it("ignores a cap whose reset time has passed or is invalid", () => {
-    expect(state({ limits: { claude: { reset_at: "2026-10-21T11:00:00Z", message: "" } } }).kind).toBe("starting");
-    expect(state({ limits: { claude: { reset_at: "soon", message: "" } } }).kind).toBe("starting");
-  });
-
-  it("starts when one CLI is capped and another is free", () => {
-    const s = state({ clis: [cli("claude"), cli("codex")], limits: { claude: { reset_at: "2026-10-22T00:00:00Z", message: "" } } });
-    expect(s.kind).toBe("starting");
-  });
-
-  it("starts after the user continues past the cap", () => {
-    const limits = { claude: { reset_at: "2026-10-22T00:00:00Z", message: "" } };
-    expect(state({ limits }).kind).toBe("rate_capped");
-    expect(state({ limits, acceptedRateCap: true }).kind).toBe("starting");
+  it("starts when the container runtime runs", () => {
+    expect(state({}).kind).toBe("starting");
   });
 });
 
@@ -101,22 +33,61 @@ describe("onboarding locale keys", () => {
   const source = fs.readFileSync(path.join(renderer, "onboarding.ts"), "utf8");
   const html = fs.readFileSync(path.join(renderer, "index.html"), "utf8");
 
-  it("has every key the renderer reads, in English and Hebrew", () => {
+  it("has every key the renderer reads", () => {
     const kinds = [...(/type Kind =([^;]+);/.exec(source)?.[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((m) => m[1]);
     expect(kinds).toContain("runtime_stopped");
     const used = new Set([
-      ...[...source.matchAll(/\bt\("([a-z_]+\.[a-z_]+)"/g)].map((m) => m[1]),
+      ...[...source.matchAll(/\bt\("([a-z_]+(?:\.[a-z_]+)+)"/g)].map((m) => m[1]),
+      ...[...source.matchAll(/"(signin\.error\.[a-z_]+)"/g)].map((m) => m[1]),
       ...[...source.matchAll(/"(check\.[a-z_]+)"/g)].map((m) => m[1]),
       ...[...html.matchAll(/data-i18n="([^"]+)"/g)].map((m) => m[1]),
       ...kinds.map((kind) => `${kind}.title`),
       ...STARTUP_STEPS.map((step) => `step.${step}`),
     ]);
-    for (const messages of [en, he] as Record<string, string>[]) {
-      expect([...used].filter((key) => !(key in messages))).toEqual([]);
-    }
+    expect([...used].filter((key) => !(key in en))).toEqual([]);
+  });
+});
+
+// The renderer touches the DOM when it loads, so the test takes the pure
+// trigger functions out of its source and runs them alone.
+describe("setup to welcome transition trigger", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "onboarding.ts"), "utf8");
+  const fn = (name: string) => {
+    const match = new RegExp(`\\nfunction ${name}\\([\\s\\S]*?\\n}\\n`).exec(source);
+    if (!match) throw new Error(`onboarding.ts has no function ${name}`);
+    return match[0];
+  };
+  const code = transformSync(["showsWelcome", "holdsTimeline", "movesToWelcome"].map(fn).join(""), { loader: "ts" }).code;
+  type S = { kind: string; signIn?: string; timeline?: object };
+  const load = (welcomeDone: boolean) =>
+    new Function("welcomeDone", `${code}; return { holdsTimeline, movesToWelcome };`)(welcomeDone) as {
+      holdsTimeline: (prev: S | null, next: S) => boolean;
+      movesToWelcome: (prev: S | null, next: S, wasOnSignInScreen: boolean) => boolean;
+    };
+  const { holdsTimeline, movesToWelcome } = load(false);
+  const starting: S = { kind: "starting", timeline: {} };
+  const waiting: S = { kind: "sign_in", signIn: "waiting" };
+  const welcome: S = { kind: "sign_in", signIn: "signed_out" };
+
+  it("animates the move from the setup view to the welcome step", () => {
+    expect(movesToWelcome(starting, welcome, false)).toBe(true);
+    expect(movesToWelcome(waiting, welcome, false)).toBe(true);
   });
 
-  it("has the same keys in both files", () => {
-    expect(Object.keys(he).sort()).toEqual(Object.keys(en).sort());
+  it("keeps the timeline up through the first hosted check", () => {
+    expect(holdsTimeline(starting, waiting)).toBe(true);
+    expect(holdsTimeline({ kind: "starting" }, waiting)).toBe(false);
+    expect(holdsTimeline(starting, { kind: "ready" })).toBe(false);
+    expect(holdsTimeline(starting, { kind: "error" })).toBe(false);
+    expect(holdsTimeline(waiting, waiting)).toBe(false);
+  });
+
+  it("keeps every other state change as it was", () => {
+    expect(movesToWelcome(null, welcome, false)).toBe(false);
+    expect(movesToWelcome(starting, { kind: "error" }, false)).toBe(false);
+    expect(movesToWelcome(waiting, { kind: "ready" }, false)).toBe(false);
+    expect(movesToWelcome(waiting, { kind: "sign_in", signIn: "unreachable" }, false)).toBe(false);
+    expect(movesToWelcome(welcome, welcome, true)).toBe(false);
+    expect(load(true).movesToWelcome(starting, welcome, false)).toBe(false);
   });
 });

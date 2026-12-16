@@ -62,7 +62,6 @@ SettingKey = Literal[
     "account_deletion",
 ]
 ProtectedAction = Literal[
-    "security.email_codes",
     "security.rename_passkey",
     "security.remove_passkey",
     "security.unlink_identity",
@@ -146,12 +145,11 @@ _SETTINGS: dict[str, _Setting] = {
         "Two-factor methods, passkeys and linked sign-in accounts.",
         "/auth/security",
         protected_actions=(
-            "security.email_codes",
             "security.rename_passkey",
             "security.remove_passkey",
             "security.unlink_identity",
         ),
-        page_only=("set up or turn off an authenticator app", "add a passkey", "change the password"),
+        page_only=("set up or turn off an authenticator app", "add a passkey"),
     ),
     "payment_methods": _Setting(
         "billing",
@@ -180,7 +178,6 @@ _SETTINGS: dict[str, _Setting] = {
 
 # (method, path template, takes a target, takes values)
 _PROTECTED_ROUTES: dict[str, tuple[str, str, bool, bool]] = {
-    "security.email_codes": ("PUT", "/auth/security/email-codes", False, True),
     "security.rename_passkey": ("PATCH", "/auth/security/passkeys/{target}", True, True),
     "security.remove_passkey": ("DELETE", "/auth/security/passkeys/{target}", True, False),
     "security.unlink_identity": ("DELETE", "/auth/security/identities/{target}", True, False),
@@ -201,7 +198,7 @@ class ProtectedSettingRequest(BaseModel):
     )
     values: dict[str, Any] | None = Field(
         default=None,
-        description="Fields for email_codes ({enabled}) or rename_passkey ({nickname}).",
+        description="Fields for rename_passkey ({nickname}).",
     )
 
 
@@ -432,7 +429,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
     @router.post(
         "/agent/protected-settings",
         operation_id="change_protected_setting",
-        summary="Run a protected security action: email codes, passkeys, linked sign-ins",
+        summary="Run a protected security action: passkeys, linked sign-ins",
         tags=["agent"],
         openapi_extra={"x-mcp-annotations": {"destructiveHint": True}},
     )

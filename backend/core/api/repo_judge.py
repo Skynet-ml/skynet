@@ -65,6 +65,7 @@ from ..constants import (
     PAYLOAD_OVERVIEW_USERNAME,
 )
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local import git_access
 from ..models import BlackboxRunRequest, JobCancelResponse
 from ..models.blackbox import BLACKBOX_MODULE_NAME, BlackboxNamedScore, BlackboxRunResponse
 from ..sandbox.bridge import default_provider
@@ -87,7 +88,7 @@ from ..storage.models import ExecutionOperationModel, JobModel
 from ..storage.preflights import PreflightStore, WizardPreflightModel, preflight_document, verification_fingerprint
 from ..storage.usage import json_byte_size
 from ..worker.repo_staging import StagedRepository, add_run_record
-from .agent_engine import fill_proposer_host_cli
+from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .model_billing import enforce_local_mode_sources, normalize_model_token_sources
@@ -278,7 +279,8 @@ def open_session(
         budget_key: Budget creation key of the session key.
         user: Account that pays.
         job_store: Store that persists the row, the budget and the credentials.
-        token: Repository host token, or ``None`` for a public repository.
+        token: Repository host token, or ``None`` for a public repository or
+            the Mac's own git access.
         floor_cents: Smallest limit of one scored call.
         draft_id: The draft.
         resume_id: Row an interrupted open left behind, to finish opening.
@@ -301,7 +303,7 @@ def open_session(
     _enforce_submission_admission(job_store, username)
     requested_source = payload.token_source
     configs, by_model = normalize_model_token_sources(payload)
-    fill_proposer_host_cli(job_store, username, payload)
+    check_subscription_clis(payload)
     enforce_local_mode_sources(payload, requested_source, configs)
     # The BYOK gate runs first, so a BYOK-only account that picks a managed
     # model gets the BYOK refusal, not an insufficient-funds one (SKY-960).
@@ -319,9 +321,14 @@ def open_session(
         raise DomainError("submission.validation_failed", status=400)
     if not repo.commit:
         # Every call diffs and stages against this one tree, so a branch is pinned once.
-        repo.commit = repo.draft_base or repo_hosts.resolve_commit(
-            repo_hosts.provider_of(repo.model_dump()), token, repo.repository, repo.branch
-        )
+        provider = repo_hosts.provider_of(repo.model_dump())
+        mac_git = git_access.method_for(provider)
+        if repo.draft_base:
+            repo.commit = repo.draft_base
+        elif mac_git is not None:
+            repo.commit = git_access.resolve_commit(mac_git, repo.repository, repo.branch)
+        else:
+            repo.commit = repo_hosts.resolve_commit(provider, token, repo.repository, repo.branch)
     budgets = BudgetService(engine=job_store.engine)
     try:
         budget = budgets.find_by_creation_key(username, budget_key) if budget_key else None
@@ -421,7 +428,8 @@ def _candidate_patch(
         base: The pinned base commit.
         candidate_commit: A commit that descends from ``base``, or ``None``.
         candidate_patch: A ``git diff`` against ``base``, or ``None``.
-        token: Repository host token, or ``None`` for a public repository.
+        token: Repository host token, or ``None`` for a public repository or
+            the Mac's own git access.
 
     Returns:
         The patch.
@@ -435,18 +443,21 @@ def _candidate_patch(
     else:
         assert candidate_commit is not None
         provider = repo_hosts.provider_of(repo)
+        mac_git = git_access.method_for(provider)
         with tempfile.TemporaryDirectory(prefix="skynet-judge-") as workdir:
             try:
-                patch = commit_diff(
-                    repo["repository"],
-                    base,
-                    candidate_commit,
-                    token,
-                    Path(workdir),
-                    **repo_hosts.git_kwargs(provider),
-                )
+                if mac_git is None:
+                    hosted: dict[str, Any] = dict(repo_hosts.git_kwargs(provider))
+                    patch = commit_diff(repo["repository"], base, candidate_commit, token, Path(workdir), **hosted)
+                else:
+                    # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+                    remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
+                    patch = commit_diff(
+                        repo["repository"], base, candidate_commit, None, Path(workdir), remote=remote, git_env=git_env
+                    )
             except RepoFetchError as error:
-                raise JudgeError("judge.candidate_refused", str(error)[:_MESSAGE_CHARS]) from error
+                reason = git_access.access_error(error, mac_git) if mac_git is not None else error
+                raise JudgeError("judge.candidate_refused", str(reason)[:_MESSAGE_CHARS]) from error
             except UnicodeDecodeError:
                 raise JudgeError(
                     "judge.candidate_refused", "The candidate changes a text file that is not UTF-8."
@@ -456,22 +467,24 @@ def _candidate_patch(
     return patch
 
 
-def _search_cases(cases: list[Any], seed: int | None) -> list[tuple[int, Any]]:
+def _search_cases(cases: list[Any], seed: int | None, split: dict[str, Any] | None) -> list[tuple[int, Any]]:
     """Choose the cases a call scores: the search and validation cases, never the held-out ones.
 
-    The split is the one a normal run makes with the same cases and seed. With
-    fewer than five cases it holds nothing out, so a call scores every case.
+    The split is the one a normal run makes with the same cases, seed and
+    fractions. A split with no test fraction holds nothing out, so a call
+    scores every case.
 
     Args:
         cases: The staged cases, in their order.
         seed: The session's seed.
+        split: The session's stored ``split``, or ``None`` for the default.
 
     Returns:
         Each chosen case with its position in ``cases``.
     """
     if not cases:
         return []
-    splits = legacy_case_splits(cases, seed)
+    splits = legacy_case_splits(cases, seed, split)
     position = {id(case): index for index, case in reversed(list(enumerate(cases)))}
     chosen: dict[int, tuple[int, Any]] = {}
     for case in (*splits.train, *splits.val):
@@ -479,17 +492,18 @@ def _search_cases(cases: list[Any], seed: int | None) -> list[tuple[int, Any]]:
     return sorted(chosen.values(), key=lambda item: item[0])
 
 
-def _final_cases(cases: list[Any], seed: int | None) -> tuple[list[Any], bool]:
+def _final_cases(cases: list[Any], seed: int | None, split: dict[str, Any] | None) -> tuple[list[Any], bool]:
     """Choose the cases the end scores: the held-out ones, or every case when the split holds none out.
 
     Args:
         cases: The staged cases, in their order.
         seed: The session's seed.
+        split: The session's stored ``split``, or ``None`` for the default.
 
     Returns:
         The cases, and whether they are held-out cases.
     """
-    splits = legacy_case_splits(cases, seed) if cases else None
+    splits = legacy_case_splits(cases, seed, split) if cases else None
     # With one case the split's test set is the search case itself, so it is not held out.
     if splits is not None and splits.test and splits.counts.held_out:
         return list(splits.test), True
@@ -931,9 +945,13 @@ def judge_call(
                     case_count=len(payload.get("cases") or []),
                     before_scoring=refuse,
                 ) as (protected, staged, _gateway):
-                    chosen = _search_cases(list(protected.get("cases") or []), payload.get("seed"))
+                    chosen = _search_cases(
+                        list(protected.get("cases") or []), payload.get("seed"), payload.get("split")
+                    )
                     # A `[data] cases` contract stores no cases, so only staging knows the final score's case count.
-                    final_count = len(_final_cases(list(protected.get("cases") or []), payload.get("seed"))[0])
+                    final_count = len(
+                        _final_cases(list(protected.get("cases") or []), payload.get("seed"), payload.get("split"))[0]
+                    )
                     final = _score(staged, patch, [case for _, case in chosen], label="candidate")
                 # No spend is stored: usage can settle after the call, so _scored_results reads it from the ledger.
                 result = {
@@ -1098,7 +1116,7 @@ def _needed(engine: Any, budget_id: str, payload: dict[str, Any]) -> int:
     calls = _scored_results(engine, budget_id)
     count = next((call["final_count"] for call in calls if call["final_count"] is not None), None)
     if count is None:
-        count = len(_final_cases(list(payload.get("cases") or []), payload.get("seed"))[0])
+        count = len(_final_cases(list(payload.get("cases") or []), payload.get("seed"), payload.get("split"))[0])
     return needed_cents(int(payload["judge"].get("floor_cents") or 0), calls, max(count, 1))
 
 
@@ -1273,6 +1291,7 @@ def _final_result(
     *,
     cases: list[Any],
     seed: int | None,
+    split: dict[str, Any] | None,
     held_out: bool,
     ended_by: str,
     calls: int,
@@ -1288,6 +1307,7 @@ def _final_result(
         staged: The staged repository.
         cases: The staged cases.
         seed: The session's seed.
+        split: The session's stored ``split``, or ``None`` for the default.
         held_out: Whether ``final`` used only held-out cases.
         ended_by: ``budget`` or ``stop_run``.
         calls: How many calls the session scored.
@@ -1320,7 +1340,9 @@ def _final_result(
         },
         "failed_cases": len(final.failures),
         **({"outcome": verdict} if verdict else {}),
-        **({CASE_SPLIT_KEY: case_split_positions(cases, legacy_case_splits(cases, seed), seed)} if cases else {}),
+        **(
+            {CASE_SPLIT_KEY: case_split_positions(cases, legacy_case_splits(cases, seed, split), seed)} if cases else {}
+        ),
     }
     response = BlackboxRunResponse(
         optimizer_name=JUDGE_OPTIMIZER,
@@ -1486,7 +1508,7 @@ def end_session(job_store: Any, job: dict[str, Any], *, ended_by: str) -> JobCan
                         best, calls = _best_call(job_store.engine, budget.id, minimize=True)
                     cases = list(protected.get("cases") or [])
                     seed = payload.get("seed")
-                    final_cases, held_out = _final_cases(cases, seed)
+                    final_cases, held_out = _final_cases(cases, seed, payload.get("split"))
                     final = _score(staged, best["_patch"], final_cases, label="best version")
                     result = _final_result(
                         final,
@@ -1495,6 +1517,7 @@ def end_session(job_store: Any, job: dict[str, Any], *, ended_by: str) -> JobCan
                         staged,
                         cases=cases,
                         seed=seed,
+                        split=payload.get("split"),
                         held_out=held_out,
                         ended_by=ended_by,
                         calls=calls,

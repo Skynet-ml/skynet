@@ -407,32 +407,6 @@ def test_protected_gateway_translates_reasoning_effort(monkeypatch: pytest.Monke
     assert requests[0]["reasoning"] == {"effort": "high", "summary": "auto"}
 
 
-def test_subscription_runner_forwards_explicit_cli_effort() -> None:
-    """Send an explicit per-call effort without changing the bound model."""
-    name = "subscription/claude/anthropic/claude-opus-5.5"
-    model = "anthropic/claude-opus-5.5"
-    with FakeGateway(reply="0.75") as gateway:
-        base = {
-            "candidate": "judge",
-            "gateway": {
-                "url": gateway.url,
-                "model": model,
-                "declared_model": name,
-                "subscription": True,
-                "reasoning_effort": "low",
-            },
-        }
-        code = f"def score(c):\n return {{'score': float(llm(c, model={name!r}, reasoning_effort='high'))}}"
-        explicit = run_call({**base, "code": code})
-        default = run_call({**base, "code": "def score(c):\n return {'score': float(llm(c))}"})
-    assert explicit["error"] is None
-    assert default["error"] is None
-    first, second = [request["body"] for request in gateway.requests]
-    assert first["model"] == second["model"] == model
-    assert first["skynet_cli_effort"] == "high"
-    assert "skynet_cli_effort" not in second
-
-
 def test_gateway_client_sends_images_and_raw_messages_without_a_key() -> None:
     """Images become content parts, ``messages=`` goes through verbatim, and no key means no header."""
     with FakeGateway() as gateway:

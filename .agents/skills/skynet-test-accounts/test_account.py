@@ -18,9 +18,9 @@ SPEC = importlib.util.spec_from_file_location("account", SCRIPT)
 account = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(account)
 
-HELP_CASES = ("register never succeeded", "delete printed 'account delete: HTTP 200'")
+HELP_CASES = ("the sign-in in create never succeeded", "delete printed 'account delete: HTTP 200'")
 SKILL_CASES = (
-    "`register` never succeeded",
+    "the sign-in in `create` never succeeded",
     "`delete` printed `account delete: HTTP 200`",
 )
 
@@ -38,7 +38,7 @@ def help_text(*args):
     return " ".join(out.stdout.split())
 
 
-@pytest.mark.parametrize("cmd", [(), ("create",), ("env",), ("delete",), ("forget",), ("list",)])
+@pytest.mark.parametrize("cmd", [(), ("create",), ("env",), ("delete",), ("forget",), ("list",), ("token",)])
 def test_every_command_prints_help(cmd):
     """Exit 0 for each command; argparse fails on a stray % in a help string."""
     assert "usage:" in help_text(*cmd)

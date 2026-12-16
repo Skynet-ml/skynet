@@ -37,7 +37,7 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     16: {"blackbox": "05f352755db27ac1"},
     # target.repo.contract_source: where the run's ascent.toml comes from (SKY-693).
     17: {"blackbox": "f9cc6701c073a012"},
-    # proposer.host_cli_auto: a host_cli that local mode filled in (SKY-753).
+    # A proposer flag for a CLI that local mode filled in (SKY-753).
     18: {"blackbox": "21df1d4329719130"},
     # scorer.command_metric: a command [metric] entry needs no metric_code (SKY-738).
     19: {"blackbox": "3e02206ab3dc54ab"},
@@ -69,12 +69,29 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     32: {"blackbox": "9dcbc207e40156b3"},
     # plan_shares left the request: local runs cap at API list price instead (SKY-1144).
     33: {"blackbox": "3891d5ff08b013de"},
-    # model cli_provider and proposer host_cli "antigravity": the Antigravity CLI runs a
-    # This Mac model and the host proposer (SKY-1145).
+    # model cli_provider and the proposer CLI "antigravity": the Antigravity CLI runs a
+    # This Mac model and the proposer on the Mac (SKY-1145).
     34: {"blackbox": "696c3e16d9723a70"},
     # is_private defaults to True. The re: entries in allowed_hosts (SKY-1174) change
     # only a validator, so they do not move this hash.
     35: {"blackbox": "cfb27310f8d5e580"},
+    # split: the run's train, validation and test fractions (SKY-1196).
+    36: {"blackbox": "98b09f9449b5c250"},
+    # The subscription token source and model cli_provider left the request (SKY-1208).
+    37: {"blackbox": "d1f6d3ca2ccb3a44"},
+    # subscription_cli on model configs and the proposer, and task_subscription_cli on the request:
+    # a Mac app run's CLI login (SKY-1217).
+    38: {"blackbox": "6645724ed92669f3"},
+    # The claude_code harness and the claude and codex subscription_cli values (SKY-1218).
+    39: {"blackbox": "877317cf5b627e89"},
+    # The proposer's host CLI fields left the request, and the proposer refuses unknown fields (SKY-1219).
+    40: {"blackbox": "3a2e2815580d5d16"},
+    # subscription_cli left the model configs and task_subscription_cli left the request (SKY-1247).
+    41: {"blackbox": "6e060370fd3a0e10"},
+    # The same request; the proposer's MCP route lists the account connectors (SKY-1236).
+    42: {"blackbox": "6e060370fd3a0e10"},
+    # The proposer's subscription_model, the CLI's own --model (SKY-1190).
+    43: {"blackbox": "83dbcf0a7c9956dd"},
 }
 
 

@@ -99,7 +99,7 @@ def _starts_codex(payload: dict[str, Any]) -> bool:
     if "_preflight" in payload:
         return False
     proposer = payload.get("proposer")
-    if not isinstance(proposer, dict) or proposer.get("host_cli") is not None:
+    if not isinstance(proposer, dict):
         return False
     return proposer.get("harness") == BLACKBOX_HARNESS_CODEX
 

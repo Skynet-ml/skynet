@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import type { BlackboxHarness, ModelConfig } from "@/shared/types/api";
+import type { BlackboxHarness, BlackboxProposer, ModelConfig } from "@/shared/types/api";
 import type { OptimizerChoice } from "@/shared/types/unified-run";
 import { resolveOptimizer } from "@/shared/types/unified-run";
 import { HarnessLogo } from "@/shared/ui/harness-logo";
@@ -34,14 +34,19 @@ import { tip } from "@/shared/lib/tooltips";
 import { cn } from "@/shared/lib/utils";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
 import {
-  HostAgentPermissionField,
-  HostCliChoice,
-  hostCliChoices,
-  hostCliPatch,
-  hostCliValue,
-  isCliProvider,
+  CLI_MODEL_DEFAULT,
+  type CliModel,
+  cliModelOptions,
+  cliModelProposer,
+  SUBSCRIPTION_CLIS,
+  SUBSCRIPTION_OFF,
+  type SubscriptionCli,
+  subscriptionModels,
+  subscriptionPick,
+  subscriptionProposer,
 } from "@/features/local-runtime";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { fetchWithAuthRetry } from "@/shared/lib/api";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 
 import { emptyModelConfig } from "../../constants";
@@ -52,7 +57,6 @@ import {
   HARNESS_DEFAULT_PICK,
   harnessPickerValue,
   pickHarness,
-  proposerHeader,
   usesNativeProposer,
 } from "../../lib/engine-contract";
 import { keepEconomy } from "../../lib/model-config";
@@ -63,11 +67,10 @@ import {
   takesExtraModels,
 } from "../../lib/shinka-settings";
 import { fileProposerCommand } from "../../lib/wizard-v2";
-import { Disclosure } from "../Disclosure";
 import { ModelConfigModal } from "../ModelConfigModal";
 import { ModelRoleRow } from "../blackbox/ModelRoleRow";
 import { ShinkaSettingsPanel } from "../blackbox/ShinkaSettingsPanel";
-import { Field, StepCard } from "../blackbox/shared";
+import { Field } from "../blackbox/shared";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { EconomySwitch } from "./EconomySwitch";
 
@@ -80,7 +83,94 @@ type Editing = {
   label: string;
   modelDefaultsOnly?: boolean;
   harnessEfforts?: readonly string[] | null;
+  noneLabel?: string;
 };
+
+/**
+ * The CLI subscriptions signed in to their Mac login folders (SKY-1215). Only
+ * the Mac app has login folders, so the web reads none. A failed read lists
+ * none; the server still refuses a run whose CLI is not signed in.
+ */
+function useSignedInSubscriptions(): SubscriptionCli[] {
+  const [signedIn, setSignedIn] = React.useState<SubscriptionCli[]>([]);
+  React.useEffect(() => {
+    if (!isLocalMode()) return;
+    let cancelled = false;
+    Promise.all(
+      SUBSCRIPTION_CLIS.map(async (cli) => {
+        const res = await fetchWithAuthRetry(
+          `${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/login-folder`,
+          { method: "GET" },
+        );
+        const body = res.ok ? ((await res.json()) as { status?: string }) : null;
+        return body?.status === "signed_in" ? cli : null;
+      }),
+    )
+      .then((clis) => {
+        if (!cancelled) setSignedIn(clis.filter((cli): cli is SubscriptionCli => cli !== null));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return signedIn;
+}
+
+/**
+ * The model names that a subscription CLI offers, in its own picker order
+ * (SKY-1190). The Mac backend reads them in the login-folder helper VM, or
+ * from its static list. A failed read lists none; the default item still runs.
+ */
+function useCliModels(cli: SubscriptionCli | null | undefined): CliModel[] {
+  const [models, setModels] = React.useState<CliModel[]>([]);
+  React.useEffect(() => {
+    setModels([]);
+    if (!cli || !isLocalMode()) return;
+    let cancelled = false;
+    fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/models`, {
+      method: "GET",
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as { models?: CliModel[] }) : null))
+      .then((body) => {
+        if (!cancelled) setModels(body?.models ?? []);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [cli]);
+  return models;
+}
+
+/**
+ * The proposer harness picker's value, and whether it lists the default item.
+ *
+ * Args:
+ *   proposer: The wizard's proposer settings.
+ *   proposerCommand: The `[proposer] entry` command from the contract check.
+ *   choice: The run's optimizer choice.
+ *
+ * Returns:
+ *   The file's command pick while the engine runs it, else the picked harness.
+ *   With no file command, the default item would only repeat
+ *   the default harness, which the list already has, so the picker shows that
+ *   harness and lists no default item.
+ */
+export function harnessPick(
+  proposer: BlackboxProposer,
+  proposerCommand: readonly string[] | null,
+  choice: OptimizerChoice,
+): { value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK | ""; defaultItem: boolean } {
+  const defaultItem = !showsDefaultHarness(proposerCommand);
+  if (fileProposerCommand(proposer, proposerCommand, choice)) {
+    return { value: HARNESS_DEFAULT_PICK, defaultItem };
+  }
+  return {
+    value: harnessPickerValue(proposer) || (defaultItem ? "" : DEFAULT_PROPOSER.harness),
+    defaultItem,
+  };
+}
 
 /**
  * The models step 3 asks for: the task model the run code calls, the
@@ -88,30 +178,42 @@ type Editing = {
  * and the proposer settings of the engines that drive a coding agent. The
  * metric model lives with the metric in step 4.
  */
-export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
+export function ModelsSection({
+  choice,
+  titled = false,
+}: {
+  choice: OptimizerChoice;
+  // On a screen whose title asks another question, the section asks its own.
+  titled?: boolean;
+}) {
   const { state, patchOptimizer, guided, runSource, sandboxProviders, proposerCommand } =
     useWizardV2Shell();
   const t = (key: string) => v2Msg(key, guided);
   const level = useExperienceLevel();
   const catalog = useModelCatalog(runSource);
   const [editing, setEditing] = React.useState<Editing | null>(null);
-  const [proposerOpen, setProposerOpen] = React.useState(() =>
-    defaultOpen("wizard.optimizer_settings", level),
-  );
+  const signedIn = useSignedInSubscriptions();
+  // A hosted run from the Mac runs on the web, which has no login folder.
+  const subscriptions = runSource === "hosted" ? [] : signedIn;
+  // A saved pick stays listed after a sign-out, so its menu still shows it;
+  // the server refuses the run until the CLI signs in again.
+  const withSaved = (saved: SubscriptionCli | null | undefined) =>
+    saved && !subscriptions.includes(saved) ? [...subscriptions, saved] : subscriptions;
   const [shinkaOpen, setShinkaOpen] = React.useState(() =>
     defaultOpen("wizard.shinka_settings", level),
   );
 
   const { taskModel, reflectionModel, extraReflectionModels, proposer, shinka, sandboxProvider } =
     state.optimizer;
+  const cliModels = useCliModels(runSource === "hosted" ? null : proposer.subscription_cli);
   const resolved = resolveOptimizer(choice);
   const nativeProposer = usesNativeProposer(choice);
+  // With `titled`, the section's own title is the h4, so this heading nests one level below it.
+  const ProposerHeading = titled ? "h5" : "h4";
   const extraModels = takesExtraModels(choice);
   const showShinka = resolved === "shinka_evolve" || resolved === "auto";
   const taskLabel = t("submit.v2.optimizer.models.task.label");
   const reflectionLabel = t("submit.v2.optimizer.models.reflection.label");
-  const updateProposer = (patch: Partial<typeof proposer>) =>
-    patchOptimizer({ proposer: { ...proposer, ...patch } });
   // Until the user picks a harness, the request sends none: the contract
   // file's [proposer] entry runs if it names one, else the server default, Pi
   // (SKY-753, SKY-1090). The effort limit assumes the default harness, but a file's
@@ -125,20 +227,10 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
         { ...proposer, harness: proposer.harness ?? DEFAULT_PROPOSER.harness },
         nativeProposer,
       );
-  const header = proposerHeader(proposer);
-  // An unset harness still sends none, so the server default runs: Pi from SKY-1090 on.
-  const showsDefaultAgent = showsDefaultHarness(proposer, proposerCommand);
-  const defaultAgent = (logoSize: number) => (
-    <>
-      <HarnessLogo harness={DEFAULT_PROPOSER.harness} size={logoSize} />
-      <span>
-        {`${harnessLabel(DEFAULT_PROPOSER.harness)} (${msg("shared.model_chip.default_suffix")})`}
-      </span>
-    </>
-  );
+  const picker = harnessPick(proposer, proposerCommand, choice);
   const fitHarness = (config: ModelConfig) =>
     limitingHarness ? keepHarnessEffort(config, limitingHarness) : config;
-  // A harness, host CLI or engine change can leave a stored effort the new
+  // A harness or engine change can leave a stored effort the new
   // harness refuses; trim it here so every path that changes them is covered.
   React.useEffect(() => {
     if (!reflectionModel || !limitingHarness) return;
@@ -147,14 +239,15 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
   }, [limitingHarness, reflectionModel, patchOptimizer]);
 
   return (
-    <StepCard
-      title={t("submit.v2.optimizer.models.title")}
-      description={t("submit.v2.optimizer.models.desc")}
-    >
+    <div className="relative space-y-5">
+      {titled && (
+        <h4 className="text-base font-semibold tracking-tight text-foreground">
+          {t("submit.v2.optimizer.models.title")}
+        </h4>
+      )}
       <ModelRoleRow
         id="v2-task-model"
         role={taskLabel}
-        binding={t("submit.v2.optimizer.models.task.optional")}
         description={t("submit.v2.optimizer.models.task.desc")}
       >
         <ModelChip
@@ -170,6 +263,8 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
                   taskModel: next.name.trim() ? keepEconomy(next, taskModel) : null,
                 }),
               label: taskLabel,
+              // Run code may call no model, so the task model may be none.
+              noneLabel: t("submit.v2.optimizer.models.task.none"),
             })
           }
           onRemove={taskModel?.name ? () => patchOptimizer({ taskModel: null }) : undefined}
@@ -301,29 +396,10 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
       )}
 
       {nativeProposer && (
-        <Disclosure
-          id="v2-proposer"
-          label={t("submit.v2.optimizer.proposer.title")}
-          open={proposerOpen}
-          onOpenChange={setProposerOpen}
-          trailing={
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              {fileCommand ? (
-                t("submit.v2.optimizer.proposer.from_file")
-              ) : "harness" in header ? (
-                <>
-                  <HarnessLogo harness={header.harness} size={14} />
-                  {harnessLabel(header.harness)}
-                </>
-              ) : showsDefaultAgent ? (
-                defaultAgent(14)
-              ) : (
-                t(header.labelKey)
-              )}
-            </span>
-          }
-          alwaysShowTrailing
-        >
+        <section aria-labelledby="v2-proposer-title" className="space-y-2">
+          <ProposerHeading id="v2-proposer-title" className="text-sm font-medium">
+            {t("submit.v2.optimizer.proposer.title")}
+          </ProposerHeading>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field
               label={t("submit.v2.optimizer.proposer.harness")}
@@ -331,49 +407,42 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               tip="submit.blackbox.proposer"
             >
               <Select
-                value={fileCommand ? HARNESS_DEFAULT_PICK : harnessPickerValue(proposer)}
+                value={picker.value}
                 onValueChange={(value) => {
-                  patchOptimizer({
-                    proposer: pickHarness(
-                      proposer,
-                      value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
-                    ),
-                  });
+                  // A harness pick ends a subscription proposer; the server
+                  // refuses a subscription with any other harness.
+                  const picked = pickHarness(
+                    { ...proposer, subscription_cli: undefined, subscription_model: undefined },
+                    value as BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
+                  );
+                  patchOptimizer({ proposer: picked });
                 }}
               >
                 <SelectTrigger id="v2-proposer-harness" className={cn("w-full", TOUCH_FIELD)}>
                   {/* The h-9 trigger shows one line; the command line stays in the open list. */}
-                  <SelectValue
-                    placeholder={
-                      showsDefaultAgent ? (
-                        <span className="flex items-center gap-2">{defaultAgent(16)}</span>
-                      ) : (
-                        t("submit.v2.optimizer.proposer.harness_default")
-                      )
-                    }
-                  >
+                  <SelectValue placeholder={t("submit.v2.optimizer.proposer.harness_default")}>
                     {fileCommand ? t("submit.v2.optimizer.proposer.from_file") : undefined}
                   </SelectValue>
                 </SelectTrigger>
                 <SelectContent>
                   {/* With a [proposer] entry, the first item is the file's command (SKY-771). */}
-                  <SelectItem value={HARNESS_DEFAULT_PICK}>
-                    {offeredCommand ? (
-                      <span className="flex min-w-0 flex-col items-start">
-                        <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
-                        <bdi
-                          dir="ltr"
-                          className="max-w-full truncate font-mono text-xs text-muted-foreground"
-                        >
-                          {metricCommandText(offeredCommand)}
-                        </bdi>
-                      </span>
-                    ) : showsDefaultAgent ? (
-                      <span className="flex items-center gap-2">{defaultAgent(16)}</span>
-                    ) : (
-                      t("submit.v2.optimizer.proposer.harness_default")
-                    )}
-                  </SelectItem>
+                  {picker.defaultItem && (
+                    <SelectItem value={HARNESS_DEFAULT_PICK}>
+                      {offeredCommand ? (
+                        <span className="flex min-w-0 flex-col items-start">
+                          <span>{t("submit.v2.optimizer.proposer.from_file")}</span>
+                          <bdi
+                            dir="ltr"
+                            className="max-w-full truncate font-mono text-xs text-muted-foreground"
+                          >
+                            {metricCommandText(offeredCommand)}
+                          </bdi>
+                        </span>
+                      ) : (
+                        t("submit.v2.optimizer.proposer.harness_default")
+                      )}
+                    </SelectItem>
+                  )}
                   {BLACKBOX_HARNESSES.map((h) => (
                     <SelectItem key={h} value={h}>
                       <span className="flex items-center gap-2">
@@ -386,34 +455,70 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
               </Select>
             </Field>
             {isLocalMode() && (
-              <Field label={msg("host_agent.cli.label")} htmlFor="v2-proposer-host-cli">
+              <Field label={msg("subscription.proposer.label")} htmlFor="v2-proposer-subscription">
                 <Select
-                  value={hostCliValue(proposer.host_cli)}
+                  value={
+                    proposer.subscription_cli
+                      ? subscriptionPick(proposer.subscription_cli)
+                      : SUBSCRIPTION_OFF
+                  }
                   onValueChange={(value) =>
-                    updateProposer(hostCliPatch(value, proposer.host_permission))
+                    patchOptimizer({ proposer: subscriptionProposer(proposer, value) })
                   }
                 >
-                  <SelectTrigger id="v2-proposer-host-cli" className={cn("w-full", TOUCH_FIELD)}>
+                  <SelectTrigger
+                    id="v2-proposer-subscription"
+                    className={cn("w-full", TOUCH_FIELD)}
+                  >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {hostCliChoices().map(({ value, label }) => (
-                      <SelectItem key={value} value={value}>
-                        <HostCliChoice value={value} label={label} />
+                    <SelectItem value={SUBSCRIPTION_OFF}>
+                      {msg("subscription.proposer.off")}
+                    </SelectItem>
+                    {subscriptionModels(withSaved(proposer.subscription_cli)).map((model) => (
+                      <SelectItem key={model.value} value={model.value}>
+                        <span className="flex items-center gap-2">
+                          <span>{model.label}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {msg("agent.model_menu.group_subscriptions")}
+                          </span>
+                        </span>
                       </SelectItem>
                     ))}
                   </SelectContent>
                 </Select>
               </Field>
             )}
-            {isLocalMode() && isCliProvider(proposer.host_cli) && (
-              <HostAgentPermissionField
-                value={proposer.host_permission}
-                onChange={(next) => updateProposer({ host_permission: next })}
-              />
+            {isLocalMode() && proposer.subscription_cli && (
+              <Field
+                label={msg("subscription.proposer.model_label")}
+                htmlFor="v2-proposer-cli-model"
+              >
+                <Select
+                  value={proposer.subscription_model ?? CLI_MODEL_DEFAULT}
+                  onValueChange={(value) =>
+                    patchOptimizer({ proposer: cliModelProposer(proposer, value) })
+                  }
+                >
+                  <SelectTrigger id="v2-proposer-cli-model" className={cn("w-full", TOUCH_FIELD)}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={CLI_MODEL_DEFAULT}>
+                      {msg("subscription.proposer.model_default")}
+                    </SelectItem>
+                    {cliModelOptions(cliModels, proposer.subscription_model).map((model) => (
+                      <SelectItem key={model.id} value={model.id}>
+                        <bdi dir="ltr">{model.label}</bdi>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
             )}
           </div>
-        </Disclosure>
+        </section>
       )}
 
       {showShinka && (
@@ -422,6 +527,7 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
           onChange={(next) => patchOptimizer({ shinka: next })}
           open={shinkaOpen}
           onOpenChange={setShinkaOpen}
+          subscriptionCli={proposer.subscription_cli}
           label={t(
             resolved === "auto"
               ? "submit.v2.optimizer.shinka.title_auto"
@@ -446,9 +552,10 @@ export function ModelsSection({ choice }: { choice: OptimizerChoice }) {
           modelDefaultsOnly={editing.modelDefaultsOnly}
           remote={runSource === "hosted"}
           harnessEfforts={editing.harnessEfforts}
+          noneLabel={editing.noneLabel}
         />
       )}
-    </StepCard>
+    </div>
   );
 }
 

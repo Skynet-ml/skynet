@@ -38,7 +38,6 @@ from core.billing.budgets import (
     BudgetService,
 )
 from core.billing.operation_pricing import ChargePolicy, operation_quote
-from core.billing.pricing import TokenPrices
 from core.billing.protected_credentials import scrub_execution_credentials
 from core.billing.runtime import BudgetRuntime, PaidResult
 from core.billing.service import StripeBillingService
@@ -50,6 +49,7 @@ from core.models.blackbox import TARGET_RETIRED
 from core.storage.models import (
     Base,
     BillingCustomerModel,
+    BillingProviderKeyModel,
     ExecutionBudgetModel,
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
@@ -974,61 +974,14 @@ def test_a_one_lease_limit_submits_after_a_paid_setup_check(
     budget = harness.budgets.create(harness.username, budgets.CHUNK_CENTS, idempotency_key="one-lease-limit")
     payload = {**_payload(), "execution_budget_id": budget.id, "execution_budget_revision": budget.revision}
     if local_mode:
-        payload["reflection_model_config"] = _SUBSCRIPTION
-        # A capped local run needs a list price, and the tests run offline (SKY-1144).
-        monkeypatch.setattr(
-            submissions,
-            "list_token_prices",
-            lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
-        )
+        payload["reflection_model_config"] = _LOCAL_BYOK
+        _save_openrouter_key(harness)
     checked = _check(harness, payload, budget.id, budget.revision).json()
     assert checked["status"] == "succeeded", checked
     assert checked["budget"]["setup_spent_cents"] == "1"
     assert checked["budget"]["available_cents"] == str(budgets.CHUNK_CENTS)
 
     response = harness.client.post(
-        ROUTE,
-        json={
-            **payload,
-            "execution_budget_revision": checked["budget"]["revision"],
-            "preflight_id": checked["id"],
-            "preflight_fingerprint": checked["fingerprint"],
-        },
-    )
-
-    assert response.status_code == 201, response.text
-    assert harness.count(JobModel) == 1
-
-
-def test_a_local_subscription_limit_under_one_lease_passes_the_check_and_submits(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Check and submit a 50-cent local subscription limit, as the wizard allows (SKY-1144).
-
-    A subscription run settles each call on its limit and takes no lease, so neither gate asks for one.
-
-    Args:
-        harness: Real submission routes and spending authority.
-        monkeypatch: Restores the real lease size, sets local mode and fixes the list price.
-    """
-    monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
-    monkeypatch.setattr(submissions.settings, "local_mode", True)
-    monkeypatch.setattr(
-        submissions,
-        "list_token_prices",
-        lambda model_ids, *, retry: dict.fromkeys(model_ids, TokenPrices(prompt=3e-6, completion=15e-6)),
-    )
-    budget = harness.budgets.create(harness.username, 50, idempotency_key="under-one-lease")
-    payload = {
-        **_payload(),
-        "execution_budget_id": budget.id,
-        "execution_budget_revision": budget.revision,
-        "reflection_model_config": _SUBSCRIPTION,
-    }
-    checked = _check(harness, payload, budget.id, budget.revision).json()
-    assert checked["status"] == "succeeded", checked
-
-    response = harness.client.post(  # ty: ignore[missing-union-attribute]
         ROUTE,
         json={
             **payload,
@@ -1168,8 +1121,29 @@ def _set_balance(harness: _Harness, cents: int) -> None:
         session.commit()
 
 
-# Local mode runs no managed models, so its checks use a subscription CLI.
-_SUBSCRIPTION = {"name": "anthropic/claude-sonnet-4.6", "token_source": "subscription", "cli_provider": "claude"}
+# Local mode runs no managed models, so its checks use the user's OpenRouter key (SKY-1208).
+_LOCAL_BYOK = {"name": "openrouter/anthropic/claude-sonnet-4.6", "token_source": "byok", "byok_provider": "openrouter"}
+
+
+def _save_openrouter_key(harness: _Harness) -> None:
+    """Save a verified OpenRouter key for the harness user, which a local BYOK run needs.
+
+    Args:
+        harness: Real API fixture.
+    """
+    vault_key = submissions.settings.byok_vault_key
+    assert vault_key is not None
+    with Session(harness.store.engine) as session:
+        session.add(
+            BillingProviderKeyModel(
+                username=harness.username,
+                provider="openrouter",
+                secret_ciphertext=Fernet(vault_key.get_secret_value()).encrypt(b"fixture-key"),
+                last4="-key",
+                status="verified",
+            )
+        )
+        session.commit()
 
 
 def _uncapped_check(harness: _Harness, reflection: dict[str, Any] | None = None) -> tuple[Any, dict[str, Any]]:
@@ -1258,8 +1232,10 @@ def test_the_wizard_check_keeps_no_lease_of_the_balance_for_an_uncapped_budget(
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     monkeypatch.setattr(submissions.settings, "local_mode", local_mode)
     _set_balance(harness, balance)
+    if local_mode:
+        _save_openrouter_key(harness)
 
-    response, _payload_body = _uncapped_check(harness, _SUBSCRIPTION if local_mode else None)
+    response, _payload_body = _uncapped_check(harness, _LOCAL_BYOK if local_mode else None)
 
     assert response.status_code == 200, response.text
     checked = response.json()
@@ -1325,7 +1301,8 @@ def test_local_mode_submits_an_uncapped_run_at_any_balance(harness: _Harness, mo
     monkeypatch.setattr(execution_budgets, "CHUNK_CENTS", budgets.CHUNK_CENTS)
     monkeypatch.setattr(submissions.settings, "local_mode", True)
     _set_balance(harness, 30)
-    response, payload = _uncapped_check(harness, _SUBSCRIPTION)
+    _save_openrouter_key(harness)
+    response, payload = _uncapped_check(harness, _LOCAL_BYOK)
     checked = response.json()
     assert checked["status"] == "succeeded", checked
 
@@ -1593,24 +1570,23 @@ def _check_models(harness: _Harness, reflection: dict[str, Any]) -> tuple[Any, s
     return response, status
 
 
-def test_local_check_accepts_a_subscription_reflection_model(
+def test_local_check_refuses_a_subscription_reflection_model(
     harness: _Harness, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Finish a local Ready-to-run check whose reflection model runs on a subscription CLI.
+    """Refuse a local Ready-to-run check whose reflection model names the removed CLI subscription (SKY-1208).
 
     Args:
         harness: Real setup and wallet services.
         monkeypatch: Turns local mode on.
     """
     monkeypatch.setattr(submissions.settings, "local_mode", True)
-    reflection = {"name": "anthropic/claude-sonnet-4.6", "token_source": "subscription", "cli_provider": "claude"}
+    reflection = {"name": "anthropic/claude-sonnet-4.6", "token_source": "subscription"}
 
     response, status = _check_models(harness, reflection)
 
-    assert response.status_code == 200, response.text
-    assert response.json()["status"] == "succeeded", response.json()
-    assert status == "succeeded"
-    assert harness.calls[0]["payload"]["reflection_model_config"]["token_source"] == "subscription"
+    assert response.status_code == 422, response.text
+    assert status is None
+    assert harness.calls == []
 
 
 def test_unusable_model_credentials_fail_the_check_instead_of_leaving_it_running(

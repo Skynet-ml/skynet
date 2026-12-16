@@ -170,6 +170,7 @@ const DROPPED_KEYS = [
   "FACTORY_API_BASE_URL_EU",
   "FACTORY_HOME_OVERRIDE",
   "FACTORY_EXTRA_CA_CERTS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CODE_USE_BEDROCK",
   "CLAUDE_CODE_USE_VERTEX",
   "CLAUDE_CODE_USE_FOUNDRY",
@@ -196,7 +197,6 @@ const KEPT: Record<string, string> = {
   LANG: "he_IL.UTF-8",
   TERM: "xterm",
   TZ: "Asia/Jerusalem",
-  CLAUDE_CODE_OAUTH_TOKEN: "subscription",
   CLAUDE_CONFIG_DIR: "/Users/x/.claude",
   CODEX_HOME: "/Users/x/.codex",
   HTTP_PROXY: "http://proxy:1",
@@ -238,7 +238,6 @@ describe("buildChildEnv", () => {
         "LANG",
         "TERM",
         "TZ",
-        "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
         "HTTP_PROXY",
@@ -299,5 +298,15 @@ describe("isLoadedEnvFile", () => {
     for (const name of [".env.example", ".envrc", ".environment", "env", "app.env"]) {
       expect(isLoadedEnvFile(name), name).toBe(false);
     }
+  });
+});
+
+describe("buildChildEnv secrets", () => {
+  it.each(["REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "AUTH_SECRET"])("refuses %s as an override", (key) => {
+    expect(() => buildChildEnv({ PATH: "/usr/bin" }, { [key]: "secret" })).toThrow(/secrets file/);
+  });
+
+  it("drops an inherited secret", () => {
+    expect(buildChildEnv({ PATH: "/usr/bin", BACKEND_AUTH_SECRET: "x", REMOTE_DB_URL: "y" }, {})).toEqual({ PATH: "/usr/bin" });
   });
 });

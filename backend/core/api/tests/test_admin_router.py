@@ -10,7 +10,7 @@ import json
 import time
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import sqlalchemy as sa
@@ -19,14 +19,15 @@ from alembic.runtime.migration import MigrationContext
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import Table, create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
-from ...storage.models import UserIdentityModel, UserModel
+from ...storage.models import EmailVerificationAttemptModel, EmailVerificationCodeModel, UserIdentityModel, UserModel
 from .. import auth as auth_mod
+from ..email_verification import issue_verification_code
 from ..routers.accounts import create_accounts_router
 from ..routers.admin import create_admin_router
 
@@ -118,6 +119,8 @@ def _users_engine() -> Engine:
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserModel.__table__.create(engine)
     UserIdentityModel.__table__.create(engine)
+    cast(Table, EmailVerificationCodeModel.__table__).create(engine)
+    cast(Table, EmailVerificationAttemptModel.__table__).create(engine)
     return engine
 
 
@@ -165,7 +168,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
 
 def _engine_of(client: TestClient) -> Engine:
     """Return the users engine behind an admin test client."""
-    return client.app.state.users_engine
+    return cast(FastAPI, client.app).state.users_engine
 
 
 def test_admin_quota_routes_reject_missing_bearer(client: TestClient) -> None:
@@ -264,7 +267,7 @@ def test_internal_flag_route_returns_404_for_unknown_email(client: TestClient) -
 
 
 def test_new_signups_are_not_internal(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Register and OAuth provisioning both create rows with ``is_internal`` false."""
+    """Email-code sign-in and OAuth provisioning both create rows with ``is_internal`` false."""
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_INTERNAL_SECRET))
     monkeypatch.setattr(settings, "smtp_host", None)
     engine = _users_engine()
@@ -275,16 +278,15 @@ def test_new_signups_are_not_internal(monkeypatch: pytest.MonkeyPatch) -> None:
     accounts = TestClient(app)
     headers = {"X-Internal-Auth": _INTERNAL_SECRET}
 
-    registered = accounts.post(
-        "/auth/register",
-        json={"email": "new@example.com", "password": "hunter2hunter", "name": "New"},
-        headers=headers,
-    )
+    with Session(engine) as session:
+        code = issue_verification_code(session, "new@example.com")
+        session.commit()
+    registered = accounts.post("/auth/email/verify", json={"email": "new@example.com", "code": code}, headers=headers)
     provisioned = accounts.post(
         "/auth/oauth/provision", json={"email": "oauth@example.com", "name": "O"}, headers=headers
     )
 
-    assert registered.status_code == 201
+    assert registered.status_code == 200
     assert provisioned.status_code == 200
     assert _is_internal(engine, "new@example.com") is False
     assert _is_internal(engine, "oauth@example.com") is False

@@ -41,7 +41,7 @@ function backendLevels(source: string, name: string): string[] | null {
   return keys.length ? keys : [...block.matchAll(/"(\w+)"/g)].map((m) => m[1]!);
 }
 
-test("the picker offers every harness the backend accepts, in its order, minus custom", () => {
+test("the picker offers every harness the backend accepts, in its order, minus custom and the subscription one", () => {
   const models = read("backend/core/models/blackbox.py");
   const ids = Object.fromEntries(
     [...models.matchAll(/^(BLACKBOX_HARNESS_\w+) = "(\w+)"$/gm)].map((m) => [m[1], m[2]]),
@@ -52,7 +52,7 @@ test("the picker offers every harness the backend accepts, in its order, minus c
   );
   assert.deepEqual(
     BLACKBOX_HARNESSES,
-    order.filter((id) => id !== "custom"),
+    order.filter((id) => id !== "custom" && id !== "antigravity_cli"),
   );
 });
 
@@ -81,21 +81,19 @@ test("the UI default harness is the backend's BlackboxProposer default", () => {
   assert.equal(id, DEFAULT_HARNESS);
 });
 
-test("the default harness shows only when no host CLI or repository command replaces it", () => {
-  const unset = { max_candidates_per_iter: 3, ralph: true };
+test("the default harness shows only when no repository command replaces it", () => {
   const command = ["bash", "propose.sh"];
-  assert.equal(showsDefaultHarness(unset, null), true);
-  assert.equal(showsDefaultHarness(unset, []), true);
+  assert.equal(showsDefaultHarness(null), true);
+  assert.equal(showsDefaultHarness([]), true);
   // A repository command hides the default label under every engine. The
   // backend accepts the command only for AutoResearch today.
-  assert.equal(showsDefaultHarness(unset, command), false);
-  assert.equal(showsDefaultHarness({ ...unset, host_cli: "codex" }, null), false);
+  assert.equal(showsDefaultHarness(command), false);
 });
 
 test("every harness has a label in the base and English catalogs", () => {
   for (const locale of ["he", "en"]) {
     const catalog = JSON.parse(read(`i18n/locales/ui/${locale}.json`));
-    for (const harness of [...BLACKBOX_HARNESSES, "custom"]) {
+    for (const harness of [...BLACKBOX_HARNESSES, "custom", "antigravity_cli", "claude_code"]) {
       const label = catalog[`submit.blackbox.start.harness.${harness}`];
       assert.ok(typeof label === "string" && label.trim(), `${locale}: ${harness}`);
     }
@@ -103,7 +101,9 @@ test("every harness has a label in the base and English catalogs", () => {
 });
 
 test("a stored run's retired harness shows its raw id; a known one shows its label", () => {
-  assert.equal(harnessLabel("claude_code"), "claude_code");
+  assert.equal(harnessLabel("retired_agent"), "retired_agent");
+  assert.equal(harnessLabel("claude_code"), "msg:submit.blackbox.start.harness.claude_code");
+  assert.equal(harnessLabel("antigravity_cli"), "msg:submit.blackbox.start.harness.antigravity_cli");
   assert.equal(harnessLabel("hermes"), "msg:submit.blackbox.start.harness.hermes");
   assert.equal(harnessLabel("custom"), "msg:submit.blackbox.start.harness.custom");
 });
@@ -127,6 +127,8 @@ test("a harness change drops only an effort the new harness refuses", () => {
   assert.equal(keepHarnessEffort(max, "codex"), max);
   // OpenCode declares no levels, so the backend takes every one.
   assert.equal(keepHarnessEffort(max, "opencode"), max);
+  // Claude Code takes no level, so a Claude subscription run keeps its default.
+  assert.deepEqual(keepHarnessEffort(max, "claude_code"), { name: "m", extra: undefined });
   const withKey = { name: "m", extra: { reasoning_effort: "none", economy_mode: true } };
   assert.deepEqual(keepHarnessEffort(withKey, "antigravity_sdk"), {
     name: "m",
@@ -134,28 +136,18 @@ test("a harness change drops only an effort the new harness refuses", () => {
   });
 });
 
-test("only a native engine's harness without a host CLI limits the effort", () => {
+test("only a native engine's harness limits the effort", () => {
   const v2 = { harness: "opencode_v2" as const };
   assert.equal(effortHarness(v2, true), "opencode_v2");
-  assert.equal(effortHarness({ ...v2, host_cli: "codex" }, true), null);
-  assert.equal(effortHarness({ ...v2, host_cli: null }, true), "opencode_v2");
   assert.equal(effortHarness(v2, false), null);
 });
 
-test("leaving a host CLI or returning to a native engine trims a refused effort", () => {
+test("returning to a native engine trims a refused effort", () => {
   const max = { name: "m", extra: { reasoning_effort: "max" } };
-  const fit = (
-    proposer: { harness: "opencode_v2"; host_cli?: "codex" | null },
-    native: boolean,
-  ) => {
+  const fit = (proposer: { harness: "opencode_v2" }, native: boolean) => {
     const harness = effortHarness(proposer, native);
     return harness ? keepHarnessEffort(max, harness) : max;
   };
-  assert.equal(fit({ harness: "opencode_v2", host_cli: "codex" }, true), max);
-  assert.deepEqual(fit({ harness: "opencode_v2", host_cli: null }, true), {
-    name: "m",
-    extra: undefined,
-  });
   assert.equal(fit({ harness: "opencode_v2" }, false), max);
   assert.deepEqual(fit({ harness: "opencode_v2" }, true), { name: "m", extra: undefined });
 });

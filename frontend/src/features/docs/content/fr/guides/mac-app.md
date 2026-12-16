@@ -115,16 +115,15 @@ Le paramètre **Exécuter le proposeur sur ma CLI** détermine où s'exécute l'
 
 ## Associer votre compte Skynet
 
-Vous pouvez utiliser l'app sans compte. Cliquez pour cela sur **Use without signing in**. Pour synchroniser avec votre compte hébergé, associez l'app.
+Vous avez besoin d'un compte Skynet pour utiliser l'app. Quand vous vous connectez, l'app associe ce Mac à votre compte.
 
-### Associer ce Mac
+### Se connecter sur ce Mac
 
-1. À l'étape **Sign in to Skynet**, l'app ouvre la page **Link a Mac** dans votre navigateur par défaut.
-2. Connectez-vous à Skynet dans le navigateur s'il vous le demande.
-3. Vérifiez la liste sous **Une fois associé, ce Mac pourra :**.
-4. Cliquez sur **Associer ce Mac**. La page affiche « Retour à l’app Mac… ».
+1. Cliquez sur **Get started**.
+2. À l'étape **Sign in to Skynet**, cliquez sur **Continue with Google** ou **Continue with GitHub**. Votre navigateur par défaut s'ouvre. Connectez-vous-y, puis cliquez sur **Continuer vers l’app Mac**. Le navigateur vous ramène à l'app.
+3. Ou saisissez votre adresse e-mail et cliquez sur **Continue with email**. Saisissez le code que Skynet vous envoie, puis cliquez sur **Verify code**. Si votre compte utilise une app d'authentification, saisissez aussi son code.
 
-Si la connexion échoue ou si vous annulez, l'app affiche **Try again** et **Use without signing in**.
+Si la connexion échoue, l'app affiche l'erreur. Réessayez.
 
 Une fois associé, le Mac peut :
 
@@ -150,7 +149,7 @@ Après le délai d'inactivité ou la durée maximale, associez à nouveau le Mac
 
 ### État de l'association
 
-L'app affiche l'un de ces états : **Mode local**, **Associé à ce Mac**, **Se connecter pour synchroniser** ou **Associé (hors ligne)**.
+L'app affiche l'un de ces états : **Mode local**, **Connecté sur ce Mac**, **Se connecter pour synchroniser** ou **Connecté (hors ligne)**.
 
 ## Services et données locaux
 

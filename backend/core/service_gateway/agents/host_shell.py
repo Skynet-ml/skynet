@@ -27,8 +27,10 @@ system services, and it may signal and inspect only its own processes. A
 scratch command that names a folder of the user's is also refused early, with
 a message that points to ``use_folder``. The switch stays off because the
 profile cannot stop a command from reading the arguments and environment of
-the user's other processes (``KERN_PROCARGS2``), so it could read the
-backend's keys.
+the user's other processes (``KERN_PROCARGS2``). The Mac app keeps the
+backend's keys out of the backend's environment: they are in the
+``APP_SECRETS_FILE`` file, which the profile denies (SKY-1182). Other
+processes of the user can still hold secrets in their environment.
 
 The environment keeps only the variables that the Mac app passes to its own
 children (``desktop/src/main/shell-env.ts``), so no backend key is in a
@@ -50,7 +52,7 @@ from typing import Any
 
 import dspy
 
-from ...config import settings
+from ...config import SECRETS_FILE_ENV, app_env, settings
 from ...local.picked_folders import is_picked
 from .local_command_runner import SANDBOX_EXEC, LocalCommandRunner, SessionTable
 
@@ -58,8 +60,10 @@ EXEC_COMMAND_TOOL = "exec_command"
 WRITE_STDIN_TOOL = "write_stdin"
 REQUEST_FOLDER_TOOL = "request_folder"
 USE_FOLDER_TOOL = "use_folder"
-# A sandboxed command can still read the backend's environment (KERN_PROCARGS2), so a chat
-# with no folder gets no shell. True gives it the scratch shell of scratch_profile again.
+# On macOS 27.2, Seatbelt does not check numeric KERN_PROCARGS2 reads, even under
+# "(deny default)" with no sysctl-read rule. So a sandboxed command can read the environment of
+# every process of the same user. The shell stays off until scratch commands run as a separate
+# macOS user (SKY-1221). True gives a chat with no folder the scratch shell of scratch_profile.
 SCRATCH_SHELL_ENABLED = False
 
 # The keys of ALLOWED_ENV_KEYS in desktop/src/main/shell-env.ts, without the agent CLI logins.
@@ -295,8 +299,8 @@ def scratch_profile() -> str:
     denied. The command may not read the
     user folders, other disks, or the shared folders that other users and apps
     write. It may read the shell startup files and a short list of tool setup
-    folders, so gh and gcloud keep their logins. Keys and git settings stay
-    closed. It may run programs only from system and tool folders, never one
+    folders, so gh and gcloud keep their logins. Keys, git settings and the
+    Mac app's secrets file stay closed. It may run programs only from system and tool folders, never one
     that it wrote, so a copied or renamed program does not get around a rule.
     It may reach only a short list of system services, so it cannot start or
     script other apps, run launchd jobs, or use the clipboard, keychain or
@@ -332,6 +336,14 @@ def scratch_profile() -> str:
     own = '(subpath (param "WORKSPACE")) (subpath (param "TMPDIR"))'
     exec_roots = " ".join(f'(subpath "{path}")' for path in _EXEC_ROOTS) + " " + rules(_EXEC_TOOL_SETUP, "subpath")
     services = " ".join(f'(global-name "{name}")' for name in _MACH_SERVICES)
+    # The home folder rule above already closes the file. This rule keeps it closed
+    # if a later rule opens a folder that holds it.
+    secrets_file = app_env(SECRETS_FILE_ENV)
+    secrets = (
+        f'(literal "{os.path.realpath(secrets_file)}") (literal "/System/Volumes/Data{os.path.realpath(secrets_file)}")'
+        if secrets_file
+        else ""
+    )
     never = " ".join(f'(literal "{path}")' for path in _NEVER_EXEC)
     sockets = " ".join(f'(remote unix-socket (path-literal "{path}"))' for path in _UNIX_SOCKETS)
     return "\n".join(
@@ -350,7 +362,9 @@ def scratch_profile() -> str:
             "(allow system-sched)",
             "(allow system-socket)",
             "(allow network-bind network-inbound (local ip))",
-            "(allow network-outbound (remote ip))",
+            # No filter here: on macOS 27, an allow with "(remote ip)" wins over the later loopback deny.
+            # The denies below close loopback and Unix sockets.
+            "(allow network-outbound)",
             # The loopback, LAN and 0.0.0.0 services on the Mac (the backend, databases, dev servers) stay closed.
             '(deny network-outbound (remote ip "localhost:*"))',
             # ps and process inspection see only the processes of this sandbox.
@@ -363,7 +377,7 @@ def scratch_profile() -> str:
             f"(allow file-read-data file-read-xattr file-write* {own})",
             # The chat's attached files are beside its folder; a command reads them but never changes them.
             '(allow file-read-data file-read-xattr (subpath (param "ATTACHMENTS")))',
-            f"(deny file-read-data file-read-xattr file-write* {closed})",
+            f"(deny file-read-data file-read-xattr file-write* {closed} {secrets})",
             "(deny process-exec)",
             f"(allow process-exec {exec_roots})",
             f"(deny process-exec {own} {never})",

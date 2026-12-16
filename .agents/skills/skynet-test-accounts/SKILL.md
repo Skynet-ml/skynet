@@ -60,9 +60,10 @@ python3 .agents/skills/skynet-test-accounts/account.py create --target staging -
 
 `account.py` first writes the secret `skynet/staging/check-account/<id>`
 (account 669242775630, region `us-east-2`, profile `skynet`) with the email,
-password, app, API and status `pending`. Then it signs up through the normal
-app flow: `POST /api/register`, then it reads the 6-digit code from the owned
-Resend receiving inbox, then `POST /api/email-verify/confirm`. Then it sets
+app, API and status `pending`. Then it signs in through the normal app flow:
+`POST /api/email-signin/start`, then it reads the 6-digit code from the owned
+Resend receiving inbox, then it signs in through the `email-code` provider.
+The first sign-in creates the account. No account has a password. Then it sets
 the status to `ready`. It prints only HTTP status codes and the lines
 `id=<id> status=pending` and `id=<id> status=ready`. Keep the id for the
 delete step. If `create` fails or stops after the first line, the secret
@@ -76,8 +77,12 @@ eval "$(python3 .agents/skills/skynet-test-accounts/account.py env <id>)"
 . .agents/skills/skynet-test-accounts/login.sh
 ```
 
-`login.sh` reads `<PREFIX>_EMAIL` and `<PREFIX>_PASSWORD`, sets `TOKEN` (and
-no other variable), and prints only the HTTP status. Export the variables
+`login.sh` reads `<PREFIX>_EMAIL`, signs in with a new emailed code (through
+`account.py token`), sets `TOKEN` (and no other variable), and prints only
+HTTP statuses. Source it from the repository root, or set `ACCOUNT_PY` to the
+path of `account.py`. The backend allows 20 code requests per email per hour
+(`RATE_LIMIT_ACCOUNT_REQUESTS_PER_HOUR`), and `create` and `delete` use one
+each. Sign in once per check and reuse `TOKEN`. Export the variables
 first, then source the script in bash or zsh. Do not put them on the same
 line as the `.` command: the shell drops them after the script returns, and
 the next API call fails. If `APP`, `API` or `PREFIX` is empty, the script
@@ -104,20 +109,17 @@ exact status.
 python3 .agents/skills/skynet-test-accounts/account.py delete <id>
 ```
 
-It signs in first. A `pending` secret can belong to a verified account,
-because `create` or an earlier `delete` can stop after the confirm. If
-sign-in fails and the status is `pending`, it confirms the email, because
-an unverified account cannot sign in. It uses the sign-up code in the
-inbox. If that code fails, it waits out the 60-second resend cooldown and
-asks for a new code. After a good confirm it sets the status to `ready` and
-signs in again. Then it calls `POST $API/account/delete` with the password,
-and force-deletes the secret. Expect `account delete: HTTP 200` and
+It signs in first, with a new emailed code. A `pending` secret can belong to
+an account that does not exist yet, because `create` can stop before its
+sign-in. Then this sign-in creates the account, and the delete removes it.
+Then it calls `POST $API/account/delete` and force-deletes the secret. Expect `account delete: HTTP 200` and
 `secret removed`. If it fails, it keeps the secret. Report the account id
 to the orchestrator.
 
-"No new email code arrived" does not prove that the account is gone. A
-verified account gets no new code. Use `forget` only when `create` printed
-no `register: HTTP 2xx` line, or when an earlier `delete` printed
+A failed sign-in does not prove that the account is gone. A new code is not
+sent within 60 seconds of the last one, so wait a minute and run the delete
+again. Use `forget` only when `create` never printed `status=ready` and its
+sign-in never succeeded, or when an earlier `delete` printed
 `account delete: HTTP 200` but kept the secret. A `delete` of an id with no
 secret changes nothing and exits 0.
 
@@ -126,7 +128,7 @@ secret changes nothing and exits 0.
   batch and deletes the leftovers. A deleted secret can still show for about
   a minute.
 - `account.py forget <id>` removes only the secret. Use it only when the
-  account does not exist in the app: `register` never succeeded, or an
+  account does not exist in the app: the sign-in in `create` never succeeded, or an
   earlier `delete` printed `account delete: HTTP 200`. The `delete` error
   says when to use it. Never use `forget` while the account still exists.
 - **Do not ask Gilad to create an account.** Never borrow a personal
@@ -139,7 +141,7 @@ secret changes nothing and exits 0.
   environment sets `OPENROUTER_PROVISIONING_KEY`) stay at the provider.
   Do not start a checkout for a normal check.
 - Billing, ledger and audit rows stay as anonymized records, by design.
-- The confirmation email stays in the Resend receiving inbox.
+- The sign-in code emails stay in the Resend receiving inbox.
 
 ### Credit on new accounts
 
@@ -225,8 +227,8 @@ aws logs tail "$(jq -r .migrate_log <<<"$CFG")" --log-stream-names "migrate/migr
 
 ### Authentication changes
 
-A check of sign-up, email verification or login uses the same fresh
-account flow. The sign-up and the real email code are part of that test.
+A check of the email-code sign-in uses the same fresh account flow. The
+first sign-in and the real email code are part of that test.
 Record on the Linear issue that you used fresh accounts and real codes.
 
 ## 5. Secrets
@@ -237,9 +239,9 @@ Record on the Linear issue that you used fresh accounts and real codes.
   screenshots, videos, commits, PR text or Linear.
 - In evidence, name the account by its target and label (for example
   `staging SKY-123 check account`) and by email domain only.
-- In a browser, sign in through the normal login page. Keep the password out
+- In a browser, sign in through the normal login page. Keep the email code out
   of recordings.
-- A test-account login is access setup, not proof of email verification.
+- A test-account login is access setup, not proof of the email-code sign-in.
   Test authentication changes with fresh accounts and real codes (section 4).
 
 ## 6. Test data

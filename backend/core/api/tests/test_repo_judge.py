@@ -422,6 +422,95 @@ def test_a_candidate_commit_that_changes_a_crlf_file_gives_the_commits_exact_byt
     assert (app / "a.txt").read_bytes() == b"one\r\nTWO\r\n"
 
 
+def test_a_candidate_commit_in_the_mac_app_is_fetched_with_the_macs_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Diff a candidate commit with the Mac's own git access, never a Skynet token (SKY-1249)."""
+    app = tmp_path / "app"
+    app.mkdir()
+    _git(app, "init", "--quiet")
+    _git(app, "config", "uploadpack.allowAnySHA1InWant", "true")
+    (app / "a.txt").write_text("one\n")
+    _git(app, "add", "--all")
+    _git(app, "commit", "--quiet", "-m", "base")
+    base = _git(app, "rev-parse", "HEAD")
+    (app / "a.txt").write_text("two\n")
+    _git(app, "commit", "--quiet", "-am", "candidate")
+    head = _git(app, "rev-parse", "HEAD")
+    monkeypatch.setattr(repo_judge.git_access, "method_for", lambda provider: "ssh")
+    environment = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "protocol.file.allow", "GIT_CONFIG_VALUE_0": "always"}
+    monkeypatch.setattr(repo_judge.git_access, "remote_and_env", lambda method, repository: (app.as_uri(), environment))
+    monkeypatch.setattr(repo_judge.repo_hosts, "git_kwargs", lambda provider: pytest.fail("used the token path"))
+
+    patch = repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, base, head, None, None)
+
+    assert "+two" in patch
+    with pytest.raises(repo_judge.JudgeError) as refused:
+        repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, base, "c" * 40, None, None)
+    assert refused.value.code == "judge.candidate_refused"
+    assert "This Mac's git used" in refused.value.detail
+
+
+def test_a_mac_judge_refusal_gives_the_sign_in_advice_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not repeat the sign-in advice that the Mac's git access already gave (SKY-1262)."""
+    monkeypatch.setattr(repo_judge.git_access, "method_for", lambda provider: "gh")
+
+    def no_gh(method: str, repository: str) -> tuple[str, dict[str, str]]:
+        """Fail as a Mac with no GitHub CLI does.
+
+        Raises:
+            RepoFetchError: Always, with the advice.
+        """
+        raise RepoFetchError(f"The GitHub CLI (gh) is not installed. {repo_judge.git_access.NO_ACCESS_ADVICE}")
+
+    monkeypatch.setattr(repo_judge.git_access, "remote_and_env", no_gh)
+    with pytest.raises(repo_judge.JudgeError) as refused:
+        repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, "a" * 40, "b" * 40, None, None)
+    assert refused.value.detail.count("gh auth login") == 1
+
+
+def test_open_session_in_the_mac_app_pins_the_branch_with_the_macs_git(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pin the branch with the Mac's own git access, never a Skynet token (SKY-1249)."""
+    _fake_open_gates(monkeypatch)
+    monkeypatch.setattr(repo_judge.git_access, "method_for", lambda provider: "gh")
+    pinned: list[tuple[str, str, str | None]] = []
+
+    def resolve(method: str, repository: str, branch: str | None) -> str:
+        """Record the lookup and give the base commit.
+
+        Args:
+            method: The picked method.
+            repository: The repository.
+            branch: The branch.
+
+        Returns:
+            The base commit.
+        """
+        pinned.append((method, repository, branch))
+        return BASE
+
+    monkeypatch.setattr(repo_judge.git_access, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_judge.repo_hosts, "resolve_commit", lambda *args: pytest.fail("used a Skynet token"))
+    session_id = repo_judge.open_session(
+        _open_request(),
+        repo_judge.judge_key("d1", "e" * 16),
+        "budget-key",
+        AuthenticatedUser(username=USER, role="user", groups=()),
+        job_store=store,
+        token=None,
+        floor_cents=100,
+        draft_id="d1",
+    )
+    assert pinned == [("gh", "acme/app", "main")]
+    job = store.get_job(session_id)
+    assert job is not None
+    payload = job["payload"]
+    assert payload is not None
+    assert payload["judge"]["base_commit"] == BASE
+
+
 def test_a_judge_call_with_a_commit_that_is_not_utf8_is_refused_before_the_claim(
     store: SQLiteJobStore, boxes: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1935,7 +2024,7 @@ def _fake_open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in (
         "_materialize_repo_cases",
         "_enforce_submission_admission",
-        "fill_proposer_host_cli",
+        "check_subscription_clis",
         "enforce_local_mode_sources",
         "_enforce_balance",
         "_admit_byok_models",
@@ -1947,6 +2036,9 @@ def _fake_open_gates(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(repo_judge, "_execution_overview", lambda payload: {})
     monkeypatch.setattr(repo_judge, "_persistable_payload", lambda payload, job_store: payload.model_dump(mode="json"))
     monkeypatch.setattr(repo_judge.repo_hosts, "resolve_commit", lambda provider, token, repository, branch: BASE)
+    # On the Mac, the judge pins the branch with the detected gh sign-in (SKY-1272).
+    monkeypatch.setattr(repo_judge.git_access, "gh_signed_in", lambda: True)
+    monkeypatch.setattr(repo_judge.git_access, "resolve_commit", lambda method, repository, branch: BASE)
 
 
 def _open_request() -> repo_judge.BlackboxRunRequest:
@@ -2538,3 +2630,85 @@ def test_a_judge_session_runs_setup_in_the_image_with_the_setup_packages(
         assert gateway.runtime.charges == []
         assert [(staged.box_sources, staged.box_user_images) for staged in bound] == [({}, {})] * 2
         assert runtime.checks == []
+
+
+@pytest.mark.parametrize(
+    ("proposer", "local_mode", "expected"),
+    [({"subscription_cli": "antigravity"}, True, "antigravity"), ({}, True, None), ({}, False, None)],
+    ids=["local-proposer", "local-task-only", "cloud"],
+)
+def test_a_judge_session_binds_only_the_proposer_login_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], local_mode: bool, expected: str | None
+) -> None:
+    """A local judge session binds the proposer's CLI login, never a task subscription's (SKY-1217, SKY-1247).
+
+    Args:
+        monkeypatch: Replaces the credential, gateway and sandbox steps.
+        proposer: The run's proposer.
+        local_mode: Whether the server runs on the Mac app.
+        expected: The CLI login the bind must get.
+    """
+    bound: list[dict[str, Any]] = []
+
+    def bind(*args: Any, **kwargs: Any) -> None:
+        """Keep the bind arguments, then stop the attempt before staging.
+
+        Args:
+            *args: Not used.
+            **kwargs: The bind arguments.
+
+        Raises:
+            _Crash: Always, so that nothing stages.
+        """
+        bound.append(kwargs)
+        raise _Crash
+
+    for name, value in {
+        "alias_blackbox_metric_model": lambda payload: None,
+        "resolve_execution_credentials": lambda payload, **kwargs: payload,
+        "prepare_protected_credentials": lambda payload, **kwargs: payload,
+        "ProtectedCredentialVault": lambda **kwargs: None,
+        "ProviderKeyVault": lambda **kwargs: None,
+        "payload_uses_token_source": lambda *args, **kwargs: False,
+        "BudgetService": lambda **kwargs: None,
+        "BudgetRuntime": lambda *args, **kwargs: None,
+        "ModelGateway": lambda budget_runtime: SimpleNamespace(close=lambda: None),
+        "judge_lifetime_seconds": lambda payload, case_count: 60.0,
+        "bind_protected_sandbox": bind,
+    }.items():
+        monkeypatch.setattr(preflight_execution, name, value)
+    monkeypatch.setattr(preflight_execution.settings, "local_mode", local_mode)
+    payload = {
+        "target": {"kind": "repo", "repo": {"repository": "o/r"}},
+        "proposer": proposer,
+        "task_subscription_cli": "antigravity",
+    }
+
+    with (
+        pytest.raises(_Crash),
+        preflight_execution.judge_scorer(
+            payload,
+            username=USER,
+            budget_id="budget",
+            generation=0,
+            owner_id="judge-s-0",
+            image=_DEFAULT_IMAGE,
+            engine=None,
+            case_count=1,
+        ),
+    ):
+        pass
+
+    assert [kwargs["login_cli"] for kwargs in bound] == [expected]
+
+
+def test_a_train_only_split_searches_and_scores_every_case() -> None:
+    """A session with a train-only split holds nothing out; the default split holds cases out (SKY-1196)."""
+    cases = [{"i": i} for i in range(10)]
+    train_only = {"train": 1.0, "val": 0.0, "test": 0.0}
+
+    assert [case for _, case in repo_judge._search_cases(cases, 3, train_only)] == cases
+    assert repo_judge._final_cases(cases, 3, train_only) == (cases, False)
+    held_out, is_held_out = repo_judge._final_cases(cases, 3, None)
+    assert is_held_out is True
+    assert len(held_out) == 1

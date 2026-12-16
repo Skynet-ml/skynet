@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
+    from ....sandbox.resources import HostMount
     from ....sandbox.services import ComposeService
 
 # Slack past the in-sandbox timeout before the service kills the wrapper as well.
@@ -82,6 +83,14 @@ class SandboxSpec:
     # The user image of this box (SKY-891). A runtime that cannot start it
     # refuses the spec, so a box never runs Skynet's image in its place.
     user_image: UserImage | None = None
+    # Host folders that the box mounts. Only a provider with ``host_mounts``
+    # (the Mac app's Apple container) opens such a box; others refuse (SKY-1215).
+    mounts: tuple[HostMount, ...] = ()
+    # Mount a fresh private copy of the run's CLI login folder (SKY-1217). Only
+    # the broker resolves it, into a mount and the vendor's hosts, so the guest
+    # never names a host folder. Only the subscription proposer's agent step
+    # box asks for it (SKY-1246); no other box does.
+    login: bool = False
 
 
 @dataclass(frozen=True)

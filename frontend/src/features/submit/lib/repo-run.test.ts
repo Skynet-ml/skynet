@@ -53,7 +53,8 @@ const {
 } = await import("./repo-run.ts");
 const { BYOK_PROVIDERS, litellmProviderForByok } = await import("../../billing/lib/byok.ts");
 const { prepareModelConfig } = await import("./model-config.ts");
-const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, proposerHeader, usesNativeProposer } = await import(
+const { DEFAULT_SHINKA_SETTINGS } = await import("./shinka-settings.ts");
+const { HARNESS_DEFAULT_PICK, harnessPickerValue, pickHarness, usesNativeProposer } = await import(
   "./engine-contract.ts"
 );
 const { effortHarness, keepHarnessEffort } = await import("../../../shared/lib/blackbox-harness.ts");
@@ -188,29 +189,17 @@ test("the harness picker starts empty, so picking Codex sends Codex (SKY-753)", 
   assert.equal(repoRunRequest(state, options)?.proposer?.harness, "codex");
 });
 
-test("the default harness item drops the picked harness and host CLI again (SKY-753)", () => {
+test("the default harness item drops the picked harness again (SKY-753)", () => {
   const state = repoState();
-  state.optimizer.proposer = pickHarness({ ...state.optimizer.proposer, host_cli: "claude" }, "pi");
+  state.optimizer.proposer = pickHarness(state.optimizer.proposer, "pi");
   assert.equal(state.optimizer.proposer.harness, "pi");
 
   state.optimizer.proposer = pickHarness(state.optimizer.proposer, HARNESS_DEFAULT_PICK);
   assert.equal("harness" in state.optimizer.proposer, false);
-  assert.equal("host_cli" in state.optimizer.proposer, false);
   assert.deepEqual(state.optimizer.proposer, { max_candidates_per_iter: 3, ralph: true });
   assert.equal(harnessPickerValue(state.optimizer.proposer), "");
   // With no harness, the repository's [proposer] entry runs again.
   assert.equal("harness" in repoRunRequest(state, options)!.proposer!, false);
-});
-
-test("the closed proposer header shows the server default until the user picks a harness (SKY-753)", () => {
-  const state = repoState();
-  // The request sends no harness yet, so the header must not claim Codex.
-  assert.deepEqual(proposerHeader(state.optimizer.proposer), {
-    labelKey: "submit.v2.optimizer.proposer.harness_default",
-  });
-
-  state.optimizer.proposer = { ...state.optimizer.proposer, harness: "pi" };
-  assert.deepEqual(proposerHeader(state.optimizer.proposer), { harness: "pi" });
 });
 
 test("a repository Skynet created is flagged in the run request", () => {
@@ -315,32 +304,6 @@ test("the task step names what a repository still lacks", () => {
   assert.equal(computeStepIssue(state, "task", null), "submit.v2.repo.issue.repository");
 });
 
-// A restored draft or a clone from an older build can still name Droid, which
-// the backend refuses at submit.
-const staleDroid = {
-  name: "openai/gpt-default",
-  token_source: "subscription",
-  cli_provider: "droid",
-} as never;
-
-test("a model config drops a CLI the app no longer offers", () => {
-  assert.equal(prepareModelConfig(staleDroid).cli_provider, null);
-  const kept = { ...model, token_source: "subscription" as const, cli_provider: "codex" as const };
-  assert.equal(prepareModelConfig(kept).cli_provider, "codex");
-  assert.equal("cli_provider" in prepareModelConfig(model), false);
-});
-
-test("a repository run sends no stale CLI for its reflection models", () => {
-  const state = repoState();
-  state.optimizer.choice = "shinka_evolve";
-  state.optimizer.reflectionModel = staleDroid;
-  state.optimizer.extraReflectionModels = [staleDroid];
-  const request = repoRunRequest(state, options);
-  assert.ok(request);
-  assert.equal(request.reflection_model_config?.cli_provider, null);
-  assert.equal(request.extra_reflection_model_configs?.[0]?.cli_provider, null);
-});
-
 test("a repository run sends economy on the models that chose it, not for the run", () => {
   const state = repoState();
   state.optimizer.choice = "shinka_evolve";
@@ -351,6 +314,20 @@ test("a repository run sends economy on the models that chose it, not for the ru
   assert.equal(request.reflection_model_config?.extra?.economy_mode, true);
   assert.equal(request.extra_reflection_model_configs?.[0]?.extra, undefined);
   assert.equal("economy_mode" in request, false);
+});
+
+test("a subscription proposer sends at most its cap of parallel proposals (SKY-1248)", () => {
+  const sent = (cli: "codex" | "claude" | "antigravity" | null, parallel: number) => {
+    const state = repoState();
+    state.optimizer.choice = "shinka_evolve";
+    state.optimizer.shinka = { ...DEFAULT_SHINKA_SETTINGS, max_parallel_proposals: parallel };
+    state.optimizer.proposer = { ...state.optimizer.proposer, subscription_cli: cli };
+    return repoRunRequest(state, options)?.shinka?.max_parallel_proposals;
+  };
+  assert.equal(sent("codex", 2), 1);
+  assert.equal(sent("claude", 4), 2);
+  assert.equal(sent("antigravity", 1), 1);
+  assert.equal(sent(null, 4), 4);
 });
 
 test("a repository run sends its cases only when it needs data", () => {
@@ -1042,4 +1019,26 @@ test("a clash that the .env got after the preview stops the run with its name (S
     })),
     (err: unknown) => err instanceof UndecidedEnvClashesError && err.names.join() === "LATE",
   );
+});
+
+test("a repository run sends the chosen split only when it needs data (SKY-1196)", () => {
+  const state = repoState();
+  state.inputs.cases = [{ input: { url: "/" } }];
+  state.inputs.mode = "pairs";
+  state.inputs.split = { train: 1, val: 0, test: 0 };
+  assert.equal(repoRunRequest(state, options)?.split, undefined);
+  state.task.needsData = true;
+  assert.deepEqual(repoRunRequest(state, options)?.split, { train: 1, val: 0, test: 0 });
+  state.inputs.split = { train: 0.7, val: 0.15, test: 0.149 };
+  const sent = repoRunRequest(state, options)?.split;
+  assert.ok(sent && Math.abs(sent.train + sent.val + sent.test - 1) < 1e-12);
+});
+
+test("single mode sends no split, as it neither shows nor checks one (SKY-1196)", () => {
+  const state = repoState();
+  state.task.needsData = true;
+  state.inputs.cases = [{ input: { url: "/" } }];
+  state.inputs.split = { train: 0, val: 0, test: 0 };
+  assert.equal(state.inputs.mode, "single");
+  assert.equal(repoRunRequest(state, options)?.split, undefined);
 });

@@ -33,11 +33,9 @@ export function isRefusedLocalHost(
 // Every app surface requires login — including ``/share/<token>``. A
 // recipient must authenticate so the backend resolves them to the role the
 // link grants (e.g. editor); a logged-out visitor bounces to /login and
-// returns via callbackUrl. ``api/auth`` (NextAuth), ``api/register``,
-// ``api/webauthn`` (passkey sign-in options), ``api/2fa`` (emailed
-// sign-in codes), ``api/password-reset`` and ``api/email-verify`` (the
-// login page's reset / verify flows) are excluded: all are hit by
-// logged-out visitors, so
+// returns via callbackUrl. ``api/auth`` (NextAuth), ``api/email-signin``
+// (emailed sign-in codes) and ``api/webauthn`` (passkey sign-in options) are
+// excluded: all are hit by logged-out visitors, so
 // guarding them would bounce the POSTs to /login and the flow would never
 // complete. Terms and Privacy are public legal disclosures and must remain
 // readable before someone creates an account. ``download`` is the public app
@@ -48,7 +46,11 @@ export function isRefusedLocalHost(
 // because a public (Explore-corpus) run must be openable signed-out — the
 // detail gate probes the anonymous public composite itself and bounces to
 // /login only when the run turns out not to be public. ``api/version`` is
-// read by the external uptime monitor, which never signs in. Every
+// read by the external uptime monitor, which never signs in.
+// ``oauth/client.json`` is the OAuth client document that MCP authorization
+// servers fetch with no session (SKY-1229). ``oauth/<callback id>/client.json``
+// is the per-server copy that local MCP sign-in uses, as Codex does; the id is
+// 12 base64url characters (SKY-1255). Every
 // ``public/`` entry (``fonts``, ``brand``, ``licenses``, the notices and licenses files) is excluded
 // too: signed-out pages load the bundled fonts, and a gated font request
 // gets the /login HTML back instead of the woff2. ``sw.js`` (the web push
@@ -57,7 +59,7 @@ export function isRefusedLocalHost(
 // ``/`` (the leading ``$``) is public too: a signed-out visitor gets the
 // landing page there and a signed-in one the dashboard (SKY-922).
 export const AUTH_GATED_PATTERN =
-  "/((?!$|download/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/register|api/webauthn|api/2fa|api/password-reset|api/email-verify|api/version|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|THIRD_PARTY_LICENSES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
+  "/((?!$|download/?$|login|terms|privacy|docs|blog|llms(?:-full)?\\.txt|optimizations|api/auth|api/email-signin|api/webauthn|api/version|oauth/client\\.json$|oauth/[A-Za-z0-9_-]{12}/client\\.json$|_next/static|_next/image|fonts/|brand/|licenses/|THIRD_PARTY_NOTICES\\.txt|THIRD_PARTY_LICENSES\\.txt|favicon\\.png|favicon-dark\\.png|apple-icon\\.png|notification-icon\\.png|sw\\.js|robots\\.txt|sitemap\\.xml).*)";
 const authGated = new RegExp(`^${AUTH_GATED_PATTERN}$`);
 
 // Added by ads, social sites and newsletters; the app never reads them.

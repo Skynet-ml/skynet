@@ -1,6 +1,6 @@
 """Provider-agnostic OAuth 2.0 authorization-code flow with PKCE.
 
-Google, Microsoft, GitHub, Notion and Supabase share one flow: mint an authorize URL
+Google, GitHub, Notion and Supabase share one flow: mint an authorize URL
 whose encrypted ``state`` carries the initiating user and the PKCE verifier,
 trade the code for tokens, and refresh when a token lapses. Each provider
 describes itself with an :class:`OAuthApp`; the Hugging Face connector
@@ -23,9 +23,8 @@ from cryptography.fernet import InvalidToken
 
 from ..api.errors import DomainError
 from ..config import settings
-from ..local import connector_relay
 from .transport import label
-from .vault import vault_cipher
+from .vault import ConnectorSecret, vault_cipher
 
 if TYPE_CHECKING:
     from .vault import ConnectorVault
@@ -91,15 +90,15 @@ def _require_client_id(app: OAuthApp) -> str:
     return app.client_id
 
 
-def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, account_label: str | None = None) -> str:
+def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, client: str | None = None) -> str:
     """Start the PKCE authorization-code flow for ``username``.
 
     Args:
         app: The provider's OAuth app.
         username: The app user linking their account.
         redirect_uri: Callback URL registered on the OAuth app.
-        account_label: Label chosen before sign-in (the Azure storage account),
-            carried through ``state`` so the callback stores it.
+        client: ``web`` or ``mac`` when an MCP connection sign-in starts the
+            flow (SKY-1240), so the callback ends it with a completion handle.
 
     Returns:
         The URL to send the browser to.
@@ -111,8 +110,8 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, account
     verifier = secrets.token_urlsafe(64)
     challenge = base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
     payload = {"p": app.provider, "u": username, "v": verifier, "r": redirect_uri}
-    if account_label:
-        payload["a"] = account_label
+    if client is not None:
+        payload["m"] = client
     state_payload = json.dumps(payload).encode("utf-8")
     state = vault_cipher().encrypt(state_payload).decode("ascii")
     params = {
@@ -140,7 +139,8 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
 
     Returns:
         The ``{"u": username, "v": verifier, "r": redirect_uri}`` payload,
-        plus ``"a"`` when an account label was chosen before sign-in.
+        plus ``"a"`` when an account label was chosen before sign-in and
+        ``"m"`` when an MCP connection sign-in started the flow.
 
     Raises:
         DomainError: 400 when the state is forged, tampered with, minted for
@@ -153,9 +153,53 @@ def parse_state(app: OAuthApp, state: str) -> dict[str, str]:
         raise DomainError("connectors.oauth_state_invalid", status=400) from exc
     if not all(isinstance(payload.get(k), str) for k in ("p", "u", "v", "r")) or payload["p"] != app.provider:
         raise DomainError("connectors.oauth_state_invalid", status=400)
-    if not isinstance(payload.get("a", ""), str):
+    if not isinstance(payload.get("a", ""), str) or not isinstance(payload.get("m", ""), str):
         raise DomainError("connectors.oauth_state_invalid", status=400)
     return payload
+
+
+def connection_client(state: str) -> str | None:
+    """Return the app of the MCP connection sign-in that minted a state, with no age check.
+
+    The provider callback has no session. It uses this to tell an MCP
+    connection sign-in (SKY-1240) from a plain link. The connection row
+    checks the age, so an old state still ends at the right app.
+
+    Args:
+        state: The ``state`` value from the callback, which may be forged.
+
+    Returns:
+        ``web`` or ``mac``, or ``None`` for a plain link or a state that does not decrypt.
+    """
+    try:
+        payload = json.loads(vault_cipher().decrypt(state.encode("ascii")))
+    except (InvalidToken, ValueError, UnicodeEncodeError, DomainError):
+        return None
+    client = payload.get("m") if isinstance(payload, dict) else None
+    return client if isinstance(client, str) else None
+
+
+def registered_redirect_uri(provider: str) -> str | None:
+    """Return the callback URL that the deployment registered on a provider's OAuth app.
+
+    Args:
+        provider: Provider slug.
+
+    Returns:
+        The configured URL, or ``None`` when the route's own URL is the registered one.
+    """
+    google = settings.google_oauth_redirect_uri
+    # One Google client serves Sheets and Drive; the derived Drive callback must be registered on it too.
+    if provider == "google_drive":
+        return google.replace("google_sheets", provider) if google else None
+    return {
+        "google_sheets": google,
+        "github": settings.github_oauth_redirect_uri,
+        "notion": settings.notion_oauth_redirect_uri,
+        "supabase": settings.supabase_oauth_redirect_uri,
+        "gitlab": settings.gitlab_oauth_redirect_uri,
+        "bitbucket": settings.bitbucket_oauth_redirect_uri,
+    }.get(provider)
 
 
 def _token_request(app: OAuthApp, form: dict[str, str]) -> TokenSet:
@@ -247,6 +291,18 @@ def refresh_tokens(app: OAuthApp, refresh_token: str) -> TokenSet:
     return _token_request(app, {"grant_type": "refresh_token", "refresh_token": refresh_token})
 
 
+def _usable(secret: ConnectorSecret) -> bool:
+    """Report whether a stored token works for at least :data:`REFRESH_LEEWAY` more.
+
+    Args:
+        secret: The stored link.
+
+    Returns:
+        ``True`` for a token with no known expiry or one that expires later.
+    """
+    return secret.expires_at is None or secret.expires_at - REFRESH_LEEWAY > datetime.now(UTC)
+
+
 def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> str:
     """Return a usable OAuth access token for ``username``, refreshing when stale.
 
@@ -267,32 +323,43 @@ def current_oauth_token(app: OAuthApp, vault: ConnectorVault, username: str) -> 
     secret = vault.resolve(username, app.provider)
     if secret is None:
         raise DomainError("connectors.not_connected", status=409, provider=label(app.provider))
-    if connector_relay.is_relay(secret):
-        # The Mac app holds no refresh token; hosted refreshes and hands over a fresh copy.
-        token = connector_relay.current_token(vault, username, app.provider, secret)
-        if token is None:
-            vault.mark_invalid(username, app.provider)
-            raise DomainError("connectors.expired", status=409, provider=label(app.provider))
-        return token
-    if secret.expires_at is None or secret.expires_at - REFRESH_LEEWAY > datetime.now(UTC):
+    if _usable(secret):
         return secret.access_token
     if not secret.refresh_token:
         vault.mark_invalid(username, app.provider)
         raise DomainError("connectors.expired", status=409, provider=label(app.provider))
-    try:
-        fresh = refresh_tokens(app, secret.refresh_token)
-    except DomainError as exc:
-        vault.mark_invalid(username, app.provider)
-        raise DomainError("connectors.expired", status=409, provider=label(app.provider)) from exc
-    view = vault.get(username, app.provider)
-    vault.save(
-        username,
-        app.provider,
-        access_token=fresh.access_token,
-        auth_method="oauth",
-        account_label=view.account_label if view else None,
-        refresh_token=fresh.refresh_token or secret.refresh_token,
-        expires_at=fresh.expires_at,
-        scopes=fresh.scope or (view.scopes if view else None),
-    )
-    return fresh.access_token
+    refused: list[DomainError] = []
+
+    def renew(current: ConnectorSecret) -> tuple[ConnectorSecret, str | None] | None:
+        """Refresh the locked link unless a parallel caller already did.
+
+        Args:
+            current: The link as stored, read under the row lock.
+
+        Returns:
+            The link to keep with its granted scopes, or ``None`` when it cannot be refreshed.
+        """
+        if _usable(current):
+            return current, None
+        if not current.refresh_token:
+            return None
+        try:
+            fresh = refresh_tokens(app, current.refresh_token)
+        except DomainError as exc:
+            refused.append(exc)
+            return None
+        renewed = ConnectorSecret(
+            access_token=fresh.access_token,
+            refresh_token=fresh.refresh_token or current.refresh_token,
+            expires_at=fresh.expires_at,
+            auth_method="oauth",
+            account_label=current.account_label,
+        )
+        return renewed, fresh.scope
+
+    kept = vault.refresh_locked(username, app.provider, renew)
+    if kept is None:
+        raise DomainError("connectors.expired", status=409, provider=label(app.provider)) from (
+            refused[0] if refused else None
+        )
+    return kept.access_token

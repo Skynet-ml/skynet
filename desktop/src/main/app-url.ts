@@ -31,6 +31,54 @@ export function parseLinkCallback(raw: string): LinkCallback | null {
   return { kind: "code", code, state };
 }
 
+/** Same value as the connectors API's desktop return URL. */
+export const CONNECTORS_CALLBACK = `${APP_SCHEME}://connectors/callback`;
+
+export type ConnectorsCallback = {
+  kind: "connectors-callback";
+  status: "authorized" | "failed";
+  connection: string | null;
+  /** The one-time completion handle of an authorized sign-in; null when it failed. */
+  handle: string | null;
+  error: string | null;
+};
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
+// The API makes the handle with secrets.token_urlsafe and accepts up to 128 characters.
+const HANDLE = /^[A-Za-z0-9_-]{1,128}$/;
+
+/**
+ * Read the skynet://connectors/callback URL that the browser opens after a
+ * connector sign-in. An authorized sign-in carries the connection and a
+ * one-time handle; the window posts the handle to the API's finish route,
+ * which links the account only for its owner. The URL never carries a code or
+ * a token. Any other skynet:// URL, an unknown status, a connection that is
+ * not a UUID, or an authorized URL without a valid connection and handle gives
+ * null. An error that is not a plain key becomes null, so the page never shows
+ * text from the URL.
+ */
+export function parseConnectorsCallback(raw: string): ConnectorsCallback | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== `${APP_SCHEME}:` || url.host !== "connectors" || url.pathname !== "/callback" || url.username || url.password) return null;
+  const status = url.searchParams.get("status");
+  if (status !== "authorized" && status !== "failed") return null;
+  const connection = url.searchParams.get("connection");
+  if (connection !== null && !UUID.test(connection)) return null;
+  if (status === "authorized") {
+    const handle = url.searchParams.get("handle");
+    if (connection === null || handle === null || !HANDLE.test(handle)) return null;
+    return { kind: "connectors-callback", status, connection, handle, error: null };
+  }
+  const error = url.searchParams.get("error");
+  return { kind: "connectors-callback", status, connection, handle: null, error: error !== null && ERROR_KEY.test(error) ? error : null };
+}
+
 /** The skynet:// URL in a second instance's argv (how Windows and Linux pass it), if any. */
 export function appUrlFromArgv(argv: readonly string[]): string | null {
   return argv.find((arg) => arg.startsWith(`${APP_SCHEME}://`)) ?? null;

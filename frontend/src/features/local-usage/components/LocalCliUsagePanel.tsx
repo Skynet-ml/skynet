@@ -18,14 +18,23 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Segmented } from "@/shared/ui/segmented";
-import { postCliLogin, postCliLogout, postCodexReset, useLocalCliUsage } from "../hooks/use-local-cli-usage";
+import {
+  SETUP_CLIS,
+  loadLoginFolders,
+  postCliLogin,
+  postCliLogout,
+  postCliReset,
+  readSetups,
+  subscribeSetups,
+  useLocalCliUsage,
+} from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
+  RESET_RESULT_KEYS,
   formatCount,
   formatCredits,
   formatPercent,
   formatReset,
-  formatTime,
   afterSignOut,
   markSignedOut,
   signInFrom,
@@ -36,21 +45,23 @@ import {
   type CliLoginResult,
   type CliLogoutStatus,
   type CliModelLimit,
-  type CliProductShare,
   type CliSignIn,
   type CliQuotaWindow,
   type CliUsageEntry,
   type CliUsageReport,
   type CliUsageWindow,
-  type CodexResetOutcome,
+  type CliResetOutcome,
 } from "../lib/cli-usage";
 import {
+  readEndedLogouts,
   readFailedLogouts,
   readLogouts,
+  setEndedLogout,
   setFailedLogout,
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
+import { SubscriptionsSetup } from "./SubscriptionsSetup";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
@@ -167,24 +178,6 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function ShareRow({ share, locale }: { share: CliProductShare; locale: string }) {
-  return (
-    <div className="grid grid-cols-[minmax(0,10rem)_1fr_auto] items-center gap-x-4">
-      <p className="truncate text-sm">{share.name}</p>
-      <ProgressBar value={share.percent} aria-label={share.name} />
-      <span className="text-sm tabular-nums text-muted-foreground">{formatPercent(share.percent, locale)}</span>
-    </div>
-  );
-}
-
-const RESULT_KEYS: Record<CodexResetOutcome, MessageKey> = {
-  reset: "localUsage.reset.done",
-  alreadyRedeemed: "localUsage.reset.done",
-  nothingToReset: "localUsage.reset.nothing",
-  noCredit: "localUsage.reset.none",
-  error: "localUsage.reset.failed",
-};
-
 /** The round icon well that starts each credits row, so the rows read as one set. */
 function IconWell({ children }: { children: ReactNode }) {
   return (
@@ -205,18 +198,18 @@ function CodexCredits({
 }: {
   credits: CliCredits;
   locale: string;
-  onReset?: () => Promise<CodexResetOutcome>;
+  onReset?: () => Promise<CliResetOutcome>;
 }) {
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
-  const [outcome, setOutcome] = useState<CodexResetOutcome | null>(null);
+  const [outcome, setOutcome] = useState<CliResetOutcome | null>(null);
   const count = credits.resets_available ?? 0;
   const success = outcome === "reset" || outcome === "alreadyRedeemed";
 
   const redeem = async () => {
     if (!onReset) return;
     setPending(true);
-    const next = await onReset().catch((): CodexResetOutcome => "error");
+    const next = await onReset().catch((): CliResetOutcome => "error");
     setPending(false);
     setConfirming(false);
     setOutcome(next);
@@ -277,7 +270,7 @@ function CodexCredits({
             ) : outcome === "error" ? (
               <Warning className="size-4 shrink-0" aria-hidden="true" />
             ) : null}
-            {msg(RESULT_KEYS[outcome])}
+            {msg(RESET_RESULT_KEYS[outcome], { cli: cliLabel("codex") })}
           </span>
         )}
       </p>
@@ -330,6 +323,7 @@ function useCliAccess(
     readFailedLogouts,
   ).has(cli);
   const signOutFailed = ownSignOutFailed || sharedSignOutFailed;
+  const signedOutHere = useSyncExternalStore(subscribeLogouts, readEndedLogouts, readEndedLogouts).has(cli);
   // A request that ends after the user moves to another tab or account state must not write its own result
   // there, also when the user comes back to the same tab before it ends. So each reset counts, not the account
   // text. The panel's shared sign-out note has its own rule, below.
@@ -350,6 +344,12 @@ function useCliAccess(
   useEffect(() => {
     if (!signedIn && !loggingOut) setFailedLogout(cli, false);
   }, [cli, signedIn, loggingOut]);
+  // A new sign-in replaces the revoked-token advice; only a change to signed in clears it.
+  const wasSignedIn = useRef(`${cli}:${signedIn}`);
+  useEffect(() => {
+    if (signedIn && wasSignedIn.current === `${cli}:false`) setEndedLogout(cli, false);
+    wasSignedIn.current = `${cli}:${signedIn}`;
+  }, [cli, signedIn]);
   // The shared note shows also when the logout fails after the user comes back to the tab, because the
   // failure puts the CLI back to signed in. It goes when the user leaves the tab, so it does not stay forever.
   const lastCli = useRef(cli);
@@ -407,6 +407,8 @@ function useCliAccess(
     const started = shown;
     setSignOutFailed(false);
     const status = await track(() => onSignOut(cli).catch((): CliLogoutStatus => "error"));
+    // Set before the check below: the revoke note must show also when the account state changed meanwhile.
+    setEndedLogout(cli, status === "signed_out");
     if (liveShown.current !== started) return;
     setSignOutFailed(status !== "signed_out");
   };
@@ -434,6 +436,10 @@ function useCliAccess(
           <Warning className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           {msg("localUsage.signedOut", { cli: name })}
         </p>
+      )}
+      {/* Sign-out deletes only the local copy of the one-year setup-token; Anthropic keeps it valid (SKY-1246). */}
+      {!signedIn && signedOutHere && cli === "claude" && (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.revokeClaudeToken")}</p>
       )}
       <p aria-live="polite" className="text-xs text-muted-foreground empty:hidden">
         {result?.status === "started" && (
@@ -469,20 +475,21 @@ function CliQuota({
 }: {
   entry: CliUsageEntry;
   locale: string;
-  onCodexReset?: () => Promise<CodexResetOutcome>;
+  onCodexReset?: () => Promise<CliResetOutcome>;
   access: ReactNode;
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
   const windows = CLI_USAGE_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
-  const capUntil = entry.cap ? formatTime(entry.cap.reset_at, locale) : null;
   const models = quota.models ?? [];
-  const products = quota.products ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
     <div className="flex flex-col gap-4">
       {access}
       {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
+      {quota.status === "unknown" && (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.unknown", { cli: name })}</p>
+      )}
       {quota.status === "ok" && windows.length === 0 && (
         <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
       )}
@@ -493,19 +500,6 @@ function CliQuota({
       {models.map((model) => (
         <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />
       ))}
-      {capUntil && (
-        <p className="flex items-center gap-1.5 text-xs text-[var(--warning)]">
-          <Warning className="size-3.5 shrink-0" aria-hidden="true" />
-          {msg("localUsage.capped", { time: capUntil })}
-        </p>
-      )}
-      {products.length > 0 && (
-        <Section title={msg("localUsage.products")}>
-          {products.map((share) => (
-            <ShareRow key={share.name} share={share} locale={locale} />
-          ))}
-        </Section>
-      )}
       {credits && (
         <Section title={msg("localUsage.extras")}>
           <CodexCredits credits={credits} locale={locale} onReset={onCodexReset} />
@@ -529,7 +523,7 @@ export function LocalCliUsageView({
   failed: boolean;
   defaultCli?: CliProvider;
   /** Uses one free Codex limit reset; absent hides the button. */
-  onCodexReset?: () => Promise<CodexResetOutcome>;
+  onCodexReset?: () => Promise<CliResetOutcome>;
   /** Starts a CLI's own sign-in; absent shows the terminal command instead. */
   onSignIn?: (cli: CliProvider) => Promise<CliLoginResult>;
   /** Signs a CLI out on this computer; absent hides the button. */
@@ -541,7 +535,8 @@ export function LocalCliUsageView({
   const access = useCliAccess(
     cli,
     entry?.quota.status === "ok",
-    entry !== undefined && entry.quota.status !== "unavailable",
+    // An answer Skynet cannot read does not say whether the CLI is signed in.
+    entry !== undefined && entry.quota.status !== "unavailable" && entry.quota.status !== "unknown",
     onSignIn,
     onSignOut,
   );
@@ -615,9 +610,28 @@ export function LocalCliUsagePanel() {
       window.clearTimeout(stop);
     };
   }, [report, signIn, reload]);
+  // A CLI that the setup signed in has usage to show: read it at once.
+  const setups = useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  const ready = SETUP_CLIS.filter((cli) => setups[cli].step === "done").join(",");
+  const lastReady = useRef(ready);
+  useEffect(() => {
+    // The hook reads usage on mount; only a CLI that becomes ready later needs a new read.
+    const before = lastReady.current;
+    lastReady.current = ready;
+    if (ready && ready !== before) reload();
+  }, [ready, reload]);
+  // The usage rows sign in and out too: when an account state changes, read the setup rows again.
+  // The setup reads the folders when it mounts, so the first report needs no read of its own.
+  const accounts = report?.clis.map((entry) => `${entry.cli}:${entry.quota.status === "reconnect"}`).join(",");
+  const lastAccounts = useRef(accounts);
+  useEffect(() => {
+    const before = lastAccounts.current;
+    lastAccounts.current = accounts;
+    if (before !== undefined && accounts !== undefined && accounts !== before) void loadLoginFolders(true);
+  }, [accounts]);
   if (!isLocalMode()) return null;
   const onCodexReset = async () => {
-    const outcome = await postCodexReset();
+    const outcome = await postCliReset("codex");
     reload();
     return outcome;
   };
@@ -643,13 +657,16 @@ export function LocalCliUsagePanel() {
     return status;
   };
   return (
-    <LocalCliUsageView
-      report={report}
-      loading={loading}
-      failed={failed}
-      onCodexReset={onCodexReset}
-      onSignIn={onSignIn}
-      onSignOut={onSignOut}
-    />
+    <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
+      <SubscriptionsSetup variant="settings" />
+      <LocalCliUsageView
+        report={report}
+        loading={loading}
+        failed={failed}
+        onCodexReset={onCodexReset}
+        onSignIn={onSignIn}
+        onSignOut={onSignOut}
+      />
+    </div>
   );
 }

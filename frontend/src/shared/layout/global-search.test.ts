@@ -37,7 +37,6 @@ stub("@/shared/hooks/use-linked-account", {
   useLinkedAccount: () => undefined,
   unlinkHostedAccount: () => Promise.resolve(),
 });
-stub("@/shared/layout/account-menu", { startHostedSignIn: () => {} });
 
 // Render the palette contents without the dialog's client-only portal.
 const inline = ({ children }: React.PropsWithChildren) =>
@@ -57,7 +56,7 @@ const { GlobalSearch, mergeChatRows } = await jiti.import<{
 }>("./global-search");
 const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string }[] }>("@/shared/lib/app-pages");
 
-void test("Downloads stays searchable on the web but not in the desktop app", () => {
+void test("Downloads and Storage stay searchable on the web but not in the desktop app", () => {
   const previousMode = process.env.APP_LOCAL_MODE;
   try {
     for (const local of [false, true, false]) {
@@ -66,7 +65,8 @@ void test("Downloads stays searchable on the web but not in the desktop app", ()
       for (const page of APP_PAGES) {
         assert.equal(
           html.includes(`id="global-search-page-${page.id}"`),
-          !(local && page.id === "download"),
+          // The server render has no Local/Web pick, so it shows the Mac's own data.
+          !(local && (page.id === "download" || page.id === "storage")),
           `${local}: ${page.id}`,
         );
       }

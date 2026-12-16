@@ -25,7 +25,6 @@ from .protocol import BudgetExhaustedError, EngineContext, EvalServer, Result, T
 GEPA_REVISION = "0632cdb5dcc052e690eab439e1b4a7e3e9cfe407"
 GEPA_SOURCE = f"git+https://github.com/gepa-ai/gepa@{GEPA_REVISION}"
 SHINKA_VERSION = "0.0.7"
-SHINKA_SOURCE = f"shinka-evolve=={SHINKA_VERSION}"
 # AutoResearch is the app's own engine, so its provenance is a version, not an
 # upstream pin. The label is stored with each run's engine provenance, so it keeps
 # its pre-rename prefix.

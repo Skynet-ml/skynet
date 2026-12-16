@@ -14,6 +14,7 @@ import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
+import { AnsweredQuestion } from "./answered-question";
 import type { AgentMessage, AgentThinking, AgentToolCall, ChatCompaction } from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
@@ -35,7 +36,6 @@ interface ChatTranscriptProps {
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
   stepLabel?: (call: AgentToolCall) => string | null;
   toolCallsBeforeContent?: boolean;
-  onRunCode?: (code: string, language: string) => void;
   /** Which links in agent answers stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
   /** What an agent message shows after its text once its turn ends, such as the files it edited. */
@@ -50,6 +50,10 @@ interface ChatTranscriptProps {
   compacting?: React.ReactNode;
   /** A line drawn before a turn's user message, such as a model change; given the message's index. */
   renderBeforeUser?: (userIndex: number) => React.ReactNode;
+  /** The questions a user message answers through the picker; that message then shows as the answered card. */
+  answeredQuestion?: (
+    userIndex: number,
+  ) => { answers: Array<{ question: string; answer: string }>; note: string; declined?: boolean } | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -70,7 +74,6 @@ export function ChatTranscript({
   stepKind,
   stepLabel,
   toolCallsBeforeContent,
-  onRunCode,
   allowLink,
   renderAfterContent,
   animatePairs,
@@ -79,6 +82,7 @@ export function ChatTranscript({
   renderCompaction,
   compacting,
   renderBeforeUser,
+  answeredQuestion,
 }: ChatTranscriptProps) {
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState("");
@@ -204,6 +208,7 @@ export function ChatTranscript({
           <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
         ));
 
+    const answered = pair.user && !isEditing ? answeredQuestion?.(pair.user.index) : null;
     const separatorAt = separators.get(pair.key) ?? null;
     return (
       <>
@@ -218,6 +223,17 @@ export function ChatTranscript({
               onSubmit={submitEdit}
               onCancel={cancelEdit}
               disabled={streaming}
+            />
+          ) : answered ? (
+            <AnsweredQuestion
+              answers={answered.answers}
+              note={answered.note}
+              declined={answered.declined}
+              text={pair.user.msg.content}
+              editable={!streaming}
+              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
+              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+              createdAt={pair.user.msg.createdAt}
             />
           ) : (
             <UserBubble
@@ -246,7 +262,6 @@ export function ChatTranscript({
                 stepKind={stepKind}
                 stepLabel={stepLabel}
                 toolCallsBeforeContent={toolCallsBeforeContent}
-                onRunCode={onRunCode}
                 allowLink={allowLink}
                 afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
                 className="max-w-full"

@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from functools import partial
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, field_validator, model_serializer
+from pydantic import BaseModel, Field, field_validator
 
 from ..billing import ProviderKeyVault, payload_uses_token_source
 from ..billing.budgets import (
@@ -40,9 +40,11 @@ from ..config import settings
 from ..constants import OPTIMIZATION_TYPE_BLACKBOX, TOKEN_SOURCE_MANAGED
 from ..exceptions import ServiceError
 from ..models import BlackboxRunRequest
+from ..models.blackbox import STORED_PAYLOAD_CONTEXT
 from ..sandbox.image_registry import image_registry
 from ..service_gateway.optimization.blackbox.native_runtime import check_native_runtime
 from ..service_gateway.optimization.blackbox.preflight import judge_lifetime_seconds, preflight_lifetime_seconds
+from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..storage import get_job_store
 from ..storage.preflights import PreflightStore
 from ..worker.loop_host import provider_message
@@ -59,7 +61,7 @@ from ..worker.repo_staging import (
 )
 from ..worker.unified_aliases import alias_blackbox_metric_model
 from ..worker.vercel_dspy import run_vercel_dspy
-from .agent_engine import fill_proposer_host_cli
+from .agent_engine import check_subscription_clis
 from .errors import DomainError
 from .model_billing import enforce_local_mode_sources, enforce_raw_local_mode_sources, normalize_model_token_sources
 from .preflight_progress import report_preflight_phase
@@ -126,52 +128,14 @@ class WizardPreflightResponse(BaseModel):
     # A repository run's effective environment: what versions may change,
     # what stays protected, and which network and services each step gets.
     environment: dict[str, Any] | None = None
-    # The proposer CLI this check ran on. A client may send it back with
-    # ``host_cli_auto: true``, so that changed readiness does not make the
-    # server pick another CLI and refuse the evidence. Without the mark it is
-    # a picked CLI, which replaces a repository's [proposer] entry (SKY-753).
-    # The web wizard does not send it back; the submit fills the CLI again.
-    proposer_host_cli: Literal["codex", "claude", "antigravity"] | None = None
-
-    @model_serializer(mode="wrap")
-    def _keep_proposer_host_cli(self, handler: SerializerFunctionWrapHandler):
-        """Keep the check's proposer CLI in the output even when it is null.
-
-        The routes drop null fields, and a missing key lets the submit pick a
-        CLI from the engine as it is now. The null must reach the submit.
-
-        Args:
-            handler: Pydantic's default serializer for this model.
-
-        Returns:
-            The serialized response, with ``proposer_host_cli`` whenever the check set it.
-        """
-        data = handler(self)
-        if "proposer_host_cli" in self.model_fields_set:
-            data["proposer_host_cli"] = self.proposer_host_cli
-        return data
 
 
-def _proposer_host_cli(payload: dict[str, Any]) -> str | None:
-    """Read the proposer CLI a setup payload resolved.
-
-    Args:
-        payload: A black-box setup payload.
-
-    Returns:
-        The proposer's ``host_cli``, or ``None`` when the payload names none.
-    """
-    proposer = payload.get("proposer")
-    return proposer.get("host_cli") if isinstance(proposer, dict) else None
-
-
-def _canonical_execution_payload(request: WizardPreflightRequest, username: str, job_store: Any) -> dict[str, Any]:
+def _canonical_execution_payload(request: WizardPreflightRequest, username: str) -> dict[str, Any]:
     """Apply the submission schema before hashing complete execution inputs.
 
     Args:
         request: Full execution preflight request.
         username: Authenticated owner replacing any client-supplied identity.
-        job_store: Job store whose engine holds the caller's agent engine setting.
 
     Returns:
         The same canonical JSON shape the submission endpoint will attach.
@@ -180,7 +144,7 @@ def _canonical_execution_payload(request: WizardPreflightRequest, username: str,
     typed = BlackboxRunRequest.model_validate(payload)
     requested_source = typed.token_source
     model_configs, _ = normalize_model_token_sources(typed)
-    fill_proposer_host_cli(job_store, username, typed)
+    check_subscription_clis(typed)
     enforce_local_mode_sources(typed, requested_source, model_configs)
     return typed.model_dump(mode="json", by_alias=True)
 
@@ -349,8 +313,9 @@ def _verify_anything(
     if models is not None and optimizer_ready:
         public = {key: value for key, value in payload.items() if not key.startswith("_")}
         # The request accepts only a repository run (SKY-834), and every
-        # repository run calls its models through a native harness.
-        typed = BlackboxRunRequest.model_validate(public)
+        # repository run calls its models through a native harness. The check
+        # row can hold a proposer field that SKY-1219 removed, so read it as stored.
+        typed = BlackboxRunRequest.model_validate(public, context=STORED_PAYLOAD_CONTEXT)
         optimizer_index = next(index for index, check in enumerate(result["checks"]) if check.get("key") == "optimizer")
         result["checks"][optimizer_index] = _engine_readiness(typed)
         # The box's budget hold and the model holds overlapped, so a balance that
@@ -459,8 +424,7 @@ def run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) ->
     Returns:
         Durable scoped checks and current budget state.
     """
-    # Gate before the check claims evidence or spends: a hosted check must not
-    # bill a subscription or host-CLI run as managed.
+    # Gate before the check claims evidence or spends: no check runs the removed subscription source.
     enforce_raw_local_mode_sources(request.payload)
     return _run_preflight(request, user, job_store)
 
@@ -480,10 +444,7 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
     budgets = BudgetService(engine=job_store.engine)
     evidence = PreflightStore(job_store.engine)
     if request.scope == "execution":
-        request = request.model_copy(
-            update={"payload": _canonical_execution_payload(request, user.username, job_store)}
-        )
-    host_cli = _proposer_host_cli(request.payload)
+        request = request.model_copy(update={"payload": _canonical_execution_payload(request, user.username)})
     try:
         snapshot = budgets.get(request.execution_budget_id, user.username)
         if snapshot.revision != request.execution_budget_revision:
@@ -511,7 +472,7 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
         raise execution_budgets.budget_http_error(error) from error
     if claim.token is None:
         return WizardPreflightResponse.model_validate(
-            {**claim.document, "budget": execution_budgets.budget_response(snapshot), "proposer_host_cli": host_cli}
+            {**claim.document, "budget": execution_budgets.budget_response(snapshot)}
         )
     try:
         with evidence.heartbeat(claim.document["id"], claim_token=claim.token):
@@ -549,7 +510,7 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
                     result={"checks": [_check("setup", "failed", str(error))]},
                 )
                 return WizardPreflightResponse.model_validate(
-                    {**document, "budget": execution_budgets.budget_response(snapshot), "proposer_host_cli": host_cli}
+                    {**document, "budget": execution_budgets.budget_response(snapshot)}
                 )
             parent_request = request.model_copy(update={"payload": parent_payload})
             status, result = _perform_preflight(
@@ -571,9 +532,7 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
             document = evidence.finish(claim.document["id"], claim_token=claim.token, status=status, result=result)
     except BudgetError as error:
         raise execution_budgets.budget_http_error(error) from error
-    return WizardPreflightResponse.model_validate(
-        {**document, "budget": execution_budgets.budget_response(snapshot), "proposer_host_cli": host_cli}
-    )
+    return WizardPreflightResponse.model_validate({**document, "budget": execution_budgets.budget_response(snapshot)})
 
 
 def _perform_preflight(
@@ -641,6 +600,7 @@ def _perform_preflight(
             lifetime_seconds=lifetime_seconds,
             parent_hosts=PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload) else (),
             provider=payload.get("sandbox_provider"),
+            login_cli=login_cli(payload, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             payload,
@@ -879,6 +839,7 @@ def judge_scorer(
             lifetime_seconds=math.ceil(judge_lifetime_seconds(source, case_count)),
             parent_hosts=PACKAGE_REGISTRY_HOSTS,
             provider=source.get("sandbox_provider"),
+            login_cli=login_cli(source, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             source,

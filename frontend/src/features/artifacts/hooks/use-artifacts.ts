@@ -12,8 +12,8 @@ import type { ArtifactKind, ArtifactSummary, LibraryEntry, ReceivedShare } from 
  */
 
 export const ARTIFACT_OPEN_EVENT = "skynet:artifact-open";
-export const ARTIFACT_DRAFT_EVENT = "skynet:artifact-draft";
-export const ARTIFACT_DRAFT_END_EVENT = "skynet:artifact-draft-end";
+const ARTIFACT_DRAFT_EVENT = "skynet:artifact-draft";
+const ARTIFACT_DRAFT_END_EVENT = "skynet:artifact-draft-end";
 
 /** The selection key of the Changes tab. */
 export const CHANGES_TAB = "changes";

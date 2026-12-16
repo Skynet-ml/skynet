@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 const unifiedRunUrl = new URL("../../../shared/types/unified-run.ts", import.meta.url).href;
 const secretHostsUrl = new URL("../../../shared/lib/secret-hosts.ts", import.meta.url).href;
+const cliProvidersUrl = new URL("../../../shared/lib/cli-providers.ts", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -12,6 +13,9 @@ registerHooks({
     }
     if (specifier === "@/shared/lib/secret-hosts") {
       return { shortCircuit: true, url: secretHostsUrl };
+    }
+    if (specifier === "@/shared/lib/cli-providers") {
+      return { shortCircuit: true, url: cliProvidersUrl };
     }
     if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };

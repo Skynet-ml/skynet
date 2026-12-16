@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import subprocess
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -17,12 +16,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.pool import StaticPool
 
-from ...brand import APP_NAME
 from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault
-from ...i18n_en import t_en
-from ...local import connector_relay, hosted_link
+from ...local import hosted_link
 from ...local.tests.fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 from ...storage.models import UserConnectorModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -98,7 +95,7 @@ def client(engine: Engine) -> TestClient:
 
 
 def _link(client: TestClient, hosted: FakeHosted) -> None:
-    """Run start, consent and callback through the routes.
+    """Run start, the hosted sign-in and finish through the routes.
 
     Args:
         client: The test client.
@@ -106,9 +103,8 @@ def _link(client: TestClient, hosted: FakeHosted) -> None:
     """
     url = client.post("/local/hosted-link/start", json={"device_name": "Test Mac"}).json()["authorize_url"]
     _redirect, code, state = hosted.authorize(url)
-    response = client.get("/local/hosted-link/callback", params={"code": code, "state": state})
+    response = client.post("/local/hosted-link/finish", json={"code": code, "state": state})
     assert response.status_code == 200
-    assert html.escape(t_en("hosted_link.page_linked_title")) in response.text
 
 
 def test_routes_are_hidden_outside_local_mode(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,7 +117,6 @@ def test_routes_are_hidden_outside_local_mode(client: TestClient, monkeypatch: p
     monkeypatch.setattr(settings, "local_mode", False)
 
     assert client.post("/local/hosted-link/start", json={}).status_code == 404
-    assert client.get("/local/hosted-link/callback", params={"code": "c", "state": "s"}).status_code == 404
     assert client.post("/local/hosted-link/finish", json={"code": "c", "state": "s"}).status_code == 404
     assert client.get("/local/hosted-link/status").status_code == 404
     assert client.post("/local/hosted-link/unlink").status_code == 404
@@ -154,24 +149,6 @@ def test_link_status_whoami_balance_unlink(client: TestClient, hosted: FakeHoste
     assert client.get("/local/hosted-link/status").json() == {"linked": False}
 
 
-def test_callback_errors_render_a_page(client: TestClient, hosted: FakeHosted) -> None:
-    """A bad state or a declined consent shows a page with the error, not JSON.
-
-    Args:
-        client: The test client.
-        hosted: The fake hosted server.
-    """
-    bad = client.get("/local/hosted-link/callback", params={"code": "c", "state": "forged"})
-    declined = client.get("/local/hosted-link/callback", params={"error": "access_denied"})
-
-    assert bad.status_code == 400
-    assert "Start the link again" in bad.text
-    assert html.escape(t_en("hosted_link.page_failed_title")) in bad.text
-    assert "<script>" not in bad.text
-    assert declined.status_code == 400
-    assert hosted.calls == []
-
-
 def test_revoked_link_answers_401(client: TestClient, hosted: FakeHosted) -> None:
     """After a website Remove, the Mac gets 401 ``hosted_link.revoked`` and is unlinked.
 
@@ -189,30 +166,8 @@ def test_revoked_link_answers_401(client: TestClient, hosted: FakeHosted) -> Non
     assert client.get("/local/hosted-link/status").json() == {"linked": False}
 
 
-def test_success_page_uses_the_catalog(client: TestClient, hosted: FakeHosted) -> None:
-    """The success page shows the Mac and the account, opens the app and has no button.
-
-    Args:
-        client: The test client.
-        hosted: The fake hosted server.
-    """
-    url = client.post("/local/hosted-link/start", json={"device_name": "Test Mac"}).json()["authorize_url"]
-    _redirect, code, state = hosted.authorize(url)
-
-    page = client.get("/local/hosted-link/callback", params={"code": code, "state": state})
-
-    assert page.status_code == 200
-    assert f"<title>{html.escape(APP_NAME)}</title>" in page.text
-    for key in ("page_linked_title", "page_linked_lead", "page_device_label", "page_account_label"):
-        assert html.escape(t_en(f"hosted_link.{key}")) in page.text
-    assert "<dd>dana@example.test</dd>" in page.text
-    assert 'class="button"' not in page.text
-    assert html.escape(t_en("hosted_link.page_open_app")) not in page.text
-    assert "location.href='skynet://open'" in page.text
-
-
-def test_connector_state_gives_the_state_invalid_page(client: TestClient, hosted: FakeHosted) -> None:
-    """A connector OAuth state sent to the link callback gives a 400 page, not a 500.
+def test_connector_state_is_refused_at_finish(client: TestClient, hosted: FakeHosted) -> None:
+    """A connector OAuth state sent to the finish route gives 400, not a 500.
 
     Args:
         client: The test client.
@@ -230,23 +185,21 @@ def test_connector_state_gives_the_state_invalid_page(client: TestClient, hosted
     url = oauth.build_authorize_url(app, _USER, "http://127.0.0.1:8110/connectors/callback")
     state = parse_qs(urlsplit(url).query)["state"][0]
 
-    page = client.get("/local/hosted-link/callback", params={"code": "c", "state": state})
+    response = client.post("/local/hosted-link/finish", json={"code": "c", "state": state})
 
-    assert page.status_code == 400
-    assert html.escape(t_en("hosted_link.state_invalid")) in page.text
+    assert response.status_code == 400
+    assert response.json()["code"] == "hosted_link.state_invalid"
     assert hosted.calls == []
 
 
-def test_app_callback_flow_finishes_through_the_finish_route(client: TestClient, hosted: FakeHosted) -> None:
-    """The Mac app asks for the skynet:// callback and posts the code and state it receives.
+def test_link_finishes_through_the_finish_route(client: TestClient, hosted: FakeHosted) -> None:
+    """The link returns to the skynet:// callback, and the app posts the code and state it receives.
 
     Args:
         client: The test client.
         hosted: The fake hosted server.
     """
-    url = client.post("/local/hosted-link/start", json={"device_name": "Test Mac", "app_callback": True}).json()[
-        "authorize_url"
-    ]
+    url = client.post("/local/hosted-link/start", json={"device_name": "Test Mac"}).json()["authorize_url"]
     redirect, code, state = hosted.authorize(url)
     assert redirect == hosted_link.APP_CALLBACK_URI == "skynet://link/callback"
 
@@ -285,7 +238,7 @@ def _consent_device_name(client: TestClient) -> str:
     Returns:
         The ``device_name`` query value.
     """
-    url = client.post("/local/hosted-link/start", json={"app_callback": True}).json()["authorize_url"]
+    url = client.post("/local/hosted-link/start", json={}).json()["authorize_url"]
     return parse_qs(urlsplit(url).query)["device_name"][0]
 
 
@@ -369,8 +322,8 @@ def test_start_falls_back_to_the_host_name_then_mac(
     assert _consent_device_name(client) == "Mac"
 
 
-def test_connector_relay_copies_the_hosted_oauth_token(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
-    """Connect copies hosted's OAuth token into the local vault and never returns it.
+def test_deleted_relay_route_answers_404(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac has no route that copies a hosted provider token any more (SKY-1239).
 
     Args:
         client: The test client.
@@ -378,43 +331,30 @@ def test_connector_relay_copies_the_hosted_oauth_token(client: TestClient, engin
         hosted: The fake hosted server.
     """
     _link(client, hosted)
-    hosted.connectors["github"] = {"provider": "github", "access_token": "gho_relay", "account_label": "dana"}
+    calls = len(hosted.calls)
 
     response = client.post("/local/hosted-link/connectors/github")
 
-    assert response.json() == {"connected": True}
-    assert "gho_relay" not in response.text
-    secret = ConnectorVault(engine).resolve(_USER, "github")
-    assert secret is not None
-    assert (secret.access_token, secret.auth_method) == ("gho_relay", connector_relay.RELAY_AUTH_METHOD)
-
-
-def test_connector_relay_without_hosted_connection(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
-    """When hosted has no OAuth connection, the answer says so and nothing is stored.
-
-    Args:
-        client: The test client.
-        engine: Local database.
-        hosted: The fake hosted server.
-    """
-    _link(client, hosted)
-
-    response = client.post("/local/hosted-link/connectors/github")
-
-    assert response.json() == {"connected": False}
+    assert response.status_code == 404
+    assert len(hosted.calls) == calls
     assert ConnectorVault(engine).resolve(_USER, "github") is None
 
 
-def test_connector_relay_rejects_bad_provider_and_unlinked_mac(client: TestClient, hosted: FakeHosted) -> None:
-    """A provider without OAuth is 404; a Mac with no link is 409 ``not_linked``.
+@pytest.mark.parametrize("local_mode", [True, False])
+def test_router_start_drops_old_mac_tokens_only_on_the_mac(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, local_mode: bool
+) -> None:
+    """Building the router at start deletes the old Mac tokens in local mode only (SKY-1239, SKY-1265).
 
     Args:
-        client: The test client.
-        hosted: The fake hosted server.
+        engine: Local database.
+        monkeypatch: Pytest fixture used to set local mode and record the cleanup.
+        local_mode: Whether the backend runs on the Mac.
     """
-    unknown = client.post("/local/hosted-link/connectors/webhook")
-    unlinked = client.post("/local/hosted-link/connectors/github")
+    cleaned: list[Engine] = []
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+    monkeypatch.setattr(hosted_link, "drop_old_mac_tokens", cleaned.append)
 
-    assert (unknown.status_code, unknown.json()["code"]) == (404, "connectors.unknown_provider")
-    assert (unlinked.status_code, unlinked.json()["code"]) == (409, "hosted_link.not_linked")
-    assert hosted.calls == []
+    create_local_hosted_link_router(job_store=SimpleNamespace(engine=engine))
+
+    assert cleaned == ([engine] if local_mode else [])

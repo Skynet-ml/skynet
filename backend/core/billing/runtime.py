@@ -283,6 +283,10 @@ class BudgetRuntime:
             it is the stop latch's ``BudgetReached``, after the budget stopped
             admitting work, like any other run refusal; without ``latch`` it is a
             ``BudgetInsufficientError`` and the run keeps admitting work.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``; the stop latch
+                is already tripped (see :meth:`_stop_run`).
         """
         if self._fits_after_unpinned_work(error):
             return None
@@ -306,8 +310,7 @@ class BudgetRuntime:
         )
         if self.phase == "setup" or not latch:
             return BudgetInsufficientError(message)
-        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-        return self.stop.trip(message)
+        return self._stop_run(message)
 
     def check_admission(self) -> None:
         """Fence unpaid control calls against the same cancellation and recovery authority.
@@ -425,11 +428,37 @@ class BudgetRuntime:
 
         Returns:
             ``error`` in the setup phase; else the stop latch's ``BudgetReached``.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``; the stop latch
+                is already tripped (see :meth:`_stop_run`).
         """
         if self.phase == "setup":
             return error
-        self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-        return self.stop.trip(str(error))
+        return self._stop_run(str(error))
+
+    def _stop_run(self, message: str) -> BaseException:
+        """Stop the budget's admission and trip the run's stop latch.
+
+        A later call can find room again, for example after other work
+        settles, so it does not reliably repeat a failed stop. The latch
+        therefore trips even when ``stop_admission`` raises (SKY-1110).
+
+        Args:
+            message: Why the run stops.
+
+        Returns:
+            The stop latch's ``BudgetReached``.
+
+        Raises:
+            Exception: The error of a failed ``stop_admission``, such as a
+                database error. The stop latch trips before it propagates.
+        """
+        try:
+            self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
+        finally:
+            stop = self.stop.trip(message)
+        return stop
 
     def extend(
         self,
@@ -480,8 +509,7 @@ class BudgetRuntime:
             except BudgetInsufficientError as error:
                 if self.phase == "setup":
                     raise
-                self.service.stop_admission(self.budget_id, self.username, reason="budget_reached")
-                raise self.stop.trip(str(error)) from error
+                raise self.latch_refusal(error) from error
 
     def execute(
         self,

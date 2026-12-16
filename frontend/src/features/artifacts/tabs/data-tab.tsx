@@ -8,6 +8,8 @@ import { Table } from "@/shared/ui/icons";
 
 import type { DatasetsViewState } from "@/features/datasets";
 
+import { titleDir } from "../components/ArtifactHeader";
+
 import { EmptyState, TabLoadError, TabLoading } from "./empty-state";
 import { isDatasetId, openPaneTab, type TabProps, type TabRequest, type TabView } from "./registry";
 
@@ -21,7 +23,7 @@ const DatasetEditorView = React.lazy(() =>
 );
 
 /** The `/chat` query parameter that opens one dataset's Data tab. */
-export const DATASET_PARAM = "dataset";
+const DATASET_PARAM = "dataset";
 
 /**
  * Give the link that opens a dataset's Data tab, or the dataset list, in the chat.
@@ -189,17 +191,46 @@ export function useDatasetNames(): void {
  */
 function dataLabel(ref: string | null): string {
   if (!ref) return msg("artifacts.data_tab");
-  const name = names.get(ref) ?? ref.slice(0, 8);
   // The isolates keep a name in another script from reordering the label around it.
-  return formatMsg("artifacts.data_tab.named", { ref: `\u2068${name}\u2069` });
+  return formatMsg("artifacts.data_tab.named", { ref: `\u2068${shownName(ref)}\u2069` });
+}
+
+/**
+ * Give a dataset's shown name: its name, or its short id while the name is unknown.
+ *
+ * Args:
+ *   ref: The dataset id.
+ *
+ * Returns:
+ *   The name to show.
+ */
+function shownName(ref: string): string {
+  return names.get(ref) ?? ref.slice(0, 8);
 }
 
 function DataLabel({ tab }: TabProps) {
   useDatasetName(tab.ref);
+  if (!tab.ref) {
+    return (
+      <>
+        <Table className="size-3.5 shrink-0" aria-hidden />
+        <span className="min-w-0 truncate">{dataLabel(tab.ref)}</span>
+      </>
+    );
+  }
+  // The name truncates in its own span and direction (SKY-1157): in a Hebrew label one
+  // span clipped the start of a Latin name, which is the part that tells datasets apart.
+  // The spans keep the label's text, spaces and isolates, so its text equals `dataLabel`.
+  const [before = "", after = ""] = msg("artifacts.data_tab.named").split("{ref}");
+  const name = shownName(tab.ref);
   return (
     <>
       <Table className="size-3.5 shrink-0" aria-hidden />
-      <span className="min-w-0 truncate">{dataLabel(tab.ref)}</span>
+      {before.trim() && <span className="shrink-0">{before}</span>}
+      <span dir={titleDir(name)} className="min-w-0 truncate">
+        {`\u2068${name}\u2069`}
+      </span>
+      {after.trim() && <span className="shrink-0">{after}</span>}
     </>
   );
 }

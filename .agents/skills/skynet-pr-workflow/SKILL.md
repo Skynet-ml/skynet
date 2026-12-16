@@ -369,9 +369,6 @@ A manual hold on a change or on a promotion still stops it.
   that causes a red batch run leaves the batch and gets its fix in its own
   branch. Do not promote `staging` to `main` while the latest batch run or
   the promotion run is red.
-- Bootstrap (SKY-570): the PR that adds this flow merges the same way.
-  Dispatch `ci` and `i18n` on its own branch (`gh workflow run ci.yml --ref
-  <branch>`), wait for both runs to pass, then merge the PR.
 
 ### Merging into staging (batch flow 2026-11-10, no window 2026-11-18)
 

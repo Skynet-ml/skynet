@@ -22,6 +22,7 @@ import { METRIC_FILE, RUN_FILE, repoIssue, type WizardV2State } from "../../lib/
 import { HardenMetricScreen } from "./HardenMetricScreen";
 import { MetricFilesHint } from "./MetricFilesHint";
 import { RunOverview } from "./RunOverview";
+import { StepFrame } from "./StepFrame";
 import { WizardScreen } from "./WizardScreen";
 
 // The ascent.toml setting that names the metric; code, so never translated.
@@ -167,44 +168,52 @@ export function MetricStep({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <WizardScreen active={page === 0} className="flex flex-col overflow-clip">
-        {/* A contract that names a metric command needs no metric.py (SKY-770). */}
-        {metricCommand && (
-          <div className="shrink-0 border-b border-border/60 px-4 py-2 text-sm text-muted-foreground">
-            <p>
-              {commandBefore}
-              <bdi className="font-mono text-foreground" dir="ltr">
-                {METRIC_ENTRY}
-              </bdi>
-              {commandAfter}{" "}
-              <bdi className="break-all font-mono text-foreground" dir="ltr">
-                {metricCommandText(metricCommand)}
-              </bdi>
-            </p>
-            {workspace.metricCode.trim() && <p>{msg("submit.v2.metric.command_ignores_code")}</p>}
-          </div>
-        )}
-        <MetricFilesHint
-          onOpenFiles={
-            pane ? () => openPaneTab({ kind: "changes", ref: null, preview: false }) : undefined
-          }
-        />
-      </WizardScreen>
-      <WizardScreen active={page === 1} className="overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
-        {metricCommand ? (
-          <p className="text-sm text-muted-foreground">
-            {msg("submit.v2.metric.command_no_hardening")}
-          </p>
-        ) : (
-          <HardenMetricScreen
-            active={onStep && page === 1}
-            guided={guided}
-            onBack={onBack}
-            hardening={hardening}
-            reflectionModel={state.optimizer.reflectionModel ?? null}
-          />
-        )}
-      </WizardScreen>
+      {/* The overview is its own card; the other two screens share the step frame. Hidden
+          screens stay mounted, so the frame only hides. */}
+      <div className={page === 2 ? "hidden" : "flex min-h-0 flex-1 flex-col"}>
+        <StepFrame title={msg(page === 1 ? "submit.v2.harden.title" : "submit.v2.metric.title")}>
+          <WizardScreen active={page === 0} className="flex flex-col overflow-clip">
+            {/* A contract that names a metric command needs no metric.py (SKY-770). */}
+            {metricCommand && (
+              <div className="shrink-0 border-b border-border/60 px-4 py-2 text-sm text-muted-foreground">
+                <p>
+                  {commandBefore}
+                  <bdi className="font-mono text-foreground" dir="ltr">
+                    {METRIC_ENTRY}
+                  </bdi>
+                  {commandAfter}{" "}
+                  <bdi className="break-all font-mono text-foreground" dir="ltr">
+                    {metricCommandText(metricCommand)}
+                  </bdi>
+                </p>
+                {workspace.metricCode.trim() && (
+                  <p>{msg("submit.v2.metric.command_ignores_code")}</p>
+                )}
+              </div>
+            )}
+            <MetricFilesHint
+              onOpenFiles={
+                pane ? () => openPaneTab({ kind: "changes", ref: null, preview: false }) : undefined
+              }
+            />
+          </WizardScreen>
+          <WizardScreen active={page === 1} className="overflow-y-auto px-4 py-5 sm:px-6 sm:py-6">
+            {metricCommand ? (
+              <p className="text-sm text-muted-foreground">
+                {msg("submit.v2.metric.command_no_hardening")}
+              </p>
+            ) : (
+              <HardenMetricScreen
+                active={onStep && page === 1}
+                guided={guided}
+                onBack={onBack}
+                hardening={hardening}
+                reflectionModel={state.optimizer.reflectionModel ?? null}
+              />
+            )}
+          </WizardScreen>
+        </StepFrame>
+      </div>
       <WizardScreen active={page === 2} className="flex flex-col overflow-hidden">
         <RunOverview
           state={state}

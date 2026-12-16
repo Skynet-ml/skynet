@@ -24,18 +24,15 @@ import pytest
 from pydantic import SecretStr
 
 from core.api.errors import DomainError
-from core.billing.host_agent import host_proposer
 from core.billing.vercel_usage import PROPOSER_REGISTRY_HOSTS
 from core.connectors.github_repo import RepoSnapshot
 from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, ServiceError
 from core.i18n import CANCELLATION_REASON
 from core.i18n_keys import I18nKey
-from core.models.blackbox import (
-    HOST_CLI_AUTO_KEY,
-    BlackboxRunRequest,
-)
+from core.models.blackbox import BlackboxRunRequest
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
+from core.service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from core.storage.base import JobStore
 
 from .. import engine as engine_module
@@ -843,6 +840,30 @@ def test_a_stored_text_or_agent_run_never_runs_again(
     gateway.assert_not_called()
 
 
+def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored cloud run with the Claude Code proposer fails before any setup (SKY-1218).
+
+    Args:
+        worker: The background worker under test.
+        store: The fake job store.
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(engine_module.settings, "local_mode", False)
+    payload = {**_BLACKBOX_PAYLOAD, "proposer": {"harness": "claude_code"}}
+    store.seed_job("claude", payload=payload, payload_overview=_BLACKBOX_OVERVIEW, execution_budget_id="budget")
+    worker.enqueue_job("claude")
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.ModelGateway") as gateway,
+    ):
+        worker._process_job("claude", 0)
+    assert store._jobs["claude"]["status"] == "failed"
+    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    gateway.assert_not_called()
+
+
 def test_protected_blackbox_novelty_failure_has_plain_detail(worker: BackgroundWorker, store: FakeJobStore) -> None:
     """Store the domain detail without an HTTP status prefix on legacy jobs."""
     payload = {
@@ -1111,7 +1132,6 @@ def _run_repository_job(
     store: FakeJobStore,
     snapshot: dict,
     *,
-    host: tuple[str, str] | None = None,
     patched: dict[str, Any] | None = None,
     proposer: dict[str, Any] | None = None,
     staged: Any = None,
@@ -1125,8 +1145,6 @@ def _run_repository_job(
         worker: The worker under test.
         store: Its job store.
         snapshot: What staging records under the repository snapshot key.
-        host: The run's host proposer ``(cli, permission)``, or ``None``
-            for a proposer in the sandbox.
         patched: Engine names mapped to the stand-ins that replace them,
             applied after the defaults.
         proposer: The stored ``proposer`` settings, or ``None`` to keep the
@@ -1191,7 +1209,6 @@ def _run_repository_job(
         stack.enter_context(
             patch("core.worker.engine.resolve_execution_credentials", side_effect=lambda payload, **kwargs: payload)
         )
-        stack.enter_context(patch("core.worker.engine.host_proposer", return_value=host))
         stack.enter_context(patch("core.worker.engine.stage_repository", side_effect=stage))
         stack.enter_context(patch("core.worker.engine.check_repository", return_value=[]))
         stack.enter_context(patch("core.worker.engine.infer_repo_setup", return_value=None))
@@ -1282,6 +1299,16 @@ def test_repository_run_adds_its_record_before_the_publish(worker: BackgroundWor
     assert record.call_args.args[0] is publish.call_args.args[0]
     assert record.call_args.args[2] is staged
     assert record.call_args.kwargs == {"image": None}
+
+
+def test_a_repository_run_asks_the_gateway_for_the_account_connectors(
+    worker: BackgroundWorker, store: FakeJobStore
+) -> None:
+    """A repository run protects its payload with every enabled connector of the account (SKY-1236)."""
+    gateway, _publish, _staged = _run_repository_job(worker, store, {})
+
+    gateway.protect_payload.assert_called_once()
+    assert gateway.protect_payload.call_args.kwargs["account_connectors"] is True
 
 
 def _box_staged(tmp_path: Path, source: tuple[str, str], role: str = "run") -> repo_staging.StagedRepository:
@@ -1901,7 +1928,6 @@ def test_the_run_gate_reads_secret_bindings_and_allowed_hosts_before_staging(
         stack.enter_context(
             patch("core.worker.engine.resolve_execution_credentials", side_effect=lambda payload, **kwargs: payload)
         )
-        stack.enter_context(patch("core.worker.engine.host_proposer", return_value=None))
         stack.enter_context(patch("core.worker.engine.stage_repository", side_effect=stage))
         stack.enter_context(patch("core.worker.engine.check_repository", side_effect=gate))
         setup = stack.enter_context(patch("core.worker.engine.infer_repo_setup", return_value=None))
@@ -1979,7 +2005,6 @@ def test_the_run_gate_reads_a_started_run_file_with_no_version(
         stack.enter_context(
             patch("core.worker.engine.resolve_execution_credentials", side_effect=lambda payload, **kwargs: payload)
         )
-        stack.enter_context(patch("core.worker.engine.host_proposer", return_value=None))
         stack.enter_context(patch("core.worker.engine.stage_repository", side_effect=stage))
         stack.enter_context(patch("core.worker.engine.check_repository", side_effect=gate))
         # The run stops at the next step: this test covers only the gate.
@@ -2010,124 +2035,8 @@ def test_repository_run_grants_the_staged_proposer_hosts(
     gateway.allow_guest_hosts.assert_called_once_with(granted)
 
 
-def _host_patches(bind: MagicMock, **extra: Any) -> dict[str, Any]:
-    """Stand in for the host-agent binding of a run with a host CLI proposer.
-
-    Args:
-        bind: Stands in for ``bind_host_agent``.
-        **extra: More engine names mapped to their stand-ins.
-
-    Returns:
-        The patches for ``_run_repository_job``.
-    """
-    return {"check_host_agent": MagicMock(), "bind_host_agent": bind, "attach_host_agent_token": MagicMock(), **extra}
-
-
-def test_a_host_proposer_gets_the_staged_hidden_paths(worker: BackgroundWorker, store: FakeJobStore) -> None:
-    """The host CLI refuses the hidden paths staging worked out, so it binds only after staging (E62, SKY-395)."""
-    bind = MagicMock(return_value="host-token")
-    _gateway, _publish, staged = _run_repository_job(
-        worker, store, {}, host=("claude", "workspace_only"), patched=_host_patches(bind)
-    )
-
-    bind.assert_called_once()
-    assert bind.call_args.kwargs["hidden_paths"] is staged.hidden_paths
-
-
-def test_a_filled_in_host_cli_that_the_files_proposer_replaces_gets_no_host_agent(
-    worker: BackgroundWorker, store: FakeJobStore
-) -> None:
-    """A host CLI that local mode filled in and that staging replaces with the file's proposer gets no setup (SKY-753).
-
-    Args:
-        worker: The worker under test.
-        store: The fake job store that holds the run.
-    """
-    bind, check = MagicMock(return_value="host-token"), MagicMock()
-    staged = MagicMock()
-
-    def stage(payload: dict, **kwargs: object) -> tuple[dict, MagicMock]:
-        """Stage the repository the way a ``[proposer] entry`` leaves the payload.
-
-        Args:
-            payload: The run payload.
-            **kwargs: The staging options.
-
-        Returns:
-            The staged payload and repository.
-        """
-        payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
-        payload[REPO_SNAPSHOT_KEY] = {}
-        payload["proposer"] = {"harness": "custom", "run_command": "python propose.py", "host_cli": None}
-        return payload, staged
-
-    _gateway, publish, _staged = _run_repository_job(
-        worker,
-        store,
-        {},
-        proposer={"host_cli": "claude", HOST_CLI_AUTO_KEY: True},
-        patched=_host_patches(
-            bind,
-            check_host_agent=check,
-            host_proposer=host_proposer,
-            stage_repository=MagicMock(side_effect=stage),
-        ),
-    )
-
-    check.assert_not_called()
-    bind.assert_not_called()
-    publish.assert_called_once()
-
-
-def test_a_filled_in_host_cli_without_a_files_proposer_gets_no_host_agent(
-    worker: BackgroundWorker, store: FakeJobStore
-) -> None:
-    """Staging clears a filled-in host CLI also without ``[proposer] entry``, so no host agent is set up (SKY-978).
-
-    Args:
-        worker: The worker under test.
-        store: The fake job store that holds the run.
-    """
-    bind, check = MagicMock(return_value="host-token"), MagicMock()
-    staged = MagicMock()
-
-    def stage(payload: dict, **kwargs: object) -> tuple[dict, MagicMock]:
-        """Stage the repository the way a file without ``[proposer] entry`` leaves the payload.
-
-        Args:
-            payload: The run payload.
-            **kwargs: The staging options.
-
-        Returns:
-            The staged payload and repository.
-        """
-        payload["target"]["repo"][engine_module.ENVIRONMENT_KEY] = {}
-        payload[REPO_SNAPSHOT_KEY] = {}
-        payload["proposer"]["host_cli"] = None
-        payload["proposer"].pop(HOST_CLI_AUTO_KEY)
-        return payload, staged
-
-    _gateway, publish, _staged = _run_repository_job(
-        worker,
-        store,
-        {},
-        proposer={"host_cli": "claude", HOST_CLI_AUTO_KEY: True},
-        patched=_host_patches(
-            bind,
-            check_host_agent=check,
-            host_proposer=host_proposer,
-            stage_repository=MagicMock(side_effect=stage),
-        ),
-    )
-
-    check.assert_not_called()
-    bind.assert_not_called()
-    publish.assert_called_once()
-
-
-def test_a_gate_refused_run_binds_no_host_agent_token(worker: BackgroundWorker, store: FakeJobStore) -> None:
-    """A run the repository gate refuses never gets a host-agent token (SKY-395)."""
-    bind = MagicMock(return_value="host-token")
+def test_a_gate_refused_run_skips_the_paid_setup(worker: BackgroundWorker, store: FakeJobStore) -> None:
+    """A run the repository gate refuses fails before the paid setup step (SKY-395)."""
     failure = repo_gate.GateFailure(
         key="secrets.K",
         place=repo_gate.sandbox_place(False),
@@ -2139,37 +2048,10 @@ def test_a_gate_refused_run_binds_no_host_agent_token(worker: BackgroundWorker, 
         worker,
         store,
         {},
-        host=("claude", "workspace_only"),
-        patched=_host_patches(bind, check_repository=MagicMock(return_value=[failure]), infer_repo_setup=setup),
+        patched={"check_repository": MagicMock(return_value=[failure]), "infer_repo_setup": setup},
     )
 
-    bind.assert_not_called()
     setup.assert_not_called()
-    assert store._jobs["repo-hardened"]["status"] == "failed"
-
-
-def test_a_refused_host_proposer_fails_before_staging_and_paid_setup(
-    worker: BackgroundWorker, store: FakeJobStore
-) -> None:
-    """The real host check refuses an unknown CLI before staging, the setup model and the scorer box (SKY-395)."""
-    stage, setup, scorer, bind = MagicMock(), MagicMock(), MagicMock(), MagicMock()
-    _run_repository_job(
-        worker,
-        store,
-        {},
-        host=("not-a-cli", "workspace_only"),
-        patched={
-            "stage_repository": stage,
-            "infer_repo_setup": setup,
-            "bind_repo_scorer": scorer,
-            "bind_host_agent": bind,
-        },
-    )
-
-    stage.assert_not_called()
-    setup.assert_not_called()
-    scorer.assert_not_called()
-    bind.assert_not_called()
     assert store._jobs["repo-hardened"]["status"] == "failed"
 
 
@@ -2334,3 +2216,27 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     store.engine = MagicMock()  # type: ignore[attr-defined]
     with patch.object(engine_module, "process_next_hardening_job", side_effect=RuntimeError("boom")):
         assert worker._run_hardening_job(0) is False
+
+
+@pytest.mark.parametrize(
+    ("payload", "local_mode", "expected"),
+    [
+        ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
+        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, None),
+        ({"proposer": None}, True, None),
+        ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
+    ],
+)
+def test_the_login_cli_comes_from_the_proposer_only_in_the_mac_app(
+    payload: dict[str, Any], local_mode: bool, expected: str | None
+) -> None:
+    """Mount the proposer's CLI login in local mode, never a stored task subscription's or a hosted worker's.
+
+    A task subscription would put the login in boxes that run the user's code (SKY-1217, SKY-1247).
+
+    Args:
+        payload: The run's payload.
+        local_mode: Whether the worker runs in the Mac app.
+        expected: The CLI whose login the boxes mount.
+    """
+    assert login_cli(payload, local_mode=local_mode) == expected

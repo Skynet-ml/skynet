@@ -58,10 +58,9 @@ from sqlalchemy.orm import Session
 
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
-from ...api.suggest_model import byok_suggest_model, cli_suggest_model
+from ...api.suggest_model import byok_suggest_model
 from ...billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from ...billing.byok_vault import serves_model
-from ...billing.cli_dispatch import NEXT_PROMPT_ROLE, THINKING_LABEL_ROLE
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -69,7 +68,6 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.cli_catalog import CliProvider
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -79,7 +77,6 @@ from ...storage.artifacts import ArtifactJobStore, ArtifactStore
 from ...storage.models import AgentApprovalModel
 from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
-    SUBSCRIPTION_ROLE_KEY,
     apply_model_reasoning_config,
     build_language_model,
     served_model_from,
@@ -87,7 +84,6 @@ from ..language_models import (
 from ..optimization.blackbox.repo_constraints import ERROR
 from ..optimization.training_ground.registry import hash_tool_schema
 from .agent_program import AgentProgram, history_from_turns
-from .answer_options import normalize_options
 from .approval_choices import declined_result, take_approval_choice
 from .artifact_manage import DELETE_ARTIFACTS_TOOL, delete_artifacts_tool
 from .attachment_sandbox import (
@@ -105,7 +101,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
-from .connector_tools import CONNECTOR_IMPORT_TOOLS, CONNECTOR_TOOLS, connector_tools
+from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
@@ -124,6 +120,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -645,7 +642,7 @@ def _needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
         or tool_name in _ASK_FILE_TOOLS
         or tool_name in _ASK_SCREEN_MOVES
         # A connector import saves a dataset, as a safe mutation writes (SKY-1151).
-        or tool_name in CONNECTOR_IMPORT_TOOLS
+        or tool_name in DATASET_IMPORT_TOOLS
     )
 
 
@@ -700,9 +697,11 @@ class _TurnAuthoringFlag:
         # roles (use-unified-wizard.tsx), so the mode the snapshot or an
         # earlier write holds is unknown until this turn writes it again.
         self.data_mode_unknown = False
-        # Set by a write that picks another repository. The form then clears the
-        # branch and the drafts, so the read tools drop them for the rest of the
-        # turn, also when a later write picks the first repository again (SKY-756).
+        # Set by a write that picks another repository or branch. The form then
+        # drops the drafts, and a new repository also clears the branch, so the
+        # read tools drop them for the rest of the turn, also when a later write
+        # picks the first repository again (SKY-756). A branch this turn wrote
+        # after the last repository change stays in ``wizard_patch``.
         self.source_changed = False
         # A Continue or Back move ends the turn well on its own (see
         # :func:`screen_turn_guard`), and the guard refuses one reply at most.
@@ -788,10 +787,10 @@ _WIZARD_NO_CHANGE = "No change: every field already holds that value, so nothing
 _PLACEHOLDER_STRINGS = frozenset({"", "null", "none", "undefined"})
 # Optional text fields that an empty string clears, as the wizard route does
 # (core/api/routers/wizard.py). Gilad: the agent must be able to clear them.
-_CLEARABLE_FIELDS = frozenset({"job_description", "task_background"})
+_CLEARABLE_FIELDS = frozenset({"job_description", "task_background", "repo_branch"})
 # The wizard route strips these before it stores them, so a resend with other
 # outer spaces changes nothing.
-_STRIPPED_TEXT_FIELDS = frozenset({"job_name", "job_description", "task_objective", "task_background"})
+_STRIPPED_TEXT_FIELDS = frozenset({"job_name", "job_description", "task_objective", "task_background", "repo_branch"})
 # The update_wizard_state fields that the form copies back into the shared
 # wizard state on each edit (``outgoing`` in
 # frontend/src/features/submit/hooks/use-unified-wizard.tsx). Only for these
@@ -808,6 +807,7 @@ _FORM_SYNCED_FIELDS = frozenset(
         "task_objective",
         "task_background",
         "repository",
+        "repo_branch",
         "data_mode",
         "optimizer_choice",
         "run_code",
@@ -1249,7 +1249,7 @@ class _ApprovalGatedTool:
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
             if self._tool_name == "update_wizard_state":
-                self._note_source_change(kwargs.get("repository"))
+                self._note_source_change(kwargs.get("repository"), kwargs.get("repo_branch"))
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
                 self._authoring_flag.wizard_patch.update(kwargs)
@@ -1276,7 +1276,7 @@ class _ApprovalGatedTool:
                 self._authoring_flag.data_mode_unknown = True
             failed = isinstance(shown, dict) and (
                 (self._tool_name in _ERROR_RESULT_TOOLS and bool(shown.get("error")))
-                or (self._tool_name in CONNECTOR_TOOLS and shown.get("status") == "error")
+                or (self._tool_name in DATASET_IMPORT_TOOLS and shown.get("status") == "error")
             )
             self._emit(
                 {
@@ -1331,9 +1331,16 @@ class _ApprovalGatedTool:
         """Tell whether a chat rule may cover this tool in this turn.
 
         Returns:
-            True when :func:`chat_rule_allowed` accepts the tool and the turn does not exclude it.
+            True when :func:`chat_rule_allowed` accepts the tool, the turn does not exclude it,
+            and the tool does not ask in every trust mode.
         """
-        return chat_rule_allowed(self._tool_name) and self._tool_name not in self._authoring_flag.no_chat_rule
+        # A connector import asks in every trust mode while its connection's read tool is not ``auto``;
+        # a chat rule must not skip that, also after the mode changes mid-turn (SKY-1242).
+        return (
+            chat_rule_allowed(self._tool_name)
+            and self._tool_name not in self._authoring_flag.no_chat_rule
+            and not self._needs_approval(self._tool_name, "yolo")
+        )
 
     async def _secret_save_hosts(self, kwargs: dict[str, Any]) -> tuple[str, ...] | None:
         """Name the hosts that a ``save_secret_from_command`` call sends the new value to.
@@ -1412,6 +1419,9 @@ class _ApprovalGatedTool:
                 known[key] = previous[key]
             elif key in patch:
                 known[key] = patch[key]
+        current = {**self._wizard_state, **patch}
+        if "repo_branch" in known and kwargs.get("repository") not in (None, current.get("repository")):
+            known["repo_branch"] = None
         return known
 
     def _keep_existing_job_name(self, serialized: Any) -> Any:
@@ -1436,19 +1446,25 @@ class _ApprovalGatedTool:
             return serialized
         return {**serialized, "wizard_state": {k: v for k, v in patch.items() if k != "job_name"}}
 
-    def _note_source_change(self, repository: Any) -> None:
-        """Mark the turn's source as changed when a write picks another repository.
+    def _note_source_change(self, repository: Any, branch: Any = None) -> None:
+        """Mark the turn's source as changed when a write picks another repository or branch.
 
         Call it before the write joins ``wizard_patch``: it compares with the
-        repository the wizard holds now. The same repository again is no change.
+        repository and ref the wizard holds now. The same value again is no change.
 
         Args:
             repository: The repository the write sets, or ``None`` when it sets none.
+            branch: The branch the write sets (``""`` for the default branch), or ``None`` when it sets none.
         """
-        if repository is None:
-            return
-        current = {**self._wizard_state, **self._authoring_flag.wizard_patch}.get("repository")
-        if repository != current:
+        current = {**self._wizard_state, **self._authoring_flag.wizard_patch}
+        if repository is not None and repository != current.get("repository"):
+            self._authoring_flag.source_changed = True
+            if branch is None and current.get("repo_branch"):
+                # The form's withRepository() clears the branch. An absent key would fall back to the
+                # snapshot, which holds the old repository's branch.
+                self._authoring_flag.wizard_patch["repo_branch"] = ""
+        # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
+        if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True
 
 
@@ -1886,6 +1902,7 @@ _FIELD_STEP: dict[str, int] = {
     "task_background": 1,
     "starting_version": 1,
     "repository": 1,
+    "repo_branch": 1,
     "data_mode": 2,
     "staged_dataset_id": 2,
     "split_fractions": 2,
@@ -1964,7 +1981,8 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
     Returns:
         ``None`` when the patch respects the order; otherwise a one-line
         English error naming the blocked field and the steps to do first,
-        or refusing a ``repository`` for a local-folder run.
+        or refusing a ``repository`` for a local-folder run, or a
+        ``repo_branch`` with no repository.
     """
     if "repository" in patch and {**state, **patch}.get("repo_provider") == LOCAL_REPO_PROVIDER:
         # The run's source follows ``repository``, so setting it would turn the local run into a git run.
@@ -1972,6 +1990,10 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
             "Refused: this run uses the local folder at ``repo_path``, so ``repository`` must stay unset. "
             "Nothing was saved."
         )
+    if "repo_branch" in patch:
+        merged = {**state, **patch}
+        if merged.get("repo_provider") == LOCAL_REPO_PROVIDER or not str(merged.get("repository") or "").strip():
+            return "Refused: a branch belongs to a repository, so set ``repository`` first. Nothing was saved."
     touched = [(_FIELD_STEP[f], f) for f in patch if f in _FIELD_STEP]
     if not touched:
         return None
@@ -1995,7 +2017,7 @@ def validate_wizard_patch_order(patch: dict[str, Any], state: WizardState) -> st
 # so nothing changes out of sight. Mirrors the frontend's ``wizard-pages``.
 _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "brief": frozenset({"task_objective", "task_background"}),
-    "artifact": frozenset({"repository"}),
+    "artifact": frozenset({"repository", "repo_branch"}),
     "source": frozenset({"data_mode", "staged_dataset_id", "split_fractions", "shuffle", "seed"}),
     "plan": frozenset({"optimizer_choice", "model_config", "reflection_model_config"}),
     "optimizer": frozenset({"optimizer_choice"}),
@@ -2622,60 +2644,167 @@ def screen_turn_guard(
     return guard
 
 
-def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
-    """Build ``ask_user``: one question with two to four answers the user can click.
+# A preview is a fragment the panel draws inside the chat, never a page, and
+# never code or styles: the panel's sanitizer drops those too.
+_PREVIEW_PAGE_TAG = re.compile(r"<\s*(?:!doctype|html|body)\b", re.IGNORECASE)
+_PREVIEW_CODE_TAG = re.compile(r"<\s*(?:script|style)\b", re.IGNORECASE)
+_ASK_USER_MAX_QUESTIONS = 8
 
-    Every chat gets it, with or without a wizard screen. It runs in-process
-    and never needs approval: it only shows the question in the panel.
+
+def _ask_option(raw: Any, where: str) -> dict[str, str] | str:
+    """Check one ``ask_user`` option.
 
     Args:
-        turn: The turn's shared flag; ``asked`` allows one question a turn.
+        raw: The option as the model sent it.
+        where: The option's place, for the refusal, e.g. ``question 2, option 1``.
+
+    Returns:
+        The cleaned ``{"label", "description"[, "preview"]}``, or the problem as text.
+    """
+    if not isinstance(raw, dict):
+        return f"{where} is not an object"
+    label = raw.get("label")
+    if not isinstance(label, str) or not label.strip():
+        return f"{where} has no label"
+    # Models often send JSON null for an empty optional field.
+    description = raw.get("description") or ""
+    preview = raw.get("preview") or ""
+    if not isinstance(description, str) or not isinstance(preview, str):
+        return f"{where} has a description or preview that is not text"
+    if _PREVIEW_PAGE_TAG.search(preview):
+        return f"{where} preview is a full page; send an HTML fragment with no <html>, <body> or <!DOCTYPE>"
+    if _PREVIEW_CODE_TAG.search(preview):
+        return f"{where} preview has a <script> or <style> tag"
+    option = {"label": label.strip(), "description": description.strip()}
+    if preview.strip():
+        option["preview"] = preview.strip()
+    return option
+
+
+def _ask_question(raw: Any, number: int) -> dict[str, Any] | str:
+    """Check one ``ask_user`` question.
+
+    Args:
+        raw: The question as the model sent it.
+        number: The question's 1-based place, for the refusal.
+
+    Returns:
+        The cleaned ``{"question", "header", "options", "multiSelect"}``, or the problem as text.
+    """
+    where = f"question {number}"
+    if not isinstance(raw, dict):
+        return f"{where} is not an object"
+    question, header = raw.get("question"), raw.get("header")
+    if not isinstance(question, str) or not question.strip():
+        return f"{where} has no question text"
+    if not isinstance(header, str) or not header.strip():
+        return f"{where} has no header"
+    # A JSON null means the default, as for the option fields.
+    multi = raw.get("multiSelect")
+    if multi is None:
+        multi = False
+    if not isinstance(multi, bool):
+        return f"{where} multiSelect is not true or false"
+    raw_options = raw.get("options")
+    if not isinstance(raw_options, list) or not 2 <= len(raw_options) <= 4:
+        return f"{where} needs 2-4 options"
+    options: list[dict[str, str]] = []
+    for index, item in enumerate(raw_options, 1):
+        option = _ask_option(item, f"{where}, option {index}")
+        if isinstance(option, str):
+            return option
+        options.append(option)
+    if len({option["label"] for option in options}) < len(options):
+        return f"{where} repeats an option label"
+    return {"question": question.strip(), "header": header.strip(), "options": options, "multiSelect": multi}
+
+
+def _ask_questions(questions_json: str) -> dict[str, Any] | str:
+    """Parse and check an ``ask_user`` call's questions.
+
+    Args:
+        questions_json: A JSON object ``{"title"?, "questions": [...]}``, or the bare list.
+
+    Returns:
+        The cleaned ``{"questions": [...]}`` (with ``title`` when one is sent), or the problem as text.
+    """
+    try:
+        raw = json.loads(questions_json) if questions_json and questions_json.strip() else None
+    except (json.JSONDecodeError, TypeError):
+        return "questions_json is not valid JSON"
+    # The model sometimes drops the wrapper object; the bare list means the same.
+    body = {"questions": raw} if isinstance(raw, list) else raw
+    if not isinstance(body, dict):
+        return 'questions_json is not a {"questions": [...]} object'
+    title = body.get("title") or ""
+    if not isinstance(title, str):
+        return "title is not text"
+    raw_questions = body.get("questions")
+    if not isinstance(raw_questions, list) or not 1 <= len(raw_questions) <= _ASK_USER_MAX_QUESTIONS:
+        return f"send 1-{_ASK_USER_MAX_QUESTIONS} questions"
+    questions: list[dict[str, Any]] = []
+    for number, item in enumerate(raw_questions, 1):
+        question = _ask_question(item, number)
+        if isinstance(question, str):
+            return question
+        questions.append(question)
+    if len({question["question"] for question in questions}) < len(questions):
+        return "two questions have the same text"
+    result: dict[str, Any] = {"questions": questions}
+    if title.strip():
+        result["title"] = title.strip()
+    return result
+
+
+def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
+    """Build ``ask_user``: one to eight choice questions the user answers by clicking.
+
+    Every chat gets it, with or without a wizard screen. It runs in-process
+    and never needs approval: it only shows the questions in the panel.
+
+    Args:
+        turn: The turn's shared flag; ``asked`` allows one call a turn.
 
     Returns:
         The tool, unwrapped.
     """
 
-    async def ask_user(question: str, options_json: str) -> Any:
-        """Show the user one question with two to four answers to click.
+    async def ask_user(questions_json: str) -> Any:
+        """Show the user one to eight questions, each with two to four answers to pick.
 
         Args:
-            question: The question to show.
-            options_json: A JSON array of 2-4 ``{"label", "description"}`` objects.
+            questions_json: A JSON object ``{"title"?, "questions": [...]}``; see the tool's arg description.
 
         Returns:
-            The cleaned ``{"question", "options"}`` to show, or a refusal string
+            The cleaned ``{"questions": [...]}`` to show, or a refusal string
             when this turn already asked or the input is not valid.
         """
         if turn.asked:
-            return "A question is already shown this turn. Call submit now with that same question."
-        try:
-            raw = json.loads(options_json) if options_json and options_json.strip() else []
-        except (json.JSONDecodeError, TypeError):
-            raw = None
-        options = normalize_options(raw)
-        if not question.strip() or len(options) < 2:
-            return (
-                "Not shown: send one question and options_json as a JSON array of 2-4 "
-                '{"label", "description"} objects. Nothing is shown to the user.'
-            )
+            return "Questions are already shown this turn. Call submit now."
+        result = _ask_questions(questions_json)
+        if isinstance(result, str):
+            return f"Not shown: {result}. Fix questions_json and call ask_user again. Nothing is shown to the user."
         turn.asked = True
-        return {"question": question.strip(), "options": options}
+        return result
 
     return dspy.Tool(
         ask_user,
         name=ASK_USER_TOOL,
         desc=(
-            "Show the user ONE question with 2-4 answers they can click; the picked label arrives as "
-            "their next message, and they can still type their own answer. Use it when a click can "
-            "settle the question. Call it once, right before submit, and end assistant_message with "
-            "the same question."
+            "Ask the user 1-8 multiple-choice questions in one call when you are blocked on decisions "
+            "that are theirs to make. Each question has 2-4 options; the user picks one (or several "
+            "when multiSelect is true), or picks Other and types their own answer. Their answers "
+            "arrive as their next message. Call it once, right before submit."
         ),
         arg_desc={
-            "question": "The question, in the reply language.",
-            "options_json": (
-                'JSON array of 2-4 {"label": <an answer the user could send as is, at most 6 words>, '
-                '"description": <what picking it means, one short line>} objects, built from what the '
-                "user said and what is on view."
+            "questions_json": (
+                'JSON object {"title": <optional short title>, "questions": [1-8 of {"question": <the full '
+                'question, ending with "?">, "header": <short chip label, at most 12 characters>, '
+                '"multiSelect": <true when several answers can apply, else false>, "options": [2-4 of '
+                '{"label": <the answer, 1-5 words>, "description": <what picking it means>, "preview": '
+                "<optional HTML fragment that shows the option, no <html>, <body>, <script> or <style>>}]}]}. "
+                'Put the recommended option first and append " (Recommended)" to its label. Never add an '
+                '"Other" option: the panel adds it. Question texts and the labels within a question are unique.'
             ),
         },
     )
@@ -3250,6 +3379,10 @@ How a turn works:
   Markdown link with its relative ``href``, e.g.
   [Billing](/docs/concepts/billing). If no passage answers it, say the
   docs do not cover it; never guess product facts.
+* Put only code, commands and exact file contents in a ``` fence, with
+  its language tag (python, bash, json, markdown…). Write
+  lists, rules and prose as plain Markdown: a fence shows as code, never
+  as a list.
 * When the user gives a link, read it with ``fetch_url`` before acting on
   it, then use what it says (e.g. as the task brief or background). When
   one page is not enough — docs, a product site, a knowledge base — use
@@ -3264,19 +3397,22 @@ How a turn works:
   it stands on its own: what you did, what came back, what happens next.
   A greeting, or a question that needs no other tool, is a single
   ``submit`` call. A turn without ``submit`` renders as a blank bubble.
-* Call tools one at a time and read each result before the next call or
-  the ``submit`` — never describe a result you have not seen.
+* Call one tool at a time and read its result before the next call or
+  the ``submit``; never describe a result you have not seen.
 * When a turn will call any tool other than ``submit``, call
   ``share_plan`` first, once: one or two short sentences in
   ``reply_language`` on what you will do this turn. A turn that only
   replies skips it.
-* When your question has a few likely answers (pick one of a few
-  options, approve a default or change it, choose between two readings of
-  what the user said), call ``ask_user`` once, right before ``submit``,
-  with 2-4 options, and end ``assistant_message`` with the same question.
-  Each label is an answer the user could send as is. Never add an "Other"
-  option: the user can always type. Ask open questions in plain text,
-  without ``ask_user``.
+* When you are blocked on decisions that are the user's to make and each
+  has a few likely answers (pick one of a few options, approve a default or
+  change it, choose between two readings of what the user said), call
+  ``ask_user`` once, right before ``submit``. Group every related question
+  into that one call (up to 8), each with 2-4 options; set ``multiSelect``
+  when several answers can apply. Put the option you recommend first and
+  append " (Recommended)" to its label. Never add an "Other" option: the
+  panel adds one, where the user types their own answer. Ask open questions
+  in plain text, without ``ask_user``. The cards carry the questions, so
+  end ``assistant_message`` with one short line that leads into them.
 * Some calls show the user an approval card first. A ``User declined``
   result means they refused that action: do not call that tool again this
   turn. When the result also quotes what the user said instead, follow that.
@@ -3335,21 +3471,18 @@ The wizard screen on view:
   field is saved: the move ends this screen's turn.
 
 Rules:
-* Prefer calling tools over explaining. One tool call per turn is ideal.
+* Prefer calling tools over explaining.
 * Opening turn (greeting): 2–3 short sentences in ``reply_language``
   ending in a
   single targeted question. Never enumerate specific model names from
   memory — wait until the user is ready to pick a model, then call
   ``list_models_for_agent`` and use THAT result.
-* Batch ``update_wizard_state`` into one call per turn — it accepts
-  every wizard field at once. Don't fire 3–7 sequential identical
-  pills.
-* WIZARD ORDER — mandatory, mirrors the manual wizard. Fill the wizard
-  in this sequence; earlier steps gate the tools for the later ones:
+* Wizard order mirrors the manual wizard. Fill the wizard in this
+  sequence; earlier steps gate the tools for the later ones:
     1. Basics — set ``job_name`` (a short descriptive name in the
-       user's language or English) via ``update_wizard_state``. Do this FIRST, before
-       authoring code or submitting, even when the user only described
-       the task in prose. NEVER leave the run unnamed.
+       user's language or English) via ``update_wizard_state``. Do this
+       first, before you author code or submit, also when the user only
+       described the task in prose, so the run always has a name.
     2. Task — set ``task_objective`` (what "better" means, in the
        user's words) and ``task_background`` (context). Every run
        optimizes a repository on GitHub, GitLab or Bitbucket: set
@@ -3375,15 +3508,14 @@ Rules:
        its validity check confirms the code before Run.
     6. Run — you never submit the run. The user starts it with the
        wizard's own Run button once every screen is done.
-  Do NOT skip ahead. Field order is ENFORCED: if you set an
+  Don't skip ahead. The server enforces this order: if you set an
   ``update_wizard_state`` field whose earlier steps aren't filled yet
   (e.g. ``optimizer_choice`` before the inputs), the call is rejected
-  with an "Out of order" error naming exactly which step to complete
-  first. On an "Out of order" error, do EXACTLY this, then STOP:
-    1. Do the ONE named step.
-    2. END THE TURN with a short status line (in ``reply_language``).
-  Never re-fire the rejected patch in the same turn: it unlocks on its
-  own once the earlier step lands in a future ``wizard_state``.
+  with an "Out of order" error naming the step to complete first.
+  On that error, do the one named step, then end the turn with a short
+  status line in ``reply_language``. Don't re-send the rejected patch
+  in the same turn: it unlocks on its own once the earlier step lands
+  in a future ``wizard_state``.
 * If a tool returns an error, surface it to the user in
   ``reply_language`` and ask
   how to proceed — do not retry blindly.
@@ -3392,19 +3524,18 @@ Rules:
 * When choosing a model, call ``list_models_for_agent`` and copy
   each row's ``name`` field verbatim into ``model_name`` /
   ``model_config.name``. Every ``name`` is already provider-prefixed
-  (e.g. ``openai/gpt-4o-mini``); never strip the prefix. Obey these
-  hard rules on every ``list_models_for_agent`` call:
-    • ALWAYS pass a ``query`` argument — the model the user named, or
-      a keyword (provider/family). E.g.
+  (e.g. ``openai/gpt-4o-mini``); never strip the prefix. On every
+  ``list_models_for_agent`` call:
+    • Pass a ``query``: the model the user named, or a keyword
+      (provider/family). E.g.
       ``list_models_for_agent(query="gpt-5.4-nano")`` or
-      ``list_models_for_agent(query="claude")``.
-    • NEVER call it with no query / NEVER fetch the full catalog. The
-      unfiltered catalog is ~18KB and ~130 entries; reading it all
-      costs ~15s of inference. A query shrinks the response to a few
-      hundred bytes and returns in under a second.
-    • Call it AT MOST ONCE per turn and REUSE that result for the rest
-      of the turn. Do not re-call it to look up a second model — the
-      first response already lists the matches.
+      ``list_models_for_agent(query="claude")``. Don't fetch the full
+      catalog: it is ~18KB and ~130 entries and costs ~15s of
+      inference; a query shrinks it to a few hundred bytes and returns
+      in under a second.
+    • Call it at most once per turn and reuse the result for the rest of the
+      turn; it already lists every match, so a second model needs no
+      second call.
 * When the user asks to submit in any language (e.g. "submit", "send it",
   "approved", or the same in Hebrew): find any missing wizard field and
   patch it via ``update_wizard_state`` / ``request_user_dataset``
@@ -3511,13 +3642,13 @@ Capabilities worth knowing about:
   ``job_name``. It shows on the wizard's Basics step and lands as the
   run's description on submit automatically — a run you drive should
   never ship with a name but no description.
-* HARD RULE — one ``update_wizard_state`` call per turn. If you are
-  patching N fields this turn, bundle them into a single ``patch``
-  object on one call. Splitting "set optimizer, then set model, then
-  set signature" into three separate ``update_wizard_state`` calls
-  bloats the trajectory and never unlocks new tools mid-turn — the
-  tool list is computed once at turn start from the snapshot you
-  were handed. The unlock happens on the NEXT turn.
+* Send one ``update_wizard_state`` call per turn, with every field
+  you change this turn in its ``patch`` (it accepts every wizard field
+  at once). Splitting "set optimizer, then set model, then set
+  signature" into separate calls only bloats the trajectory and never
+  unlocks new tools mid-turn: the tool list is computed once at turn
+  start from the snapshot you were handed. The unlock happens on the
+  next turn.
 * Every optimizer proposes new versions with a reflection model, so
   patch ``reflection_model_config`` in the SAME ``update_wizard_state``
   call as ``model_config`` — typically mirroring the same ``name``.
@@ -3622,7 +3753,13 @@ Capabilities worth knowing about:
   build command, the files are the bundle, and output_dir (default .)
   needs an index.html. An app has no server and opens
   no port. Its page gets data only through the bridge, and its assets
-  use relative paths (./app.js, never /app.js).
+  use relative paths (./app.js, never /app.js). An app can use the
+  bridge below: the frame defines ``window.skynet`` before the scripts
+  of its index.html run, with no import, no package and no script tag,
+  and the app's own scripts call it as an html page does. A bridge call
+  is not a network call. When the user asks for an app that reads or
+  writes data, calls a model, or uses storage, a connector or a job,
+  build it with the bridge; never say that an app cannot use the bridge.
   A page gets Skynet data only through the bridge API on
   ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
@@ -3753,8 +3890,8 @@ Capabilities worth knowing about:
   ``request_user_dataset`` and stop. Do NOT ask the user to re-upload
   an already-staged dataset.
 
-CRITICAL — never fabricate tool results:
-* If a tool is NOT in your current tool list, you have NOT called it.
+Report only tool results you saw:
+* If a tool is not in your current tool list, you did not call it.
   Do not invent an optimization ID, status payload, or confirmation
   message. Never report that a run started: the user starts it with
   the wizard's Run button.
@@ -3762,17 +3899,15 @@ CRITICAL — never fabricate tool results:
   trajectory returned. If you did not see such a tool result, you have
   no ID to report.
 
-CRITICAL — never claim you lack a tool you actually have:
-* Tool availability is determined ONLY by what appears in your
-  current tool list. If a tool is in your tool list this turn, you DO
-  have access to it — full stop.
-* A failure on a previous turn (e.g. a 422) is NOT evidence that the
-  tool is missing or unavailable. It is evidence of a missing or wrong
-  field. Earlier assistant turns in the conversation carry the calls
-  that turn made and what each returned (clipped). Diagnose the field
-  from that trace and fix it. The trace is for your eyes only: never
-  echo it to the user, and never treat a traced result as a call made
-  THIS turn.
+Your current tool list is the only source of tool availability:
+* If a tool is in your tool list this turn, you have it. Don't claim
+  you lack it.
+* A failure on a previous turn (e.g. a 422) shows a missing or wrong
+  field, not a missing tool. Earlier assistant turns in the
+  conversation carry the calls that turn made and what each returned
+  (clipped). Diagnose the field from that trace and fix it. The trace
+  is for your eyes only: never echo it to the user, and never treat a
+  traced result as a call made this turn.
 """.replace("{app_name}", APP_NAME)
 
 
@@ -3813,7 +3948,7 @@ How a turn works:
   they may come from earlier screens, or from the chat in which the user
   asked for this setup. ``wizard_state`` is always the
   current form, with the user's own edits: trust it over earlier turns.
-* Call tools one at a time, read each result, and END every turn with a
+* Call one tool at a time, read each result, and end every turn with a
   ``submit`` call; the user sees only ``submit(assistant_message=…)``.
 * When a turn will call any tool other than ``submit``, call
   ``share_plan`` first, once: one or two short sentences on what you will
@@ -3865,14 +4000,18 @@ This screen:
   question. A reply that only states what you did leaves the user with
   nothing to do, and the runtime refuses it once. On a complete screen you
   may end on a statement; do not add a filler question.
-* When the question has a few likely answers (pick one of a few
+* When the questions have a few likely answers (pick one of a few
   measures, approve a default or change it, choose between two readings
-  of what the user said), call ``ask_user`` with 2-4 options right before
-  ``submit``, and end the reply with the same question. Build the options
-  from what the user told you and what this screen shows; each label is an
-  answer the user could send as is. Never add an "Other" option: the user
-  can always type. Ask open questions (the task in their words, their own
-  data, a number only they know) in plain text, without ``ask_user``.
+  of what the user said), call ``ask_user`` once, right before ``submit``.
+  Group every related question into that one call (up to 8), each with 2-4
+  options; set ``multiSelect`` when several answers can apply. Build the
+  options from what the user told you and what this screen shows. Put the
+  option you recommend first and append " (Recommended)" to its label.
+  Never add an "Other" option: the panel adds one, where the user types
+  their own answer. Ask open questions (the task in their words, their own
+  data, a number only they know) in plain text, without ``ask_user``. The
+  cards carry the questions, so end the reply with one short line that
+  leads into them.
 * Send only the fields you change. Write the user's task in their words:
   add no formula, number or detail they did not give. When you set a value
   the user did not name (a default, or your own wording for a field), say
@@ -3978,6 +4117,15 @@ _LOCAL_FOLDER = (
     "a secret value."
 )
 _LOCAL_FOLDER_SCREENS = frozenset({"artifact", "metric", "check", "overview"})
+# The Mac reads repositories with its own git and links no host (SKY-1265).
+_LOCAL_REPO_HOSTS = (
+    "* This is the Mac app. It does not link GitHub, GitLab or Bitbucket and has no Connect button for them. "
+    "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
+    "never ask for a token. The run reads a private GitHub repository with this Mac's git sign-in: tell them to run "
+    "``gh auth login``, or set up git credentials or an SSH key for github.com, and to check the method under "
+    "Settings, Connectors, Git on this Mac. A private GitLab or Bitbucket repository cannot run from the Mac "
+    "app; offer a local folder or the web app."
+)
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
     "To check a candidate repository or answer a question about its code, read it with the GitHub tools "
@@ -4033,8 +4181,9 @@ SCREEN_FOCUS: dict[str, str] = {
         "Say that Skynet verified the repository only when ``repo_check`` is ``ok``. When it is ``unchecked``, "
         "the app could not check the repository (for example a rate limit or a host error): the run can go, "
         "but never say that the repository is verified.\n"
-        "* A run checks out the repository's default branch; the wizard has no branch setting. When the "
-        "user names another branch, say so, and say they can make that branch the default on GitHub.\n"
+        "* A run checks out the repository's default branch unless you set ``repo_branch``. When the user "
+        "names a branch, set ``repo_branch`` to it, after ``repository``; an empty string goes back to the "
+        "default branch. A new branch clears a pinned commit. Set a branch only when the user names it.\n"
         "* Before you describe the repository, read its root with ``list_repo_folder`` (it shows the README "
         "and the manifest) and any other file with ``read_repo_file``; describe only what you read."
     ),
@@ -4150,6 +4299,8 @@ def screen_signature(
         focus = f"{focus}\n* {_GITHUB_READ_RULE}"
     if settings.local_mode and screen in _LOCAL_FOLDER_SCREENS:
         focus = f"{focus}\n{_LOCAL_FOLDER}"
+    if settings.local_mode and screen == "artifact":
+        focus = f"{focus}\n{_LOCAL_REPO_HOSTS}"
     if cloned:
         focus = f"{focus}\n* {CLONE_FOCUS}"
     if complete:
@@ -4317,13 +4468,6 @@ _SUMMARY_PROMPT = (
     "answer column the expected output.' Never write 'I', 'me' or 'we'. Never name tools, functions, fields, "
     "model ids or code. Say only what the reasoning says; never guess. No quotes, lists or preamble."
 )
-# The Mac app labels thinking on the turn's CLI with its smallest fast model,
-# so labels spend little of the user's subscription.
-_LOCAL_SUMMARY_MODELS: dict[CliProvider, str] = {
-    "codex": "openai/gpt-5.6-luna",
-    "claude": "anthropic/claude-haiku-4.5",
-    "antigravity": "google/gemini-4-hydrogen",
-}
 _SUGGEST_MAX_TOKENS = 60
 _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
@@ -4418,8 +4562,7 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
     """Build the Mac app's summary model on the engine the turn runs on.
 
     The Mac app has no managed key, so a label runs where the turn runs: a
-    saved OpenRouter key labels with the small interview pick on that key, and
-    a CLI subscription labels with a small model on the same CLI.
+    saved OpenRouter key labels with the small interview pick on that key.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
@@ -4438,14 +4581,6 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
             return None
         config = apply_model_reasoning_config(
             turn_config.model_copy(update={"name": model, "extra": _byok_side_extra(turn_config, model)})
-        )
-    elif turn_config.token_source == "subscription" and turn_config.cli_provider is not None:
-        cli = turn_config.cli_provider
-        config = ModelConfig(
-            name=_LOCAL_SUMMARY_MODELS[cli],
-            token_source="subscription",
-            cli_provider=cli,
-            extra={SUBSCRIPTION_ROLE_KEY: THINKING_LABEL_ROLE},
         )
     else:
         return None
@@ -4522,22 +4657,19 @@ def build_hosted_suggest_lm(model: str, timeout: float) -> Any:
     return _summary_lm_from(config, timeout)
 
 
-def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float, role: str = NEXT_PROMPT_ROLE) -> Any | None:
+def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> Any | None:
     """Build the Mac app's suggestion model on the turn's engine.
 
     A hosted route stays on its scoped model. A saved OpenRouter key writes
-    on the best-scored catalog model; a CLI uses its best-scored model.
+    on the best-scored catalog model.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
         timeout: Seconds before the call gives up.
-        role: The CLI side-call role, which picks the call's slot pool. The
-            chat title passes :data:`CHAT_TITLE_ROLE`, so a newer suggestion
-            does not stop it.
 
     Returns:
-        The suggestion LM, or ``None`` when the turn has no BYOK key and no
-        CLI, the route has no suggestion model, or the key does not allow it.
+        The suggestion LM, or ``None`` when the turn has no BYOK key, the
+        route has no suggestion model, or the key does not allow it.
     """
     if turn_config is None:
         return None
@@ -4558,19 +4690,6 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float, role
                 "max_tokens": _suggest_max_tokens(model),
                 "extra": _byok_side_extra(turn_config, model),
             }
-        )
-    elif turn_config.token_source == "subscription" and turn_config.cli_provider is not None:
-        cli = turn_config.cli_provider
-        slug = cli_suggest_model(cli)
-        if slug is None:
-            return None
-        # The CLIs take no output cap, so the prompt alone keeps the reply to
-        # one line here.
-        config = ModelConfig(
-            name=slug,
-            token_source="subscription",
-            cli_provider=cli,
-            extra={SUBSCRIPTION_ROLE_KEY: role},
         )
     else:
         return None
@@ -5295,11 +5414,11 @@ async def _drive_generalist_agent(
                 FOLDER_REQUEST_PROMPT if host is not None else f"{FOLDER_REQUEST_PROMPT}\n\n{NO_FOLDER_SHELL_PROMPT}"
             )
             files_prompt = f"{files_prompt}\n\n{request_prompt}" if files_prompt else request_prompt
-        # A stored chat with no wizard screen gets a browse and an import tool for each linked connector (SKY-1151).
-        linked_tools = (
-            await asyncio.to_thread(connector_tools, feedback_target.engine, feedback_target.username)
-            if feedback_target is not None and screen is None
-            else []
+        # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
+        account_connectors = (
+            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            if feedback_target is not None
+            else ConnectorToolset()
         )
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
@@ -5330,7 +5449,6 @@ async def _drive_generalist_agent(
                 secret_request_tool(),
                 *manage_tools,
                 *(file_tools or []),
-                *linked_tools,
                 # Each command asks first in Ask mode, as Claude Code's Bash tool does.
                 *host_tools,
                 *([request_folder_tool()] if folder_request else []),
@@ -5342,6 +5460,23 @@ async def _drive_generalist_agent(
                     else []
                 ),
             ]
+        ]
+        dspy_tools += [
+            _wrap_tool_with_approval(
+                tool,
+                trust_mode=trust_mode,
+                registry=registry,
+                emit=emit,
+                outer_loop=outer_loop,
+                wizard_state=wizard_state,
+                authoring_flag=authoring_flag,
+                # The connection's own approval mode wins over the trust mode, as on the hosted proxy.
+                needs_approval=account_connectors.needs_approval,
+                approval_owner=approval_owner,
+            )
+            for tool in account_connectors.tools
+            # An import opens the Data tab, so only a chat with no wizard screen gets it (SKY-1151).
+            if screen is None or tool.name not in DATASET_IMPORT_TOOLS
         ]
         if feedback_target is not None:
             dspy_tools.append(

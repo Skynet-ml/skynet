@@ -45,14 +45,12 @@ const report: CliUsageReport = {
     {
       cli: "codex",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "unavailable", windows: [] },
     },
     {
       cli: "claude",
       last_used_at: "2026-11-06T11:00:00+00:00",
-      cap: { reset_at: "2026-11-06T15:00:00+00:00", message: "limit" },
       windows: {
         "5h": { calls: 3, failed_calls: 1, runs: 2, input_tokens: 1234, output_tokens: 23 },
         "7d": { calls: 4, failed_calls: 1, runs: 2, input_tokens: 51234, output_tokens: 223 },
@@ -87,7 +85,6 @@ void describe("LocalCliUsageView", () => {
     assert.ok(html.indexOf("localUsage.window.5h") < html.indexOf("localUsage.window.7d"));
     assert.match(html, /localUsage\.used/);
     assert.match(html, /localUsage\.resets/);
-    assert.match(html, /localUsage\.capped/);
     assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh)/);
     // The only buttons are the CLI toggle and the account info icon.
     assert.doesNotMatch(
@@ -143,7 +140,6 @@ void describe("LocalCliUsageView", () => {
           {
             cli,
             last_used_at: null,
-            cap: null,
             windows: { "5h": zero, "7d": zero },
             quota: { status, windows: [] },
           },
@@ -181,7 +177,6 @@ void describe("LocalCliUsageView", () => {
         {
           cli: "antigravity",
           last_used_at: null,
-          cap: null,
           windows: { "5h": zero, "7d": zero },
           quota: { status: "reconnect", windows: [] },
         },
@@ -250,7 +245,6 @@ void describe("LocalCliUsageView", () => {
     const agy: CliUsageReport["clis"][number] = {
       cli: "antigravity",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "ok", windows: [] },
     };
@@ -264,21 +258,18 @@ void describe("LocalCliUsageView", () => {
     );
   });
 
-  void it("shows the same model and product sections for both CLIs, and credits only for Codex", () => {
+  void it("shows the same model section for both CLIs, and credits only for Codex", () => {
     const credits = { balance: null, resets_available: null, resets_expire_at: null };
     const claude = render({
       report: withQuota("claude", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: "2026-11-12T15:00:00+00:00" }],
         models: [{ name: "Opus", used_percent: 12, resets_at: null }],
-        products: [{ name: "Claude Code", percent: 99 }],
         credits: { ...credits, balance: 3 },
       }),
     });
     assert.doesNotMatch(claude, /localUsage\.limitHit/);
     assert.match(claude, /Opus/);
-    assert.match(claude, /localUsage\.products/);
-    assert.match(claude, /Claude Code/);
     assert.doesNotMatch(claude, /localUsage\.(extras|creditsLeft|reset\.)/);
     const codex = render({
       defaultCli: "codex",
@@ -288,7 +279,6 @@ void describe("LocalCliUsageView", () => {
         credits: { balance: 12.5, resets_available: 2, resets_expire_at: "2026-12-01T00:00:00+00:00" },
       }),
     });
-    assert.doesNotMatch(codex, /localUsage\.products/);
     assert.match(codex, /localUsage\.extras/);
     assert.match(codex, /localUsage\.creditsLeft/);
     assert.match(codex, />13</);
@@ -322,6 +312,27 @@ void describe("LocalCliUsageView", () => {
       onCodexReset,
     });
     assert.doesNotMatch(none, /localUsage\.reset\./);
+  });
+
+  void it("never offers a reset for Claude, even with a full limit", () => {
+    const html = render({
+      report: withQuota("claude", {
+        status: "ok",
+        windows: [{ window: "7d", used_percent: 100, resets_at: null }],
+        credits: { balance: null, resets_available: 2, resets_expire_at: null },
+      }),
+      onCodexReset: async () => "reset" as const,
+    });
+    assert.doesNotMatch(html, /localUsage\.reset\./);
+    assert.doesNotMatch(html, /localUsage\.extras/);
+  });
+
+  void it("says when the CLI's answer has a format it cannot read", () => {
+    const html = render({ report: withQuota("claude", { status: "unknown", windows: [] }) });
+    assert.match(html, /localUsage\.unknown/);
+    assert.doesNotMatch(html, /localUsage\.unavailable/);
+    // An unreadable answer does not say whether the CLI is signed in.
+    assert.doesNotMatch(html, /localUsage\.reconnect/);
   });
 
   void it("shows loading before the first report", () => {
@@ -615,6 +626,34 @@ void describe("Sign out", () => {
     });
   });
 
+  void it("tells the user to revoke the Claude token after an in-app sign-out, and only for Claude", async () => {
+    resetLogoutsForTests();
+    const signOut = () => Promise.resolve("signed_out" as const);
+    // The panel always passes both; without a sign-in the view shows only the terminal command.
+    const onSignIn = () => Promise.resolve({ status: "error" as const, url: null, seconds_left: null });
+    const actions = { onSignOut: signOut, onSignIn };
+    try {
+      await inDom(async ({ show, click, container }) => {
+        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ ...actions });
+        await click("localUsage.signOut");
+        await show({ report: withQuota("claude", { status: "reconnect", windows: [] }), ...actions });
+        assert.match(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ ...actions });
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+        await show({ report: withQuota("codex", { status: "ok", windows: [] }), ...actions });
+        await click("Codex");
+        await click("localUsage.signOut");
+        await show({ report: withQuota("codex", { status: "reconnect", windows: [] }), ...actions });
+        assert.match(container.innerHTML, /localUsage\.signedOut/);
+        assert.doesNotMatch(container.innerHTML, /localUsage\.revokeClaudeToken/);
+      });
+    } finally {
+      resetLogoutsForTests();
+    }
+  });
+
   // The view's own note. The panel's shared note shows a late failure: see "shows a late failed logout ...".
   void it("drops a late sign-out result after the user leaves the tab and comes back", async () => {
     let finish: (status: "error") => void = () => {};
@@ -665,7 +704,6 @@ void describe("Sign out", () => {
     const agy: CliUsageReport["clis"][number] = {
       cli: "antigravity",
       last_used_at: null,
-      cap: null,
       windows: { "5h": zero, "7d": zero },
       quota: { status: "ok", windows: [] },
     };
@@ -765,7 +803,6 @@ void describe("LocalCliUsagePanel sign-out", () => {
       ...report,
       clis: (["claude", "codex", "antigravity"] as const).map((item) => ({
         last_used_at: null,
-        cap: null,
         windows: { "5h": zero, "7d": zero },
         cli: item,
         quota: { status: "ok", windows: [] },
@@ -949,3 +986,6 @@ void describe("LocalCliUsagePanel sign-out", () => {
     });
   });
 });
+
+// node --test cannot load .tsx, and the jiti runner spawns only this file, so the setup tests load from here.
+await import("./subscriptions-setup.test");

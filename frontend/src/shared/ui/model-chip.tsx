@@ -8,6 +8,7 @@ import { msg } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -46,6 +47,28 @@ interface ModelChipProps {
 function reasoningEffortLabel(value: string | null | undefined): string | null {
   if (!value) return null;
   return effortLabel(value.toLowerCase());
+}
+
+/**
+ * The billing row of a model's details.
+ *
+ * Args:
+ *   tokenSource: Who pays for the model's tokens. A string, because a config
+ *     saved by an older build can still carry a retired source.
+ *   local: Whether this is the Mac app, which runs models through the user's
+ *     CLI, so Skynet never bills them there.
+ *
+ * Returns:
+ *   The label, or null when the config names no token source.
+ */
+export function billingLabel(
+  tokenSource: string | null | undefined,
+  local: boolean,
+): string | null {
+  if (!tokenSource) return null;
+  if (tokenSource === "byok") return msg("billing.mode.byok");
+  if (local) return msg("shared.model_chip.billing_cli");
+  return tokenSource === "managed" ? APP_NAME : msg("subscription.mode");
 }
 
 /** Tiny model capability pill (reasoning, token source, vision). */
@@ -104,12 +127,7 @@ export function ModelChip({
   const supportsVision = !!catalogModels?.find((m) => m.value === config.name)?.supports_vision;
 
   const effortText = reasoningEffortLabel(effort);
-  const billingText =
-    config.token_source === "managed"
-      ? APP_NAME
-      : config.token_source
-        ? msg(config.token_source === "byok" ? "billing.mode.byok" : "subscription.mode")
-        : null;
+  const billingText = billingLabel(config.token_source, isLocalMode());
   // A config that carries only a model id
   // lists no parameters: a made-up temperature would read as a real setting.
   const details = (

@@ -239,7 +239,7 @@ def model_matches(model: object, expected: str) -> bool:
     It mirrors only the transport-prefix rule of ``runner.model_matches_bound``,
     for the box's one ``ASCENT_MODEL``: this file runs in the box without the
     backend's code. The box knows only ``ASCENT_MODEL``, so the proxy refuses
-    the helper's declared model name and a local subscription route's CLI name.
+    the helper's declared model name.
 
     Args:
         model: The model that the request names.

@@ -67,7 +67,7 @@ A execução para quando atinge o limite de gastos. Leia [Cobrança](/docs/conce
 
 ## Segurança
 
-- Cada cliente recebe a sua própria concessão. O cliente nunca vê a sua senha.
+- Cada cliente recebe a sua própria concessão. O cliente nunca vê os seus códigos de login.
 - O login usa PKCE (S256). O cliente se registra por registro dinâmico de cliente ou por um documento de metadados de ID de cliente.
 - Os tokens de acesso expiram depois de 1 hora. O cliente os renova com um token de atualização.
 - Um token de atualização expira depois de 30 dias sem uso. Uma concessão dura no máximo 90 dias. Depois disso, você aprova a conexão de novo.

@@ -11,7 +11,6 @@ import pytest
 
 from core.billing.byok_bridge import inject_byok_connections
 from core.billing.byok_vault import _PROVIDER_PROBES
-from core.config import settings
 from core.i18n_en import ENGLISH_MESSAGES
 from core.models.unified import UnifiedModels
 from core.provider_registry import BYOK_TO_LITELLM_PROVIDER
@@ -294,38 +293,6 @@ def test_english_declaration_message_matches_catalog() -> None:
     assert ENGLISH_MESSAGES[key] == catalog["messages"][key]
 
 
-def test_declared_subscription_model_keeps_cli_on_worker_and_setup(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Resolve a local subscription declaration on both execution paths."""
-    monkeypatch.setattr(settings, "local_mode", True)
-    payload = {
-        "models": {
-            "reflection_model": {
-                "name": "subscription/claude/opus",
-                "token_source": "subscription",
-                "cli_provider": "claude",
-            },
-            "metric_model": {
-                "name": "subscription/codex/gpt-5",
-                "token_source": "subscription",
-                "cli_provider": "codex",
-            },
-        },
-        "workspace": {"metric_code": "from openascent import llm\nllm(model='subscription/codex/gpt-5')"},
-    }
-    assert resolve_metric_model_dict(payload) is None
-    assert payload["models"]["metric_model"]["token_source"] == "subscription"
-    assert payload["models"]["metric_model"]["cli_provider"] == "codex"
-
-
-def test_subscription_declaration_is_not_normalized_in_hosted_mode(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only local mode recognizes a CLI subscription model identifier."""
-    monkeypatch.setattr(settings, "local_mode", False)
-    models = UnifiedModels.model_validate({"reflection_model": {"name": "r", "token_source": "managed"}})
-    assert resolve_metric_model(models, "from openascent import llm\nllm(model='subscription/codex/gpt-5')") is None
-    assert models.metric_model.token_source == "managed"
-    assert models.metric_model.cli_provider is None
-
-
 def test_resolution_copies_reflection_when_no_model_is_submitted() -> None:
     """Use reflection by default when no metric model is submitted."""
     models = UnifiedModels.model_validate({"reflection_model": {"name": "openrouter/r", "temperature": 0.2}})
@@ -419,18 +386,6 @@ def test_distinct_declared_provider_uses_picked_provider(provider: str) -> None:
     vault.resolve_connection.return_value = SimpleNamespace(secret="test-key", api_base=None, params={})
     inject_byok_connections(payload, username="test", vault=vault)
     assert [call.args[1] for call in vault.resolve_connection.call_args_list] == [provider, provider]
-
-
-def test_matching_subscription_task_reuses_cli_provider() -> None:
-    """Reuse the task's subscription source and CLI provider."""
-    models = UnifiedModels.model_validate(
-        {
-            "task_model": {"name": "subscription/codex/model", "token_source": "subscription", "cli_provider": "codex"},
-            "reflection_model": {"name": "openai/r", "token_source": "managed"},
-        }
-    )
-    assert resolve_metric_model(models, "from openascent import llm\nllm(model='subscription/codex/model')") is None
-    assert models.metric_model == models.task_model
 
 
 @pytest.mark.parametrize(

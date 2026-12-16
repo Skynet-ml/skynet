@@ -22,11 +22,7 @@ export interface IntakeAnswers {
    * module stays free of runtime imports for the unit tests.
    */
   language: string | null;
-  /*
-   * "subscription" is the Mac app's coding CLIs (Claude Code, Codex) on the
-   * user's own plan; only the local build offers it.
-   */
-  billing: "platform" | "byok" | "subscription";
+  billing: "platform" | "byok";
   /** Vault provider slug of the key the user brought, when they did. */
   byok_provider: string | null;
   level: ExperienceLevel;
@@ -86,7 +82,7 @@ export function parseIntakeAnswers(value: unknown): IntakeAnswers | null {
   const level = raw.level;
   return {
     language: localeCode(raw.language),
-    billing: raw.billing === "byok" || raw.billing === "subscription" ? raw.billing : "platform",
+    billing: raw.billing === "byok" ? "byok" : "platform",
     byok_provider: typeof raw.byok_provider === "string" ? raw.byok_provider : null,
     level: level === "guided" || level === "expert" ? level : "standard",
     level_chosen: raw.level_chosen === true,

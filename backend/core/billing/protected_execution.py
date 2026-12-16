@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from ..config import LOCAL_SANDBOX_IMAGE_PATTERNS, VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, Settings
+from ..local.cli_catalog import CliProvider
 from ..sandbox.bridge import protected_runtime, protected_unavailable_reason, provider_offered
 from ..sandbox.factory import load_provider
 from ..sandbox.providers.docker import in_repository
@@ -170,6 +171,7 @@ def bind_protected_sandbox(
     provider: str | None = None,
     source_image: str | None = None,
     user_image_repository: str | None = None,
+    login_cli: CliProvider | None = None,
 ) -> dict[str, Any]:
     """Keep provider credentials, fixed resource profiles, and metering in the parent.
 
@@ -190,6 +192,8 @@ def bind_protected_sandbox(
             together with ``image``.
         user_image_repository: The owner's image repository (SKY-888). A
             ``source_image`` needs it and must lie under it.
+        login_cli: The CLI subscription whose login the run's proposer boxes
+            mount, in a private copy each (SKY-1217); ``None`` mounts no login.
 
     Returns:
         Non-secret deployment identity usable in setup evidence.
@@ -245,6 +249,8 @@ def bind_protected_sandbox(
         parent_command_runner=ModelMailbox(gateway.dispatch_route).run,
         snapshots=snapshots,
     )
+    if login_cli is not None:
+        broker.allow_login(login_cli, settings)
     gateway.bind_sandbox(broker, image=image, lifetime_seconds=lifetime)
     if parent_hosts:
         gateway.fund_parent_sandbox(parent_hosts)

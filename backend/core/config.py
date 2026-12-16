@@ -13,11 +13,12 @@ import subprocess
 from collections.abc import Mapping
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic.fields import FieldInfo
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from .local.vault_key import load_or_create_vault_key
 
@@ -162,6 +163,65 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
     return frozenset(s.strip().lower() for s in raw.split(",") if s.strip())
 
 
+# The Mac app passes its secrets in a 0600 file and puts only the file's path in
+# the environment. Any process of the same user can read another process's
+# environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
+SECRETS_FILE_ENV = "APP_SECRETS_FILE"
+# The settings that the file may set. The Mac app's file also holds the web
+# app's AUTH_SECRET, which the backend does not read.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
+
+
+def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Read the JSON secrets file that ``APP_SECRETS_FILE`` names.
+
+    The values stay in the returned mapping. They are never copied into
+    ``os.environ``, so the backend's child processes do not get them in their
+    own environment.
+
+    Args:
+        environ: Mapping to read instead of ``os.environ``.
+
+    Returns:
+        The file's names and values, or an empty mapping when the variable is unset.
+
+    Raises:
+        ValueError: The file is not a JSON object of string values.
+    """
+    path = app_env(SECRETS_FILE_ENV, environ=environ)
+    if not path:
+        return {}
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+        raise ValueError(f"{SECRETS_FILE_ENV} {path} is not a JSON object of strings")
+    return data
+
+
+class _SecretsFileSource(PydanticBaseSettingsSource):
+    """Settings source for the secrets in the ``APP_SECRETS_FILE`` file."""
+
+    def get_field_value(self, field: FieldInfo, field_name: str) -> tuple[Any, str, bool]:
+        """Satisfy the abstract method; ``__call__`` reads the whole file at once.
+
+        Args:
+            field: The field.
+            field_name: The field's name.
+
+        Returns:
+            No value for any single field.
+        """
+        return None, field_name, False
+
+    def __call__(self) -> dict[str, Any]:
+        """Return the file's values of the settings in ``SECRETS_FILE_KEYS``.
+
+        Returns:
+            Field names mapped to their values.
+        """
+        values = read_secrets_file()
+        return {name.lower(): values[name] for name in SECRETS_FILE_KEYS if values.get(name)}
+
+
 class Settings(BaseSettings):
     """Application configuration loaded from environment variables.
 
@@ -176,6 +236,29 @@ class Settings(BaseSettings):
         extra="ignore",
         populate_by_name=True,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Put the ``APP_SECRETS_FILE`` file after the init values and before the environment.
+
+        Args:
+            settings_cls: The settings class.
+            init_settings: Values passed to the constructor.
+            env_settings: The environment.
+            dotenv_settings: The ``.env`` file.
+            file_secret_settings: The pydantic secrets folder.
+
+        Returns:
+            The sources, first one wins.
+        """
+        return (init_settings, _SecretsFileSource(settings_cls), env_settings, dotenv_settings, file_secret_settings)
 
     remote_db_url: SecretStr | None = Field(default=None, description="PostgreSQL connection string for remote storage")
 
@@ -225,6 +308,66 @@ class Settings(BaseSettings):
         alias="MCP_RESOURCE_URL",
         description="Public URL of the hosted remote MCP server, e.g. https://mcp.skynetml.com/mcp. Its origin "
         "is the OAuth issuer and tokens are bound to it. Empty turns the remote MCP server off.",
+    )
+    mcp_linear_client_id: str | None = Field(
+        default=None,
+        alias="MCP_LINEAR_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Linear MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_linear_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_LINEAR_CLIENT_SECRET",
+        description="Client secret of the pre-registered Linear MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_notion_client_id: str | None = Field(
+        default=None,
+        alias="MCP_NOTION_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Notion MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_notion_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_NOTION_CLIENT_SECRET",
+        description="Client secret of the pre-registered Notion MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_sentry_client_id: str | None = Field(
+        default=None,
+        alias="MCP_SENTRY_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Sentry MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_sentry_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_SENTRY_CLIENT_SECRET",
+        description="Client secret of the pre-registered Sentry MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_stripe_client_id: str | None = Field(
+        default=None,
+        alias="MCP_STRIPE_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Stripe MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_stripe_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_STRIPE_CLIENT_SECRET",
+        description="Client secret of the pre-registered Stripe MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_vercel_client_id: str | None = Field(
+        default=None,
+        alias="MCP_VERCEL_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Vercel MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_vercel_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_VERCEL_CLIENT_SECRET",
+        description="Client secret of the pre-registered Vercel MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
+    )
+    mcp_huggingface_client_id: str | None = Field(
+        default=None,
+        alias="MCP_HUGGINGFACE_CLIENT_ID",
+        description="Client id of a pre-registered OAuth app for the Hugging Face MCP preset. Unset uses CIMD or dynamic client registration.",
+    )
+    mcp_huggingface_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_HUGGINGFACE_CLIENT_SECRET",
+        description="Client secret of the pre-registered Hugging Face MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
     )
     app_environment: str = Field(
         default="",
@@ -310,45 +453,6 @@ class Settings(BaseSettings):
         default="container",
         validation_alias="APP_CONTAINER_BIN",
         description="Apple container CLI used by local mode when the provider is apple_container.",
-    )
-    codex_bin: str = Field(
-        default="codex",
-        validation_alias=AliasChoices("APP_CODEX_BIN", "SKYNET_CODEX_BIN"),
-        description="Codex CLI used for subscription calls in local mode.",
-    )
-    claude_bin: str = Field(
-        default="claude",
-        validation_alias=AliasChoices("APP_CLAUDE_BIN", "SKYNET_CLAUDE_BIN"),
-        description="Claude Code CLI used for subscription calls in local mode.",
-    )
-    antigravity_bin: str = Field(
-        default="agy",
-        validation_alias=AliasChoices("APP_ANTIGRAVITY_BIN", "SKYNET_ANTIGRAVITY_BIN"),
-        description="Antigravity CLI (agy) used for subscription calls in local mode.",
-    )
-    cli_max_concurrency: int = Field(
-        default=2,
-        ge=1,
-        le=16,
-        validation_alias=AliasChoices("APP_CLI_MAX_CONCURRENCY", "SKYNET_CLI_MAX_CONCURRENCY"),
-        description="Most CLI subscription calls that run at the same time in local mode.",
-    )
-    cli_fallback_order: str = Field(
-        default="",
-        validation_alias=AliasChoices("APP_CLI_FALLBACK", "SKYNET_CLI_FALLBACK"),
-        description="Comma-separated CLIs to try, in order, when a CLI is rate limited. Empty disables fallback.",
-    )
-    cli_call_timeout_seconds: float = Field(
-        default=600.0,
-        gt=0,
-        validation_alias=AliasChoices("APP_CLI_CALL_TIMEOUT", "SKYNET_CLI_CALL_TIMEOUT"),
-        description="Wall-clock limit for one CLI subscription model call.",
-    )
-    host_agent_timeout_seconds: float = Field(
-        default=3600.0,
-        gt=0,
-        validation_alias=AliasChoices("APP_HOST_AGENT_TIMEOUT", "SKYNET_HOST_AGENT_TIMEOUT"),
-        description="Wall-clock limit for one host CLI proposer session.",
     )
     smtp_host: str | None = Field(
         default=None,
@@ -463,6 +567,21 @@ class Settings(BaseSettings):
         alias="GITHUB_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/github/oauth/callback as registered on the GitHub app. Unset derives it from the incoming request.",
     )
+    github_app_slug: str | None = Field(
+        default=None,
+        alias="GITHUB_APP_SLUG",
+        description="URL slug of the Skynet GitHub App. With GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET it moves the GitHub connector from the classic OAuth app to the App's user-to-server tokens, and repository errors link to https://github.com/apps/<slug>/installations/new.",
+    )
+    github_app_client_id: str | None = Field(
+        default=None,
+        alias="GITHUB_APP_CLIENT_ID",
+        description="Client id of the Skynet GitHub App. Used only when all three GITHUB_APP_* settings are set.",
+    )
+    github_app_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="GITHUB_APP_CLIENT_SECRET",
+        description="Client secret of the Skynet GitHub App. The worker also needs it, because App user tokens expire after eight hours and the worker refreshes them.",
+    )
     gitlab_oauth_client_id: str | None = Field(
         default=None,
         alias="GITLAB_OAUTH_CLIENT_ID",
@@ -492,21 +611,6 @@ class Settings(BaseSettings):
         default=None,
         alias="BITBUCKET_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/bitbucket/oauth/callback as registered on the Bitbucket consumer. Unset derives it from the incoming request.",
-    )
-    microsoft_oauth_client_id: str | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_CLIENT_ID",
-        description="Application (client) id of the Microsoft Entra app shared by the OneDrive and Azure Blob Storage connectors. Unset hides 'Continue with Microsoft'; OneDrive has no pasted-credential fallback, Azure Blob still takes a connection string or SAS URL.",
-    )
-    microsoft_oauth_client_secret: SecretStr | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_CLIENT_SECRET",
-        description="Client secret of the Microsoft Entra app.",
-    )
-    microsoft_oauth_redirect_uri: str | None = Field(
-        default=None,
-        alias="MICROSOFT_OAUTH_REDIRECT_URI",
-        description="Absolute URL of this backend's /connectors/onedrive/oauth/callback as registered on the Entra app. The Azure Blob callback is derived from it by swapping in /connectors/azure_blob/, so register that on the app too. Unset derives every callback from the incoming request.",
     )
     notion_oauth_client_id: str | None = Field(
         default=None,
@@ -1481,7 +1585,7 @@ class Settings(BaseSettings):
         default=20,
         ge=0,
         description=(
-            "Per-email cap on account-action requests (register, password-reset, email-verify) "
+            "Per-email cap on email sign-in requests (code send and code check) "
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
     )

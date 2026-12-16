@@ -109,7 +109,7 @@ const ERROR_KEYS: Record<ViewError["code"], MessageKey> = {
  * Returns:
  *   One sentence with the path and the bad name.
  */
-export function viewErrorText(error: ViewError): string {
+function viewErrorText(error: ViewError): string {
   return formatMsg(ERROR_KEYS[error.code], { path: error.path, name: error.name ?? "" });
 }
 
@@ -205,7 +205,7 @@ function keyControl(controls: readonly LabelControl[]): LabelControl | undefined
  * Returns:
  *   The new value, or undefined when the key has no choice.
  */
-export function keyValue(c: LabelControl, n: number, now: unknown): unknown {
+function keyValue(c: LabelControl, n: number, now: unknown): unknown {
   if (c.control === "yes_no") return n === 1 ? true : n === 2 ? false : undefined;
   const option = c.options?.[n - 1];
   if (option === undefined) return undefined;
@@ -251,7 +251,7 @@ function matches(row: DatasetRow, query: string): boolean {
 }
 
 /** A short centered message for a state of the whole view. */
-export function KitMessage({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
+function KitMessage({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
   return (
     <div role="status" className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
       <p>{children}</p>

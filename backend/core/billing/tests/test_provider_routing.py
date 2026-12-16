@@ -203,19 +203,18 @@ def test_scorer_model_route_sends_the_routing(database: Engine) -> None:  # noqa
     assert sent[0]["provider"] == {"ignore": ["deepinfra"], "allow_fallbacks": False}
 
 
-def test_subscription_route_refuses_routing(database: Engine) -> None:  # noqa: F811
-    """Refuse a stored subscription model with routing, because its CLI never reaches OpenRouter."""
+def test_stored_subscription_route_is_refused(database: Engine) -> None:  # noqa: F811
+    """Refuse a stored model on the removed CLI subscription source (SKY-1208)."""
     gateway = ModelGateway(_runtime(database))
     try:
         payload = {
             "model_config": {
                 "name": "anthropic/claude-x",
                 "token_source": "subscription",
-                "cli_provider": "claude",
                 "provider_routing": {"only": ["anthropic"]},
             }
         }
-        with pytest.raises(UnpricedOperationError, match="Provider routing"):
+        with pytest.raises(UnpricedOperationError, match="Unknown token source"):
             gateway.protect_payload(payload, managed_key="")
     finally:
         gateway.close()
@@ -250,7 +249,6 @@ def test_no_routing_sends_the_same_request_and_drops_a_raw_provider() -> None:
     "config",
     [
         {"name": "anthropic/claude-x", "token_source": "byok", "byok_provider": "anthropic"},
-        {"name": "subscription/claude/claude-x", "token_source": "subscription", "cli_provider": "claude"},
     ],
 )
 def test_routing_off_openrouter_is_refused(config: dict[str, Any]) -> None:

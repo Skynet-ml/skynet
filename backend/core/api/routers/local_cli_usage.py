@@ -5,20 +5,35 @@
 balances or wallet numbers. Each CLI entry also carries the subscription's
 used percent from :func:`read_cli_quotas`.
 
-``POST /local/cli-usage/codex/reset`` uses one of the user's own free Codex
-limit resets when the user asks for it. It changes nothing in Skynet.
+``POST /local/cli-usage/{cli}/reset`` uses one of the user's own free limit
+resets of that CLI when the user asks for it. Only Codex has one; the other
+CLIs answer ``unsupported``. It changes nothing in Skynet.
+
+``GET /local/cli-usage/{cli}/login-folder`` reports whether the CLI is
+installed in its Mac login folder and signed in there. A helper VM with no
+network checks the login; for Claude, the host checks only the token file's
+metadata. ``POST /local/cli-usage/{cli}/install`` installs the CLI into that
+folder in a helper VM, and ``POST /local/cli-usage/{cli}/login/code`` sends
+the code from the vendor's sign-in page to the helper VM of the running
+sign-in (SKY-1215).
+
+``GET /local/cli-usage/{cli}/models`` lists the models that the CLI offers,
+for the proposer's model picker. The CLI lists them in a helper VM; Claude
+Code has no list command, so its list is static (SKY-1190).
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Body, Depends
 
 from ...config import settings
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
-from ...local.cli_quota import read_cli_quotas, use_codex_reset
+from ...local.cli_login_folders import install_cli, login_state, submit_login_code
+from ...local.cli_models import read_cli_models
+from ...local.cli_quota import read_cli_quotas, use_cli_reset
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
@@ -34,8 +49,10 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
-        ``POST /local/cli-usage/codex/reset``, ``POST /local/cli-usage/{cli}/login``
-        and ``POST /local/cli-usage/{cli}/logout``.
+        ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
+        ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
+        ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``
+        and ``GET /local/cli-usage/{cli}/models``.
     """
     router = APIRouter()
 
@@ -49,42 +66,54 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         Returns:
             The document from :func:`local_cli_usage`, with a ``quota`` on each CLI.
         """
-        report = local_cli_usage(job_store.engine, settings, user.username)
+        report = local_cli_usage(job_store.engine, user.username)
         quotas = read_cli_quotas(settings)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
         return report
 
-    @router.post("/local/cli-usage/codex/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def codex_reset(user: AuthenticatedUserDep) -> dict[str, str]:
-        """Use one free Codex limit reset.
+    @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Use one free limit reset of the CLI.
 
         Args:
+            cli: The CLI whose reset to use.
             user: The signed-in local user.
 
         Returns:
-            ``{outcome}`` from :func:`use_codex_reset`.
+            ``{outcome}`` from :func:`use_cli_reset`; ``unsupported`` for a CLI without one.
         """
         del user
-        return {"outcome": use_codex_reset(settings)}
+        return {"outcome": use_cli_reset(cli, settings)}
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Start the CLI's own sign-in, which opens the browser.
+        """Start the CLI's own sign-in in a helper VM.
+
+        The CLI runs in a helper VM (``claude setup-token``, ``codex login
+        --device-auth`` or ``agy login --no-browser``), nothing opens a browser
+        on the host, and the app must open the returned ``url``. With no login
+        folder, the answer is ``error``.
 
         Args:
             cli: The CLI to sign in.
             user: The signed-in local user.
 
         Returns:
-            ``{status, url, seconds_left}`` from :func:`start_cli_login`.
+            ``{status, url, user_code, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
         return start_cli_login(cli, settings)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
-        """Sign the CLI out with its own sign-out command.
+        """Sign the CLI out.
+
+        No command runs for Claude Code: the host deletes its token files, and
+        the token stays valid at Anthropic until the user revokes it there.
+        Codex and Antigravity run their sign-out in a helper VM, and a status
+        check in a separate helper VM decides the result. With no login
+        folder, the answer is ``error``.
 
         Args:
             cli: The CLI to sign out.
@@ -95,5 +124,69 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return sign_out_cli(cli, settings)
+
+    @router.get(
+        "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    def cli_login_folder(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Report the CLI's state in its Mac login folder.
+
+        Args:
+            cli: The CLI to check.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status}`` from :func:`login_state`. A signed-in Claude Code login
+            also has ``expires_at``.
+        """
+        del user
+        return login_state(cli, settings)
+
+    @router.post("/local/cli-usage/{cli}/install", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_install(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+        """Install the CLI into its Mac login folder.
+
+        Args:
+            cli: The CLI to install.
+            user: The signed-in local user.
+
+        Returns:
+            ``{status}`` from :func:`install_cli`.
+        """
+        del user
+        return install_cli(cli, settings)
+
+    @router.post(
+        "/local/cli-usage/{cli}/login/code", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    def cli_login_code(
+        cli: CliProvider, user: AuthenticatedUserDep, code: Annotated[str, Body(embed=True)]
+    ) -> dict[str, str]:
+        """Send the code from the vendor's sign-in page to the running sign-in.
+
+        Args:
+            cli: The CLI that signs in.
+            user: The signed-in local user.
+            code: The code that the user copied.
+
+        Returns:
+            ``{status}`` from :func:`submit_login_code`.
+        """
+        del user
+        return submit_login_code(cli, code)
+
+    @router.get("/local/cli-usage/{cli}/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_models(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the models that the CLI offers, in its own picker order.
+
+        Args:
+            cli: The CLI.
+            user: The signed-in local user.
+
+        Returns:
+            ``{source, models: [{id, label}]}`` from :func:`read_cli_models`.
+        """
+        del user
+        return read_cli_models(cli, settings)
 
     return router

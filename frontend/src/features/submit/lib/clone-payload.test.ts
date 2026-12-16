@@ -8,16 +8,13 @@ registerHooks({
     if (specifier.startsWith("@/")) {
       return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "./run-floor") {
+    if (["./run-floor", "./inputs-mode", "./split-example-counts"].includes(specifier)) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);
   },
 });
-const { cloneToSlices } = await import("./clone-payload.ts");
-const { hostCliPatch, withSupportedHostCli } = await import(
-  "../../local-runtime/lib/subscription-model.ts"
-);
+const { cloneToSlices, withoutRemovedProposerFields } = await import("./clone-payload.ts");
 
 test("a metric model equal to reflection is not pinned when cloning", () => {
   const slices = cloneToSlices({
@@ -251,27 +248,21 @@ test("a clone drops a stored candidate count, which no engine reads and the wiza
   assert.equal("max_candidates_per_iter" in slices.optimizer.proposer, false);
 });
 
-test("a clone drops a host CLI the server filled in, with its mark, and keeps a picked one", () => {
-  const filled = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude", host_cli_auto: true };
-  const slices = cloneToSlices({ ...LEGACY_REPO_RUN, proposer: filled });
-  assert.deepEqual(slices.optimizer.proposer, CLONED_PROPOSER);
-  const picked = { ...LEGACY_REPO_RUN.proposer, host_cli: "claude" };
-  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: picked }).optimizer.proposer, {
-    ...CLONED_PROPOSER,
+test("a clone or a draft drops the Mac host CLI fields, which the server now refuses", () => {
+  const old = {
+    ...LEGACY_REPO_RUN.proposer,
     host_cli: "claude",
+    host_cli_auto: true,
+    host_permission: "full_access",
+  };
+  assert.deepEqual(cloneToSlices({ ...LEGACY_REPO_RUN, proposer: old }).optimizer.proposer, CLONED_PROPOSER);
+  const { max_candidates_per_iter: candidates } = LEGACY_REPO_RUN.proposer;
+  assert.deepEqual(withoutRemovedProposerFields(old), {
+    ...CLONED_PROPOSER,
+    max_candidates_per_iter: candidates,
   });
-});
-
-test("a CLI picked on a clone goes out as a pick, without the server's filled-in mark", () => {
-  const filled = { ...LEGACY_REPO_RUN.proposer, host_cli: "codex", host_cli_auto: true };
-  const proposer = cloneToSlices({ ...LEGACY_REPO_RUN, proposer: filled }).optimizer.proposer;
-  assert.ok(proposer);
-  // The same merge as the proposer host CLI select in ModelsSection.
-  const sent = JSON.parse(
-    JSON.stringify(withSupportedHostCli({ ...proposer, ...hostCliPatch("claude", undefined) })),
-  );
-  assert.equal(sent.host_cli, "claude");
-  assert.equal("host_cli_auto" in sent, false);
+  const current = { harness: "pi", ralph: true };
+  assert.equal(withoutRemovedProposerFields(current), current);
 });
 
 test("a repository run clone keeps the setup draft's files", () => {
@@ -343,4 +334,21 @@ test("a clone keeps the source run's \"No limit\" apart from a payload that stor
   assert.equal(cloneToSlices({ ...LEGACY_REPO_RUN, max_cost_cents: null }).optimizer.maxCostCents, undefined);
   const { max_cost_cents: _limit, ...noLimitStored } = LEGACY_REPO_RUN;
   assert.equal("limit" in cloneToSlices(noLimitStored), false);
+});
+
+test("a clone keeps the source run's split (SKY-1196)", () => {
+  const slices = cloneToSlices({ split: { train: 1, val: 0, test: 0 } });
+  assert.deepEqual(slices.inputs.split, { train: 1, val: 0, test: 0 });
+  assert.equal(cloneToSlices({}).inputs.split, undefined);
+  const cloned = cloneToSlices({ split: { train: 0.7, val: 0.15, test: 0.149 } }).inputs.split;
+  assert.ok(cloned && Math.abs(cloned.train + cloned.val + cloned.test - 1) < 1e-12);
+});
+
+test("a clone drops the task subscription of an older run (SKY-1247)", () => {
+  const slices = cloneToSlices({
+    reflection_model_config: { name: "r" },
+    task_model_config: null,
+    task_subscription_cli: "antigravity",
+  });
+  assert.equal(slices.optimizer.taskModel, null);
 });

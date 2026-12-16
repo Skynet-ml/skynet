@@ -1,9 +1,8 @@
-"""Tests for the generic connectors (Google Sheets, GitHub, S3, GCS, Azure Blob,
-Kaggle, Google Drive, OneDrive, SQL sources, LLM observability and Notion).
+"""Tests for the generic connectors (Google Sheets, GitHub, GCS, Kaggle,
+Google Drive, SQL sources, LLM observability and Notion).
 
 Every outbound call is mocked at the :mod:`httpx` boundary inside
-:mod:`core.connectors.transport`, so the tests cover the request signing
-(SigV4 against AWS's published vector, Azure Shared Key), credential
+:mod:`core.connectors.transport`, so the tests cover credential
 validation and storage, the browse/preview/import round-trips through the
 shared routes, and the generic OAuth start/callback pair.
 """
@@ -29,19 +28,17 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from pydantic import SecretStr
-from sqlalchemy import create_engine, select, text
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...connectors import (
-    azure_blob,
     gcs,
     github,
     google_auth,
     google_drive,
     google_sheets,
     oauth,
-    s3,
     sql_base,
     tabular,
 )
@@ -51,8 +48,9 @@ from ...i18n import t_locale
 from ...local import folder_tree
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...storage.models import UserConnectorModel
+from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from ..auth import get_authenticated_user
+from ..errors import DomainError
 from .test_connectors_pruning import clear_caches, settle_indexes
 from .test_connectors_router import (
     _BOB,
@@ -81,17 +79,14 @@ def _fresh_connector_caches() -> Iterator[None]:
 
 @pytest.fixture
 def generic_oauth_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the Google, Microsoft, GitHub, GitLab, Bitbucket, Notion and Supabase OAuth buttons unless a test opts in."""
+    """Hide the Google, GitHub, GitLab, Bitbucket, Notion and Supabase OAuth buttons unless a test opts in."""
     for name in ("google_oauth_client_id", "google_oauth_client_secret", "github_oauth_client_id"):
         monkeypatch.setattr(settings, name, None)
     monkeypatch.setattr(settings, "github_oauth_client_secret", None)
-    monkeypatch.setattr(settings, "microsoft_oauth_client_id", None)
-    monkeypatch.setattr(settings, "microsoft_oauth_client_secret", None)
     monkeypatch.setattr(settings, "notion_oauth_client_id", None)
     monkeypatch.setattr(settings, "notion_oauth_client_secret", None)
     monkeypatch.setattr(settings, "google_oauth_redirect_uri", None)
     monkeypatch.setattr(settings, "google_picker_api_key", None)
-    monkeypatch.setattr(settings, "microsoft_oauth_redirect_uri", None)
     monkeypatch.setattr(settings, "github_oauth_redirect_uri", None)
     monkeypatch.setattr(settings, "notion_oauth_redirect_uri", None)
     monkeypatch.setattr(settings, "supabase_oauth_client_id", None)
@@ -100,6 +95,8 @@ def generic_oauth_off(monkeypatch: pytest.MonkeyPatch) -> None:
     for host in ("gitlab", "bitbucket"):
         for field in ("client_id", "client_secret", "redirect_uri"):
             monkeypatch.setattr(settings, f"{host}_oauth_{field}", None)
+    for field in ("slug", "client_id", "client_secret"):
+        monkeypatch.setattr(settings, f"github_app_{field}", None)
 
 
 class _StreamCtx:
@@ -176,54 +173,9 @@ def test_tabular_parses_each_supported_format() -> None:
     assert parquet.column_schema["column_order"] == ["name", "score"]
     truncated = tabular.parse_table(b"name,score\nada,1\nbo", "a.csv", limit=20, truncated=True)
     assert truncated.rows == [{"name": "ada", "score": "1"}]
-    with pytest.raises(Exception, match="file_unsupported"):
+    with pytest.raises(DomainError) as raised:
         tabular.parse_table(b'{"no": "list"}', "a.json")
-
-
-def test_s3_sigv4_matches_aws_published_example() -> None:
-    """The signer reproduces the GET-object example from the SigV4 documentation."""
-    headers = s3.sign_request(
-        "GET",
-        "https://examplebucket.s3.amazonaws.com/test.txt",
-        access_key="AKIAIOSFODNN7EXAMPLE",
-        secret_key="wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
-        region="us-east-1",
-        headers={"Range": "bytes=0-9"},
-        now=datetime(2013, 5, 24, tzinfo=UTC),
-    )
-    assert headers["Authorization"].endswith(
-        "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
-    )
-    assert "SignedHeaders=host;range;x-amz-content-sha256;x-amz-date" in headers["Authorization"]
-
-
-def test_azure_connection_parsing_and_shared_key_string() -> None:
-    """Connection strings and SAS URLs normalise; the string-to-sign has the documented shape."""
-    parsed = azure_blob.parse_connection(
-        "DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=QUJD;EndpointSuffix=core.windows.net"
-    )
-    assert parsed == {
-        "account": "acct",
-        "endpoint": "https://acct.blob.core.windows.net",
-        "key": "QUJD",
-        "sas": "",
-        "container": "",
-    }
-    sas = azure_blob.parse_connection("https://acct.blob.core.windows.net/data?sv=2021&sig=abc")
-    assert sas["sas"] == "sv=2021&sig=abc"
-    assert sas["container"] == "data"
-    with pytest.raises(Exception, match="invalid_credentials"):
-        azure_blob.parse_connection("AccountName=acct")
-    text = azure_blob.string_to_sign(
-        "GET",
-        "acct",
-        "/c",
-        {"restype": "container", "comp": "list"},
-        {"x-ms-version": "V", "x-ms-date": "D", "Range": "bytes=0-9"},
-    )
-    assert (
-        text == "GET\n\n\n\n\n\n\n\n\n\n\nbytes=0-9\nx-ms-date:D\nx-ms-version:V\n/acct/c\ncomp:list\nrestype:container"
-    )
+    assert raised.value.code == "connectors.file_unsupported"
 
 
 def test_status_lists_every_provider(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
@@ -234,13 +186,10 @@ def test_status_lists_every_provider(vault_key: str, generic_oauth_off: None) ->
         "kaggle",
         "google_sheets",
         "google_drive",
-        "onedrive",
         "github",
         "gitlab",
         "bitbucket",
-        "s3",
         "gcs",
-        "azure_blob",
         "postgres",
         "mysql",
         "supabase",
@@ -630,6 +579,26 @@ def test_github_picker_expired_link_asks_for_a_reconnect(monkeypatch: pytest.Mon
 
 
 @pytest.mark.usefixtures("vault_key", "generic_oauth_off")
+def test_github_app_install_return_is_not_a_failed_sign_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GitHub's post-install redirect has no state, so it returns to Connectors without an error or a code trade."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = _make_client()
+
+    with patch("core.connectors.oauth.httpx.post") as never:
+        install = client.get(
+            "/connectors/github/oauth/callback",
+            params={"code": "c-1", "installation_id": "42", "setup_action": "install"},
+            follow_redirects=False,
+        )
+        stateless = client.get("/connectors/github/oauth/callback", params={"code": "c-1"}, follow_redirects=False)
+    never.assert_not_called()
+    assert install.status_code == 303
+    assert install.headers["location"] == "https://app.example/?settings=connectors"
+    assert "connector_error=connectors.oauth_failed" in stateless.headers["location"]
+    assert ConnectorVault(store.engine).resolve("alice", "github") is None
+
+
+@pytest.mark.usefixtures("vault_key", "generic_oauth_off")
 def test_github_oauth_start_and_callback(monkeypatch: pytest.MonkeyPatch) -> None:
     """The generic OAuth pair mints PKCE state and stores the exchanged token."""
     monkeypatch.setattr(settings, "github_oauth_client_id", "gh-client")
@@ -640,7 +609,7 @@ def test_github_oauth_start_and_callback(monkeypatch: pytest.MonkeyPatch) -> Non
     assert statuses["github"] is True
     assert statuses["google_sheets"] is False
 
-    assert client.post("/connectors/s3/oauth/start").status_code == 404
+    assert client.post("/connectors/postgres/oauth/start").status_code == 404
     start = client.post("/connectors/github/oauth/start")
     assert start.status_code == 200, start.text
     url = urlparse(start.json()["authorize_url"])
@@ -718,15 +687,12 @@ def _github_state(client: Any) -> str:
 _OAUTH_APP_SETTINGS = {
     "google_sheets": "google",
     "google_drive": "google",
-    "onedrive": "microsoft",
-    "azure_blob": "microsoft",
     "github": "github",
     "gitlab": "gitlab",
     "bitbucket": "bitbucket",
     "notion": "notion",
     "supabase": "supabase",
 }
-_OAUTH_START_FIELDS: dict[str, dict[str, str]] = {"azure_blob": {"account": "acct", "container": "data"}}
 
 
 def test_oauth_provider_table_covers_every_oauth_provider() -> None:
@@ -753,7 +719,7 @@ def test_oauth_finish_by_another_user_is_refused(
     monkeypatch.setattr(settings, f"{app}_oauth_client_id", f"{app}-client")
     monkeypatch.setattr(settings, f"{app}_oauth_client_secret", SecretStr(f"{app}-secret"))
     client, store = _make_client()
-    state = _start_oauth(client, provider, _OAUTH_START_FIELDS.get(provider))["state"][0]
+    state = _start_oauth(client, provider)["state"][0]
     body = {"state": state, "code": "c-1"}
     with patch("core.connectors.oauth.httpx.post") as post:
         client.app.dependency_overrides[get_authenticated_user] = lambda: _BOB
@@ -796,115 +762,7 @@ def test_oauth_finish_refuses_an_expired_or_used_state(github_oauth_on: None) ->
     assert reused.status_code == 400
     assert reused.json()["code"] == "connectors.oauth_failed"
     assert ConnectorVault(store.engine).resolve("alice", "github").access_token == "gho_1"
-    assert client.post("/connectors/s3/oauth/finish", json={"state": state, "code": "c"}).status_code == 404
-
-
-S3_LIST = b"""<?xml version="1.0" encoding="UTF-8"?>
-<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-  <Name>lake</Name><Prefix></Prefix><Delimiter>/</Delimiter>
-  <Contents><Key>events.jsonl</Key><Size>60</Size><LastModified>2026-02-02T00:00:00.000Z</LastModified></Contents>
-  <Contents><Key>notes.txt</Key><Size>5</Size></Contents>
-  <CommonPrefixes><Prefix>archive/</Prefix></CommonPrefixes>
-</ListBucketResult>"""
-
-
-def test_s3_credentials_browse_and_import(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
-    """Keys pinned to a bucket are verified by listing it; objects browse and import signed."""
-    client, store = _make_client()
-    calls: list[tuple[str, str, dict[str, str]]] = []
-
-    def fake_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Serve the bucket listing and the HEAD, recording each signed call."""
-        calls.append((method, url, kwargs["headers"]))
-        if method == "HEAD":
-            return httpx.Response(200, headers={"content-length": str(len(JSONL))}, request=httpx.Request("HEAD", url))
-        return _response(200, content=S3_LIST)
-
-    fields = {"access_key_id": "AKIAEXAMPLE", "secret_access_key": "s3cr3t", "region": "eu-west-1", "bucket": "lake"}
-    with patch("core.connectors.transport.CLIENT.request", side_effect=fake_request):
-        saved = client.put("/connectors/s3/credentials", json={"fields": fields})
-        assert saved.status_code == 200, saved.text
-        entry = next(c for c in saved.json()["connectors"] if c["provider"] == "s3")
-        assert entry["account_label"] == "lake"
-        assert entry["auth_method"] == "credentials"
-        assert calls[0][1] == "https://lake.s3.eu-west-1.amazonaws.com/?delimiter=%2F&list-type=2&max-keys=1000&prefix="
-        assert calls[0][2]["Authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/")
-
-        assert client.get("/connectors/s3/browse").json()["entries"] == [
-            {"ref": "lake", "name": "lake", "kind": "folder", "size": None, "modified": None}
-        ]
-        listing = client.get("/connectors/s3/browse", params={"location": "lake/"}).json()["entries"]
-        assert [(e["ref"], e["kind"], e["size"]) for e in listing] == [
-            ("lake/archive/", "folder", None),
-            ("lake/events.jsonl", "file", 60),
-        ]
-
-        with patch("core.connectors.transport.CLIENT.stream", return_value=_StreamCtx(JSONL)) as stream:
-            imported = client.post("/connectors/s3/import", json={"ref": "lake/events.jsonl", "name": "Events"})
-    assert imported.status_code == 200, imported.text
-    assert imported.json()["dataset"]["name"] == "Events"
-    assert stream.call_args.args[1] == "https://lake.s3.eu-west-1.amazonaws.com/events.jsonl"
-    assert "Authorization" in stream.call_args.kwargs["headers"]
-    with Session(store.engine) as session:
-        row = session.scalars(select(UserConnectorModel).where(UserConnectorModel.provider == "s3")).one()
-        assert b"s3cr3t" not in row.secret_ciphertext
-    secret = ConnectorVault(store.engine).resolve("alice", "s3")
-    assert json.loads(secret.access_token)["secret_access_key"] == "s3cr3t"
-
-
-AZURE_LIST = b"""<?xml version="1.0" encoding="utf-8"?>
-<EnumerationResults ServiceEndpoint="https://acct.blob.core.windows.net/" ContainerName="data">
-  <Blobs>
-    <BlobPrefix><Name>2026/</Name></BlobPrefix>
-    <Blob><Name>users.csv</Name><Properties><Last-Modified>Mon, 02 Feb 2026 00:00:00 GMT</Last-Modified><Content-Length>17</Content-Length></Properties></Blob>
-  </Blobs>
-</EnumerationResults>"""
-
-
-def test_azure_sas_url_browse_uses_sas_not_signature(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
-    """A container-scoped SAS URL lists blobs with the SAS on the query and no Authorization."""
-    client, _ = _make_client()
-    seen: list[tuple[str, dict[str, str]]] = []
-
-    def fake_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Serve the blob listing, recording the URL and headers."""
-        seen.append((url, kwargs["headers"]))
-        return _response(200, content=AZURE_LIST)
-
-    with patch("core.connectors.transport.CLIENT.request", side_effect=fake_request):
-        saved = client.put(
-            "/connectors/azure_blob/credentials",
-            json={"fields": {"connection": "https://acct.blob.core.windows.net/data?sv=2021-08-06&sig=abc"}},
-        )
-        assert saved.status_code == 200, saved.text
-        entry = next(c for c in saved.json()["connectors"] if c["provider"] == "azure_blob")
-        assert entry["account_label"] == "acct/data"
-        listing = client.get("/connectors/azure_blob/browse", params={"location": "data/"}).json()["entries"]
-    assert [(e["ref"], e["kind"]) for e in listing] == [("data/2026/", "folder"), ("data/users.csv", "file")]
-    url, headers = seen[-1]
-    assert url.startswith("https://acct.blob.core.windows.net/data?restype=container&comp=list")
-    assert url.endswith("&sv=2021-08-06&sig=abc")
-    assert "Authorization" not in headers
-    assert headers["x-ms-version"] == azure_blob.API_VERSION
-
-
-def test_azure_shared_key_signs_requests(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
-    """An account-key connection string yields a SharedKey Authorization header."""
-    client, _ = _make_client()
-    seen: list[dict[str, str]] = []
-
-    def fake_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Serve an empty container listing, recording headers."""
-        seen.append(kwargs["headers"])
-        return _response(200, content=b"<EnumerationResults><Containers/></EnumerationResults>")
-
-    with patch("core.connectors.transport.CLIENT.request", side_effect=fake_request):
-        saved = client.put(
-            "/connectors/azure_blob/credentials",
-            json={"fields": {"connection": "AccountName=acct;AccountKey=QUJDREVG;EndpointSuffix=core.windows.net"}},
-        )
-    assert saved.status_code == 200, saved.text
-    assert seen[0]["Authorization"].startswith("SharedKey acct:")
+    assert client.post("/connectors/postgres/oauth/finish", json={"state": state, "code": "c"}).status_code == 404
 
 
 def test_gcs_service_account_verifies_and_browses(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
@@ -1382,8 +1240,9 @@ def test_postgres_url_normalises_and_reads_tables(
         )
         == "postgresql+psycopg2://u:p@db.example.com:5432/app"
     )
-    with pytest.raises(Exception, match="invalid_credentials"):
+    with pytest.raises(DomainError) as raised:
         sql_base.normalise_url("mysql://u:p@h/db", {"postgres": "postgresql+psycopg2"}, "postgres")
+    assert raised.value.code == "connectors.invalid_credentials"
 
     with patch("core.connectors.sql_base.make_engine", return_value=engine):
         saved = client.put(
@@ -1645,67 +1504,17 @@ def test_google_oauth_reads_only_picked_files(monkeypatch: pytest.MonkeyPatch) -
     assert refused.json()["code"] == "connectors.picker_needs_oauth"
 
 
-def test_onedrive_is_oauth_only_and_browses_graph(
-    vault_key: str,  # noqa: F811
-    generic_oauth_off: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Pasted credentials are refused; a stored OAuth grant browses and downloads through Graph."""
-    monkeypatch.setattr(settings, "microsoft_oauth_client_id", "ms-client")
-    client, store = _make_client()
-    refused = client.put("/connectors/onedrive/credentials", json={"fields": {"token": "x"}})
-    assert refused.status_code == 400
-    status = next(c for c in client.get("/connectors").json()["connectors"] if c["provider"] == "onedrive")
-    assert status["oauth_available"] is True
-    ConnectorVault(store.engine).save(
-        "alice", "onedrive", access_token="ms-token", auth_method="oauth", account_label="ada@example.com"
-    )
-
-    def fake_request(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Serve Microsoft Graph."""
-        assert kwargs["headers"]["Authorization"] == "Bearer ms-token"
-        path = urlparse(url).path
-        if path == "/v1.0/me/drive/root/children":
-            return _response(
-                200,
-                {
-                    "value": [
-                        {"id": "i1", "name": "train.jsonl", "size": 40, "file": {}},
-                        {"id": "i2", "name": "Docs", "folder": {"childCount": 1}},
-                        {"id": "i3", "name": "slides.pptx", "size": 9, "file": {}},
-                    ]
-                },
-            )
-        if path == "/v1.0/me/drive/items/i1":
-            return _response(200, {"id": "i1", "name": "train.jsonl", "size": 40})
-        if path == "/v1.0/me/drive/root":
-            return _response(200, {"webUrl": "https://onedrive.live.com/?id=root"})
-        raise AssertionError(f"unexpected call {method} {url}")
-
-    with patch("core.connectors.transport.CLIENT.request", side_effect=fake_request):
-        listing = client.get("/connectors/onedrive/browse").json()
-        assert listing["location_url"] == "https://onedrive.live.com/?id=root"
-        root = listing["entries"]
-        assert [(e["ref"], e["kind"]) for e in root] == [("i2", "folder"), ("i1", "file")]
-        with patch("core.connectors.transport.CLIENT.stream", return_value=_StreamCtx(JSONL)) as stream:
-            imported = client.post("/connectors/onedrive/import", json={"ref": "i1"})
-    assert imported.status_code == 200, imported.text
-    assert imported.json()["dataset"]["name"] == "train.jsonl"
-    assert stream.call_args.args[1].endswith("/me/drive/items/i1/content")
-
-
-def _start_oauth(client: Any, provider: str, fields: dict[str, str] | None = None) -> dict[str, list[str]]:
+def _start_oauth(client: Any, provider: str) -> dict[str, list[str]]:
     """Start a provider's OAuth flow and return the authorize URL's query.
 
     Args:
         client: The test client.
         provider: Provider slug.
-        fields: Optional pre-sign-in fields.
 
     Returns:
         The parsed query string, plus ``_host`` and ``_path`` of the URL.
     """
-    start = client.post(f"/connectors/{provider}/oauth/start", json={"fields": fields} if fields else None)
+    start = client.post(f"/connectors/{provider}/oauth/start")
     assert start.status_code == 200, start.text
     url = urlparse(start.json()["authorize_url"])
     return {**parse_qs(url.query), "_host": [url.netloc], "_path": [url.path]}
@@ -1763,52 +1572,6 @@ def test_gcs_and_bigquery_never_offer_google_oauth(google_oauth_on: None) -> Non
     assert client.post("/connectors/bigquery/oauth/start").status_code == 404
 
 
-def test_azure_blob_oauth_names_account_and_uses_bearer(
-    monkeypatch: pytest.MonkeyPatch,
-    vault_key: str,  # noqa: F811
-    generic_oauth_off: None,
-) -> None:
-    """The storage account named before sign-in rides the state; blob calls carry the user's bearer."""
-    monkeypatch.setattr(settings, "microsoft_oauth_client_id", "ms-client")
-    monkeypatch.setattr(settings, "microsoft_oauth_client_secret", SecretStr("ms-secret"))
-    monkeypatch.setattr(
-        settings, "microsoft_oauth_redirect_uri", "https://api.example/connectors/onedrive/oauth/callback"
-    )
-    client, store = _make_client()
-    bad = client.post("/connectors/azure_blob/oauth/start", json={"fields": {"account": "Not_Valid!"}})
-    assert bad.status_code == 400
-    assert bad.json()["code"] == "connectors.invalid_credentials"
-    assert client.post("/connectors/azure_blob/oauth/start").status_code == 400
-    query = _start_oauth(client, "azure_blob", {"account": "acct", "container": "data"})
-    assert query["_host"] == ["login.microsoftonline.com"]
-    assert query["redirect_uri"] == ["https://api.example/connectors/azure_blob/oauth/callback"]
-    assert query["scope"] == ["https://storage.azure.com/user_impersonation offline_access openid email"]
-    seen: list[tuple[str, dict[str, str]]] = []
-
-    def api(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        """Serve the blob listing, recording each call."""
-        seen.append((url, kwargs["headers"]))
-        return _response(200, content=AZURE_LIST)
-
-    token = {"access_token": "eyJ.azure", "refresh_token": "r", "expires_in": 3600, "token_type": "Bearer"}
-    post = _finish_oauth(client, "azure_blob", query["state"][0], token, api)
-    assert post.call_args.kwargs["data"]["client_secret"] == "ms-secret"
-    assert seen == []
-    entry = next(c for c in client.get("/connectors").json()["connectors"] if c["provider"] == "azure_blob")
-    assert (entry["account_label"], entry["auth_method"]) == ("acct/data", "oauth")
-    with patch("core.connectors.transport.CLIENT.request", side_effect=api):
-        root = client.get("/connectors/azure_blob/browse").json()["entries"]
-        assert [e["ref"] for e in root] == ["data"]
-        listing = client.get("/connectors/azure_blob/browse", params={"location": "data/"}).json()["entries"]
-    assert [(e["ref"], e["kind"]) for e in listing] == [("data/2026/", "folder"), ("data/users.csv", "file")]
-    url, headers = seen[-1]
-    assert url.startswith("https://acct.blob.core.windows.net/data?restype=container&comp=list")
-    assert headers["Authorization"] == "Bearer eyJ.azure"
-    assert headers["x-ms-version"] >= "2020-04-08"
-    assert "sig=" not in url
-    assert ConnectorVault(store.engine).resolve("alice", "azure_blob").account_label == "acct/data"
-
-
 def test_notion_oauth_exchanges_with_basic_auth_json(
     monkeypatch: pytest.MonkeyPatch,
     vault_key: str,  # noqa: F811
@@ -1858,11 +1621,10 @@ def test_oauth_config_problems_names_half_configured_providers(
     """A client id without its secret, or the reverse, is reported per provider."""
     assert oauth_config_problems() == []
     monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
-    monkeypatch.setattr(settings, "microsoft_oauth_client_secret", SecretStr("ms-secret"))
+    monkeypatch.setattr(settings, "supabase_oauth_client_secret", SecretStr("supabase-secret"))
     problems = oauth_config_problems()
     assert "notion: client id is set but the client secret is missing" in problems
-    assert "onedrive: client secret is set but the client id is missing" in problems
-    assert "azure_blob: client secret is set but the client id is missing" in problems
+    assert "supabase: client secret is set but the client id is missing" in problems
     monkeypatch.setattr(settings, "notion_oauth_client_secret", SecretStr("notion-secret"))
     assert not any(p.startswith("notion:") for p in oauth_config_problems())
 
@@ -1886,43 +1648,6 @@ def _stored(config: dict[str, str] | str) -> ConnectorSecret:
     return ConnectorSecret(access_token=token, refresh_token=None, expires_at=None, auth_method="credentials")
 
 
-def _s3_listing(keys: list[str], truncated: bool) -> bytes:
-    """Build a flat ListObjectsV2 response.
-
-    Args:
-        keys: Object keys to list.
-        truncated: Whether more keys remain.
-
-    Returns:
-        The XML body.
-    """
-    contents = "".join(f"<Contents><Key>{key}</Key><Size>1</Size></Contents>" for key in keys)
-    return (
-        '<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">'
-        f"{contents}<IsTruncated>{str(truncated).lower()}</IsTruncated></ListBucketResult>"
-    ).encode()
-
-
-@pytest.mark.parametrize(
-    ("keys", "truncated", "verdict"),
-    [
-        (["raw/a/b/train.csv"], False, True),
-        (["raw/notes.txt"], False, False),
-        (["raw/notes.txt"], True, None),
-    ],
-)
-def test_s3_subtree_check_is_one_flat_listing(keys: list[str], truncated: bool, verdict: bool | None) -> None:
-    """A prefix is settled from one delimiter-free listing, however deep the files sit."""
-    config = {"access_key_id": "AKIA", "secret_access_key": "s", "region": "eu-west-1"}
-    with patch(
-        "core.connectors.transport.CLIENT.request", return_value=_response(200, content=_s3_listing(keys, truncated))
-    ) as call:
-        assert s3.has_importable(_stored(config), "lake/raw/") is verdict
-    assert call.call_count == 1
-    assert "delimiter" not in call.call_args.args[1]
-    assert "prefix=raw%2F" in call.call_args.args[1]
-
-
 def test_gcs_subtree_check_covers_prefixes() -> None:
     """A prefix is settled from one flat listing."""
     listings = {"empty": {"items": [{"name": "readme.txt"}]}, "full": {"items": [{"name": "x/y/t.parquet"}]}}
@@ -1940,18 +1665,6 @@ def test_gcs_subtree_check_covers_prefixes() -> None:
     ):
         assert gcs.has_importable(secret, "empty/") is False
         assert gcs.has_importable(secret, "full/x/") is True
-
-
-def test_azure_subtree_check_follows_the_next_marker() -> None:
-    """A container prefix is settled from one flat listing, unknown while more pages remain."""
-    config = azure_blob.parse_connection("https://acct.blob.core.windows.net/data?sv=2021-08-06&sig=abc")
-    blobs = b"<EnumerationResults><Blobs><Blob><Name>2026/notes.txt</Name></Blob></Blobs>%s</EnumerationResults>"
-    with patch("core.connectors.transport.CLIENT.request", return_value=_response(200, content=blobs % b"")):
-        assert azure_blob.has_importable(_stored(config), "data/2026/") is False
-    more = blobs % b"<NextMarker>page2</NextMarker>"
-    with patch("core.connectors.transport.CLIENT.request", return_value=_response(200, content=more)) as call:
-        assert azure_blob.has_importable(_stored(config), "data/2026/") is None
-    assert "delimiter" not in call.call_args.args[1]
 
 
 def test_github_subtree_check_reads_the_tree_once_per_repository() -> None:
@@ -2267,3 +1980,18 @@ def test_local_folder_routes_work_only_in_local_mode(
     response = client.get(f"/connectors/local/{route}", params={"path": str(local_folder), "file": "README.md"})
     assert response.status_code == 404, response.text
     assert response.json()["code"] == "local.not_available"
+
+
+def test_a_generic_link_adds_and_removes_the_dataset_connection(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
+    """Add a dataset connection when the user saves GitHub credentials, and delete it on disconnect."""
+    client, store = _make_client()
+    with patch("core.connectors.transport.CLIENT.request", side_effect=_github_api):
+        client.put("/connectors/github/credentials", json={"fields": {"token": "ghp_secret"}})
+    with Session(store.engine) as session:
+        linked = [(row.name, row.kind) for row in session.query(McpServerConnectionModel).filter_by(username="alice")]
+    client.delete("/connectors/github")
+    with Session(store.engine) as session:
+        left = session.query(McpServerConnectionModel).filter_by(username="alice").count()
+
+    assert linked == [("github", "dataset")]
+    assert left == 0

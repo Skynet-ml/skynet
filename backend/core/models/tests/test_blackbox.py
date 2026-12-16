@@ -10,13 +10,19 @@ from pydantic import ValidationError
 
 from core.models import blackbox as blackbox_models
 from core.models.blackbox import (
+    CLAUDE_CODE_LOCAL_ONLY,
+    CLAUDE_CODE_NO_EFFORT,
+    STORED_PAYLOAD_CONTEXT,
+    SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     TARGET_RETIRED,
+    BlackboxProposer,
     BlackboxRepoSecret,
     BlackboxRepoSource,
     BlackboxRunRequest,
     BlackboxShinkaSettings,
     BlackboxTarget,
 )
+from core.models.common import SUBSCRIPTION_PROPOSER_ONLY, ModelConfig
 
 
 def _payload(**overrides: Any) -> dict[str, Any]:
@@ -638,3 +644,311 @@ def test_stored_plan_shares_are_ignored() -> None:
     )
 
     assert "plan_shares" not in request.model_dump(by_alias=True)
+
+
+@pytest.mark.parametrize("local_mode", [True, False], ids=["mac-app", "cloud"])
+def test_claude_code_proposer_runs_only_in_the_mac_app(monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
+    """Accept Claude Code as the proposer in local mode, and refuse it in the cloud (SKY-1218).
+
+    Only the Mac app has the user's Claude sign-in in a login folder.
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        local_mode: Whether the server runs as the Mac app.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", local_mode)
+    proposer = {"proposer": {"harness": "claude_code"}}
+
+    if local_mode:
+        assert BlackboxRunRequest.model_validate(_payload(**proposer)).proposer.harness == "claude_code"
+        return
+    with pytest.raises(ValidationError, match="runs only in the Mac app") as refused:
+        BlackboxRunRequest.model_validate(_payload(**proposer))
+    assert f"Value error, {CLAUDE_CODE_LOCAL_ONLY}" in [error["msg"] for error in refused.value.errors()]
+
+
+def test_a_stored_claude_code_proposer_loads_outside_the_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Accept a stored Claude Code request outside local mode, as the guest's preflight reads it (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", False)
+
+    request = BlackboxRunRequest.model_validate(
+        _payload(proposer={"harness": "claude_code"}), context=blackbox_models.STORED_PAYLOAD_CONTEXT
+    )
+
+    assert request.proposer.harness == "claude_code"
+
+
+def test_claude_code_proposer_refuses_an_effort_level_by_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the harness when it gets an effort level, and show no empty list of levels (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    payload = _payload(proposer={"harness": "claude_code"})
+    payload["reflection_model_config"] = {**payload["reflection_model_config"], "extra": {"reasoning_effort": "high"}}
+
+    with pytest.raises(ValidationError) as refused:
+        BlackboxRunRequest.model_validate(payload)
+    assert [error["msg"] for error in refused.value.errors()] == [f"Value error, {CLAUDE_CODE_NO_EFFORT}"]
+
+
+def test_claude_code_stays_out_of_the_cloud_harness_list() -> None:
+    """Keep Claude Code out of the harness list that the web wizard offers, and accept no alias for it.
+
+    :func:`test_claude_code_proposer_runs_only_in_the_mac_app` checks the mode refusal.
+    """
+    assert "claude_code" not in blackbox_models.BLACKBOX_HARNESSES
+    with pytest.raises(ValidationError, match="Unknown proposer harness 'claude-code'"):
+        BlackboxProposer(harness="claude-code")
+
+
+@pytest.mark.parametrize(
+    "proposer",
+    [{"subscription_cli": "antigravity"}, {"harness": "antigravity_cli"}],
+)
+def test_a_subscription_proposer_fills_in_its_harness_pair(proposer: dict[str, str]) -> None:
+    """Either half of the Antigravity subscription pair brings the other (SKY-1217).
+
+    Args:
+        proposer: The proposer with one half of the pair.
+    """
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+    assert request.proposer.harness == blackbox_models.BLACKBOX_HARNESS_ANTIGRAVITY_CLI
+    assert request.proposer.subscription_cli == "antigravity"
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True))
+    assert (again.proposer.harness, again.proposer.subscription_cli) == ("antigravity_cli", "antigravity")
+
+
+def test_a_subscription_proposer_refuses_another_harness() -> None:
+    """Refuse a subscription on a harness that cannot use it."""
+    with pytest.raises(ValidationError, match="antigravity_cli harness"):
+        BlackboxRunRequest.model_validate(
+            _repo_request(proposer={"harness": "codex", "subscription_cli": "antigravity"})
+        )
+
+
+@pytest.mark.parametrize("field", ["host_cli", "unknown_setting"])
+def test_a_new_request_refuses_an_unknown_proposer_field(field: str) -> None:
+    """Refuse a proposer field that the model does not have, also the removed host CLI field (SKY-1219).
+
+    Args:
+        field: The field that the proposer does not have.
+    """
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        BlackboxRunRequest.model_validate(_repo_request(proposer={field: "codex"}))
+
+
+def test_a_stored_run_with_the_removed_proposer_fields_still_loads() -> None:
+    """Drop the proposer fields that a run stored before SKY-1219 holds, so the run still loads."""
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer={"harness": "codex"}))
+    stored = request.model_dump(mode="json", by_alias=True)
+    stored["proposer"] |= {"host_cli": "codex", "host_cli_auto": True, "host_permission": "default"}
+
+    again = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert again.proposer.harness == "codex"
+    assert "host_cli" not in again.proposer.model_dump()
+
+
+@pytest.mark.parametrize("cli", ["antigravity", "claude", "codex"])
+@pytest.mark.parametrize("field", ["task_model_config", "reflection_model_config", "extra_reflection_model_configs"])
+def test_no_model_config_runs_on_a_subscription(field: str, cli: str) -> None:
+    """Refuse a CLI subscription on every model config; only the proposer takes one (SKY-1246, SKY-1247).
+
+    Args:
+        field: The model config field.
+        cli: The CLI subscription.
+    """
+    config = {"name": cli, "subscription_cli": cli}
+    overrides: dict[str, Any] = {field: [config] if field.startswith("extra") else config}
+    if field.startswith("extra"):
+        overrides["strategy"] = {"mode": "single", "engine": "shinka_evolve"}
+    with pytest.raises(ValidationError, match=SUBSCRIPTION_PROPOSER_ONLY):
+        BlackboxRunRequest.model_validate(_repo_request(**overrides))
+
+
+def test_a_stored_run_loses_its_task_subscription() -> None:
+    """Load a stored run's task subscription without it, so no candidate box mounts a login (SKY-1247)."""
+    stored = _repo_request(task_subscription_cli="antigravity")
+
+    request = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert "task_subscription_cli" not in request.model_dump()
+    config = ModelConfig.model_validate({"name": "codex", "subscription_cli": "codex"}, context=STORED_PAYLOAD_CONTEXT)
+    assert "subscription_cli" not in config.model_dump()
+
+
+@pytest.mark.parametrize(
+    ("proposer", "pair"),
+    [
+        ({"subscription_cli": "claude"}, ("claude_code", "claude")),
+        ({"harness": "claude_code"}, ("claude_code", "claude")),
+        ({"subscription_cli": "codex"}, ("codex", "codex")),
+        ({"harness": "codex", "subscription_cli": "codex"}, ("codex", "codex")),
+        ({"harness": "codex"}, ("codex", None)),
+    ],
+)
+def test_claude_and_codex_subscriptions_pair_with_their_harness(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], pair: tuple[str, str | None]
+) -> None:
+    """Pair claude with claude_code and codex with codex; codex alone keeps its model route (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        proposer: The proposer the client sends.
+        pair: The harness and subscription the request keeps.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+    assert (request.proposer.harness, request.proposer.subscription_cli) == pair
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True))
+    assert (again.proposer.harness, again.proposer.subscription_cli) == pair
+
+
+@pytest.mark.parametrize(
+    ("proposer", "message"),
+    [
+        (
+            {"harness": "claude_code", "subscription_cli": "codex"},
+            "claude_code harness runs only with subscription_cli 'claude'",
+        ),
+        ({"harness": "pi", "subscription_cli": "claude"}, "claude subscription_cli needs the claude_code harness"),
+        ({"harness": "pi", "subscription_cli": "codex"}, "codex subscription_cli needs the codex harness"),
+    ],
+)
+def test_a_claude_or_codex_subscription_refuses_another_harness(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], message: str
+) -> None:
+    """Refuse a subscription on a harness that cannot use it (SKY-1218).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        proposer: The proposer that mixes a subscription with another runtime.
+        message: The refusal text.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    with pytest.raises(ValidationError, match=message):
+        BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+
+def test_a_subscription_proposer_keeps_its_cli_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subscription proposer may name the CLI's own model, and a stored request keeps it (SKY-1190)."""
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    proposer = {"subscription_cli": "codex", "subscription_model": "gpt-6.3-astra"}
+    request = BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+    assert request.proposer.subscription_model == "gpt-6.3-astra"
+    again = BlackboxRunRequest.model_validate(request.model_dump(by_alias=True), context=STORED_PAYLOAD_CONTEXT)
+    assert again.proposer.subscription_model == "gpt-6.3-astra"
+    plain = BlackboxRunRequest.model_validate(_repo_request(proposer={"subscription_cli": "claude"}))
+    assert plain.proposer.subscription_model is None
+
+
+@pytest.mark.parametrize(
+    ("proposer", "message"),
+    [
+        ({"harness": "pi", "subscription_model": "gpt-6-sol"}, "subscription_model needs a subscription_cli"),
+        ({"subscription_cli": "codex", "subscription_model": "gpt-6 --yolo"}, "String should match pattern"),
+        ({"subscription_cli": "codex", "subscription_model": "-gpt"}, "String should match pattern"),
+        ({"subscription_cli": "claude", "subscription_model": "a" * 81}, "at most 80 characters"),
+    ],
+)
+def test_a_cli_model_needs_a_subscription_and_a_safe_name(
+    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], message: str
+) -> None:
+    """Refuse a CLI model with no subscription, or a name that is not one ``--model`` argument (SKY-1190).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        proposer: The proposer the client sends.
+        message: The refusal text.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    with pytest.raises(ValidationError, match=message):
+        BlackboxRunRequest.model_validate(_repo_request(proposer=proposer))
+
+
+def test_the_scorer_model_cannot_be_a_subscription() -> None:
+    """Refuse a subscription as the scorer's model, because the metric box never mounts the login (SKY-1247)."""
+    scorer = {
+        "kind": "python",
+        "metric_code": "def score(repo_path):\n    return 1.0\n",
+        "model": {"name": "antigravity", "subscription_cli": "antigravity"},
+    }
+    with pytest.raises(ValidationError, match=SUBSCRIPTION_PROPOSER_ONLY):
+        BlackboxRunRequest.model_validate(_repo_request(scorer=scorer))
+
+
+def _shinka_request(cli: str, shinka: dict[str, Any]) -> dict:
+    """Build a single ShinkaEvolve repository run with a subscription proposer.
+
+    Args:
+        cli: The proposer's CLI subscription.
+        shinka: The ShinkaEvolve settings the client sends.
+
+    Returns:
+        The request payload.
+    """
+    return _repo_request(
+        proposer={"subscription_cli": cli},
+        strategy={"mode": "single", "engine": "shinka_evolve"},
+        shinka=shinka,
+    )
+
+
+@pytest.mark.parametrize(("cli", "cap"), [("codex", 1), ("claude", 2), ("antigravity", 2)])
+def test_a_subscription_proposer_caps_parallel_proposals(monkeypatch: pytest.MonkeyPatch, cli: str, cap: int) -> None:
+    """Lower the default to the CLI's cap, keep the cap, and refuse one more (SKY-1248).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+        cli: The proposer's CLI subscription.
+        cap: The CLI's parallel session cap.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    assert SUBSCRIPTION_MAX_PARALLEL_SESSIONS[cli] == cap
+
+    defaulted = BlackboxRunRequest.model_validate(_shinka_request(cli, {}))
+    at_cap = BlackboxRunRequest.model_validate(_shinka_request(cli, {"max_parallel_proposals": cap}))
+
+    assert defaulted.shinka is not None
+    assert defaulted.shinka.max_parallel_proposals == cap
+    assert at_cap.shinka is not None
+    assert at_cap.shinka.max_parallel_proposals == cap
+    again = BlackboxRunRequest.model_validate(defaulted.model_dump(by_alias=True))
+    assert again.shinka is not None
+    assert again.shinka.max_parallel_proposals == cap
+    with pytest.raises(ValidationError, match=f"at most {cap} parallel proposals"):
+        BlackboxRunRequest.model_validate(_shinka_request(cli, {"max_parallel_proposals": cap + 1}))
+
+
+def test_a_stored_subscription_run_drops_to_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Load a stored run above the cap at the cap, so it still resumes (SKY-1248).
+
+    Args:
+        monkeypatch: Pytest fixture for the server mode.
+    """
+    monkeypatch.setattr(blackbox_models.settings, "local_mode", True)
+    stored = _shinka_request("codex", {"max_parallel_proposals": 4})
+
+    request = BlackboxRunRequest.model_validate(stored, context=STORED_PAYLOAD_CONTEXT)
+
+    assert request.shinka is not None
+    assert request.shinka.max_parallel_proposals == 1
+
+
+def test_a_model_route_proposer_keeps_its_parallel_proposals() -> None:
+    """Leave the parallel proposals of a proposer with no subscription as the client sent them."""
+    request = BlackboxRunRequest.model_validate(
+        _repo_request(strategy={"mode": "single", "engine": "shinka_evolve"}, shinka={"max_parallel_proposals": 6})
+    )
+
+    assert request.shinka is not None
+    assert request.shinka.max_parallel_proposals == 6

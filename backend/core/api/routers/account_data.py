@@ -15,7 +15,7 @@ import logging
 from datetime import UTC, datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -24,26 +24,16 @@ from sqlalchemy.orm import Session
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
-from ...storage.models import AgentConversationModel, UserModel
+from ...storage.models import AgentConversationModel
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
 from ..account_data_service import AccountRunsActiveError, delete_account, export_account
 from ..account_export_formats import ExportFormat, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..passwords import verify_password
-from .accounts import _has_password
 
 logger = logging.getLogger(__name__)
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-
-
-# Confirmation payload for irreversible account deletion.
-class DeleteAccountRequest(BaseModel):
-    password: str = Field(
-        default="",
-        description="Current password, required to confirm deletion of a local (email/password) account.",
-    )
 
 
 # Row-count outcome returned to the client after a deletion completes.
@@ -108,24 +98,26 @@ def create_account_data_router(*, job_store) -> APIRouter:
         response_model=AccountDeletionResult,
         summary="Irreversibly delete the caller's account and all its data",
     )
-    def delete_my_account(body: DeleteAccountRequest, user: AuthenticatedUserDep) -> AccountDeletionResult:
+    def delete_my_account(request: Request, user: AuthenticatedUserDep) -> AccountDeletionResult:
         """Permanently delete the caller's account and everything it owns.
 
-        Local (email/password) accounts must re-confirm with their current
-        password; OAuth accounts have no password on file and are authorized by
-        their bearer token alone. Financial and audit rows are anonymized rather
-        than deleted, to satisfy record-retention obligations.
+        A browser session authorizes the deletion: sign-in uses no password,
+        so there is no password to confirm. A personal access token cannot
+        delete, so a leaked token cannot erase the account (SKY-1195). Mac
+        link tokens never reach this route (``desktop_auth`` refuses them).
+        Financial and audit rows are anonymized rather than deleted, to satisfy
+        record-retention obligations.
 
         Args:
-            body: Confirmation payload carrying the current password.
+            request: Incoming request, after ``get_authenticated_user`` ran.
             user: Authenticated caller whose account is deleted.
 
         Returns:
             Counts of hard-deleted and anonymized rows.
 
         Raises:
-            DomainError: 401 (``accounts.invalid_credentials``) when a local
-                account's confirmation password is missing or does not match.
+            DomainError: 403 (``accounts.session_required``) for a personal
+                access token caller. Nothing is deleted.
             DomainError: 409 (``accounts.deletion_runs_active``) when the
                 deployment has a user image registry and one of the account's
                 runs is not finished, or a worker still holds a live lease on
@@ -148,12 +140,9 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 account's image builds fails (SKY-896). The main database rows
                 stay, so the account is not deleted.
         """
+        if getattr(request.state, "auth_channel", None) == "api_token":
+            raise DomainError("accounts.session_required", status=403)
         with Session(job_store.engine) as session:
-            # delete_account locks this row after it deletes passkeys. Locking
-            # it here first deadlocks with a passkey sign-in (R782H-1).
-            row = session.get(UserModel, user.username)
-            if _has_password(row) and not verify_password(body.password, str(row.password_hash)):
-                raise DomainError("accounts.invalid_credentials", status=401)
             chats = session.scalars(
                 select(AgentConversationModel.id).where(AgentConversationModel.username == user.username)
             ).all()

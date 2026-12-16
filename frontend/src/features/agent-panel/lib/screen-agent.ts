@@ -124,6 +124,8 @@ export interface ScreenNavigator {
   goToScreen: (screen: string) => void;
   /** Jump forward to a later screen; the Continue button's checks, except the ascent.toml check, still apply. */
   goForwardTo: (screen: string) => void;
+  /** The last agent write the wizard's form holds; absent means it holds every one. */
+  pulse?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,6 +163,23 @@ export function runScreenNav(nav: ScreenNav, navigator: ScreenNavigator | null):
     if (nav.jump && nav.to) navigator.goForwardTo(nav.to);
     else navigator.forward();
   } else navigator.goToScreen(nav.screen);
+}
+
+/**
+ * Run the first waiting move once the navigator's form holds agent write ``tick``.
+ * Returns the moves that still wait. The rest wait for the next navigator: a
+ * Continue changes the screen only in a later render, so a second move run
+ * against this navigator would check its ``from`` against the old screen.
+ */
+export function runPendingScreenNavs(
+  pending: readonly ScreenNav[],
+  navigator: ScreenNavigator | null,
+  tick: number,
+): readonly ScreenNav[] {
+  const [first, ...rest] = pending;
+  if (!first || !navigator || (navigator.pulse ?? Infinity) < tick) return pending;
+  runScreenNav(first, navigator);
+  return rest;
 }
 
 /**
@@ -506,6 +525,28 @@ export function autoFeedbackAction(input: {
   if (input.silent) return "skip";
   if (!input.docked || input.busy) return "wait";
   return "send";
+}
+
+/**
+ * Whether the wizard may still give the agent its next turn.
+ * Each screen the agent moves to runs as a turn of its own, so the chat shows
+ * the setup as still working between them instead of a turn that ended.
+ * A kickoff counts only when it can go out as soon as the current turn ends.
+ *
+ * Args:
+ *   input.kickoff: The screen whose kickoff waits for the turn to end, or null.
+ *   input.kickoffReady: Nothing but the current turn holds the kickoff back.
+ *   input.moveHeld: The wizard holds the agent's Continue while pricing loads.
+ *
+ * Returns:
+ *   True while the wizard may still give the agent its next turn.
+ */
+export function setupTurnFollows(input: {
+  kickoff: string | null;
+  kickoffReady: boolean;
+  moveHeld: boolean;
+}): boolean {
+  return (input.kickoff !== null && input.kickoffReady) || input.moveHeld;
 }
 
 /** An automatic turn the panel sent, until the agent finishes it. */

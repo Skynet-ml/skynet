@@ -15,34 +15,23 @@ El equipo procura confirmar la recepción de cada informe en un plazo de cinco d
 
 Puedes iniciar sesión con:
 
-- Una dirección de correo y una contraseña.
+- Tu dirección de correo. Skynet envía a esa dirección un código de inicio de sesión de 6 dígitos. No hay contraseña.
 - **Continuar con Google** o **Continuar con GitHub**.
 - **Iniciar sesión con una passkey**. Una passkey usa Face ID, Touch ID o una llave de hardware.
 
 Puedes gestionar los proveedores que usas en **Cuentas vinculadas**.
 
-### Reglas de contraseña
+### Códigos de inicio de sesión
 
-Una contraseña debe:
+Tu primer inicio de sesión con una dirección de correo crea tu cuenta. No hay un registro aparte.
 
-- Tener al menos 8 caracteres.
-- Tener como máximo 128 caracteres.
-- No contener tu dirección de correo.
-
-Una cuenta nueva debe verificar su dirección de correo con un código. Restablecer la contraseña también usa un código que Skynet envía por correo.
-
-Skynet bloquea el inicio de sesión de una dirección de correo durante un tiempo después de varios intentos fallidos.
+Un código de inicio de sesión solo funciona una vez, durante 30 minutos. Después de 5 intentos fallidos, el código deja de funcionar. Entonces pide un código nuevo.
 
 ### Verificación en dos pasos
 
-Activa la verificación en dos pasos para tener más protección. Elige un método:
+Activa la verificación en dos pasos para tener más protección. Después de introducir el código del correo, introduce un código de 6 dígitos de tu app de autenticación.
 
-| Método                                  | Cómo funciona                                                         |
-| --------------------------------------- | --------------------------------------------------------------------- |
-| **App de autenticación**                | Introduce un código de 6 dígitos de tu app de autenticación.          |
-| **Códigos por correo electrónico**      | Introduce un código de 6 dígitos que Skynet envía en cada inicio de sesión. |
-
-Skynet también te da códigos de recuperación. Guárdalos en un lugar seguro. Usa uno si pierdes el acceso a tu método.
+Skynet también te da códigos de recuperación. Guárdalos en un lugar seguro. Usa uno si pierdes el acceso a tu app de autenticación.
 
 > [!NOTE]
 > Si inicias sesión con Google o GitHub, ese proveedor gestiona tu verificación en dos pasos.
@@ -123,7 +112,7 @@ Haz clic en **Exportar** en **Exportar mis datos**. La exportación contiene tod
 
 ### Eliminar tu cuenta
 
-Haz clic en **Eliminar cuenta**. Introduce tu contraseña actual y escribe tu dirección de correo para confirmar.
+Haz clic en **Eliminar cuenta**. Escribe `DELETE` para confirmar.
 
 > [!WARNING]
 > Esto elimina de forma permanente tu cuenta y todos sus datos. No se puede deshacer.

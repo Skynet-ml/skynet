@@ -41,29 +41,16 @@ export function harnessPickerValue(proposer: BlackboxProposer): BlackboxHarness 
 export const HARNESS_DEFAULT_PICK = "default";
 
 /**
- * The proposer after a harness pick. The default item drops `harness` and
- * `host_cli`, so the repository's `[proposer] entry` applies again (SKY-753).
+ * The proposer after a harness pick. The default item drops `harness`, so the
+ * repository's `[proposer] entry` applies again (SKY-753).
  */
 export function pickHarness(
   proposer: BlackboxProposer,
   value: BlackboxHarness | typeof HARNESS_DEFAULT_PICK,
 ): BlackboxProposer {
   if (value !== HARNESS_DEFAULT_PICK) return { ...proposer, harness: value };
-  const { harness: _harness, host_cli: _hostCli, ...rest } = proposer;
+  const { harness: _harness, ...rest } = proposer;
   return rest;
-}
-
-/**
- * What the closed proposer header shows: the picked harness with its logo,
- * or the default text, because an unset harness is not sent: the repository's
- * `[proposer] entry` runs if it has one, else the server default (SKY-753).
- */
-export function proposerHeader(
-  proposer: BlackboxProposer,
-): { harness: BlackboxHarness } | { labelKey: "submit.v2.optimizer.proposer.harness_default" } {
-  return proposer.harness
-    ? { harness: proposer.harness }
-    : { labelKey: "submit.v2.optimizer.proposer.harness_default" };
 }
 
 /** Whether the resolved engine honours `budget.max_iterations`. */

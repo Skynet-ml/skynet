@@ -35,7 +35,9 @@ from urllib.parse import quote
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import github, repo_hosts, transport
+from ...connectors.github_repo import RepoFetchError
 from ...connectors.repo_drafts import MAX_ARCHIVE_BYTES
+from ...local import git_access
 from ...local.folder_tree import (
     FOLDER_ENTRIES_MAX,
     FolderTreeError,
@@ -269,9 +271,9 @@ class RepoBrowser:
         self._unhidden: tuple[set[str], list[dict[str, Any]], list[tuple[str, str]]] | None = None
         # What the agent opened, in order, so its result can name the files.
         self.files_read: list[str] = []
-        # Parts read_repo_file returned this turn, as (path, first line): a repeat would put the same text in
+        # Parts read_repo_file returned this turn, as (path, first line, line limit): a repeat would put the same text in
         # every later call again (SKY-796).
-        self._shown: set[tuple[str, int]] = set()
+        self._shown: set[tuple[str, int, int]] = set()
 
     def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
         """Read one text file from the repository host.
@@ -493,18 +495,20 @@ class RepoBrowser:
 
         return self._tool(run)
 
-    def read_repo_file(self, path: str, start_line: int = 1) -> RepoRead:
+    def read_repo_file(self, path: str, start_line: int = 1, limit: int | None = None) -> RepoRead:
         """Read one part of one file of the repository.
 
         Open the files that tell you what the project does and how it is
         judged: the README, the package or build manifest, the entry point,
         existing tests, and the files the optimizer may change. A long file
-        comes back one part at a time, and the cut note names the line the
-        next part starts at.
+        comes back one part at a time, and the cut note names the lines that
+        came back and the line the next part starts at.
 
         Args:
             path: File path inside the repository, exactly as the tree shows it.
             start_line: The first line of the part, counted from 1.
+            limit: The most lines of the part; ``None`` or more than
+                ``FILE_LINES`` gives ``FILE_LINES``.
 
         Returns:
             The part's text with line numbers, ``{"note": ...}`` when this
@@ -513,7 +517,8 @@ class RepoBrowser:
         """
         clean = path.strip().strip("/")
         first = max(start_line, 1)
-        if (clean, first) in self._shown and clean in self._files:
+        count = FILE_LINES if limit is None else min(max(limit, 1), FILE_LINES)
+        if (clean, first, count) in self._shown and clean in self._files:
             part = clean if first == 1 else f"{clean} from line {first}"
             return {"note": f"{part} was already read in this turn. Use the text from that read."}
 
@@ -543,7 +548,7 @@ class RepoBrowser:
                 return {"error": f"{clean} has only {len(lines)} line{'' if len(lines) == 1 else 's'}."}
             page: list[str] = []
             size = 0
-            for line in lines[first - 1 : first - 1 + FILE_LINES]:
+            for line in lines[first - 1 : first - 1 + count]:
                 raw = line.encode()
                 size += len(raw) + 1
                 if page and size > FILE_BYTES:
@@ -556,13 +561,16 @@ class RepoBrowser:
                 page.append(line)
             last = first + len(page) - 1
             body = "\n".join(f"{first + i:>4} {line}" for i, line in enumerate(page))
+            shown = f"lines {first}-{last} came back"
             if last < len(lines):
-                body += f"\n... (file cut here; call read_repo_file with start_line={last + 1} for the next part)"
+                body += (
+                    f"\n... (file cut here; {shown}; call read_repo_file with start_line={last + 1} for the next part)"
+                )
             elif truncated:
-                body += "\n... (file cut here; the rest is past the read size limit)"
+                body += f"\n... (file cut here; {shown}; the rest is past the read size limit)"
             if clean not in self.files_read:
                 self.files_read.append(clean)
-            self._shown.add((clean, first))
+            self._shown.add((clean, first, count))
             return body
 
         return self._tool(run)
@@ -571,6 +579,38 @@ class RepoBrowser:
 # The provider name in a missing-file error, as the hosts' ``connectors.not_found`` carries one.
 _FOLDER_LABEL = "Local folder"
 _BAD_PATH = "The folder path is not a valid path on this computer."
+
+
+class MacGitBrowser(RepoBrowser):
+    """A GitHub repository the Mac app reads with the Mac's own git access, never a Skynet token (SKY-1249)."""
+
+    def __init__(
+        self, *, method: git_access.GitMethod, repository: str, commit: str, entries: list[dict[str, Any]]
+    ) -> None:
+        """Hold the repository, its tree and the picked git access method.
+
+        Args:
+            method: The git access method the user picked in the Mac app.
+            repository: ``owner/name`` on github.com.
+            commit: The commit the tree was listed at.
+            entries: The tree from :func:`~core.local.git_access.tree_entries`.
+        """
+        super().__init__(
+            token=None, repository=repository, branch=commit, editable_paths=[], entries=entries, truncated=False
+        )
+        self._method = method
+
+    def _read_text(self, path: str, limit: int) -> tuple[str, bool]:
+        """Read one text file with the Mac's git.
+
+        Args:
+            path: File path inside the repository.
+            limit: Most bytes to return.
+
+        Returns:
+            The text and whether it was cut at ``limit``.
+        """
+        return git_access.read_text_file(self._method, self.repository, self.branch, path, limit)
 
 
 class FolderReadRefusedError(FolderTreeError):
@@ -903,8 +943,22 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
 
         Returns:
             The archive for the chat workspace.
+
+        Raises:
+            RepoCheckoutError: The download failed, or the archive is too large.
         """
-        return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+        mac_git = git_access.method_for(github.PROVIDER)
+        if mac_git is None:
+            return checkout_tarball(fetch_repo_tarball(_checkout_token(github_token), repository, ref))
+        # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+        try:
+            commit = git_access.pin(mac_git, repository, ref)
+            data = git_access.checkout_archive(mac_git, repository, commit, REPO_TARBALL_BYTES)
+        except git_access.RepoTooLargeError as exc:
+            raise RepoCheckoutError(str(exc), permanent=True) from exc
+        except RepoFetchError as exc:
+            raise RepoCheckoutError(str(exc)) from exc
+        return checkout_tarball(data)
 
     return fetch
 
@@ -941,6 +995,8 @@ def checkout_commit(github_token: Callable[[], str | None] | None, repository: s
     if re.fullmatch(REPO_COMMIT_PATTERN, ref):
         return ref
     try:
+        if (mac_git := git_access.method_for(github.PROVIDER)) is not None:
+            return git_access.pin(mac_git, repository, ref)
         return repo_hosts.resolve_commit(github.PROVIDER, _checkout_token(github_token), repository, ref or None)
     except Exception as exc:  # the download then reports the failure in the command's note
         logger.info("Chat checkout cannot pin %s: %s", repository, type(exc).__name__)

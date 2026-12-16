@@ -465,6 +465,37 @@ def test_snapshot_clones_a_nested_group_path_from_gitlab(monkeypatch: pytest.Mon
     assert environment["GIT_CONFIG_VALUE_0"] == f"AUTHORIZATION: basic {basic}"
 
 
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://gitlab.com/group/sub/lib.git", "group/sub/lib"),
+        ("git@gitlab.com:group/lib.git", "group/lib"),
+        ("../lib.git", "group/sub/lib"),
+        ("../../../other/lib.git", "other/lib"),
+        ("../../../../evil.com/lib.git", None),
+        ("https://gitlab.com/lib.git", None),
+        ("https://gitlab.com.evil.com/group/lib.git", None),
+        ("https://github.com/group/lib.git", None),
+        ("https://user@gitlab.com/group/lib.git", None),
+        ("https://evil.example?@gitlab.com/group/lib.git", None),
+        # 21 group levels and the project are the deepest path GitLab allows.
+        (
+            "https://gitlab.com/" + "/".join(f"g{n}" for n in range(21)) + "/lib.git",
+            "/".join(f"g{n}" for n in range(21)) + "/lib",
+        ),
+        ("https://gitlab.com/" + "/".join(f"g{n}" for n in range(22)) + "/lib.git", None),
+    ],
+)
+def test_submodule_path_stays_on_gitlab(url: str, expected: str | None) -> None:
+    """Resolve a submodule URL of ``group/sub/app`` to a gitlab.com path, or refuse it (SKY-1256).
+
+    Args:
+        url: The ``.gitmodules`` URL.
+        expected: The gitlab.com path, or ``None`` when the URL can leave gitlab.com.
+    """
+    assert github_repo._host_submodule(url, "group/sub/app", "gitlab") == expected
+
+
 def test_create_repository_posts_the_project(monkeypatch: pytest.MonkeyPatch) -> None:
     """Create posts an empty project with the visibility and returns its path and branch."""
     seen = _serve(

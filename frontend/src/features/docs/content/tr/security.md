@@ -15,34 +15,23 @@ Ekip her bildirimi beş iş günü içinde yanıtlamayı hedefler.
 
 Şunlarla giriş yapabilirsiniz:
 
-- Bir e-posta adresi ve parola.
+- E-posta adresiniz. Skynet bu adrese 6 haneli bir giriş kodu gönderir. Parola yoktur.
 - **Google ile devam et** veya **GitHub ile devam et**.
 - **Geçiş anahtarıyla giriş yap**. Geçiş anahtarı Face ID, Touch ID veya bir donanım anahtarı kullanır.
 
 Kullandığınız sağlayıcıları **Bağlı hesaplar** altında yönetebilirsiniz.
 
-### Parola kuralları
+### Giriş kodları
 
-Bir parola:
+Bir e-posta adresiyle ilk girişiniz hesabınızı oluşturur. Ayrı bir kayıt adımı yoktur.
 
-- En az 8 karakter olmalıdır.
-- En fazla 128 karakter olmalıdır.
-- E-posta adresinizi içermemelidir.
-
-Yeni bir hesap, e-posta adresini bir kodla doğrulamalıdır. Parola sıfırlama da Skynet'in e-postayla gönderdiği bir kodu kullanır.
-
-Tekrarlanan başarısız denemelerden sonra Skynet, bir e-posta adresi için girişi bir süreliğine kilitler.
+Bir giriş kodu yalnızca bir kez ve 30 dakika boyunca çalışır. 5 yanlış denemeden sonra kod çalışmayı durdurur. Ardından yeni bir kod isteyin.
 
 ### İki adımlı doğrulama
 
-Daha fazla koruma için iki adımlı doğrulamayı açın. Bir yöntem seçin:
+Daha fazla koruma için iki adımlı doğrulamayı açın. E-posta kodunu girdikten sonra kimlik doğrulama uygulamanızdaki 6 haneli kodu girin.
 
-| Yöntem                          | Nasıl çalışır                                                       |
-| ------------------------------- | ------------------------------------------------------------------- |
-| **Kimlik doğrulama uygulaması** | Kimlik doğrulama uygulamanızdaki 6 haneli kodu girin.               |
-| **E-posta kodları**             | Skynet'in her girişte gönderdiği 6 haneli kodu girin.               |
-
-Skynet size ayrıca kurtarma kodları verir. Bunları güvenli bir yerde saklayın. Yönteminize erişimi kaybederseniz bunlardan birini kullanın.
+Skynet size ayrıca kurtarma kodları verir. Bunları güvenli bir yerde saklayın. Kimlik doğrulama uygulamanıza erişimi kaybederseniz bunlardan birini kullanın.
 
 > [!NOTE]
 > Google veya GitHub ile giriş yaparsanız iki adımlı doğrulamanızı o sağlayıcı yönetir.
@@ -123,7 +112,7 @@ Verilerinizi yönetmek için **Ayarlar**'da **Gizlilik ve veri** sekmesini açı
 
 ### Hesabınızı silme
 
-**Hesabı sil**'e tıklayın. Onaylamak için mevcut parolanızı girin ve e-posta adresinizi yazın.
+**Hesabı sil**'e tıklayın. Onaylamak için `DELETE` yazın.
 
 > [!WARNING]
 > Bu işlem hesabınızı ve tüm verilerini kalıcı olarak siler. Geri alamazsınız.

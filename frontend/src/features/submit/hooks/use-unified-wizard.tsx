@@ -24,7 +24,6 @@ import {
   useExperienceOptional,
   type ExperienceLevel,
 } from "@/features/experience";
-import { withSupportedHostCli } from "@/features/local-runtime";
 import { syncPushSubscription } from "@/features/notifications";
 import { readPref, useUserPrefs } from "@/features/settings";
 import {
@@ -32,7 +31,7 @@ import {
   getOptimizationPayload,
   getOptimizerCatalog,
   getLatestHardeningJob,
-  getStagedDataset,
+  getLocalGitAccess,
   checkAscentToml,
   hostedRunsAvailable,
   webPicked,
@@ -45,11 +44,13 @@ import {
   listGithubBranches,
   listSavedSecrets,
   SAVED_SECRETS_CHANGED_EVENT,
+  REPO_HOST_NAMES,
   type RepoHost,
   type SavedSecret,
 } from "@/shared/lib/api";
 import { runHref, type ApiSource } from "@/shared/lib/api-route";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { savedGitMethod } from "@/shared/lib/local-git-picker";
 import { requestSandboxProvider, type SandboxProviders } from "@/shared/lib/sandbox-provider";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { SETUP_SUBMITTED_EVENT } from "@/shared/lib/setup-draft";
@@ -73,12 +74,12 @@ import {
   restoreSavedLimit,
   runBalance,
 } from "../lib/budget-limit";
-import { cloneToSlices } from "../lib/clone-payload";
+import { cloneToSlices, withoutRemovedProposerFields } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
+import { continueRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
-  isSubscriptionModel,
   metricModelUnpriced,
   storedMetricModel,
   runFloor as computeRunFloor,
@@ -123,11 +124,14 @@ import {
   defaultModels,
   deleteWorkspaceFile,
   initialWizardV2State,
+  inputsRowCount,
   isLocalRepo,
   presetEngine,
   repoCheckRefused,
   repoCheckTarget,
   sandboxCatalogForRepo,
+  branchLast,
+  withBranch,
   withRepository,
   withTaskPatch,
   type InputsSlice,
@@ -148,7 +152,7 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
-import { tableRows } from "./use-inputs-data";
+import { loadStagedRows, tableRows } from "./use-inputs-data";
 import {
   useModelCallHolds,
   useModelCatalog,
@@ -300,8 +304,8 @@ type HostedCatalogState = "ready" | "loading" | "failed";
 /**
  * Why a setup cannot start on the web from the Mac app, or null when it can.
  * The run is judged on hosted's own catalog, and nothing that lives only on
- * this Mac may go with it. The models, proposer
- * and dataset come from the request itself, so the check matches what is sent.
+ * this Mac may go with it. The proposer and dataset come from the request
+ * itself, so the check matches what is sent.
  */
 export function hostedRunBlock({
   request,
@@ -316,14 +320,6 @@ export function hostedRunBlock({
   if (catalog === "failed") return "submit.v2.run_on.blocked.catalog_failed";
   if (catalog === "loading") return "submit.v2.run_on.blocked.catalog_loading";
   if (!request) return null;
-  const models = [
-    request.task_model_config,
-    request.reflection_model_config,
-    ...(request.extra_reflection_model_configs ?? []),
-    request.scorer.model,
-  ].filter((model): model is ModelConfig => Boolean(model));
-  if (models.some(isSubscriptionModel)) return "submit.v2.run_on.blocked.cli_model";
-  if (request.proposer?.host_cli) return "submit.v2.run_on.blocked.host_cli";
   // A library dataset id, like a staged one, names a row on this Mac's server only.
   if (request.staged_dataset_id || request.source_dataset_id)
     return "submit.v2.run_on.blocked.staged_data";
@@ -870,17 +866,37 @@ export function WizardV2Provider({
     },
     [busy, canEnter],
   );
+  const wizardCtx = useWizardStateOptional();
+  // The setup agent picks a repository only from a linked account's list.
+  const connectors = useConnectors(wizardCtx !== null);
+  const githubStatus = connectors.byProvider("github");
+  const githubConnected =
+    connectors.loading || connectors.error
+      ? undefined
+      : githubStatus?.connected === true && githubStatus.status !== "invalid";
   const goNext = useCallback(() => {
     const next = steps[steps.indexOf(state.step) + 1];
     if (!next) return;
     if (!canEnter(next)) {
       const inputsBlock = stepIssue("inputs");
       const issue = canMoveForward(state.step, inputsBlock) ? stepIssue(state.step) : inputsBlock;
-      if (issue) toast.error(v2Text(issue, guided));
+      // No repository yet, because the host has no linked account: say that.
+      const accounts = {
+        byProvider: connectors.byProvider,
+        loading: connectors.loading,
+        error: connectors.error,
+      };
+      const readMacGit = isLocalMode()
+        ? async () => (await savedGitMethod(async () => (await getLocalGitAccess()).selected)) !== null
+        : null;
+      void continueRepoHost(issue, state.task.repo, accounts, readMacGit).then((host) => {
+        if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
+        else if (issue) toast.error(v2Text(issue, guided));
+      });
       return;
     }
     goTo(next);
-  }, [steps, state.step, stepIssue, canEnter, goTo, guided]);
+  }, [steps, state.step, stepIssue, canEnter, goTo, guided, state.task.repo, connectors.byProvider, connectors.loading, connectors.error]);
   const goPrev = useCallback(() => {
     const prev = steps[steps.indexOf(state.step) - 1];
     if (prev) goTo(prev);
@@ -902,14 +918,8 @@ export function WizardV2Provider({
     state.workspace.metricCode,
     storedMetricModel(state.workspace.metricModel, state.workspace.metricCode),
   );
-  // A CLI-subscription model bills to the user's own plan, so it has no
-  // server hold to fetch and adds nothing to the floor.
-  const pricedModels = submittedModels.filter(
-    (model): model is ModelConfig & { token_source?: "managed" | "byok" } =>
-      !isSubscriptionModel(model),
-  );
   const { holds: callHolds, boxHoldCents, settled: costSettled } = useModelCallHolds(
-    pricedModels,
+    submittedModels,
     runSource,
   );
   const tokenSource = aggregateTokenSource(submittedModels);
@@ -919,11 +929,10 @@ export function WizardV2Provider({
       ? null
       : computeRunFloor({
           boxHoldCents,
-          callHoldCents: pricedModels.map(
+          callHoldCents: submittedModels.map(
             (model) =>
               callHolds.get(callHoldKey(model.name, model.token_source ?? "managed")) ?? null,
           ),
-          tokenSource,
           unknownModel: metricModelUnpriced(state.workspace.metricCode),
         });
 
@@ -1027,7 +1036,8 @@ export function WizardV2Provider({
   const username = session?.user?.name ?? "";
   // Submit sends this exact request, and the Web check judges it.
   const repoRequest = useMemo(() => {
-    const proposer = withSupportedHostCli(state.optimizer.proposer);
+    // A draft saved before a proposer field left the server can still hold it.
+    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
     // The pick stays in the setup, but the request names the provider the
     // picker shows on the run's server: a pick that server does not offer
     // (a Mac/Web switch, a draft from the other server) sends what it shows
@@ -1080,7 +1090,6 @@ export function WizardV2Provider({
   }, []);
   const submittingRef = useRef(false);
   const submittedRef = useRef(false);
-  const wizardCtx = useWizardStateOptional();
   // The chat's draft (SKY-1148) lives on the server; the page keeps no copy in the browser.
   const draft = useChatDraft({
     server: setupDraftApi,
@@ -1105,13 +1114,6 @@ export function WizardV2Provider({
     prepareLaunch,
   } = draft;
   const wizardCtxRef = useRef(wizardCtx);
-  // The setup agent picks a repository only from a linked account's list.
-  const connectors = useConnectors(wizardCtx !== null);
-  const githubStatus = connectors.byProvider("github");
-  const githubConnected =
-    connectors.loading || connectors.error
-      ? undefined
-      : githubStatus?.connected === true && githubStatus.status !== "invalid";
   useEffect(() => {
     wizardCtxRef.current = wizardCtx;
   }, [wizardCtx]);
@@ -1411,10 +1413,13 @@ export function WizardV2Provider({
   // One turn's tool results can land in one render: every write since the
   // last applied pulse counts, not only the latest.
   const appliedPulseRef = useRef(agentPulseTick);
+  // State, not the ref: the agent's move waits for the render that holds the write.
+  const [appliedPulse, setAppliedPulse] = useState(agentPulseTick);
   useAgentPulse(agentPulseTick, () => {
     const shared = wizardCtx?.state;
     const keys = pulseKeysAfter(wizardCtx?.agentPulseLog ?? [], appliedPulseRef.current);
     appliedPulseRef.current = agentPulseTick;
+    setAppliedPulse(agentPulseTick);
     if (!shared || keys.length === 0) return;
     editedRef.current = true;
     noteAgentWrite();
@@ -1422,7 +1427,7 @@ export function WizardV2Provider({
     // Two repository writes can land in one pulse while `state` is still the
     // render's; the draft written first is the base for the second.
     let repo = state.task.repo;
-    for (const key of keys) {
+    for (const key of branchLast(keys)) {
       switch (key) {
         case "job_name":
           if (typeof shared.job_name === "string") patchMeta({ name: shared.job_name });
@@ -1446,6 +1451,12 @@ export function WizardV2Provider({
           // The user picked a folder; the agent cannot swap it for a repository.
           if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
           repo = withRepository(repo, shared.repository);
+          patchTask({ repo });
+          break;
+        }
+        case "repo_branch": {
+          if (typeof shared.repo_branch !== "string" || isLocalRepo(repo)) break;
+          repo = withBranch(repo, shared.repo_branch);
           patchTask({ repo });
           break;
         }
@@ -1527,20 +1538,15 @@ export function WizardV2Provider({
         case "staged_dataset_id": {
           const stagedId = shared.staged_dataset_id;
           if (typeof stagedId !== "string" || stagedId === state.inputs.stagedDatasetId) break;
-          getStagedDataset(stagedId)
-            .then((res) => {
-              if (!mountedRef.current || res.rows.length === 0) return;
-              const columns = res.columns.length > 0 ? res.columns : Object.keys(res.rows[0] ?? {});
-              const roles = rolesFromFields(
-                columns,
-                shared.input_fields,
-                typeof shared.expected_field === "string" ? shared.expected_field : null,
-              );
-              patchInputs(inputsFromRows(res.rows, columns, "dataset.json", stagedId, roles));
-            })
-            .catch(() => {
-              /* best effort: a failed fetch leaves the wizard's own inputs */
-            });
+          void loadStagedRows(stagedId, () => mountedRef.current).then((loaded) => {
+            if (!loaded) return;
+            const roles = rolesFromFields(
+              loaded.columns,
+              shared.input_fields,
+              typeof shared.expected_field === "string" ? shared.expected_field : null,
+            );
+            patchInputs(inputsFromRows(loaded.rows, loaded.columns, "dataset.json", stagedId, roles));
+          });
           break;
         }
       }
@@ -1594,7 +1600,7 @@ export function WizardV2Provider({
           : undefined,
       dataset_columns: inputs.columns.length > 0 ? inputs.columns : undefined,
       dataset_case_count:
-        inputs.mode === "pairs" && inputs.cases.length > 0 ? inputs.cases.length : undefined,
+        inputs.mode === "pairs" && inputsRowCount(inputs) > 0 ? inputsRowCount(inputs) : undefined,
       input_fields: inputs.inputFields.length > 0 ? inputs.inputFields : undefined,
       expected_field: inputs.expectedField ?? undefined,
       spending_floor_cents: runFloor?.floorCents,
@@ -1696,6 +1702,7 @@ export function WizardV2Provider({
     optimizerCatalog: exposedCatalog,
     optimizerCatalogLoading,
     runBlockedReason,
+    appliedPulse,
     repoCheck,
     metricCommand,
     proposerCommand,

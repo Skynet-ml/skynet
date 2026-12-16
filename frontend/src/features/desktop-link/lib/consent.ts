@@ -1,8 +1,8 @@
 /**
- * Request checks and callback URLs for the Mac link consent page.
+ * Request checks and the callback URL for the Mac app's browser sign-in hand-off.
  *
  * The Mac app opens ``/desktop/link`` with an OAuth 2.0 PKCE request (RFC 8252)
- * and waits on its ``skynet://`` URL (older builds: a loopback callback). These
+ * and waits on its ``skynet://`` URL. These
  * rules mirror ``backend/core/api/routers/desktop_link.py``, so the page refuses
  * a bad request before it calls the backend, and never sends the browser to a
  * URL that is not the Mac app's own callback.
@@ -16,9 +16,6 @@ const DESKTOP_CLIENT_ID = "skynet-desktop";
 const DESKTOP_SCOPES = ["identity", "balance:read", "sync", "models", "connectors", "web"] as const;
 export type DesktopScope = (typeof DESKTOP_SCOPES)[number];
 
-// Same rule as _LOOPBACK_REDIRECT in the backend router.
-const LOOPBACK_CALLBACK =
-  /^http:\/\/(?:127\.0\.0\.1|\[::1\]):([1-9][0-9]{3,4})\/local\/hosted-link\/callback$/;
 // Same value as APP_REDIRECT in the backend router; the browser asks to open the Mac app.
 const APP_CALLBACK = "skynet://link/callback";
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
@@ -39,21 +36,72 @@ export type ParsedLinkRequest =
   | { ok: true; request: LinkRequest }
   | { ok: false; problem: LinkRequestProblem };
 
-/** Whether ``uri`` is the Mac app's loopback callback on 127.0.0.1 or [::1]. */
-export function isLoopbackCallback(uri: string): boolean {
-  const match = LOOPBACK_CALLBACK.exec(uri);
-  if (!match) return false;
-  const port = Number(match[1]);
-  return port >= 1024 && port <= 65535;
-}
-
 function isDesktopScope(value: string): value is DesktopScope {
   return (DESKTOP_SCOPES as readonly string[]).includes(value);
 }
 
-/** Whether ``uri`` is a callback of the Mac app: its ``skynet://`` URL or a loopback one. */
+/** Whether ``uri`` is the Mac app's ``skynet://`` callback. */
 export function isAppCallback(uri: string): boolean {
-  return uri === APP_CALLBACK || isLoopbackCallback(uri);
+  return uri === APP_CALLBACK;
+}
+
+export type AppSignInProvider = "google" | "github";
+
+// Set on the return from the provider, so the hand-off page does not send the
+// browser to the provider a second time.
+const PROVIDER_DONE = "provider_done";
+
+/**
+ * The provider of a ``/desktop/link`` query from the Mac app's "Continue with
+ * Google" or "Continue with GitHub" button, or null. That sign-in still has to
+ * run: the login page and the hand-off page start it by themselves, also when
+ * the browser is signed in already. Only the ``skynet://`` callback qualifies.
+ */
+export function appSignInProvider(params: URLSearchParams): AppSignInProvider | null {
+  const provider = params.get("provider");
+  if (params.get("redirect_uri") !== APP_CALLBACK || params.get(PROVIDER_DONE) === "1") return null;
+  return provider === "google" || provider === "github" ? provider : null;
+}
+
+/** The ``/desktop/link`` path to return to after the provider sign-in. */
+export function appSignInReturnPath(path: string): string {
+  const url = new URL(path, "http://x");
+  url.searchParams.set(PROVIDER_DONE, "1");
+  return `${url.pathname}${url.search}`;
+}
+
+/** Provider options that show the account picker, as the Claude Mac app does. */
+export function appSignInParams(provider: AppSignInProvider): Record<string, string> | undefined {
+  // GitHub has no account picker; it signs in with the browser's GitHub account.
+  return provider === "google" ? { prompt: "select_account" } : undefined;
+}
+
+/** Where the provider sign-in of a Mac provider-button request starts and returns to. */
+export type ProviderSignInStart = {
+  provider: AppSignInProvider;
+  /** The ``/desktop/link`` path the provider callback returns to. */
+  redirectTo: string;
+  authorizationParams: Record<string, string> | undefined;
+};
+
+/**
+ * The provider sign-in that ``/api/auth/desktop-link`` starts for the Mac app's
+ * query, or null when the query is not a valid provider-button request.
+ */
+export function providerSignInStart(params: URLSearchParams): ProviderSignInStart | null {
+  const provider = appSignInProvider(params);
+  if (!provider || !parseLinkRequest(params).ok) return null;
+  return {
+    provider,
+    redirectTo: appSignInReturnPath(`/desktop/link?${params.toString()}`),
+    authorizationParams: appSignInParams(provider),
+  };
+}
+
+/** The provider of a post-login path that is a Mac provider-button link request, or null. */
+export function appSignInProviderOfPath(path: string): AppSignInProvider | null {
+  const url = new URL(path, "http://x");
+  return url.pathname === "/desktop/link" ? appSignInProvider(url.searchParams) : null;
 }
 
 /** Check the query of a ``/desktop/link`` request and return the link request. */
@@ -84,7 +132,7 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
 
 /**
  * Build the callback URL that hands ``params`` back to the Mac app, or null
- * when ``redirectUri`` is not one of its callbacks.
+ * when ``redirectUri`` is not its callback.
  */
 export function callbackUrl(redirectUri: string, params: Record<string, string>): string | null {
   if (!isAppCallback(redirectUri)) return null;
@@ -94,16 +142,6 @@ export function callbackUrl(redirectUri: string, params: Record<string, string>)
 /** Callback URL for an approved link: the single-use code and the Mac's state. */
 export function approvedCallbackUrl(request: LinkRequest, code: string): string | null {
   return callbackUrl(request.redirectUri, { code, state: request.state });
-}
-
-/** Callback URL for a declined link. */
-export function deniedCallbackUrl(request: LinkRequest): string | null {
-  return callbackUrl(request.redirectUri, { error: "access_denied", state: request.state });
-}
-
-/** Message key for one scope line on the consent card. */
-export function scopeMessageKey(scope: DesktopScope): string {
-  return `desktop_link.scope.${scope.replace(":", "_")}`;
 }
 
 /** Message key for a request problem or a failed authorize call. */

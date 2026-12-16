@@ -34,7 +34,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
-from ...constants import TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
+from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
 from ...service_gateway.agents.generalist import ApprovalRegistry, approval_key
@@ -1069,6 +1069,28 @@ async def test_retracted_preamble_is_not_salvaged_as_the_reply(wrapper_engine: E
     assert rows[0].content == ""
 
 
+async def test_salvaged_turn_stores_no_call_as_running(wrapper_engine: Engine) -> None:
+    """A call that a closed stream cut off is saved as an error, not as running.
+
+    A page reload closes the stream. A saved ``running`` wizard write made the
+    reloaded wizard lock its fields and wait for the write forever.
+    """
+
+    async def _write_cut_off() -> AsyncIterator[dict[str, Any]]:
+        """Settle one call, start a wizard write, then dangle."""
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "read_file", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": {}}}
+        yield {"event": "tool_start", "data": {"id": "t2", "tool": "update_wizard_state", "arguments": {"x": 1}}}
+        while True:
+            yield {"event": "ping", "data": {}}
+
+    await _drive_then_close(_write_cut_off(), wrapper_engine, until="ping")
+
+    calls = _assistant_rows(wrapper_engine)[0].tool_calls or []
+    assert [(c["id"], c["status"]) for c in calls] == [("t1", "done"), ("t2", "error")]
+    assert calls[1]["endedAt"] is not None
+
+
 async def test_empty_greeting_turn_does_not_persist_on_teardown(wrapper_engine: Engine) -> None:
     """A teardown with no text and no settled tool-calls writes no empty row."""
 
@@ -1970,21 +1992,14 @@ def test_turn_refuses_another_users_media(
 
 
 @pytest.mark.parametrize(
-    ("token_source", "vision", "expected"),
-    [
-        (TOKEN_SOURCE_MANAGED, True, True),
-        (TOKEN_SOURCE_MANAGED, False, False),
-        (TOKEN_SOURCE_SUBSCRIPTION, True, False),
-    ],
+    ("vision", "expected"),
+    [(True, True), (False, False)],
 )
-def test_sees_images_follows_the_catalog_and_the_route(
-    monkeypatch: pytest.MonkeyPatch, token_source: str, vision: bool, expected: bool
-) -> None:
-    """Only a catalog vision model on a native route gets image input."""
+def test_sees_images_follows_the_catalog(monkeypatch: pytest.MonkeyPatch, vision: bool, expected: bool) -> None:
+    """Only a catalog vision model gets image input."""
     entry = SimpleNamespace(value="openai/gpt-test", supports_vision=vision)
     monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: SimpleNamespace(models=[entry]))
-    cli = {"cli_provider": "claude"} if token_source == TOKEN_SOURCE_SUBSCRIPTION else {}
-    config = ModelConfig(name="openai/gpt-test", token_source=token_source, **cli)
+    config = ModelConfig(name="openai/gpt-test", token_source=TOKEN_SOURCE_MANAGED)
 
     assert agent_mod._sees_images(config) is expected
 

@@ -43,6 +43,7 @@ from ...models import (
 )
 from ...service_gateway.datasets.planner import recommend_split
 from ...service_gateway.datasets.profiler import profile_dataset
+from ...service_gateway.datasets.split_counts import split_counts
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole, require_role
@@ -325,13 +326,13 @@ def create_datasets_router(*, job_store) -> APIRouter:
         tags=["agent"],
     )
     def validate(payload: ValidateDatasetRequest) -> ValidateDatasetResponse:
-        """Block submissions whose split leaves zero held-out examples.
+        """Check that a dataset and its split can run, and warn when nothing is held out.
 
         Mirrors ``POST /validate-code``: a small synchronous preflight the
         submit wizard runs before letting the user advance past the
-        dataset step. A split with ``val=0`` and ``test=0`` produces no
-        held-out data for evaluation, so the optimization can't measure
-        improvement and must be rejected here rather than failing later.
+        dataset step. Any split that sums to 1.0 is valid, also train
+        only (SKY-1196). A split with no validation and no test rows only
+        gets a warning: the final scores then use cases the optimizer saw.
 
         Args:
             payload: Request containing the dataset row count and the
@@ -346,17 +347,22 @@ def create_datasets_router(*, job_store) -> APIRouter:
         total = payload.row_count
         if total <= 0:
             errors.append("Dataset is empty.")
+        elif total < MIN_PAIRS_FOR_HELD_OUT:
+            warnings.append(
+                f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
+                "cases the optimizer saw, so they are not a held-out result."
+            )
         else:
-            val_count = int(total * payload.fractions.val)
-            test_count = int(total * payload.fractions.test)
-            if val_count + test_count == 0:
-                errors.append(
-                    "Dataset is too small to run optimization: chosen split has 0 validation and 0 test rows."
-                )
-            if total < MIN_PAIRS_FOR_HELD_OUT:
+            # The run's own counts give every non-zero fraction at least one row,
+            # so a small dataset at 70/15/15 still holds cases out. With no train
+            # rows the run searches on validation, else on test (``split_cases``),
+            # so 0/1/0 and 0/0/1 hold nothing out either.
+            counts = split_counts(total, payload.fractions)
+            held_out = counts.val + counts.test if counts.train else counts.test if counts.val else 0
+            if held_out == 0:
                 warnings.append(
-                    f"Fewer than {MIN_PAIRS_FOR_HELD_OUT} cases: none is held out. The final scores will use "
-                    "cases the optimizer saw, so they are not a held-out result."
+                    "The split has 0 validation and 0 test rows. The optimizer selects and the final scores "
+                    "use the train cases, so they are not a held-out result."
                 )
         return ValidateDatasetResponse(valid=not errors, errors=errors, warnings=warnings)
 

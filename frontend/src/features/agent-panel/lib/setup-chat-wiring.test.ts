@@ -42,6 +42,7 @@ const {
   opensSetup,
   handedOverSetupChat,
   reachedReturnScreen,
+  setupTurnFollows,
 } = await import("./screen-agent.ts");
 const { SteerQueue } = await import("../../../shared/ui/agent/steer-queue.ts");
 
@@ -1032,6 +1033,10 @@ function datasetSubmit(options: {
     agent: { send: (...args: unknown[]) => (calls.push(["send", ...args]), !options.sendFails) },
     setDraft: (text: string) => calls.push(["setDraft", text]),
     clearLineComments: () => {},
+    asked: null,
+    askAnswers: [],
+    streaming: false,
+    withAnswersSoFar: (_questions: unknown, _answers: unknown, typed: string) => typed,
   });
   submit();
   return calls;
@@ -1124,6 +1129,52 @@ function runEffect(marker: string, context: Record<string, unknown>) {
   const code = ts.transpileModule(`(${found!.getText(tree)})`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   new Function(...Object.keys(context), `return ${code}`)(...Object.values(context))();
 }
+
+// The kickoff effect's scope: the raw values, and the panel's own kickoff gate
+// computed from them, as the panel computes it for ``turnFollows`` too.
+function kickoffScope(raw: Record<string, unknown>): Record<string, unknown> {
+  const kickoffDropped = expression(panel, "kickoffDropped", raw);
+  return {
+    ...raw,
+    kickoffDropped,
+    kickoffReady: expression(panel, "kickoffReady", { ...raw, kickoffDropped }),
+  };
+}
+
+test("the panel shows a ready kickoff or a held move as one working turn (SKY-1206)", () => {
+  const ready = {
+    kickoffScreen: "models",
+    framedScreen: "models",
+    cloned: false,
+    userSpoke: false,
+    panelDock: {},
+    backgroundBusy: false,
+    compacting: false,
+  };
+  const shown = (raw: Record<string, unknown>, moveHeld = false) => {
+    const scope = kickoffScope(raw);
+    const turnFollows = setupTurnFollows(expression(panel, "turnFollows", { ...scope, moveHeld }));
+    return expression(panel, "shownStreaming", { streaming: false, turnFollows });
+  };
+  assert.equal(shown(ready), true);
+  assert.equal(shown({ ...ready, backgroundBusy: true }), false);
+  assert.equal(shown({ ...ready, framedScreen: "brief" }), false);
+  assert.equal(shown({ ...ready, cloned: true }), false);
+  assert.equal(shown({ ...ready, kickoffScreen: null }), false);
+  assert.equal(shown({ ...ready, kickoffScreen: null }, true), true);
+  // The thread, the transcript and the presence strip show the held turn; the composer does not.
+  const text = source(panel);
+  // The value of ``streaming`` in the tag's own props, up to the line that closes the tag.
+  const streamingProp = (tag: string) => {
+    const start = text.indexOf(`<${tag}\n`);
+    assert.ok(start >= 0, tag);
+    const props = text.slice(start, start + text.slice(start).search(/\n\s*\/?>\n/));
+    return props.match(/\sstreaming=\{(\w+)\}/)?.[1];
+  };
+  assert.equal(streamingProp("AgentThread"), "shownStreaming");
+  assert.equal(streamingProp("ChatTranscript"), "shownStreaming");
+  assert.match(text, /<PresenceStrip active=\{shownStreaming\}/);
+});
 
 function paneMove(options: {
   from: string;
@@ -1236,6 +1287,52 @@ test("the wizard frame reports only an agent move that it holds for pricing", ()
   );
 });
 
+test("a held agent move lands without the setup check, and a held user move keeps it (SKY-1206)", () => {
+  const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
+  const tree = ts.createSourceFile(
+    frame,
+    source(frame),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  let found: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isCallExpression(node) &&
+      node.expression.getText(tree) === "useEffect" &&
+      node.arguments[0]?.getText(tree).includes("setWaitingOn(null)")
+    )
+      found = node.arguments[0];
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(found, "no effect ends the hold");
+  const code = ts.transpileModule(`(${found!.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const release = (agent: boolean) => {
+    const moves: string[] = [];
+    new Function(
+      "waitingOn",
+      "pricing",
+      "setWaitingOn",
+      "forward",
+      "agentForward",
+      `return ${code}`,
+    )(
+      { screen: "budget", agent },
+      false,
+      () => {},
+      () => moves.push("forward"),
+      () => moves.push("agentForward"),
+    )();
+    return moves;
+  };
+  assert.deepEqual(release(true), ["agentForward"]);
+  assert.deepEqual(release(false), ["forward"]);
+});
+
 test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {
   const nav = { action: "continue", from: "brief", to: "overview", jump: true };
   assert.deepEqual(paneMove({ from: "brief", to: "metric", nav }), [["kickoff", "metric"]]);
@@ -1276,7 +1373,18 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
     kickoffTurnRef: { current: null }, liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
     sendToAgent: (text: string, _files: unknown, opts: unknown) => sent.push([text, opts]),
   };
-  runEffect("sendToAgent(SCREEN_KICKOFF", context);
+  // With the chat out of view the kickoff waits: nothing goes out, and it stays pending.
+  let cleared = false;
+  runEffect(
+    "sendToAgent(SCREEN_KICKOFF",
+    kickoffScope({
+      ...context,
+      panelDock: null,
+      setKickoffScreen: () => (cleared = true),
+    }),
+  );
+  assert.deepEqual([sent, cleared], [[], false]);
+  runEffect("sendToAgent(SCREEN_KICKOFF", kickoffScope(context));
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
 });
 
@@ -1297,14 +1405,25 @@ test("a closed Setup tab's screen scopes the agent but gets no kickoff or move t
   // A pending kickoff whose tab closed is dropped, not sent.
   const sent: unknown[] = [];
   const cleared: unknown[] = [];
-  runEffect("sendToAgent(SCREEN_KICKOFF", {
-    kickoffScreen: "brief", framedScreen: framed(closed),
-    cloned: false, userSpoke: false, panelDock: "side", activeBusy: false, backgroundBusy: false,
-    compacting: false, setKickoffScreen: (v: unknown) => cleared.push(v),
-    kickedScreensRef: { current: new Set() }, kickoffTurnRef: { current: null },
-    liveChatRef: { current: { messages: [] } }, SCREEN_KICKOFF,
-    sendToAgent: (text: string) => sent.push(text),
-  });
+  runEffect(
+    "sendToAgent(SCREEN_KICKOFF",
+    kickoffScope({
+      kickoffScreen: "brief",
+      framedScreen: framed(closed),
+      cloned: false,
+      userSpoke: false,
+      panelDock: "side",
+      activeBusy: false,
+      backgroundBusy: false,
+      compacting: false,
+      setKickoffScreen: (v: unknown) => cleared.push(v),
+      kickedScreensRef: { current: new Set() },
+      kickoffTurnRef: { current: null },
+      liveChatRef: { current: { messages: [] } },
+      SCREEN_KICKOFF,
+      sendToAgent: (text: string) => sent.push(text),
+    }),
+  );
   assert.deepEqual([sent, cleared], [[], [null]]);
 });
 

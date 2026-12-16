@@ -1347,13 +1347,34 @@ def test_guard_refuses_a_call_above_its_cost_caps_fast(tmp_path: Path, command: 
     session = tmp_path / "session"
     harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
     policy_file = session / harness_bridge.GUARD_DIR / "policy.json"
-    with pytest.raises(ValueError):
+    with pytest.raises(harness_bridge.GuardCostError):
         harness_bridge.guard_check(json.loads(policy_file.read_text()), "Bash", {"command": command})
     started = time.monotonic()
     denied = _guard("hook", policy_file, {"tool_name": "Bash", "tool_input": {"command": command}})
     assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
     # The hook timeout is 10 s; the CLI start-up is most of this time.
     assert time.monotonic() - started < 3
+    # The agent gets a reason it can act on, not the hidden-path text (SKY-1170).
+    assert denied["hookSpecificOutput"]["permissionDecisionReason"] == harness_bridge.GUARD_COST_REFUSAL
+    checked = _guard("check", policy_file, {"tool": "bash", "input": {"command": command}})
+    assert checked == {"reason": harness_bridge.GUARD_COST_REFUSAL}
+    assert "too large or too slow to check" in harness_bridge.GUARD_COST_REFUSAL
+    assert "Retry with a smaller call" in harness_bridge.GUARD_COST_REFUSAL
+
+
+def test_guard_cost_refusal_names_the_deadline_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Raise the cost error for a call that runs past the guard deadline, so it gets the cost refusal text.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Sets the guard deadline to zero.
+    """
+    session = tmp_path / "session"
+    harness_bridge.install_guard(session, tmp_path / "work", harness_bridge.hidden_hashes(_HIDDEN))
+    policy = json.loads((session / harness_bridge.GUARD_DIR / "policy.json").read_text())
+    monkeypatch.setattr(harness_bridge, "_GUARD_DEADLINE_SECONDS", -1.0)
+    with pytest.raises(harness_bridge.GuardCostError, match="too long"):
+        harness_bridge.guard_check(policy, "read", {"path": "src/app.py"})
 
 
 _NODE = shutil.which("node")
@@ -1525,22 +1546,6 @@ def test_run_session_guards_the_agent_home_folder(tmp_path: Path) -> None:
     run_session(proposer, workspace=tmp_path / "work", prompt="go", model="m1", session_dir=session)
     policy = json.loads((session / harness_bridge.GUARD_DIR / "policy.json").read_text())
     assert policy["home"] == str(agent_home)
-
-
-def test_run_session_reports_host_agent_refusals(tmp_path: Path) -> None:
-    """Take a host CLI turn's refusals from the shim's summary line, with no guard in the session.
-
-    Args:
-        tmp_path: Pytest's temporary folder.
-    """
-    line = json.dumps(
-        {"type": "host_agent.result", "text": "ok", "usage": {}, "refusals": [{"tool": "Read", "kind": "config"}]}
-    )
-    proposer = {**_PLAIN, "output_format": "host_agent", "run_command": f"printf '%s\\n' '{line}'"}
-    outcome = run_session(proposer, workspace=tmp_path / "work", prompt="go", model="m1", session_dir=tmp_path / "s")
-    assert outcome.returncode == 0
-    assert outcome.text == "ok"
-    assert outcome.refusals == [{"tool": "Read", "kind": "config"}]
 
 
 def test_run_session_without_hidden_paths_installs_no_guard(tmp_path: Path) -> None:

@@ -17,6 +17,7 @@ log, and the engine replays each committed step in its order until it reaches th
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -28,24 +29,22 @@ import time
 import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import replace
+from datetime import UTC, datetime
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import litellm
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
-from ..billing.budgets import (
-    CHUNK_CENTS,
-    BudgetInFlightError,
-    BudgetInsufficientError,
-    BudgetService,
-    BudgetUnreconciledError,
-)
+from ..billing.budgets import CHUNK_CENTS, BudgetService
 from ..billing.byok_upstreams import resolve_upstream
-from ..billing.cli_dispatch import CLI_EFFORT_KEY, CliDispatcher
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -58,11 +57,9 @@ from ..billing.model_dispatch import (
 )
 from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
-from ..billing.runtime import AdmissionPendingError, BudgetRuntime
 from ..config import settings
-from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED, TOKEN_SOURCE_SUBSCRIPTION
+from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..exceptions import InfrastructureInterruptionError, ServiceError
-from ..local.cli_catalog import parse_subscription_model_id
 from ..sandbox.grants import Grant, resolve_grants
 from ..sandbox.trees import tar_to_tree, tree_to_tar
 from ..service_gateway.optimization.blackbox.protocol import (
@@ -88,9 +85,10 @@ from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResu
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
 from ..storage.base import ObjectStore
+from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
-from .actors import User
+from .actors import Run, User
 from .engine_loop import EngineLoop, ModelCall, ModelCallBilledError, Prompt
 from .failure_events import failure_event
 from .step_recovery import open_step_log
@@ -138,17 +136,10 @@ _HTTP_STATUS = re.compile(r"\(HTTP (\d{3})\)")
 _RETRYABLE_STATUSES = frozenset({408, 424, 429})
 # Only these answers say that the version itself is bad; any other failure says nothing of the version.
 _REFUSED_STATUSES = frozenset({400, 422})
-# A subscription call waits this long for covered work to settle. The loop makes one call at a time, so a longer
-# wait frees nothing.
-_SUBSCRIPTION_WAIT_SECONDS = 5.0
 
 
 class LeaseModelClient:
-    """Call the run's proposer model with no budget hold: the loop's lease pays for each call.
-
-    A subscription call is the exception: its CLI dispatcher bills the call on the run's budget, and the loop takes
-    no lease for it (SKY-1144).
-    """
+    """Call the run's proposer model with no budget hold: the loop's lease pays for each call."""
 
     def __init__(
         self,
@@ -158,7 +149,6 @@ class LeaseModelClient:
         managed_key: str,
         data_policy: DataPolicy = DEFAULT_DATA_POLICY,
         client: httpx.Client | None = None,
-        budget: BudgetRuntime | None = None,
     ) -> None:
         """Bind the client to the run's resolved proposer model.
 
@@ -168,39 +158,18 @@ class LeaseModelClient:
             managed_key: The worker's OpenRouter key, for a managed model.
             data_policy: The owner's model data privacy setting, for a managed call.
             client: The HTTP client of managed calls; tests give a fake transport.
-            budget: The run's spending authority, which counts each subscription call at API list price
-                and stops the run at its limit (SKY-1144); ``None`` meters nothing.
 
         Raises:
-            ValueError: When the source is not managed, BYOK or subscription, the model has no key, a BYOK call
-                would owe a Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a
-                custom endpoint is not a public HTTPS address.
-            UnpricedOperationError: When a subscription model runs outside local mode, or its CLI cannot run it.
+            ValueError: When the source is not managed or BYOK, the model has no key, a BYOK call would owe a
+                Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a custom
+                endpoint is not a public HTTPS address.
         """
         source = config.get("token_source") or payload_token_source or TOKEN_SOURCE_MANAGED
         extra = dict(config.get("extra") or {})
         self._source = source
-        self._cli: CliDispatcher | None = None
         # The bound of each call on the loop's lease; see EngineLoop's ``model_max_cents``.
         self.max_cents = MODEL_MAX_CENTS
         self._owns_client = False
-        if source == TOKEN_SOURCE_SUBSCRIPTION:
-            # A local-mode run: the user's own CLI answers each call. The dispatcher settles each call at API
-            # list price on the run's budget, which moves no wallet money and stops the run at its limit. So the
-            # loop takes no lease for the call: a lease would hold part of the limit and bill the call twice.
-            self.max_cents = 0
-            name = str(config.get("name") or extra.get("model") or "").strip("/").removeprefix("openrouter/")
-            cli, slug = parse_subscription_model_id(name) or (config.get("cli_provider"), name)
-            if cli not in ("codex", "claude", "antigravity"):
-                raise UnpricedOperationError(f"No CLI can run the subscription model {name!r}.")
-            self._cli = CliDispatcher(budget, cli, slug, "optimization", settings)
-            self._model = slug
-            self._options = {
-                field: config[field] for field in ("temperature", "max_tokens") if config.get(field) is not None
-            }
-            if extra.get("reasoning_effort"):
-                self._options[CLI_EFFORT_KEY] = extra["reasoning_effort"]
-            return
         if source == TOKEN_SOURCE_MANAGED:
             key = managed_key
         elif source == TOKEN_SOURCE_BYOK:
@@ -284,8 +253,6 @@ class LeaseModelClient:
         request: dict[str, Any] = {"model": self._model, "messages": messages, **self._options}
         if tools:
             request["tools"] = openai_tools(tools)
-        if self._cli is not None:
-            return self._subscription(request)
         if self._source == TOKEN_SOURCE_BYOK:
             return self._byok(request)
         try:
@@ -324,53 +291,6 @@ class LeaseModelClient:
         except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
             # The provider billed the call, so the lease pays its cost even with no reply to read.
             raise ModelCallBilledError(cents) from error
-
-    def _subscription(self, request: dict[str, Any]) -> ModelReply:
-        """Answer one call from the user's CLI subscription.
-
-        Args:
-            request: The OpenAI chat request.
-
-        Returns:
-            The reply at 0 cents: the subscription pays, and the dispatcher already counted the call on the
-            run's budget at list price, so the loop commits it with no lease.
-
-        Raises:
-            ServiceError: When the CLI call fails or its answer cannot be read.
-            BudgetReached: When the run's settled list-price spend reached its limit before this call.
-        """
-        assert self._cli is not None
-        while True:
-            try:
-                answer = self._cli.dispatch("/chat/completions", request)
-                break
-            except AdmissionPendingError as error:
-                runtime = self._cli.runtime
-                cause = error.__cause__
-                if (
-                    runtime is None
-                    or not isinstance(cause, BudgetInFlightError)
-                    or isinstance(cause, BudgetUnreconciledError)
-                ):
-                    raise
-                # The loop takes no lease for this call, so only another lane's call holds the rest of the limit.
-                # That call settles and frees what it did not use, so only a settled spend at the limit stops
-                # the run; until then this call waits again.
-                budget = runtime.service.get(runtime.budget_id, runtime.username)
-                if not budget.uncapped and budget.limit_spent_cents >= budget.total_cents:
-                    raise runtime.latch_refusal(BudgetInsufficientError(str(cause))) from error
-        try:
-            body = json.loads(answer.body)
-        except ValueError as error:
-            raise ServiceError(f"The subscription model call failed (HTTP {answer.status}).") from error
-        if answer.status != 200:
-            detail = str((body.get("error") or {}).get("message") or "")[:_PROVIDER_MESSAGE_CHARS]
-            raise ServiceError(f"The subscription model call failed (HTTP {answer.status}): {detail}")
-        try:
-            message = body["choices"][0]["message"]
-            return ModelReply(str(message.get("content") or ""), Decimal(0), tool_calls_from_openai(message))
-        except (KeyError, IndexError, TypeError, AttributeError, ValueError) as error:
-            raise ServiceError("The subscription model reply has no message.") from error
 
     def _looked_up_charge(self, identity: Any) -> tuple[Decimal | None, str]:
         """Look up the confirmed bill of a managed reply that gave no complete cost.
@@ -688,7 +608,13 @@ class _LoopBinding:
     """Give a job the engine loop's context and run its scorer calls as loop steps."""
 
     def __init__(
-        self, loop: EngineLoop, trees: TreeStore, run_id: str, seed: RepoSeed, lifetime_seconds: float | None = None
+        self,
+        loop: EngineLoop,
+        trees: TreeStore,
+        run_id: str,
+        seed: RepoSeed,
+        lifetime_seconds: float | None = None,
+        record_cli_call: Callable[[str, Mapping[str, Any]], None] | None = None,
     ) -> None:
         """Bind the job to the loop and the run's seed.
 
@@ -698,8 +624,10 @@ class _LoopBinding:
             run_id: The run.
             seed: The run's seed tree and path rules.
             lifetime_seconds: The longest box that the parent's broker opens for the run; ``None`` for no bound.
+            record_cli_call: Records the proposer's subscription CLI calls; ``None`` records none.
         """
         self._loop = loop
+        self._record_cli_call = record_cli_call
         self._lifetime = lifetime_seconds
         self._trees = trees
         self._run_id = run_id
@@ -716,7 +644,7 @@ class _LoopBinding:
         Returns:
             The context; a command with its own limit gets at most what its box can hold.
         """
-        ctx = self._loop.context(repo_seed=self._seed, **fields)
+        ctx = self._loop.context(repo_seed=self._seed, record_cli_call=self._record_cli_call, **fields)
         run = ctx.run_command
         assert run is not None
 
@@ -727,6 +655,7 @@ class _LoopBinding:
             *,
             timeout_seconds: float | None = None,
             env: Mapping[str, str] | None = None,
+            login: bool = False,
         ) -> tuple[CommandResult, str]:
             """Run one loop command, with its limit cut so that it times out before its box dies.
 
@@ -736,13 +665,14 @@ class _LoopBinding:
                 grants: The box's network grants.
                 timeout_seconds: The command's limit; ``None`` keeps the sandbox's limit.
                 env: Extra environment for this command only.
+                login: Mount the run's CLI subscription login in the box.
 
             Returns:
                 The command's result and the tree id after it.
             """
             if timeout_seconds is not None:
                 timeout_seconds = command_timeout_seconds(timeout_seconds, self._lifetime)
-            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env)
+            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env, login=login)
 
         return replace(ctx, run_command=run_command)
 
@@ -853,7 +783,7 @@ def host_loop_job(
         runtime: Opens the loop's command and metric boxes.
         model: The loop's model client.
         run_dir: The loop's local folder; a new temporary folder when ``None``.
-        model_max_cents: The lease bound of each model call; 0 for a client that bills each call itself.
+        model_max_cents: The lease bound of each model call.
     """
     run_id = str(host["run_id"])
     try:
@@ -898,6 +828,11 @@ def host_loop_job(
                 run,
                 engine=engine,
                 trees=trees,
+                # Only the subscription proposer's agent step asks ``ctx.run_command`` for a box with a private
+                # copy of the CLI login (SKY-1217, SKY-1246). The other command boxes (the ``[proposer] setup``
+                # command and its checks, seed patch ``git apply``, lab checks, lab removal), the repository
+                # scorer's boxes and the metric boxes never mount it (SKY-1247). The broker turns the flag into
+                # the mount and the vendor's hosts, and refuses it when the run has no subscription.
                 candidates=RuntimeBoxSource(
                     runtime, spec, command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime)
                 ),
@@ -907,7 +842,7 @@ def host_loop_job(
                 run_dir=folder,
                 hidden_hashes=hidden,
             )
-            binding = _LoopBinding(loop, trees, run_id, seed, lifetime)
+            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cli_call_recorder(run, payload))
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return
@@ -917,6 +852,116 @@ def host_loop_job(
         _close(step_log.close, "step log")
         if own_dir:
             shutil.rmtree(folder, ignore_errors=True)
+
+
+def _cli_call_recorded(session: Session, budget_id: str, key: str) -> bool:
+    """Return whether the budget already holds the CLI call's operation.
+
+    Args:
+        session: The open session.
+        budget_id: The run's budget.
+        key: The call's operation key.
+
+    Returns:
+        Whether the operation exists.
+    """
+    known = select(ExecutionOperationModel.id).where(
+        ExecutionOperationModel.budget_id == budget_id, ExecutionOperationModel.operation_key == key
+    )
+    return session.scalar(known) is not None
+
+
+def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
+    """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
+
+    Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the model it ran, the call's
+    status and its token counts. The run's usage shows the row as a proposer subscription call of that model. The
+    row holds no login, token or file content, and moves no wallet, budget or balance number.
+
+    Args:
+        run: The run whose budget holds the rows.
+        payload: The protected job payload, with the proposer's ``subscription_cli``.
+
+    Returns:
+        The recorder; ``None`` for a hosted worker or a run with no subscription proposer, so they record nothing.
+    """
+    cli = (payload.get("proposer") or {}).get("subscription_cli")
+    # Submit accepts a subscription only in local mode; the check here keeps a hosted worker from any CLI row.
+    if not settings.local_mode or not cli:
+        return None
+    engine = run.workspace.user.budgets.engine
+
+    def record(call_key: str, evidence: Mapping[str, Any]) -> None:
+        """Write one CLI call as an operation that is already settled, with its row; a failure only logs.
+
+        One transaction writes both rows, so no crash leaves a dispatched operation that a resume waits on. The
+        reserve, dispatch and settle path of the budget service would. The key does not hold the generation, so a
+        replay after a resume finds the row and adds none, and a call that a crash lost gets its row on replay.
+
+        Args:
+            call_key: The call's stable identity.
+            evidence: The call's ``status``, ``model`` and ``usage``.
+        """
+        key = f"cli-call:{call_key}"
+        document = {"source": "vm_cli", "cli": cli, **evidence}
+        now = datetime.now(UTC)
+        operation_id = str(uuid4())
+        try:
+            with Session(engine) as session, session.begin():
+                if _cli_call_recorded(session, run.budget_id, key):
+                    return
+                session.add(
+                    ExecutionOperationModel(
+                        id=operation_id,
+                        budget_id=run.budget_id,
+                        operation_key=key,
+                        attempt=0,
+                        generation=run.budget_generation,
+                        phase="run",
+                        cost_kind="model",
+                        role="optimization",
+                        request_fingerprint=call_key,
+                        admission_fingerprint=call_key,
+                        price_snapshot={"version": "subscription-cli-v1", "policy": {"kind": "subscription_model"}},
+                        state="settled",
+                        max_units=0,
+                        max_wallet_units=0,
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        created_at=now,
+                        dispatched_at=now,
+                        updated_at=now,
+                    )
+                )
+                session.flush()
+                session.add(
+                    ExecutionUsageEvidenceModel(
+                        id=str(uuid4()),
+                        operation_id=operation_id,
+                        evidence_key="cli-call",
+                        fingerprint=hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest(),
+                        actual_units=0,
+                        actual_wallet_units=0,
+                        billed_cents=0,
+                        final=True,
+                        issue=None,
+                        evidence=document,
+                        created_at=now,
+                    )
+                )
+        except IntegrityError:
+            try:
+                with Session(engine) as session:
+                    # Another thread wrote the same call first: the call is recorded.
+                    if _cli_call_recorded(session, run.budget_id, key):
+                        return
+            except Exception:
+                logger.debug("The check for a CLI call row failed.", exc_info=True)
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
+        except Exception:
+            logger.warning("The %s CLI call of run %s was not recorded.", cli, run.run_id, exc_info=True)
+
+    return record
 
 
 def command_box_seconds(timeout_seconds: float, lifetime_seconds: float | None = None) -> float:
@@ -988,14 +1033,6 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
                 payload_token_source=host.get("token_source"),
                 managed_key=managed_key,
                 data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
-                budget=BudgetRuntime(
-                    BudgetService(engine=engine),
-                    username=str(host["username"]),
-                    budget_id=str(host["budget_id"]),
-                    generation=int(host["budget_generation"]),
-                    phase="run",
-                    wait_timeout=_SUBSCRIPTION_WAIT_SECONDS,
-                ),
             )
             objects = pack_store()
             if objects is None:

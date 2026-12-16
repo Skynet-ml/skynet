@@ -102,10 +102,8 @@ export function effortCharge(
   const spray = heat > 0 ? 2 + Math.round(heat * 4) : 0;
   return { heat, sparks, pulse: sparks > 0, spray };
 }
-/** Send fast mode for local CLI or OpenRouter turns, including the server default.
+/** Send fast mode for OpenRouter turns, including the server default.
  * The backend checks the resolved model's support before applying it. */
 export function sentFastMode(fast: boolean, sent: string | null): boolean {
-  return (
-    fast && (sent === null || sent.startsWith("subscription/") || sent.startsWith("openrouter/"))
-  );
+  return fast && (sent === null || sent.startsWith("openrouter/"));
 }

@@ -699,14 +699,16 @@ class PasswordResetCodeModel(Base):
 
 
 class EmailVerificationCodeModel(Base):
-    """The active email-confirmation code for a freshly registered account.
+    """The active emailed sign-in code for an email, new account or not.
 
-    One row per email (re-sending replaces it), holding only the scrypt hash of
-    the emailed 6-digit code. ``attempts`` counts failed verifies so a code dies
-    after a handful of guesses well before ``expires_at``. ``sent_at`` backs a
-    per-account resend cooldown, since the resend route is unauthenticated and
-    would otherwise be a mail-bomb oracle. Kept separate from the sign-in and
-    reset code tables so a pending confirmation never collides with either.
+    One row per email, holding only the scrypt hash of the emailed 6-digit
+    code. A resend replaces the hash and keeps the count while the code lives.
+    ``attempts`` counts failed verifies from every client address; at the
+    per-email ceiling the code locks until ``expires_at`` (SKY-1195).
+    ``sent_at`` backs a per-account resend cooldown, since the resend route is
+    unauthenticated and would otherwise be a mail-bomb oracle. Kept separate
+    from the two-factor and reset code tables so a pending code never collides
+    with either.
     """
 
     __tablename__ = "email_verification_codes"
@@ -718,6 +720,22 @@ class EmailVerificationCodeModel(Base):
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+
+
+class EmailVerificationAttemptModel(Base):
+    """Failed sign-in code guesses for one email from one client address.
+
+    The per-address count stops one client from locking an email for all
+    other clients (SKY-1195). The code row's ``attempts`` stays the per-email
+    ceiling. A count ends at ``expires_at``.
+    """
+
+    __tablename__ = "email_verification_attempts"
+
+    email: Mapped[str] = mapped_column(String(255), primary_key=True)
+    source: Mapped[str] = mapped_column(String(64), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
 class BillingCustomerModel(Base):
@@ -2446,6 +2464,23 @@ class McpServerConnectionModel(Base):
     client registration, the token endpoint and the tokens; the plaintext never
     reaches the database or the box. A ``pending`` row waits for the OAuth
     callback: the database keeps only the sha256 of its single-use ``state``.
+
+    ``status`` is ``pending``, ``connected``, ``needs_auth`` or ``failed``
+    (SKY-1231). A disabled connection keeps its status and has ``enabled``
+    false. ``tool_approvals`` maps a tool name to ``auto``, ``prompt`` or
+    ``approve``; a tool that is not in it is ``prompt``.
+    ``client_registration`` is how Skynet got its OAuth client:
+    ``preregistered``, ``cimd`` or ``dcr``, or ``none`` for a row with no
+    OAuth client: a dataset row, or a server that needs no sign-in (its
+    stored access token is empty). A pre-registered client secret
+    stays in the settings and is never stored here. ``last_error`` is the
+    i18n key of the last failure.
+
+    ``kind`` is ``remote`` for a remote MCP server, or ``dataset`` for a
+    dataset connector that Skynet serves as an MCP server in process
+    (SKY-1240). A ``dataset`` row has no tokens and an empty ``server_url``;
+    its ``preset`` is the connector provider, whose credential stays in
+    ``user_connectors``.
     """
 
     __tablename__ = "mcp_server_connections"
@@ -2453,8 +2488,18 @@ class McpServerConnectionModel(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(40), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False, server_default="")
+    preset: Mapped[str | None] = mapped_column(String(40), nullable=True)
     server_url: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False, default="remote", server_default="remote")
     status: Mapped[str] = mapped_column(String(16), nullable=False)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=true())
+    tool_approvals: Mapped[dict[str, str]] = mapped_column(
+        JSON_STORE, nullable=False, default=dict, server_default=text("'{}'")
+    )
+    client_registration: Mapped[str] = mapped_column(String(16), nullable=False, server_default="dcr")
+    last_error: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     credentials_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
     expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     pending_state_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)

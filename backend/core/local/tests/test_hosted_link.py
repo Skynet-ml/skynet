@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api.errors import DomainError
@@ -26,7 +27,7 @@ from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
-from ...storage.models import UserConnectorModel
+from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from .. import hosted_link
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
@@ -57,13 +58,14 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
 
 @pytest.fixture
 def engine() -> Engine:
-    """Return an in-memory database with the connector table.
+    """Return an in-memory database with the connector and connection tables.
 
     Returns:
         The engine.
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
+    McpServerConnectionModel.metadata.tables[McpServerConnectionModel.__tablename__].create(eng)
     return eng
 
 
@@ -80,7 +82,7 @@ def _link(engine: Engine, hosted: FakeHosted) -> None:
 
 
 def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
-    """The URL opens the hosted consent page with S256 PKCE and the loopback callback.
+    """The URL opens the hosted link page with S256 PKCE and the Mac app's callback.
 
     Args:
         hosted: The fake hosted server.
@@ -92,7 +94,7 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert f"{parts.scheme}://{parts.netloc}{parts.path}" == f"{APP_ORIGIN}/desktop/link"
     assert query["response_type"] == "code"
     assert query["client_id"] == "skynet-desktop"
-    assert query["redirect_uri"] == "http://127.0.0.1:8110/local/hosted-link/callback"
+    assert query["redirect_uri"] == "skynet://link/callback"
     assert query["code_challenge_method"] == "S256"
     assert len(query["code_challenge"]) == 43
     assert query["scope"] == "identity balance:read sync models connectors web"
@@ -101,14 +103,14 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert len(query["state"]) > 40
 
 
-def test_start_with_app_callback_uses_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
+def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
     """The Mac app's flow sends the result to ``skynet://link/callback`` and the exchange repeats it.
 
     Args:
         engine: Local database.
         hosted: The fake hosted server.
     """
-    url = hosted_link.start_link(_USER, device_name="Test Mac", app_callback=True)
+    url = hosted_link.start_link(_USER, device_name="Test Mac")
 
     redirect, code, state = hosted.authorize(url)
     assert redirect == "skynet://link/callback"
@@ -116,16 +118,67 @@ def test_start_with_app_callback_uses_the_app_url(engine: Engine, hosted: FakeHo
     assert view.account_label == "dana@example.test"
 
 
-def test_ipv6_loopback_uses_the_bracket_form(hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An API bound on ``::1`` gets the ``[::1]`` callback the hosted rule accepts.
+def test_start_with_a_provider_asks_the_hosted_pages_for_it(hosted: FakeHosted) -> None:
+    """A provider button opens the hosted provider redirect; the plain sign-in opens the link page.
 
     Args:
         hosted: The fake hosted server.
-        monkeypatch: Pytest fixture used to change the bind host.
     """
-    monkeypatch.setattr(settings, "api_host", "::1")
+    github_url = urlsplit(hosted_link.start_link(_USER, device_name="M", provider="github"))
+    plain_url = urlsplit(hosted_link.start_link(_USER, device_name="M"))
+    github = parse_qs(github_url.query)
+    plain = parse_qs(plain_url.query)
+    assert f"{github_url.scheme}://{github_url.netloc}{github_url.path}" == f"{APP_ORIGIN}/api/auth/desktop-link"
+    assert github["provider"] == ["github"]
+    assert github["redirect_uri"] == ["skynet://link/callback"]
+    assert plain_url.path == "/desktop/link"
+    assert "provider" not in plain
 
-    assert hosted_link.callback_uri() == "http://[::1]:8110/local/hosted-link/callback"
+
+def test_email_code_signs_the_mac_in(engine: Engine, hosted: FakeHosted) -> None:
+    """The emailed code becomes a saved link without a browser.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    assert hosted_link.start_email_sign_in("dana@example.test") == 1800
+    assert hosted.email_requests == ["dana@example.test"]
+
+    view = hosted_link.verify_email_sign_in(
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac"
+    )
+
+    assert view.account_label == "dana@example.test"
+    assert hosted_link.link_status(engine, _USER) is not None
+
+
+def test_email_sign_in_passes_the_step_through(engine: Engine, hosted: FakeHosted) -> None:
+    """Hosted refusals reach the Mac app with their code, and never as a 401.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    hosted.totp_code = "123456"
+
+    def verify(**extra: str) -> DomainError:
+        with pytest.raises(DomainError) as exc:
+            hosted_link.verify_email_sign_in(engine, _USER, email="dana@example.test", device_name="Test Mac", **extra)
+        return exc.value
+
+    wrong = verify(code="000000")
+    missing = verify(code="424242")
+    bad_factor = verify(code="424242", totp_code="999999")
+
+    assert (wrong.code, wrong.status_code) == ("desktop.invalid_code", 400)
+    assert (missing.code, missing.status_code) == ("desktop.two_factor_required", 400)
+    assert (bad_factor.code, bad_factor.status_code) == ("accounts.invalid_second_factor", 400)
+    assert hosted_link.link_status(engine, _USER) is None
+    view = hosted_link.verify_email_sign_in(
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac", totp_code="123456"
+    )
+    assert view.account_label == "dana@example.test"
 
 
 def test_link_saves_the_pair_encrypted(engine: Engine, hosted: FakeHosted) -> None:
@@ -183,6 +236,33 @@ def test_forged_state_is_refused(engine: Engine, hosted: FakeHosted) -> None:
 
     assert exc.value.code == "hosted_link.state_invalid"
     assert hosted.calls == []
+
+
+def test_another_macs_state_is_refused(engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A link started by another Mac cannot end on this one, even with its own valid code.
+
+    The hand-off page issues a code with no confirm (SKY-1223), so a site can
+    start a link in the victim's browser with the attacker's own Mac request.
+    The code then reaches this Mac with the attacker's state, which this Mac's
+    vault key did not encrypt, so it is refused before any code exchange.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+        monkeypatch: Pytest fixture used to swap the vault key.
+    """
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    attacker_url = hosted_link.start_link("attacker@skynet.local", device_name="Attacker Mac", provider="google")
+    _redirect, code, state = hosted.authorize(attacker_url)
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    calls = len(hosted.calls)
+
+    with pytest.raises(DomainError) as exc:
+        hosted_link.finish_link(engine, code=code, state=state)
+
+    assert exc.value.code == "hosted_link.state_invalid"
+    assert len(hosted.calls) == calls
+    assert hosted_link.link_status(engine, _USER) is None
 
 
 def test_expired_state_is_refused(engine: Engine, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -319,7 +399,6 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     """
     _link(engine, hosted)
     vault = ConnectorVault(engine)
-    vault.save(_USER, "google_drive", access_token="ya29.fake", auth_method="oauth_relay", account_label="d")
     vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
     hosted.revoked = True
 
@@ -329,8 +408,72 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     assert exc.value.code == "hosted_link.revoked"
     assert exc.value.status_code == 401
     assert hosted_link.link_status(engine, _USER) is None
-    assert vault.get(_USER, "google_drive") is None
     assert vault.get(_USER, "notion") is not None
+
+
+def _connection(username: str, provider: str, kind: str) -> McpServerConnectionModel:
+    """Build a connected connection row for a provider.
+
+    Args:
+        username: The owner.
+        provider: The provider preset.
+        kind: ``dataset`` for a pasted token's row, or ``remote`` for a server connection.
+
+    Returns:
+        The unsaved row.
+    """
+    return McpServerConnectionModel(
+        username=username,
+        name=provider if kind == "dataset" else f"{provider}-server",
+        preset=provider,
+        server_url=f"https://mcp.{provider}.example.test",
+        kind=kind,
+        status="connected",
+    )
+
+
+def test_start_drops_the_old_mac_tokens_of_every_user(engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac deletes old relay copies and repository host tokens, and keeps the rest (SKY-1239, SKY-1265).
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    _link(engine, hosted)
+    vault = ConnectorVault(engine)
+    vault.save(_USER, "github", access_token="gho_copy", auth_method="oauth_relay", account_label="d")
+    vault.save(
+        "other@skynet.local", "google_drive", access_token="ya29.copy", auth_method="oauth_relay", account_label=None
+    )
+    vault.save("other@skynet.local", "github", access_token="ghp_pasted", auth_method="token", account_label="o")
+    vault.save(_USER, "gitlab", access_token="glpat_pasted", auth_method="token", account_label="g")
+    vault.save(_USER, "bitbucket", access_token="bb_oauth", auth_method="oauth", account_label="b")
+    vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
+    connections = [
+        _connection(_USER, "github", "dataset"),
+        _connection("other@skynet.local", "github", "dataset"),
+        _connection(_USER, "gitlab", "dataset"),
+        _connection(_USER, "notion", "dataset"),
+        _connection(_USER, "github", "remote"),
+    ]
+    with Session(engine) as session:
+        session.add_all(connections)
+        session.commit()
+
+    assert hosted_link.drop_old_mac_tokens(engine) == 5
+
+    assert vault.get(_USER, "github") is None
+    assert vault.get("other@skynet.local", "google_drive") is None
+    assert vault.get("other@skynet.local", "github") is None
+    assert vault.get(_USER, "gitlab") is None
+    assert vault.get(_USER, "bitbucket") is None
+    assert vault.get(_USER, "notion") is not None
+    assert hosted_link.link_status(engine, _USER) is not None
+    with Session(engine) as session:
+        kept = {(row.username, row.preset, row.kind) for row in session.query(McpServerConnectionModel)}
+    # A remote connection that serves GitHub keeps working without the token.
+    assert kept == {(_USER, "notion", "dataset"), (_USER, "github", "remote")}
+    assert hosted_link.drop_old_mac_tokens(engine) == 0
 
 
 def test_offline_is_a_clear_error(engine: Engine, hosted: FakeHosted) -> None:
@@ -951,3 +1094,58 @@ def test_hosted_request_posts_json_and_accepts_empty_answer(engine: Engine, host
     assert hosted.echo_bodies == [body]
     assert hosted.refresh_count == 1
     assert hosted_link.hosted_request(engine, _USER, "DELETE", "/desktop/v1/echo/c-1") is None
+
+
+def test_mcp_connections_reads_the_hosted_list(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac lists the account's connections from hosted and keeps only object items (SKY-1236).
+
+    Args:
+        engine: Local database.
+        monkeypatch: Pytest fixture used to replace the hosted read.
+    """
+    paths: list[str] = []
+
+    def hosted_get(_engine: Engine, username: str, path: str, **_kwargs: object) -> dict[str, object]:
+        """Answer the hosted list with one connection and one malformed item.
+
+        Args:
+            _engine: Database engine.
+            username: The account.
+            path: The hosted API path.
+            **_kwargs: Other request options.
+
+        Returns:
+            The hosted answer.
+        """
+        assert username == _USER
+        paths.append(path)
+        return {"connections": [{"id": "c-1", "name": "linear", "enabled": True}, "junk"]}
+
+    monkeypatch.setattr(hosted_link, "hosted_get", hosted_get)
+
+    assert hosted_link.mcp_connections(engine, _USER) == [{"id": "c-1", "name": "linear", "enabled": True}]
+    assert paths == ["/mcp/connections"]
+
+
+def test_mcp_proxy_url_points_at_the_hosted_proxy(hosted: FakeHosted) -> None:
+    """The proxy URL is the hosted API's ``/v1/mcp/<id>``, with the id encoded.
+
+    Args:
+        hosted: The fake hosted server, which sets the hosted API URL.
+    """
+    assert hosted_link.mcp_proxy_url("c-1") == f"{API_ORIGIN}/v1/mcp/c-1"
+    assert hosted_link.mcp_proxy_url("a/b") == f"{API_ORIGIN}/v1/mcp/a%2Fb"
+
+
+def test_mcp_proxy_url_needs_a_hosted_api_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A build without a hosted API URL has no proxy URL.
+
+    Args:
+        monkeypatch: Pytest fixture used to clear the setting.
+    """
+    monkeypatch.setattr(settings, "hosted_api_url", "")
+
+    with pytest.raises(DomainError) as exc:
+        hosted_link.mcp_proxy_url("c-1")
+
+    assert exc.value.code == "hosted_link.not_configured"

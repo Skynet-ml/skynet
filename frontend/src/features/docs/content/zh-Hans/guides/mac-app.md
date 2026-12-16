@@ -115,16 +115,15 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 ## 关联到你的 Skynet 账户
 
-你可以在没有账户的情况下使用应用，为此请点击 **Use without signing in**。要与你的托管账户同步，请关联应用。
+你需要 Skynet 账户才能使用应用。登录后，应用会将此 Mac 关联到你的账户。
 
-### 关联此 Mac
+### 在此 Mac 上登录
 
-1. 在 **Sign in to Skynet** 步骤，应用会在你的默认浏览器中打开 **Link a Mac** 页面。
-2. 如果浏览器要求登录，请登录 Skynet。
-3. 查看 **关联后，此 Mac 可以：** 下的列表。
-4. 点击 **关联此 Mac**。页面会显示“正在返回 Mac 应用…”。
+1. 点击 **Get started**。
+2. 在 **Sign in to Skynet** 步骤，点击 **Continue with Google** 或 **Continue with GitHub**。你的默认浏览器会打开。在浏览器中登录，然后点击 **继续前往 Mac 应用**。浏览器会让你返回应用。
+3. 或者输入你的电子邮件地址，然后点击 **Continue with email**。输入 Skynet 发给你的验证码，然后点击 **Verify code**。如果你的账户使用身份验证器应用，也请输入它的验证码。
 
-如果登录失败或你取消了操作，应用会显示 **Try again** 和 **Use without signing in**。
+如果登录失败，应用会显示错误。请重试。
 
 关联后，这台 Mac 可以：
 
@@ -150,7 +149,7 @@ xattr -dr com.apple.quarantine /Applications/Skynet.app
 
 ### 关联状态
 
-应用会显示以下状态之一：**本地模式**、**已关联此 Mac**、**登录以同步** 或 **已关联(离线)**。
+应用会显示以下状态之一：**本地模式**、**已在此 Mac 登录**、**登录以同步** 或 **已登录(离线)**。
 
 ## 本地服务与数据
 

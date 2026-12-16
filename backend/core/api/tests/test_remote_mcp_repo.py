@@ -14,12 +14,16 @@ import time
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
@@ -27,10 +31,11 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import CHUNK_CENTS, BudgetConflictError
 from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
+from ...connectors.github_repo import RepoFetchError
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
-from ...storage.models import Base, JobModel, McpRunDraftModel, UserModel
+from ...storage.models import Base, BillingProviderKeyModel, JobModel, McpRunDraftModel, UserModel
 from .. import remote_mcp_repo, submission_idempotency
 from ..errors import DomainError
 from ..remote_mcp import mount_remote_mcp
@@ -74,6 +79,8 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Any:
     tree = {"entries": [{"path": "src", "type": "dir"}, {"path": "src/app.py", "type": "file"}], "truncated": False}
     monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username: "gh")
     monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", lambda token, name, ref: tree)
+    # A Mac app test reads the same tree with the Mac's git.
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", lambda method, name, ref: tree)
     monkeypatch.setattr(remote_mcp_repo, "box_hold_cents", lambda: Decimal("40.2"))
     monkeypatch.setattr(
         remote_mcp_repo,
@@ -207,6 +214,25 @@ def test_inline_case_issue_counts_the_bad_cases() -> None:
         'Each inline case must be {"input": ..., "expected": ...}; "expected" is optional. '
         "Case 2 has q, and 2 of 3 cases have another shape."
     ]
+
+
+def test_a_draft_split_reaches_the_run_request_and_no_split_keeps_the_default(harness: Any) -> None:
+    """The data step's split goes into the run request; a draft without one splits 70/15/15 (SKY-1196).
+
+    Args:
+        harness: MCP client, database engine and recorded calls.
+    """
+    client, engine, _calls = harness
+    draft_id = _complete_draft(client)
+    cases = [{"input": i, "expected": i} for i in range(6)]
+    _step(client, "repo_draft_set_data", draft_id=draft_id, cases=cases)
+    assert remote_mcp_repo.build_request(_spec(engine, draft_id)).split is None
+
+    split = {"train": 1.0, "val": 0.0, "test": 0.0}
+    _step(client, "repo_draft_set_data", draft_id=draft_id, cases=cases, split=split)
+    request_split = remote_mcp_repo.build_request(_spec(engine, draft_id)).split
+    assert request_split is not None
+    assert request_split.model_dump() == split
 
 
 def test_data_tool_says_the_candidate_gets_only_input(harness: Any) -> None:
@@ -888,10 +914,30 @@ def test_preflight_checks_under_the_budget_the_submit_reuses(preflight: Any) -> 
 
 def test_local_preflight_with_a_limit_makes_a_capped_budget(preflight: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Cap a Mac app run's budget at the limit the agent gives, as the wizard submit does (SKY-1144)."""
-    client, _engine, record = preflight
+    client, engine, record = preflight
     monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
+    key = Fernet.generate_key()
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(key.decode("utf-8")))
+    with Session(engine) as session:
+        session.add(
+            BillingProviderKeyModel(
+                username=USER,
+                provider="openrouter",
+                secret_ciphertext=Fernet(key).encrypt(b"fixture-openrouter-key"),
+                last4="-key",
+                status="verified",
+            )
+        )
+        session.commit()
     draft_id = _complete_draft(client)
-    _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="subscription/claude/claude-x")
+    _step(
+        client,
+        "repo_draft_set_models",
+        draft_id=draft_id,
+        reflection_model="openrouter/openai/gpt-4o",
+        token_source="byok",
+    )
     arguments = {"draft_id": draft_id, "max_cost_cents": 1000, "confirm": True, "idempotency_key": "local-key"}
     _payload(_call(client, "repo_draft_preflight", arguments))
     # A lower limit on the same key goes through the lower-limit refusal, which makes its budget too.
@@ -960,41 +1006,23 @@ def test_start_purges_old_drafts_and_caps_the_count(harness: Any) -> None:
 
 
 def test_models_step_refuses_a_source_this_server_cannot_run(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Report managed models in the Mac app and subscription models on a hosted server, like the submit does."""
+    """Report managed models in the Mac app, like the submit does."""
     client, _engine, _calls = harness
     draft_id = _complete_draft(client)
-    body = _step(
-        client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5", token_source="subscription"
-    )
-    assert "only in the Mac app" in body["issues"][0]
     monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
     body = _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5")
     assert "cannot use managed models" in body["issues"][0]
     review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
     assert review["ready"] is False
-    body = _step(
-        client, "repo_draft_set_models", draft_id=draft_id, reflection_model="openai/gpt-5", token_source="subscription"
-    )
-    assert "subscription/<codex|claude|antigravity>/<model>" in body["issues"][0]
 
 
-def test_subscription_draft_is_ready_in_the_mac_app(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read a subscription/<cli>/<slug> name as a subscription model on that CLI, and price only the boxes."""
-    client, _engine, _calls = harness
-    monkeypatch.setattr(settings, "local_mode", True)
-    draft_id = _complete_draft(client)
-    body = _step(client, "repo_draft_set_models", draft_id=draft_id, reflection_model="subscription/claude/claude-x")
-    assert body["issues"] == []
-    review = _payload(_call(client, "repo_draft_review", {"draft_id": draft_id}))
-    assert review["issues"] == []
-    assert review["ready"] is True
-    # A subscription run settles each call on its limit and takes no lease, so the boxes set the minimum
-    # (SKY-1144), as submit asks.
-    assert review["min_max_cost_cents"] == 41
-    with Session(_engine) as session:
-        spec = session.get(McpRunDraftModel, draft_id).spec
-    config = remote_mcp_repo.build_request(spec).reflection_model_settings
-    assert (config.token_source, config.cli_provider) == ("subscription", "claude")
+def test_a_saved_subscription_draft_is_not_ready() -> None:
+    """Report the removed CLI subscription source of a draft saved before SKY-1208, instead of a crash."""
+    models = {"reflection_model": "subscription/claude/claude-x", "token_source": "subscription"}
+    issues, notes = remote_mcp_repo.model_issues(models, httpx.Client)
+    assert issues == ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."]
+    assert notes == []
 
 
 def test_expired_draft_is_refused(harness: Any) -> None:
@@ -1279,6 +1307,46 @@ def _judge(client: TestClient, draft_id: str, **arguments: Any) -> Any:
         "repo_judge_score",
         {"draft_id": draft_id, "max_cost_cents": 500, "confirm": True, "candidate_patch": PATCH, **arguments},
     )
+
+
+def test_judge_in_the_mac_app_reads_no_skynet_token(judge: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check the draft and open the judge with the Mac's own git access, never a Skynet token (SKY-1249)."""
+    client, _engine, record = judge
+    tree = {"entries": [{"path": "src", "type": "dir"}, {"path": "src/app.py", "type": "file"}], "truncated": False}
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", lambda method, name, ref: tree)
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda *args: pytest.fail("read a Skynet token"))
+    monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", lambda *args: pytest.fail("used the GitHub API"))
+    draft_id = _complete_draft(client)
+    _payload(_judge(client, draft_id))
+    assert record["opens"][0]["token"] is None
+    assert record["calls"][0][1]["token"] is None
+
+
+def test_repository_issues_in_the_mac_app_reports_gits_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report git's reason, with no note about a missing GitHub connection (SKY-1249)."""
+    monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda *args: pytest.fail("read a Skynet token"))
+
+    def refuse(method: str, name: str, ref: str) -> dict[str, Any]:
+        """Fail as git does without access.
+
+        Args:
+            method: The picked method.
+            name: The repository.
+            ref: The ref.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git fetch failed: denied. This Mac's git used gh.")
+
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", refuse)
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(
+        None, USER, {"repository": "acme/app", "branch": "main", "editable_paths": ["src"]}
+    )
+    assert issues == ["Cannot read acme/app at 'main' on GitHub: git fetch failed: denied. This Mac's git used gh."]
+    assert (notes, top_level, has_contract) == ([], [], None)
 
 
 def test_judge_needs_confirmation_and_one_candidate(judge: Any) -> None:
@@ -1886,3 +1954,85 @@ def test_preflight_refuses_byok_only_before_the_wallet_and_the_budget(
     assert (error.get("status"), error["code"]) == (status, code)
     assert record["creates"] == []
     assert record["checks"] == []
+
+
+def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    """Make every host hide the repository, like a private repository read with no token.
+
+    Args:
+        monkeypatch: Pytest fixture.
+        host: The host's display name.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": None)
+
+    def refused(token: str | None, name: str, ref: str) -> dict[str, Any]:
+        """Answer like a host that hides a private repository."""
+        raise DomainError("connectors.not_found", status=404, provider=host)
+
+    monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", refused)
+    for provider in ("gitlab", "bitbucket"):
+        monkeypatch.setattr(remote_mcp_repo.repo_hosts.host(provider), "tree_entries", refused)
+
+
+def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved method, the Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
+
+    Args:
+        tmp_path: An empty local state folder, so no method is saved.
+        monkeypatch: Pytest fixture.
+    """
+    _refuse_every_tree_read(monkeypatch, "GitHub")
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(remote_mcp_repo.git_access, "gh_signed_in", lambda: True)
+    reads: list[tuple[str, str, str]] = []
+
+    def tree(method: str, name: str, ref: str) -> dict[str, Any]:
+        """Record the git read and list a private repository.
+
+        Args:
+            method: The Mac method.
+            name: The repository.
+            ref: The ref.
+
+        Returns:
+            The tree.
+        """
+        reads.append((method, name, ref))
+        return {"entries": [{"path": "src", "type": "dir"}], "truncated": False}
+
+    monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", tree)
+    repo = {"provider": "github", "repository": "acme/secret", "branch": "main", "editable_paths": ["src"]}
+
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(None, "alice", repo)
+
+    assert reads == [("gh", "acme/secret", "main")]
+    assert (issues, notes, top_level, has_contract) == ([], [], ["src"], False)
+
+
+@pytest.mark.parametrize(("provider", "host"), [("gitlab", "GitLab"), ("bitbucket", "Bitbucket")])
+def test_repository_issues_on_the_mac_gives_the_mac_advice_not_connect(
+    provider: str, host: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a hidden GitLab or Bitbucket repository gives the Mac advice, not Connect (SKY-1265).
+
+    Args:
+        provider: The repository host.
+        host: The host's display name.
+        monkeypatch: Pytest fixture.
+    """
+    _refuse_every_tree_read(monkeypatch, host)
+    repo = {"provider": provider, "repository": "acme/secret", "branch": "main", "editable_paths": ["."]}
+
+    issues, notes, top_level, has_contract = remote_mcp_repo.repository_issues(None, "alice", repo)
+
+    assert notes == []
+    assert top_level == []
+    assert has_contract is None
+    assert issues == [
+        f"Cannot read acme/secret at 'main' on {host} (connectors.not_found)."
+        f" {remote_mcp_repo.repo_hosts.mac_advice(provider)}"
+    ]
+    assert "in Skynet first" not in issues[0]

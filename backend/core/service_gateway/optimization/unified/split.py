@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from typing import Any
 
 from ....models.blackbox import UnifiedSplitCounts
 from ....models.common import SplitFractions
@@ -41,7 +42,9 @@ def split_cases(
     Single mode (one case) uses that case everywhere and holds nothing out.
     In pairs mode the counts follow ``fractions`` (largest remainder, as the
     wizard shows them); below :data:`MIN_PAIRS_FOR_HELD_OUT` cases there is no
-    test split and the train and validation fractions share every case.
+    test split and the train and validation fractions share every case. Any
+    fractions that sum to 1.0 are valid, also train only; the train split is
+    never empty.
 
     Args:
         cases: The run's cases, in submitted order.
@@ -80,10 +83,11 @@ def split_cases(
     counts = split_counts(len(ordered), fractions)
     val_end = counts.train + counts.val
     train, val, test = ordered[: counts.train], ordered[counts.train : val_end], ordered[val_end:]
-    # Engines search on train; a split with no train fraction searches on
-    # its validation cases and then selects on them too.
+    # Engines search on train, so a train split is never empty (SKY-1196): a
+    # split with no train fraction searches on its validation cases and then
+    # selects on them too, and a test-only split searches on its test cases.
     if not train:
-        train, val = val, []
+        train, val, test = (val, [], test) if val else (test, [], [])
     return CaseSplits(
         train=train,
         val=val,
@@ -97,6 +101,24 @@ def split_cases(
             report_split="test" if test else ("val" if val else "all"),
         ),
     )
+
+
+def legacy_case_splits(
+    cases: list[Any], seed: int | None, split: SplitFractions | dict[str, Any] | None = None
+) -> CaseSplits:
+    """Split a black-box job's cases with the request's fractions.
+
+    Args:
+        cases: The job's cases, in submitted order.
+        seed: The job's seed; 0 when unset.
+        split: The request's ``split``, as a model or as its stored dict;
+            unset keeps the default 70/15/15.
+
+    Returns:
+        Train, validation and held-out test cases.
+    """
+    fractions = SplitFractions.model_validate(split) if split else SplitFractions()
+    return split_cases(cases, "pairs" if len(cases) > 1 else "single", fractions, shuffle=True, seed=seed or 0)
 
 
 def selection_cases(splits: CaseSplits) -> list[UnifiedCase]:

@@ -160,6 +160,17 @@ export interface InputsSlice {
   rationale: string;
 }
 
+/**
+ * How many rows the inputs hold. A staged or library dataset is a reference:
+ * it can have no cases in the wizard, so its row count stands in for them.
+ */
+export function inputsRowCount(
+  inputs: Pick<InputsSlice, "cases" | "stagedDatasetId" | "sourceDatasetId" | "rowCount">,
+): number {
+  if (inputs.cases.length > 0) return inputs.cases.length;
+  return inputs.stagedDatasetId || inputs.sourceDatasetId ? inputs.rowCount : 0;
+}
+
 export type ModelRole = "taskModel" | "reflectionModel";
 const MODEL_ROLES: readonly ModelRole[] = ["taskModel", "reflectionModel"];
 const NOT_FOLLOWING: Record<ModelRole, boolean> = { taskModel: false, reflectionModel: false };
@@ -206,7 +217,7 @@ export interface MetaSlice {
   name: string;
   description: string;
   isPrivate: boolean;
-  tokenSource: "managed" | "byok" | "subscription";
+  tokenSource: "managed" | "byok";
 }
 
 export interface WizardV2State {
@@ -375,11 +386,31 @@ function secretsIssue(secrets: RepoSecretDraft[]): string | null {
   return null;
 }
 
+/**
+ * Order agent-written keys so a branch applies after the repository it belongs to.
+ *
+ * Args:
+ *   keys: The keys of one or more agent writes, in first-written order.
+ *
+ * Returns:
+ *   The same keys, with ``repo_branch`` last when present.
+ */
+export function branchLast(keys: readonly string[]): string[] {
+  if (!keys.includes("repo_branch")) return [...keys];
+  return [...keys.filter((key) => key !== "repo_branch"), "repo_branch"];
+}
+
 /** The draft with another repository picked; a new repository starts from its default branch. */
 export function withRepository(repo: RepoDraft, repository: string): RepoDraft {
   if (repo.repository === repository) return repo;
   // Another repository is not the one Skynet created, so the flag must not carry over.
   return { ...repo, repository, branch: "", commit: "", ...(repo.createdBySkynet ? { createdBySkynet: false } : {}) };
+}
+
+/** The draft on another branch; "" is the default branch. A pinned commit belongs to the old branch, so it goes. */
+export function withBranch(repo: RepoDraft, branch: string): RepoDraft {
+  if (repo.branch === branch && !repo.commit) return repo;
+  return { ...repo, branch, commit: "" };
 }
 
 /** Whether two drafts name the same repository on the same provider, or the same folder. */
@@ -775,8 +806,8 @@ export function deleteWorkspaceFile(
  *   choice: The run's optimizer choice.
  *
  * Returns:
- *   The command while the engine runs it and the user picked no built-in agent
- *   and no host CLI, else null: a picked agent replaces the file's command (SKY-753).
+ *   The command while the engine runs it and the user picked no built-in agent,
+ *   else null: a picked agent replaces the file's command (SKY-753).
  */
 export function fileProposerCommand(
   proposer: BlackboxProposer,
@@ -784,7 +815,7 @@ export function fileProposerCommand(
   choice: OptimizerChoice,
 ): readonly string[] | null {
   if (!FILE_PROPOSER_OPTIMIZERS.has(resolveOptimizer(choice))) return null;
-  if (proposer.harness || proposer.host_cli || !proposerCommand?.length) return null;
+  if (proposer.harness || !proposerCommand?.length) return null;
   return proposerCommand;
 }
 
@@ -817,6 +848,8 @@ export interface WizardV2Context {
   optimizerCatalogLoading: boolean;
   /** An i18n key or the exact error text. */
   runBlockedReason: string | null;
+  /** The last agent write tick the form holds (`ScreenNavigator.pulse`). */
+  appliedPulse: number;
   /** The app's last finished check that Skynet can reach the hosted repository (`repoCheckIssue`). */
   repoCheck: RepoCheck | null;
   /**

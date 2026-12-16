@@ -45,11 +45,11 @@ Die vollständigen Regeln stehen unter [Datensätze und Aufteilungen](/docs/conc
 
 ## 4. Optimierer
 
-Der dritte Schritt ist **Optimierer** („Optimierer, Modelle und Budget“).
+Der dritte Schritt ist **Optimierer** („Wie soll es besser werden?“).
 
 - Belassen Sie den Optimierer auf **Auto**.
 - Wählen Sie ein **Reflexionsmodell**. Der Optimierer schreibt damit neue Versionen. Dieses Modell ist erforderlich.
-- Lassen Sie unter **Budget** das Feld **Max. Bewertungsläufe** leer. Dann stoppt das Gesamtbudget den Lauf.
+- Lassen Sie unter **Wie viel darf es ausgeben?** das Feld **Max. Bewertungsläufe** leer. Dann stoppt das Gesamtbudget den Lauf.
 
 Unter [Engines](/docs/concepts/engines) erfahren Sie, wie Sie eine bestimmte Engine wählen.
 

@@ -34,7 +34,7 @@ const MAX_TOKENS = 256;
  * Returns:
  *   True when both fit the control and match; a multi choice ignores the order.
  */
-export function sameLabel(a: unknown, b: unknown, c: LabelControl): boolean {
+function sameLabel(a: unknown, b: unknown, c: LabelControl): boolean {
   const x = coerce(a, c);
   const y = coerce(b, c);
   if (x === undefined || y === undefined) return false;

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import copy
+import functools
 import hashlib
 import io
 import json
@@ -33,7 +34,7 @@ from sqlalchemy.orm import Session
 from .. import run_log
 from ..api.model_catalog import agent_model_id, catalog_snapshot, lowest_effort_from_low
 from ..billing.budgets import BudgetError
-from ..billing.host_agent import HOST_AGENT_TOKEN_KEY, _proposer_model_extra
+from ..billing.env_connectors import CONNECTOR_ROUTES_KEY
 from ..billing.model_gateway import EMBEDDING_ROUTE_KEY, MCP_RELAY_ROUTE_KEY, ROUTE_KEY
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError, image_build_usd, operation_quote
 from ..billing.protected_credentials import (
@@ -49,15 +50,18 @@ from ..connectors import repo_hosts
 from ..connectors.github_publish import (
     BEST_BRANCH,
     HardeningSummary,
+    PublishedChange,
     RepoPublishError,
     open_pull_request,
     push_candidates,
     push_version,
 )
 from ..connectors.github_repo import (
+    RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
     RepoSnapshot,
+    clone_snapshot,
     fetch_snapshot,
     github_token,
     resolve_commit,
@@ -66,9 +70,9 @@ from ..connectors.repo_drafts import DraftFileError, apply_to_archive
 from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local import git_access
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
-    HOST_CLI_AUTO_KEY,
     BlackboxProposer,
 )
 from ..models.common import ModelConfig
@@ -356,6 +360,38 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
+def _mac_push(
+    mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    """Push with the Mac's own git access instead of a token (SKY-1259).
+
+    Args:
+        mac_git: The Mac method from :func:`~..local.git_access.method_for`.
+        repository: ``owner/name`` on github.com.
+        push: :func:`push_version` or :func:`push_candidates`.
+        *args: The push arguments.
+        **kwargs: The push options, without ``remote`` and ``git_env``.
+
+    Returns:
+        What ``push`` returns.
+
+    Raises:
+        RepoFetchError: When a git command of the push fails, with the method and the sign-in advice.
+        RepoPublishError: When the push fails for another reason, unchanged.
+    """
+    remote, git_env = git_access.host_remote_and_env(mac_git, repository)
+    try:
+        return push(*args, remote=remote, git_env=git_env, **kwargs)
+    except RepoFetchError as error:
+        raise git_access.access_error(error, mac_git) from error
+    except RepoPublishError as error:
+        # The push wraps a failed git command as the cause; a branch conflict or a stale
+        # version is not a sign-in problem, so its message stays as it is.
+        if not isinstance(error.__cause__, RepoFetchError):
+            raise
+        raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
+
+
 def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
@@ -364,9 +400,13 @@ def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchErr
         provider: The repository host.
 
     Returns:
-        The error with the advice to connect the host.
+        The error with the advice to connect the host, or on the Mac to give
+        its own git access to the host.
     """
     host = host_label(provider)
+    if settings.local_mode:
+        # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
+        return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
     return RepoFetchError(
         f"{error} Without a {host} connection, only a public repository can be read."
         f" Connect {host} to optimize a private repository."
@@ -414,7 +454,9 @@ def stage_repository(
         RepoGateError: When the agent's tree still shows a hidden path from ``hidden_repo_paths``,
             or when the draft files were written on another commit than the one the run starts from.
         RepoFetchError: When the repository cannot be read; without a host
-            connection, the message says to connect the host. A local folder
+            connection, the message says to connect the host. With the Mac's
+            own git access, it names the method and says how to sign in, except
+            for a submodule outside github.com, which it refuses as is. A local folder
             raises :class:`~.local_folder.LocalFolderError` when it cannot be
             packed, or when the run is not on this computer's Docker box.
     """
@@ -438,25 +480,29 @@ def stage_repository(
     )
     local = is_local(repo)
     # A local source has no host or token, and its commit is known only after packing.
-    provider, token, commit = "", None, ""
+    provider, token, commit, mac_git = "", None, "", None
     if local:
         # A local folder never leaves this computer, so only the local Docker box may run it (SKY-990).
         ensure_runs_here(result.get("sandbox_provider"))
     else:
         provider = repo_hosts.provider_of(repo)
-        token = _owner_token(engine, username, provider)
-        try:
-            if provider == repo_hosts.DEFAULT_PROVIDER:
-                commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
-            else:
-                commit = repo.get("commit") or repo_hosts.resolve_commit(
-                    provider, token, repo["repository"], repo.get("branch")
-                )
-        except RepoFetchError as error:
-            # A spent rate limit says nothing about whether the repository is public.
-            if token is not None or isinstance(error, RepoRateLimitError):
-                raise
-            raise _anonymous_fetch_error(error, provider) from error
+        mac_git = git_access.method_for(provider)
+        if mac_git is not None:
+            commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
+        else:
+            token = _owner_token(engine, username, provider)
+            try:
+                if provider == repo_hosts.DEFAULT_PROVIDER:
+                    commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
+                else:
+                    commit = repo.get("commit") or repo_hosts.resolve_commit(
+                        provider, token, repo["repository"], repo.get("branch")
+                    )
+            except RepoFetchError as error:
+                # A spent rate limit says nothing about whether the repository is public.
+                if token is not None or isinstance(error, RepoRateLimitError):
+                    raise
+                raise _anonymous_fetch_error(error, provider) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -469,6 +515,22 @@ def stage_repository(
                 bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode), local=True
             ):
                 raise RepoGateError(moved)
+        elif mac_git is not None:
+            remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
+            try:
+                snapshot = clone_snapshot(
+                    commit,
+                    workdir,
+                    remote,
+                    git_env,
+                    lfs_url=git_access.lfs_url(mac_git, repo["repository"]),
+                    allow_local_submodules=False,
+                    github_submodules_only=True,
+                )
+            except RepoContentError:
+                raise
+            except RepoFetchError as error:
+                raise git_access.access_error(error, mac_git) from error
         else:
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
@@ -588,14 +650,10 @@ def stage_repository(
             "run_command": shlex.join(environment.proposer_entry),
             # The guest runs the file's setup in its checkout (``proposer_setup`` below), not in the bootstrap.
             "install_command": None,
-            # Only a filled-in host CLI reaches here, and it would replace the file's command.
-            "host_cli": None,
+            # The file's command replaces the subscription harness too, so its boxes get no login (SKY-1217).
+            "subscription_cli": None,
+            "subscription_model": None,
         }
-        result["proposer"].pop(HOST_CLI_AUTO_KEY, None)
-    elif (result.get("proposer") or {}).get(HOST_CLI_AUTO_KEY):
-        # No engine loop runs a host CLI (SKY-728), so a filled-in one would only bind a host agent that nothing uses.
-        result["proposer"]["host_cli"] = None
-        result["proposer"].pop(HOST_CLI_AUTO_KEY)
     if environment.constraints is not None:
         result["background"] = "\n\n".join(
             part for part in ((result.get("background") or "").strip(), instructions_brief(environment, hidden)) if part
@@ -687,8 +745,7 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
 
     Every candidate write is one harness step (SKY-1090): the run's registered harness, or the file's
     ``[proposer] entry`` as the ``custom`` harness. The rules are the step's own
-    (``loop_tools.unsupported_proposer_settings``). A host CLI that local mode filled in is not the user's
-    choice, so it is not refused here. The step loads no ``[proposer] mcp`` servers yet.
+    (``loop_tools.unsupported_proposer_settings``). The step loads no ``[proposer] mcp`` servers yet.
 
     Args:
         environment: The run's rules, with the file's proposer command if any.
@@ -701,16 +758,18 @@ def _refuse_unsupported_proposer(environment: RepoEnvironment, payload: Mapping[
     """
     strategy = payload.get("strategy") or {}
     engine = strategy.get("engine") if strategy.get("mode", "auto") == "single" else None
-    stored = dict(payload.get("proposer") or {})
-    if stored.get(HOST_CLI_AUTO_KEY):
-        stored["host_cli"] = None
+    # A run stored before SKY-1219 can still hold the removed host CLI fields.
+    stored = {
+        key: value for key, value in (payload.get("proposer") or {}).items() if key in BlackboxProposer.model_fields
+    }
     if environment.proposer_entry is not None:
         # Staging replaces these with the file's command, so the request's own values do not run.
         stored.update(
             harness=BLACKBOX_HARNESS_CUSTOM,
             run_command=shlex.join(environment.proposer_entry),
             install_command=None,
-            host_cli=None,
+            subscription_cli=None,
+            subscription_model=None,
         )
     proposer = BlackboxProposer.model_validate(stored)
     proposer_role = environment.constraints.proposer if environment.constraints is not None else None
@@ -792,7 +851,6 @@ def _named_proposer_settings(environment: RepoEnvironment, payload: Mapping[str,
             ("harness", "harness" in proposer),
             ("run_command", bool(proposer.get("run_command"))),
             ("install_command", bool(proposer.get("install_command"))),
-            ("host_cli", proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY)),
             ("mcp", bool(role is not None and role.mcp_servers)),
             ("services", bool(role is not None and role.services)),
         )
@@ -804,22 +862,19 @@ def _names_proposer(payload: Mapping[str, Any]) -> bool:
     """Tell whether a run request names its own proposer.
 
     The stored request keeps ``proposer.harness`` only when the client sent
-    it (SKY-753), so a default does not replace ``[proposer] entry``. A host
-    CLI, a run command and an install command are the user's own choice too,
-    but not a host CLI that local mode filled in.
+    it (SKY-753), so a default does not replace ``[proposer] entry``. A run
+    command and an install command are the user's own choice too.
 
     Args:
         payload: The stored run request.
 
     Returns:
-        True when the request sends ``proposer.harness``, a host CLI, a run
-        command or an install command.
+        True when the request sends ``proposer.harness``, a run command or an
+        install command.
     """
     proposer = payload.get("proposer")
     return isinstance(proposer, dict) and (
-        "harness" in proposer
-        or (proposer.get("host_cli") is not None and not proposer.get(HOST_CLI_AUTO_KEY))
-        or bool(proposer.get("run_command") or proposer.get("install_command"))
+        "harness" in proposer or bool(proposer.get("run_command") or proposer.get("install_command"))
     )
 
 
@@ -3563,9 +3618,16 @@ def bind_repo_scorer(
     # A version needs both roles' setup, so a skipped role leaves the guest no scorer route.
     if not skip_setup:
         payload["_skynet_evaluator_route"] = gateway.bind_evaluator(scorer)
-    proposer = staged.proposer_role
-    if proposer is not None and (proposer.mcp_servers or proposer.services):
-        proposer_route = _proposer_model_extra(payload).get(ROUTE_KEY)
+    proposer = staged.proposer_role or RoleEnvironment()
+    proposer_route = _proposer_model_extra(payload).get(ROUTE_KEY)
+    # Only the proposer's harness step gets the account connectors. The
+    # candidate and metric boxes, and the proposer's own `[proposer] setup`
+    # step, never do. A repo server of the same name wins.
+    repo_names = {server.name for server in proposer.mcp_servers}
+    connectors = [name for name in payload.get(CONNECTOR_ROUTES_KEY) or {} if name not in repo_names]
+    if not isinstance(proposer_route, dict):
+        connectors = []
+    if proposer.mcp_servers or proposer.services or connectors:
         if not isinstance(proposer_route, dict):
             raise ServiceError("The [proposer] mcp servers and services need the proposer's model route.")
         relay = McpRelay(
@@ -3580,20 +3642,37 @@ def bind_repo_scorer(
             # Box code can put any token it holds into a call (SKY-640).
             record_secrets=lambda: _box_route_tokens(payload, proposer_route),
         )
-        # Beside the proposer's model route, as the host proposer's token is:
-        # the guest's harness launch reads only that route.
+        # Beside the proposer's model route: the guest's harness launch reads only that route.
         proposer_route[MCP_RELAY_ROUTE_KEY] = {
-            "token": gateway.bind_mcp_relay(relay)["token"],
+            "token": gateway.bind_mcp_relay(relay, connectors)["token"],
             "servers": [server.name for server in proposer.mcp_servers],
             "services": list(proposer.services),
+            "connectors": connectors,
         }
+
+
+def _proposer_model_extra(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the ``extra`` dict of the proposer's model config.
+
+    Args:
+        payload: The run payload, with ``reflection_model_config`` or the
+            ``models.reflection_model`` of a newer request.
+
+    Returns:
+        The config's ``extra`` dict, or an empty dict when it has none.
+    """
+    config = payload.get("reflection_model_config")
+    if not isinstance(config, dict) and isinstance(payload.get("models"), dict):
+        config = payload["models"].get("reflection_model")
+    extra = config.get("extra") if isinstance(config, dict) else None
+    return extra if isinstance(extra, dict) else {}
 
 
 def _box_route_tokens(payload: Mapping[str, Any], route: Mapping[str, Any]) -> tuple[str, ...]:
     """Return every token the proposer box reads from its model routes.
 
-    The worker attaches the host agent token after the relay is made, so
-    the relay calls this for each record, not once.
+    Later steps change the route in place, so the relay calls this for each
+    record, not once.
 
     Args:
         payload: The run payload, whose extra reflection models a ShinkaEvolve
@@ -3601,14 +3680,13 @@ def _box_route_tokens(payload: Mapping[str, Any], route: Mapping[str, Any]) -> t
         route: The proposer's model route, which later steps change in place.
 
     Returns:
-        The model, host agent, embedding, MCP relay and extra reflection
+        The model, embedding, MCP relay and extra reflection
         model tokens that are set.
     """
     embedding = route.get(EMBEDDING_ROUTE_KEY)
     mcp = route.get(MCP_RELAY_ROUTE_KEY)
     tokens = [
         route.get("token"),
-        route.get(HOST_AGENT_TOKEN_KEY),
         embedding.get("token") if isinstance(embedding, dict) else None,
         mcp.get("token") if isinstance(mcp, dict) else None,
     ]
@@ -4340,29 +4418,42 @@ def publish_improvement(
         try:
             provider = repo_hosts.provider_of(repo)
             github_host = provider == repo_hosts.DEFAULT_PROVIDER
-            token = github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
-            push_version(
+            push = functools.partial(
+                push_version,
                 repo["repository"],
                 repo["commit"],
                 _joined(patch, suite),
                 branch,
                 f"Apply the best version from {APP_NAME} run {optimization_id[:12]}",
-                token,
-                **repo_hosts.git_kwargs(provider),
-                **_drafts_kwargs(staged),
             )
-            change_fields = {
+            change_fields: dict[str, Any] = {
                 "head": branch,
                 "base_branch": repo.get("branch"),
                 "title": f"{APP_NAME}: optimized version from run {optimization_id[:12]}",
                 "body": _description(result, patch, run_url),
                 "hardening": hardening,
             }
-            if github_host:
-                change = open_pull_request(token, repo["repository"], **change_fields)
+            change: PublishedChange | None
+            mac_git = git_access.method_for(provider)
+            if mac_git is not None:
+                _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
+                # Plain git cannot open a pull request; only the gh login can.
+                change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
             else:
-                change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
-            outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
+                token = (
+                    github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
+                )
+                hosted: dict[str, Any] = {**repo_hosts.git_kwargs(provider), **_drafts_kwargs(staged)}
+                push(token, **hosted)
+                if github_host:
+                    change = open_pull_request(token, repo["repository"], **change_fields)
+                else:
+                    change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
+            if change is None:
+                # The owner gets GitHub's page that opens a pull request for the branch.
+                outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
+            else:
+                outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
         except (RepoFetchError, RepoPublishError) as error:
             outcome = {"error": str(error)}
         except Exception:  # isolation boundary: a finished run must keep its result
@@ -4649,14 +4740,12 @@ def publish_candidates(
         versions.append((best_id, ""))
     outcome: dict[str, Any]
     try:
-        pushed = push_candidates(
-            repo["repository"],
-            repo["commit"],
-            versions,
-            best_id,
-            github_token(engine, username),
-            **_drafts_kwargs(staged),
-        )
+        mac_git = git_access.method_for(repo_hosts.DEFAULT_PROVIDER)
+        target = (repo["repository"], repo["commit"], versions, best_id)
+        if mac_git is not None:
+            pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
+        else:
+            pushed = push_candidates(*target, github_token(engine, username), **_drafts_kwargs(staged))
         outcome = {
             "repository": repo["repository"],
             "best_branch": BEST_BRANCH,

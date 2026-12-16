@@ -6013,6 +6013,56 @@ def test_a_command_metric_gets_the_model_key_by_file_and_not_in_its_box_command_
     assert "sk-metric-key" not in json.dumps(metric_envs[0])
 
 
+@pytest.mark.skipif(shutil.which("curl") is None, reason="the metric calls the model with curl")
+def test_no_candidate_or_metric_box_mounts_a_cli_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mount no CLI login in a candidate or metric box; the candidate keeps its model route (SKY-1247).
+
+    Args:
+        tmp_path: Folder for the archive.
+        monkeypatch: Records the box commands.
+    """
+    monkeypatch.setenv("PATH", f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}")
+    envs: list[dict[str, str]] = []
+    run = LocalSubprocessSession.run
+
+    def recorded(self: LocalSubprocessSession, command: str, **kwargs: Any) -> Any:
+        """Record the env of each command that is not the metric's, then run it."""
+        if repo_scorer.METRIC_RUNNER_PATH not in command:
+            envs.append(dict(kwargs.get("env") or {}))
+        return run(self, command, **kwargs)
+
+    monkeypatch.setattr(LocalSubprocessSession, "run", recorded)
+    archive = _archive(tmp_path, {"src/app.py": "x = 1\n", "eval/metric.sh": _MODEL_BASH_METRIC})
+    runtime = RecordingRuntime()
+    with FakeGateway(reply="judged") as fake:
+        scorer = RepoScorer(
+            RepoWorkspace(
+                runtime=runtime,
+                spec=SandboxSpec(lifetime_seconds=120, network_disabled=True),
+                archive=archive,
+                editable_paths=["src"],
+                readonly_paths=[],
+                setup_command=None,
+                secrets={},
+                hidden_paths=["eval"],
+            ),
+            "",
+            timeout_seconds=60,
+            gateway=ScorerGateway(url=fake.url, model="judge-model", api_key="sk-metric-key", billing_model="judge"),
+            run_entry=("sh", "-c", 'printf \'{"output": 1}\' > "$ASCENT_OUTPUT"'),
+            metric_entry=("bash", "eval/metric.sh"),
+        )
+        try:
+            result = scorer.score("")
+        finally:
+            scorer.close()
+
+    assert result["feedback"] == "keys=0 status=200"
+    assert any("sk-metric-key" in json.dumps(env) for env in envs)
+    assert runtime.specs
+    assert not any(spec.login for spec in runtime.specs)
+
+
 def _case_file(path: str) -> str | None:
     """Name the kind of a per-case file that the scorer writes into a box, or ``None`` for any other file.
 

@@ -4,15 +4,17 @@ import test from "node:test";
 import {
   approvedCallbackUrl,
   callbackUrl,
-  deniedCallbackUrl,
   errorMessageKey,
   isAppCallback,
-  isLoopbackCallback,
+  appSignInProvider,
+  appSignInProviderOfPath,
+  appSignInReturnPath,
+  appSignInParams,
   parseLinkRequest,
-  scopeMessageKey,
+  providerSignInStart,
 } from "./consent.ts";
 
-const CALLBACK = "http://127.0.0.1:51234/local/hosted-link/callback";
+const CALLBACK = "skynet://link/callback";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const STATE = "gAAAAABn_state+with/odd=chars==";
 
@@ -34,33 +36,7 @@ function macQuery(overrides: Record<string, string | null> = {}): URLSearchParam
   return new URLSearchParams(query.toString());
 }
 
-test("loopback callback accepts only the Mac app's callback on 127.0.0.1 or [::1]", () => {
-  assert.ok(isLoopbackCallback(CALLBACK));
-  assert.ok(isLoopbackCallback("http://[::1]:1024/local/hosted-link/callback"));
-  assert.ok(isLoopbackCallback("http://127.0.0.1:65535/local/hosted-link/callback"));
-  for (const uri of [
-    "https://127.0.0.1:51234/local/hosted-link/callback",
-    "http://localhost:51234/local/hosted-link/callback",
-    "http://127.0.0.1/local/hosted-link/callback",
-    "http://127.0.0.1:80/local/hosted-link/callback",
-    "http://127.0.0.1:1023/local/hosted-link/callback",
-    "http://127.0.0.1:65536/local/hosted-link/callback",
-    "http://127.0.0.1:051234/local/hosted-link/callback",
-    "http://127.0.0.1:51234/local/hosted-link/callback/",
-    "http://127.0.0.1:51234/local/hosted-link/callback?x=1",
-    "http://127.0.0.1:51234/other",
-    "http://127.0.0.1.evil.com:51234/local/hosted-link/callback",
-    "http://evil.com@127.0.0.1:51234/local/hosted-link/callback",
-    "http://127.0.0.1:51234@evil.com/local/hosted-link/callback",
-    "javascript:alert(1)//127.0.0.1:51234/local/hosted-link/callback",
-    "",
-  ]) {
-    assert.equal(isLoopbackCallback(uri), false, uri);
-  }
-});
-
-test("app callback accepts only the exact skynet://link/callback URL or a loopback callback", () => {
-  assert.ok(isAppCallback("skynet://link/callback"));
+test("app callback accepts only the exact skynet://link/callback URL", () => {
   assert.ok(isAppCallback(CALLBACK));
   for (const uri of [
     "skynet://link/callback/",
@@ -71,23 +47,11 @@ test("app callback accepts only the exact skynet://link/callback URL or a loopba
     "SKYNET://link/callback",
     "skynet-evil://link/callback",
     "https://evil.com/cb",
+    "http://127.0.0.1:51234/local/hosted-link/callback",
     "",
   ]) {
     assert.equal(isAppCallback(uri), false, uri);
   }
-});
-
-test("approve and cancel hand the result to the skynet:// URL", () => {
-  const parsed = parseLinkRequest(macQuery({ redirect_uri: "skynet://link/callback" }));
-  assert.ok(parsed.ok);
-  const approved = new URL(approvedCallbackUrl(parsed.request, "abc") ?? "");
-  assert.equal(`${approved.protocol}//${approved.host}${approved.pathname}`, "skynet://link/callback");
-  assert.equal(approved.searchParams.get("code"), "abc");
-  assert.equal(approved.searchParams.get("state"), STATE);
-  assert.equal(
-    deniedCallbackUrl(parsed.request),
-    `skynet://link/callback?error=access_denied&state=${encodeURIComponent(STATE)}`,
-  );
 });
 
 test("a valid Mac request parses, with scopes in backend order", () => {
@@ -160,24 +124,14 @@ test("approve sends the code and the state back to the Mac, URL-encoded", () => 
   assert.ok(url);
   assert.ok(url.startsWith(`${CALLBACK}?`));
   const back = new URL(url);
-  assert.equal(back.origin + back.pathname, CALLBACK);
+  assert.equal(url.split("?")[0], CALLBACK);
   assert.equal(back.searchParams.get("code"), "abc_-123");
   assert.equal(back.searchParams.get("state"), STATE);
   assert.equal(back.searchParams.get("error"), null);
   assert.ok(!url.includes("+with/"), "state must be encoded");
 });
 
-test("cancel sends access_denied and the state back to the Mac", () => {
-  const parsed = parseLinkRequest(macQuery({ redirect_uri: "http://[::1]:40000/local/hosted-link/callback" }));
-  assert.ok(parsed.ok);
-  const url = deniedCallbackUrl(parsed.request);
-  assert.equal(
-    url,
-    `http://[::1]:40000/local/hosted-link/callback?error=access_denied&state=${encodeURIComponent(STATE)}`,
-  );
-});
-
-test("no callback URL is built for a non-loopback redirect", () => {
+test("no callback URL is built for a foreign redirect", () => {
   assert.equal(callbackUrl("https://evil.com/local/hosted-link/callback", { code: "x" }), null);
   const forged = {
     redirectUri: "https://evil.com/cb",
@@ -187,12 +141,9 @@ test("no callback URL is built for a non-loopback redirect", () => {
     deviceName: "Mac",
   };
   assert.equal(approvedCallbackUrl(forged, "code"), null);
-  assert.equal(deniedCallbackUrl(forged), null);
 });
 
-test("scope lines and error codes map to message keys", () => {
-  assert.equal(scopeMessageKey("balance:read"), "desktop_link.scope.balance_read");
-  assert.equal(scopeMessageKey("identity"), "desktop_link.scope.identity");
+test("error codes map to message keys", () => {
   assert.equal(errorMessageKey("desktop.too_many_links", 409), "desktop_link.error.too_many_links");
   assert.equal(errorMessageKey("desktop.invalid_redirect", 400), "desktop_link.error.invalid_redirect");
   assert.equal(errorMessageKey("invalid_redirect"), "desktop_link.error.invalid_redirect");
@@ -202,4 +153,58 @@ test("scope lines and error codes map to message keys", () => {
   assert.equal(errorMessageKey(undefined, 429), "desktop_link.error.rate_limit");
   assert.equal(errorMessageKey(undefined, 500), "desktop_link.error.generic");
   assert.equal(errorMessageKey("desktop.session_required", 403), "desktop_link.error.generic");
+});
+
+test("only a Google or GitHub request with the skynet:// callback starts the provider sign-in", () => {
+  const app = "redirect_uri=skynet%3A%2F%2Flink%2Fcallback";
+  assert.equal(appSignInProvider(new URLSearchParams(`provider=google&${app}`)), "google");
+  assert.equal(appSignInProvider(new URLSearchParams(`provider=github&${app}`)), "github");
+  assert.equal(appSignInProvider(new URLSearchParams(app)), null);
+  assert.equal(appSignInProvider(new URLSearchParams(`provider=apple&${app}`)), null);
+  assert.equal(
+    appSignInProvider(new URLSearchParams("provider=google&redirect_uri=http%3A%2F%2F127.0.0.1%3A8110%2Flocal%2Fhosted-link%2Fcallback")),
+    null,
+  );
+  assert.equal(appSignInProviderOfPath(`/desktop/link?provider=github&${app}`), "github");
+  assert.equal(appSignInProviderOfPath(`/settings?provider=github&${app}`), null);
+});
+
+test("the return from the provider does not start it again", () => {
+  const app = "redirect_uri=skynet%3A%2F%2Flink%2Fcallback";
+  const back = appSignInReturnPath(`/desktop/link?provider=google&${app}`);
+  assert.equal(new URL(back, "http://x").pathname, "/desktop/link");
+  assert.equal(new URL(back, "http://x").searchParams.get("provider_done"), "1");
+  assert.equal(appSignInProviderOfPath(back), null);
+  assert.equal(appSignInProvider(new URLSearchParams(`provider=google&provider_done=1&${app}`)), null);
+});
+
+test("google shows the account picker and github has none", () => {
+  assert.deepEqual(appSignInParams("google"), { prompt: "select_account" });
+  assert.equal(appSignInParams("github"), undefined);
+});
+
+test("a valid provider-button request starts that provider's sign-in, returning to the hand-off page", () => {
+  const start = providerSignInStart(macQuery({ provider: "google" }));
+  assert.ok(start);
+  assert.equal(start.provider, "google");
+  assert.deepEqual(start.authorizationParams, { prompt: "select_account" });
+  const back = new URL(start.redirectTo, "http://x");
+  assert.equal(back.pathname, "/desktop/link");
+  assert.equal(back.searchParams.get("provider_done"), "1");
+  // The Mac's PKCE challenge and encrypted state come back unchanged for the code issue.
+  const parsed = parseLinkRequest(back.searchParams);
+  assert.ok(parsed.ok);
+  assert.equal(parsed.request.codeChallenge, CHALLENGE);
+  assert.equal(parsed.request.state, STATE);
+  assert.equal(appSignInProvider(back.searchParams), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "github" }))?.authorizationParams, undefined);
+});
+
+test("no provider sign-in starts for a request without a provider or with a bad request", () => {
+  assert.equal(providerSignInStart(macQuery()), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "apple" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", provider_done: "1" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", redirect_uri: "https://evil.example/cb" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", code_challenge: "short" })), null);
+  assert.equal(providerSignInStart(macQuery({ provider: "google", state: null })), null);
 });

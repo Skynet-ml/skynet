@@ -27,12 +27,11 @@ from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session
 
-from core.api import two_factor
 from core.api.auth import AuthenticatedUser, get_authenticated_user
+from core.api.email_verification import issue_verification_code
 from core.api.errors import DomainError
-from core.api.passwords import hash_password
 from core.api.routers import account_security, accounts, desktop_link
-from core.api.routers.account_data import DeleteAccountRequest, create_account_data_router
+from core.api.routers.account_data import create_account_data_router
 from core.api.routers.desktop_link import create_desktop_link_router
 from core.config import app_env, settings
 from core.storage.models import (
@@ -54,11 +53,10 @@ pytestmark = pytest.mark.skipif(
     reason="Set APP_DESKTOP_LINK_TEST_DB_URL to an explicitly disposable PostgreSQL database.",
 )
 
-REDIRECT = "http://127.0.0.1:54321/local/hosted-link/callback"
+REDIRECT = "skynet://link/callback"
 MAC_HOLD_SECONDS = 0.5
 DELETION_HOLD_SECONDS = 0.5
 ALICE = "alice@example.test"
-ALICE_PASSWORD = "Correct-horse-9"
 INTERNAL_SECRET = "internal-test-secret"
 # Each statement locks one row that the account deletion deletes. A blocker
 # transaction that holds it parks the deletion at that point (R782F-1).
@@ -118,9 +116,7 @@ def _add_alice(engine: Engine) -> None:
         engine: Engine bound to the test schema.
     """
     with Session(engine) as session:
-        session.add(
-            UserModel(email="alice@example.test", name="Alice Example", password_hash=hash_password(ALICE_PASSWORD))
-        )
+        session.add(UserModel(email="alice@example.test", name="Alice Example", password_hash=""))
         session.commit()
 
 
@@ -136,7 +132,7 @@ def _delete_alice(engine: Engine) -> None:
     router = create_account_data_router(job_store=_Store(engine))
     endpoint = next(route.endpoint for route in router.routes if route.path == "/account/delete")
     endpoint(
-        body=DeleteAccountRequest(password=ALICE_PASSWORD),
+        request=Request({"type": "http", "headers": []}),
         user=AuthenticatedUser(username=ALICE, role="user", groups=()),
     )
 
@@ -829,7 +825,7 @@ def _run_during_parked_deletion(engine: Engine, stop: str, call: Callable[[], An
 
 @pytest.fixture
 def sign_in(full_database: Engine, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-    """Give alice a password, email 2FA, a passkey, and rows at each deletion stop.
+    """Give alice an emailed sign-in code, a passkey, and rows at each deletion stop.
 
     Only the passkey signature check is replaced: a test cannot produce a
     signed assertion. The routes, their SQL, and the deletion are real.
@@ -841,9 +837,7 @@ def sign_in(full_database: Engine, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
     with Session(full_database) as session:
         alice = session.get(UserModel, ALICE)
         assert alice is not None
-        alice.password_hash = hash_password(ALICE_PASSWORD)
         alice.email_verified = True
-        alice.email_2fa_enabled = True
         session.add(ApiTokenModel(username=ALICE, token_hash="h" * 64, last4="abcd"))
         session.add(AgentConversationModel(id=str(uuid4()), username=ALICE, title="Notes"))
         session.add(UserIdentityModel(provider="github", provider_account_id="4242", username=ALICE))
@@ -870,11 +864,10 @@ def sign_in(full_database: Engine, monkeypatch: pytest.MonkeyPatch) -> SimpleNam
             )
         )
         session.commit()
-        email_code = two_factor.issue_email_code(session, ALICE)
+        email_code = issue_verification_code(session, ALICE)
         session.commit()
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(INTERNAL_SECRET))
     monkeypatch.setattr(settings, "max_monthly_active_users", 0)
-    monkeypatch.setattr(two_factor, "email_configured", lambda: True)
     monkeypatch.setattr(accounts, "email_configured", lambda: True)
     monkeypatch.setattr(
         account_security, "verify_authentication_response", lambda **kwargs: SimpleNamespace(new_sign_count=7)
@@ -948,25 +941,29 @@ def test_email_code_sign_in_during_account_deletion_does_not_deadlock(
 ) -> None:
     """Email-code sign-in and account deletion lock their rows in one order (R782F-1).
 
-    Password sign-in with an emailed code writes the user row, then deletes
-    the code. The deletion must lock the user row before it deletes codes, or
-    the two transactions wait on each other.
+    Email-code sign-in locks the code row, then the user row. The deletion
+    locks the user row and never touches codes, so the two cannot wait on
+    each other.
     """
 
     def email_code_sign_in() -> Any:
-        """Sign in with the password and the emailed code."""
+        """Sign in with the emailed code."""
         return sign_in.client.post(
-            "/auth/login",
-            json={"email": ALICE, "password": ALICE_PASSWORD, "email_code": sign_in.email_code},
+            "/auth/email/verify",
+            json={"email": ALICE, "code": sign_in.email_code},
             headers={"X-Internal-Auth": INTERNAL_SECRET},
         )
 
     results = _run_during_parked_deletion(full_database, stop, email_code_sign_in)
 
     assert results["deletion"] == "ok", results
-    # A sign-in that commits first succeeds; one that waits finds no account.
-    assert results["call"] in (200, 401, "StaleDataError"), results
-    _assert_account_gone(full_database)
+    # A sign-in that commits first succeeds. One that waits for the deletion
+    # creates a new, empty account, because an email code also signs up.
+    assert results["call"] == 200, results
+    with Session(full_database) as session:
+        assert session.query(UserModel).count() <= 1
+        assert session.query(WebAuthnCredentialModel).count() == 0
+        assert session.query(ApiTokenModel).count() == 0
 
 
 @pytest.mark.parametrize("stop", SIGN_IN_STOPS)

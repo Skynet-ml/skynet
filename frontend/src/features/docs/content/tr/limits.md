@@ -66,7 +66,7 @@ Kayıtları içe aktaran bağlayıcılar arasında veritabanı tabloları, LLM i
 | Çalıştırma gönderimleri                                          | Kayan bir dakikada hesap başına 30            |
 | Dikte kayıtları                                                  | Bir saatte hesap başına 120                   |
 | Ajan sohbetleri için okunan dosyalar                             | Bir saatte hesap başına 300                   |
-| Hesap istekleri (kayıt, parola sıfırlama, e-posta doğrulama)     | Kayan bir saatte e-posta adresi başına 20     |
+| Giriş kodu istekleri (kod gönderme, kod denetleme)               | Kayan bir saatte e-posta adresi başına 20     |
 | Sihirbaz asistanı turları                                        | Bir UTC gününde hesap başına 50               |
 | Arama ve dizinleme belirteçleri (token)                          | Bir ayda hesap başına 2.000.000               |
 

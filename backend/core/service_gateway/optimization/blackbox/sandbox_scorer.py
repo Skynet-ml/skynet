@@ -49,7 +49,6 @@ class ScorerGateway:
     reasoning_effort: str | None = None
     timeout_seconds: float = 120.0
     protected: bool = False
-    subscription: bool = False
     gateway_reasoning: bool = False
 
     def runner_payload(self) -> dict[str, Any]:
@@ -65,8 +64,6 @@ class ScorerGateway:
         }
         if self.protected:
             payload["protected"] = True
-        if self.subscription:
-            payload["subscription"] = True
         if self.gateway_reasoning:
             payload["gateway_reasoning"] = True
         return payload
@@ -118,7 +115,6 @@ def scorer_gateway(config: ModelConfig, settings: Settings) -> ScorerGateway:
         "max_tokens": config.max_tokens,
         "reasoning_effort": effort if isinstance(effort, str) and effort else None,
         "timeout_seconds": settings.lm_request_timeout_seconds,
-        "subscription": config.token_source == "subscription",
     }
     route = config.extra.get(ROUTE_KEY)
     if isinstance(route, dict):
@@ -127,7 +123,7 @@ def scorer_gateway(config: ModelConfig, settings: Settings) -> ScorerGateway:
             model=route["model"],
             api_key=route["token"],
             protected=True,
-            gateway_reasoning=config.token_source != "subscription",
+            gateway_reasoning=True,
             **common,
         )
     own_key = config.extra.get("api_key")

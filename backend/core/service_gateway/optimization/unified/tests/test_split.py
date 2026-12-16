@@ -94,3 +94,45 @@ def test_empty_val_selects_on_train() -> None:
     assert splits.val == []
     assert splits.counts.selection_split == "train"
     assert selection_cases(splits) == splits.train
+
+
+@pytest.mark.parametrize("n", [3, 20])
+@pytest.mark.parametrize(
+    "fractions",
+    [
+        SplitFractions(train=1.0, val=0.0, test=0.0),
+        SplitFractions(train=0.0, val=1.0, test=0.0),
+        SplitFractions(train=0.0, val=0.0, test=1.0),
+    ],
+)
+def test_one_split_fraction_searches_on_every_case(n: int, fractions: SplitFractions) -> None:
+    """A split that puts every case in one part is valid, and train is never empty (SKY-1196).
+
+    Args:
+        n: Case count, below and above the held-out minimum.
+        fractions: A split with one part at 1.0.
+    """
+    splits = split_cases(_cases(n), "pairs", fractions, shuffle=True, seed=1)
+    assert sorted(_ids(splits.train)) == list(range(n))
+    assert splits.val == []
+    assert splits.test == []
+    assert splits.counts.held_out is False
+    assert splits.counts.selection_split == "train"
+    assert splits.counts.report_split == "all"
+    assert report_cases(splits) == splits.train
+
+
+def test_custom_split_follows_the_fractions() -> None:
+    """A custom 50/30/20 split of twenty cases gives 10/6/4."""
+    splits = split_cases(_cases(20), "pairs", SplitFractions(train=0.5, val=0.3, test=0.2), shuffle=True, seed=1)
+    assert (len(splits.train), len(splits.val), len(splits.test)) == (10, 6, 4)
+    assert splits.counts.held_out is True
+
+
+def test_no_train_fraction_searches_on_validation_and_keeps_test() -> None:
+    """A 0/50/50 split searches on its validation cases and still holds test out."""
+    splits = split_cases(_cases(20), "pairs", SplitFractions(train=0.0, val=0.5, test=0.5), shuffle=False, seed=0)
+    assert _ids(splits.train) == list(range(10))
+    assert splits.val == []
+    assert _ids(splits.test) == list(range(10, 20))
+    assert splits.counts.held_out is True

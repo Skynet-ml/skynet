@@ -2,15 +2,16 @@
 
 import { useEffect, useMemo, useState } from "react";
 
-import { GithubLogo, Lock, Globe } from "@/shared/ui/icons";
+import { ArrowSquareOut, GithubLogo, PencilSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { SearchField } from "@/shared/ui/search-field";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
 import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
-import { formatRelativeTime } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 
@@ -72,6 +73,29 @@ export function pastedRepoPath(text: string, host: RepoHost): string | null {
   return parts.join("/").replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
 }
 
+/**
+ * The ``owner/name`` of a typed GitHub path, web URL or ``git@github.com:`` clone
+ * address; null for anything else.
+ */
+export function githubRepoPath(text: string): string | null {
+  let path = text;
+  const scp = SCP_URL.exec(text);
+  if (scp) {
+    if ((scp[1] ?? "").toLowerCase() !== "github.com") return null;
+    path = scp[2] ?? "";
+  } else if (text.includes("://")) {
+    try {
+      const url = new URL(text);
+      if (!["github.com", "www.github.com"].includes(url.hostname.toLowerCase())) return null;
+      path = url.pathname.split("/").slice(1, 3).join("/");
+    } catch {
+      return null;
+    }
+  }
+  path = path.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  return isRepoPath(path, "github") ? path : null;
+}
+
 /** The host's logo: GitHub's icon, or the GitLab or Bitbucket mark at ``size`` pixels. */
 export function HostMark({ host, size, className }: { host: RepoHost; size: number; className?: string }) {
   if (host === "github") return <GithubLogo className={className} aria-hidden="true" />;
@@ -90,71 +114,53 @@ export function RepoLookupError({ error }: { error: unknown }) {
   return <InlineErrorRow message={message} />;
 }
 
-function VisibilityBadge({ repo }: { repo: GithubRepository }) {
-  const Icon = repo.private ? Lock : Globe;
+/** A link that opens ``fullName`` on the host's website in a new tab, with a tooltip. */
+function RepoLink({
+  host,
+  fullName,
+  className,
+}: {
+  host: RepoHost;
+  fullName: string;
+  className?: string;
+}) {
+  const label = msg("submit.blackbox.repo.open", { host: REPO_HOST_NAMES[host] });
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-border/70 bg-background/70 px-2 py-0.5 text-[0.6875rem] font-medium text-muted-foreground">
-      <Icon className="size-3" aria-hidden="true" />
-      {repo.private ? msg("submit.blackbox.repo.private") : msg("submit.blackbox.repo.public")}
-    </span>
-  );
-}
-
-function RepoSummary({ repo }: { repo: GithubRepository }) {
-  return (
-    <span className="flex min-w-0 flex-1 flex-col gap-1 text-start">
-      <span className="flex min-w-0 items-center gap-2">
-        <span className="min-w-0 truncate font-mono text-sm font-semibold" dir="ltr">
-          {repo.full_name}
-        </span>
-        <VisibilityBadge repo={repo} />
-      </span>
-      {repo.description && (
-        <span className="line-clamp-2 text-xs text-muted-foreground" dir="auto">
-          {repo.description}
-        </span>
-      )}
-      {(repo.language || repo.pushed_at) && (
-        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.6875rem] text-muted-foreground">
-          {repo.language && (
-            <span className="inline-flex items-center gap-1.5">
-              <span aria-hidden="true" className="size-2 rounded-full bg-[#C8A882]" />
-              {repo.language}
-            </span>
-          )}
-          {repo.pushed_at && (
-            <span>
-              {msg("submit.blackbox.repo.pushed", { when: formatRelativeTime(repo.pushed_at) })}
-            </span>
-          )}
-        </span>
-      )}
-    </span>
+    <TooltipButton tooltip={label}>
+      <Button
+        asChild
+        variant="ghost"
+        size="icon-sm"
+        // Each row has one: the name tells the links apart in a list of links.
+        aria-label={`${label}: ${fullName}`}
+        className={cn("size-11 shrink-0 lg:size-8", className)}
+      >
+        <a
+          href={`https://${CLOUD_HOSTS[host]}/${fullName}`}
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <ArrowSquareOut className="size-4" aria-hidden="true" />
+        </a>
+      </Button>
+    </TooltipButton>
   );
 }
 
 /**
- * Loading rows at a listed repository's geometry: icon, name with its
- * visibility badge, one description line and the language/pushed line, in the
- * list's own gap, so the swap to real rows shifts nothing.
+ * Loading rows at a listed repository's geometry: icon and name, in the list's
+ * own gap, so the swap to real rows shifts nothing.
  */
 function RepoRowsSkeleton() {
   return (
     <div className="flex flex-col gap-1.5" aria-busy="true">
       {[0, 1, 2].map((i) => (
-        <div key={i} className="flex items-start gap-3 rounded-xl border border-border/60 p-3">
-          <Skeleton width={16} height={16} containerClassName="mt-0.5 flex shrink-0 leading-none" />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex h-[22px] items-center">
-              <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
-            </div>
-            <div className="flex h-4 items-center">
-              <Skeleton width="80%" height={10} containerClassName="flex-1 leading-none" />
-            </div>
-            <div className="flex h-4 items-center">
-              <Skeleton width="30%" height={10} containerClassName="flex-1 leading-none" />
-            </div>
-          </div>
+        <div
+          key={i}
+          className="flex min-h-14 items-center gap-3 rounded-xl border border-border/60 p-3 lg:min-h-12"
+        >
+          <Skeleton width={16} height={16} containerClassName="flex shrink-0 leading-none" />
+          <Skeleton width="45%" height={14} containerClassName="flex-1 leading-none" />
         </div>
       ))}
     </div>
@@ -183,6 +189,9 @@ export function RepoPicker({
   const [lookupError, setLookupError] = useState<unknown>(null);
   // A chosen repository folds the list away until the user asks to change it.
   const [browsing, setBrowsing] = useState(() => !isRepoPath(value.trim(), host));
+  // The runtime env is read in the browser only.
+  const [mac, setMac] = useState(false);
+  useEffect(() => setMac(isLocalMode()), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -232,34 +241,53 @@ export function RepoPicker({
     };
   }, [lookup, search, target, host]);
 
-  const current = (repos ?? []).find((repo) => repo.full_name === value.trim()) ?? null;
-
   if (!browsing && value.trim()) {
     return (
-      <div className="flex items-start gap-3 rounded-xl border border-border bg-background p-3">
-        <HostMark host={host} size={20} className="mt-0.5 size-5 shrink-0 text-[#3D2E22]" />
-        {current ? (
-          <RepoSummary repo={current} />
-        ) : (
-          <span className="min-w-0 flex-1 truncate font-mono text-sm font-semibold" dir="ltr">
-            {value}
-          </span>
-        )}
-        <Button
-          id="bb-repo-name"
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setBrowsing(true)}
-          className="min-h-11 shrink-0 lg:min-h-8"
+      <div className="flex items-center gap-3 rounded-xl border border-border bg-background p-3">
+        <HostMark host={host} size={20} className="size-5 shrink-0 text-[#3D2E22]" />
+        <span
+          className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold rtl:text-right"
+          dir="ltr"
         >
-          {msg("submit.blackbox.repo.change")}
-        </Button>
+          {value}
+        </span>
+        <TooltipButton tooltip={msg("submit.blackbox.repo.change")}>
+          <Button
+            id="bb-repo-name"
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setBrowsing(true)}
+            aria-label={msg("submit.blackbox.repo.change")}
+            className="size-11 shrink-0 lg:size-8"
+          >
+            <PencilSimple className="size-4" aria-hidden="true" />
+          </Button>
+        </TooltipButton>
       </div>
     );
   }
 
-  const rows = offer ? [offer, ...matches] : matches;
+  // The Mac app lists GitHub with its own git (SKY-1239). When that fails, the
+  // picker says how to set it up and still takes a typed or pasted repository.
+  const macAdvice = failed && mac && host === "github";
+  const typed = macAdvice ? githubRepoPath(search.trim()) : null;
+  const rows = macAdvice
+    ? typed
+      ? [
+          {
+            full_name: typed,
+            private: null,
+            description: null,
+            language: null,
+            default_branch: null,
+            pushed_at: null,
+          },
+        ]
+      : []
+    : offer
+      ? [offer, ...matches]
+      : matches;
   const pick = (repo: GithubRepository) => {
     onPick(repo);
     setBrowsing(false);
@@ -278,7 +306,9 @@ export function RepoPicker({
       </div>
       {failed ? (
         <InlineErrorRow
-          message={msg("submit.blackbox.repo.repos_failed")}
+          message={msg(
+            macAdvice ? "submit.blackbox.repo.mac_git_advice" : "submit.blackbox.repo.repos_failed",
+          )}
           action={
             <Button
               type="button"
@@ -291,7 +321,8 @@ export function RepoPicker({
             </Button>
           }
         />
-      ) : repos === null ? (
+      ) : null}
+      {failed && rows.length === 0 ? null : repos === null && !failed ? (
         <RepoRowsSkeleton />
       ) : lookupError !== null && rows.length === 0 ? (
         <RepoLookupError error={lookupError} />
@@ -309,21 +340,35 @@ export function RepoPicker({
           {rows.map((repo) => {
             const selected = repo.full_name === value.trim();
             return (
-              <li key={repo.full_name}>
+              <li key={repo.full_name} className="relative">
                 <button
                   type="button"
                   aria-pressed={selected}
                   onClick={() => pick(repo)}
                   className={cn(
-                    "flex min-h-11 w-full cursor-pointer items-start gap-3 rounded-xl border p-3 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8A882]/45",
+                    "flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-xl border p-3 pe-14 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C8A882]/45 lg:min-h-12 lg:pe-12",
                     selected
                       ? "border-foreground/40 bg-muted/60"
                       : "border-border bg-background hover:border-[#C8A882] hover:bg-muted/30",
                   )}
                 >
-                  <HostMark host={host} size={16} className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
-                  <RepoSummary repo={repo} />
+                  <HostMark
+                    host={host}
+                    size={16}
+                    className="size-4 shrink-0 text-muted-foreground"
+                  />
+                  <span
+                    className="min-w-0 flex-1 truncate text-start font-mono text-sm font-semibold rtl:text-right"
+                    dir="ltr"
+                  >
+                    {repo.full_name}
+                  </span>
                 </button>
+                <RepoLink
+                  host={host}
+                  fullName={repo.full_name}
+                  className="absolute end-1.5 top-1/2 -translate-y-1/2"
+                />
               </li>
             );
           })}

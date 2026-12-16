@@ -13,7 +13,7 @@ import json
 import logging
 import queue
 import tarfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,24 +23,21 @@ import httpx
 import pytest
 from sqlalchemy import create_engine, select, update
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from core.billing import cli_dispatch, mcp_broker
+from core.billing import mcp_broker
 from core.billing.budgets import (
     AGENT_LEASE_COST_KIND,
     BudgetBoundExceededError,
     BudgetError,
-    BudgetInFlightError,
     BudgetService,
-    BudgetUnreconciledError,
 )
-from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.model_gateway import ROUTE_KEY
 from core.billing.openrouter_quotes import price_text_request
 from core.billing.operation_pricing import ChargePolicy, UnpricedOperationError
-from core.billing.pricing import TokenPrices
-from core.billing.runtime import AdmissionPendingError, BudgetRuntime, UsagePendingError
-from core.billing.signals import BudgetReached
+from core.billing.run_usage import BILLING_SUBSCRIPTION, ROLE_PROPOSER, aggregate, load_records
+from core.billing.runtime import UsagePendingError
 from core.constants import PROGRESS_LANE_STARTED
 from core.exceptions import (
     DETERMINISTIC_FAILURE,
@@ -48,6 +45,7 @@ from core.exceptions import (
     InfrastructureInterruptionError,
     ServiceError,
 )
+from core.local.cli_usage import local_cli_usage
 from core.models.blackbox import BlackboxBudget, BlackboxRunRequest
 from core.models.tests.test_blackbox import _repo_request
 from core.sandbox.trees import tar_to_tree
@@ -69,6 +67,7 @@ from core.storage.models import (
     AgentStepModel,
     Base,
     BillingCustomerModel,
+    ExecutionBudgetModel,
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
     JobModel,
@@ -93,6 +92,7 @@ from core.worker.loop_host import (
     LOOP_HOST_KEY,
     LeaseModelClient,
     _LoopBinding,
+    cli_call_recorder,
     host_loop_job,
     run_loop_job,
     tree_patch,
@@ -1497,10 +1497,12 @@ def test_a_call_with_the_stall_watchdog_off_has_no_retry_deadline(monkeypatch: p
     ("config", "source", "key", "message"),
     [
         ({"name": "m", "token_source": "unknown"}, None, _FAKE_KEY, "cannot call"),
+        # SKY-1208 removed the CLI subscription relay, so an old subscription model never runs.
+        ({"name": "subscription/codex/openai/gpt-5.5", "token_source": "subscription"}, None, _FAKE_KEY, "cannot call"),
         ({"name": "m"}, "managed", "", "no provider credential"),
         ({"name": "m", "token_source": "byok"}, None, _FAKE_KEY, "no provider credential"),
     ],
-    ids=["unknown-source", "managed-no-key", "byok-no-key"],
+    ids=["unknown-source", "subscription-source", "managed-no-key", "byok-no-key"],
 )
 def test_a_model_the_loop_cannot_bill_is_refused(
     config: dict[str, Any], source: str | None, key: str, message: str
@@ -1515,398 +1517,6 @@ def test_a_model_the_loop_cannot_bill_is_refused(
     """
     with pytest.raises(ValueError, match=message):
         LeaseModelClient(config, payload_token_source=source, managed_key=key)
-
-
-class _FakeCli:
-    """Stand in for a CLI dispatcher and keep each request."""
-
-    def __init__(
-        self,
-        cli: str,
-        model: str,
-        role: str,
-        status: int,
-        body: dict[str, Any],
-        runtime: BudgetRuntime | None = None,
-        refusal: BaseException | None = None,
-    ) -> None:
-        """Keep the route and the answer to give.
-
-        Args:
-            cli: The CLI that the client picked.
-            model: The model slug that the client picked.
-            role: The usage role.
-            status: The HTTP status to answer with.
-            body: The JSON body to answer with.
-            runtime: The spending authority the client gave the dispatcher.
-            refusal: The admission error to raise in place of the first answer, or ``None``.
-        """
-        self.route = (cli, model, role)
-        self.runtime = runtime
-        self.refusal = refusal
-        self.cli = cli
-        self.model = model
-        self.status = status
-        self.body = body
-        self.requests: list[dict[str, Any]] = []
-
-    def dispatch(self, path: str, request: dict[str, Any]) -> Any:
-        """Answer one chat call.
-
-        Args:
-            path: The protocol path.
-            request: The chat request.
-
-        Returns:
-            The fixed answer.
-        """
-        assert path == "/chat/completions"
-        if self.refusal is not None:
-            refusal, self.refusal = self.refusal, None
-            raise refusal
-        self.requests.append(request)
-        return SimpleNamespace(status=self.status, body=json.dumps(self.body).encode())
-
-
-def _subscription_client(
-    monkeypatch: pytest.MonkeyPatch,
-    status: int,
-    body: dict[str, Any],
-    budget: BudgetRuntime | None = None,
-    refusal: BaseException | None = None,
-) -> tuple[Any, list]:
-    """Build a subscription model client on a fake CLI dispatcher.
-
-    Args:
-        monkeypatch: The test's patcher.
-        status: The fake CLI's HTTP status.
-        body: The fake CLI's JSON body.
-        budget: The run's spending authority, or ``None``.
-        refusal: The admission error the fake raises in place of an answer, or ``None``.
-
-    Returns:
-        The client, and the list that gets the fake dispatcher.
-    """
-    made: list[_FakeCli] = []
-
-    def dispatcher(runtime: BudgetRuntime | None, cli: str, model: str, role: str, _settings: Any) -> _FakeCli:
-        """Make the fake dispatcher.
-
-        Args:
-            runtime: The spending authority.
-            cli: The CLI.
-            model: The model slug.
-            role: The usage role.
-            _settings: Unused settings.
-
-        Returns:
-            The fake.
-        """
-        made.append(_FakeCli(cli, model, role, status, body, runtime, refusal))
-        return made[-1]
-
-    monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
-    client = LeaseModelClient(
-        {
-            "name": "subscription/codex/openai/gpt-5.5",
-            "token_source": "subscription",
-            "extra": {"reasoning_effort": "high"},
-        },
-        payload_token_source=None,
-        managed_key="",
-        budget=budget,
-    )
-    return client, made
-
-
-def test_a_subscription_call_runs_on_the_users_cli_and_costs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A local-mode subscription model answers from the user's CLI, so the lease pays nothing.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    client, made = _subscription_client(
-        monkeypatch, 200, {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
-    )
-
-    reply = client([{"role": "user", "content": "hello"}], None)
-
-    assert (reply.text, reply.cost_cents) == ("cli hi", Decimal(0))
-    [fake] = made
-    assert fake.route == ("codex", "openai/gpt-5.5", "optimization")
-    [request] = fake.requests
-    assert request["model"] == "openai/gpt-5.5"
-    assert request["skynet_cli_effort"] == "high"
-    client.close()
-
-
-def test_an_antigravity_subscription_model_runs_on_agy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The engine loop sends an Antigravity subscription model to the agy CLI.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    routes: list[tuple[str, str, str]] = []
-
-    def dispatcher(_runtime: Any, cli: str, model: str, role: str, _settings: Any) -> object:
-        """Keep the route the client asks for.
-
-        Args:
-            _runtime: Unused spending authority.
-            cli: The CLI.
-            model: The model slug.
-            role: The usage role.
-            _settings: Unused settings.
-
-        Returns:
-            A stand-in dispatcher.
-        """
-        routes.append((cli, model, role))
-        return object()
-
-    monkeypatch.setattr(loop_host, "CliDispatcher", dispatcher)
-
-    client = LeaseModelClient(
-        {"name": "subscription/antigravity/google/gemini-4-neon", "token_source": "subscription"},
-        payload_token_source=None,
-        managed_key="",
-    )
-
-    assert routes == [("antigravity", "google/gemini-4-neon", "optimization")]
-    assert client.max_cents == 0
-
-
-class _StopService:
-    """Stand in for the budget service and keep each admission stop."""
-
-    def __init__(self, settled_cents: int = 100) -> None:
-        """Start with no stops.
-
-        Args:
-            settled_cents: The settled spend on the budget's 100-cent limit.
-        """
-        self.stops: list[tuple[str, str, str]] = []
-        self.settled_cents = settled_cents
-
-    def get(self, budget_id: str, username: str) -> SimpleNamespace:
-        """Return the budget's limit and settled spend.
-
-        Args:
-            budget_id: The budget.
-            username: The budget's owner.
-
-        Returns:
-            The fields that tell whether the settled spend reached the limit.
-        """
-        del budget_id, username
-        return SimpleNamespace(uncapped=False, total_cents=100, limit_spent_cents=Decimal(self.settled_cents))
-
-    def stop_admission(self, budget_id: str, username: str, *, reason: str) -> None:
-        """Keep one admission stop.
-
-        Args:
-            budget_id: The budget.
-            username: The budget's owner.
-            reason: The stop reason.
-        """
-        self.stops.append((budget_id, username, reason))
-
-
-def _stop_runtime(service: _StopService) -> BudgetRuntime:
-    """Build a run-phase spending authority on a stand-in budget service.
-
-    Args:
-        service: The stand-in that keeps each admission stop.
-
-    Returns:
-        The runtime.
-    """
-    return BudgetRuntime(
-        cast(BudgetService, service), username="alice", budget_id="b1", generation=1, phase="run", wait_timeout=0
-    )
-
-
-def test_a_subscription_call_that_does_not_fit_its_limit_stops_the_run_on_its_budget(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The settled spend reached the limit, so a call that does not fit stops the run (SKY-1144).
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    service = _StopService()
-    refusal = AdmissionPendingError("Covered work is still settling.")
-    refusal.__cause__ = BudgetInFlightError("The run's own lease holds the rest of the limit.")
-    client, made = _subscription_client(monkeypatch, 200, {}, budget=_stop_runtime(service), refusal=refusal)
-
-    with pytest.raises(BudgetReached):
-        client("hello", None)
-    assert service.stops == [("b1", "alice", "budget_reached")]
-    assert made[0].requests == []
-
-
-def test_a_subscription_call_waits_out_another_lanes_call_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Another lane's call holds the rest of the limit but the settled spend is below it, so the call waits again.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    service = _StopService(settled_cents=40)
-    refusal = AdmissionPendingError("Covered work is still settling.")
-    refusal.__cause__ = BudgetInFlightError("Another lane's call holds the rest of the limit.")
-    answer = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
-    client, made = _subscription_client(monkeypatch, 200, answer, budget=_stop_runtime(service), refusal=refusal)
-
-    reply = client("hello", None)
-
-    assert reply.text == "cli hi"
-    assert service.stops == []
-    assert len(made[0].requests) == 1
-
-
-def test_an_unreconciled_budget_keeps_the_call_pending(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Old-generation work that is still unsettled may free room, so the call stays pending and the run goes on.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    service = _StopService()
-    refusal = AdmissionPendingError("Covered work is still settling.")
-    refusal.__cause__ = BudgetUnreconciledError("An old lease is not settled yet.")
-    client, _made = _subscription_client(monkeypatch, 200, {}, budget=_stop_runtime(service), refusal=refusal)
-
-    with pytest.raises(AdmissionPendingError):
-        client("hello", None)
-    assert service.stops == []
-
-
-@pytest.mark.parametrize(("cap_cents", "calls"), [(100, 4), (200, 7)])
-def test_a_capped_subscription_loop_spends_its_limit_at_list_price_and_moves_no_wallet_money(
-    monkeypatch: pytest.MonkeyPatch,
-    engine: Engine,
-    step_log: StepLogStore,
-    trees: TreeStore,
-    tmp_path: Path,
-    cap_cents: int,
-    calls: int,
-) -> None:
-    """Each CLI call settles its list price once, and the run goes at most one call past its cap (SKY-1144).
-
-    Before the fix, the loop held a model lease of ``MODEL_MAX_CENTS`` on the same budget, so the dispatcher's own
-    reservation found no room: a $1 run stopped before its first call.
-
-    Args:
-        monkeypatch: The test's patcher.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-        cap_cents: The run's API-value limit.
-        calls: The CLI calls the limit allows: 30 cents each, the last one past the cap.
-    """
-    monkeypatch.setattr(loop_host.settings, "local_mode", True)
-    monkeypatch.setattr(loop_host.settings, "local_state_dir", str(tmp_path))
-    # A capped budget refuses a model with no list price, so the run has one; the stubs below set the cost.
-    monkeypatch.setattr(cli_dispatch, "model_list_prices", lambda *_args: TokenPrices(prompt=0, completion=0))
-    monkeypatch.setattr(cli_dispatch, "estimate_list_usd", lambda *_args: Decimal("0.30"))
-    answered: list[str] = []
-
-    def answer(_self: Any, _path: str, request: Any, _stream: Any = None) -> tuple[Any, dict[str, Any]]:
-        """Answer as the CLI does, at 30 cents of list price.
-
-        Args:
-            _self: The dispatcher.
-            _path: The protocol path.
-            request: The chat request.
-            _stream: The live stream; not used.
-
-        Returns:
-            The answer and its evidence.
-        """
-        answered.append(str(request["messages"][-1]["content"]))
-        body = {"choices": [{"message": {"role": "assistant", "content": "cli hi"}}]}
-        return ModelHTTPResult(200, "application/json", json.dumps(body).encode()), {"usage": {"cost": "0.30"}}
-
-    monkeypatch.setattr(cli_dispatch.CliDispatcher, "_answer", answer)
-    budgets = BudgetService(engine=engine)
-    budget = budgets.create("alice", cap_cents, idempotency_key="local-budget")
-    budget = budgets.attach_to_job(budget.id, "alice", RUN_ID, expected_revision=budget.revision)
-    alice = User("alice", engine=engine, budgets=budgets)
-    WorkspaceStore(engine).set_budget(alice.workspace().id, budget.id)
-    client = LeaseModelClient(
-        {"name": "subscription/codex/openai/gpt-6-sol", "token_source": "subscription"},
-        payload_token_source=None,
-        managed_key="",
-        budget=BudgetRuntime(
-            budgets, username="alice", budget_id=budget.id, generation=budget.generation, phase="run", wait_timeout=0
-        ),
-    )
-    run = alice.workspace().start_run(
-        RUN_ID,
-        step_log=step_log,
-        execution_generation=1,
-        budget_generation=budget.generation,
-        grant_list_id="grants-1",
-        chunk_cents=loop_host.CHUNK_CENTS,
-        lease_slices=1,
-    )
-    loop = EngineLoop(
-        run,
-        engine=engine,
-        trees=trees,
-        candidates=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
-        metrics=RuntimeBoxSource(LocalSubprocessRuntime(), _SPEC),
-        model=client,
-        model_max_cents=client.max_cents,
-        run_dir=tmp_path / "loop",
-    )
-
-    with pytest.raises(BudgetReached):
-        for index in range(calls + 1):
-            assert loop.call_model(f"call {index}").cost_cents == 0
-    run.close()
-
-    assert len(answered) == calls
-    snapshot = budgets.get(budget.id, "alice")
-    # The last call reserved only the room left, and the ledger counts no more than the cap.
-    assert snapshot.run_spent_cents == cap_cents
-    assert (snapshot.wallet_run_spent_cents, snapshot.billed_cents) == (0, 0)
-    with Session(engine) as session:
-        customer = session.get(BillingCustomerModel, "alice")
-        assert customer is not None
-        assert customer.balance_cents == 10_000
-        kinds = session.scalars(
-            select(ExecutionOperationModel.cost_kind).where(ExecutionOperationModel.budget_id == budget.id)
-        ).all()
-    assert LEASE_COST_KIND not in kinds
-
-
-def test_a_failed_subscription_call_is_a_service_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A CLI error answer fails the call, so the loop records it with no cost.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    client, _made = _subscription_client(monkeypatch, 429, {"error": {"message": "limit reached"}})
-
-    with pytest.raises(ServiceError, match=r"HTTP 429.*limit reached"):
-        client([{"role": "user", "content": "hello"}], None)
-
-
-def test_a_hosted_subscription_model_is_refused_so_no_call_goes_unmetered(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Outside local mode a subscription source is refused, so a hosted run never records a call at 0 cents.
-
-    Args:
-        monkeypatch: The test's patcher.
-    """
-    monkeypatch.setattr(loop_host.settings, "local_mode", False)
-
-    with pytest.raises(UnpricedOperationError, match="only in local mode"):
-        LeaseModelClient(
-            {"name": "subscription/codex/openai/gpt-5.5", "token_source": "subscription"},
-            payload_token_source=None,
-            managed_key=_FAKE_KEY,
-        )
 
 
 def test_a_byok_call_uses_the_user_key_and_costs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2641,6 +2251,53 @@ def test_the_job_budget_pays_for_the_run_when_the_workspace_points_at_another_bu
     assert budgets.get(other.id, "alice").run_spent_cents == 0
 
 
+@pytest.mark.parametrize("subscription", [None, "antigravity"])
+def test_no_host_box_source_asks_for_the_login_and_the_layout_stays_the_same(
+    subscription: str | None,
+    owner: tuple[User, str, int],
+    engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A subscription run keeps the remote run's two box sources, and neither asks for the login.
+
+    Only the proposer's agent step asks for a login box, through ``ctx.run_command`` (SKY-1246).
+
+    Args:
+        subscription: The proposer's CLI subscription, or ``None``.
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    specs: list[SandboxSpec] = []
+
+    class _Recorder(RuntimeBoxSource):
+        """Record the spec of each box source that the host makes."""
+
+        def __init__(self, runtime: Any, spec: SandboxSpec, **kwargs: Any) -> None:
+            """Record the spec, then make the real source.
+
+            Args:
+                runtime: The box runtime.
+                spec: The source's box spec.
+                **kwargs: The source's other options.
+            """
+            specs.append(spec)
+            super().__init__(runtime, spec, **kwargs)
+
+    monkeypatch.setattr(loop_host, "RuntimeBoxSource", _Recorder)
+    payload = _host_payload(owner, tmp_path, monkeypatch)
+    payload["proposer"] = {**(payload.get("proposer") or {}), "subscription_cli": subscription}
+
+    events = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
+
+    assert [event["type"] for event in events][-1] == "result"
+    candidates, metrics = specs
+    assert candidates.login is False
+    assert candidates == metrics
+
+
 def test_a_command_with_a_long_limit_gets_a_box_that_outlives_it(
     owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -3072,3 +2729,391 @@ def test_the_fence_keeps_a_lease_slice_whose_settle_the_ledger_refused(tmp_path:
 def test_the_ledger_and_the_worker_name_the_lease_cost_kind_the_same() -> None:
     """The fence finds the worker's lease slices by their cost kind, so the two names must stay equal."""
     assert AGENT_LEASE_COST_KIND == LEASE_COST_KIND
+
+
+def _money(engine: Engine, budget_id: str) -> tuple[int, int, int, int, int]:
+    """Read the wallet and budget numbers that a CLI call row must not move.
+
+    Args:
+        engine: The database.
+        budget_id: The run's budget.
+
+    Returns:
+        The wallet balance and the budget's billed, settled, reserved and wallet-reserved amounts.
+    """
+    with Session(engine) as session:
+        wallet = session.scalars(select(BillingCustomerModel).where(BillingCustomerModel.username == "alice")).one()
+        budget = session.get(ExecutionBudgetModel, budget_id)
+        assert budget is not None
+        return (
+            int(wallet.balance_cents),
+            budget.billed_cents,
+            budget.settled_units,
+            budget.reserved_units,
+            budget.wallet_reserved_units,
+        )
+
+
+def test_a_local_cli_call_settles_one_zero_cent_row_that_settings_counts(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each CLI call is one row with its CLI; a replay adds none, and no money number moves (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    before = _money(engine, owner[1])
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+
+    record("a" * 64, {"status": "ok", "usage": {"prompt_tokens": 120, "completion_tokens": 30}})
+    record("a" * 64, {"status": "ok", "usage": {"prompt_tokens": 120, "completion_tokens": 30}})
+    record("b" * 64, {"status": "error", "usage": {"prompt_tokens": 0, "completion_tokens": 0}})
+
+    assert _money(engine, owner[1]) == before
+    with Session(engine) as session:
+        rows = session.scalars(select(ExecutionUsageEvidenceModel)).all()
+    assert [(row.evidence["cli"], row.evidence["status"], row.actual_units, row.billed_cents) for row in rows] == [
+        ("codex", "ok", 0, 0),
+        ("codex", "error", 0, 0),
+    ]
+    codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
+    assert codex["windows"]["5h"] == {
+        "calls": 2,
+        "failed_calls": 1,
+        "runs": 1,
+        "input_tokens": 120,
+        "output_tokens": 30,
+    }
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "payload"),
+    [
+        (False, {"proposer": {"subscription_cli": "codex"}}),
+        (True, {"proposer": {"subscription_cli": None}}),
+        (True, {}),
+    ],
+)
+def test_a_hosted_run_or_a_run_with_no_cli_login_records_no_cli_call(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_mode: bool,
+    payload: dict[str, Any],
+) -> None:
+    """Only a local run with a subscription proposer gets a recorder; a hosted worker never does (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        local_mode: Whether the worker runs in the Mac app.
+        payload: The job payload.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+
+    assert cli_call_recorder(loop._run, payload) is None
+
+
+def test_a_failure_while_recording_leaves_no_pending_operation_and_a_replay_records_the_call(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A crash between the two rows writes nothing, so a resume waits on no operation and the replay records.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    user, budget_id, _ = owner
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "claude"}})
+    assert record is not None
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 0, "completion_tokens": 0}}
+
+    def crash(**fields: Any) -> Any:
+        """Fail after the operation row is in the transaction.
+
+        Args:
+            fields: The usage row's columns.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("worker died")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(loop_host, "ExecutionUsageEvidenceModel", crash)
+        record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        assert (
+            session.scalars(
+                select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            ).all()
+            == []
+        )
+    budget = user.budgets.get(budget_id, "alice")
+    assert budget.pending_operations == 0
+
+    record("c" * 64, evidence)
+
+    with Session(engine) as session:
+        [operation] = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+        assert operation.state == "settled"
+    assert user.budgets.get(budget_id, "alice").pending_operations == 0
+
+
+def test_a_replay_in_a_new_generation_adds_no_row_and_logs_no_warning(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The call key holds no generation, so a resumed run's replay finds the row and skips it quietly (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    evidence = {"status": "ok", "usage": {"prompt_tokens": 5, "completion_tokens": 2}}
+    first = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert first is not None
+    first("d" * 64, evidence)
+    resumed = SimpleNamespace(
+        run_id=loop._run.run_id,
+        budget_id=loop._run.budget_id,
+        budget_generation=loop._run.budget_generation + 1,
+        workspace=loop._run.workspace,
+    )
+    replay = cli_call_recorder(cast(Any, resumed), {"proposer": {"subscription_cli": "codex"}})
+    assert replay is not None
+
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        replay("d" * 64, evidence)
+        replay("e" * 64, evidence)
+
+    assert not [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel)
+            .where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+            .order_by(ExecutionOperationModel.generation)
+        ).all()
+    generation = loop._run.budget_generation
+    assert [row.generation for row in rows] == [generation, generation + 1]
+    codex = next(item for item in local_cli_usage(engine, "alice")["clis"] if item["cli"] == "codex")
+    assert codex["windows"]["5h"]["calls"] == 2
+
+
+def test_a_cli_call_row_shows_its_model_in_the_run_usage_at_no_charge(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run's usage shows each CLI call as a proposer subscription call of its model, with no charge.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    usage = {"prompt_tokens": 120, "completion_tokens": 30}
+    record("f" * 64, {"status": "ok", "model": "openai/gpt-5.1-codex", "usage": usage})
+
+    records = [item for item in load_records(engine, owner[1]) if item.policy.get("kind") == "subscription_model"]
+    [row] = aggregate(records, proposer=True)
+    assert (row.role, row.model, row.billing) == (ROLE_PROPOSER, "openai/gpt-5.1-codex", BILLING_SUBSCRIPTION)
+    assert (row.calls, row.input_tokens, row.output_tokens, row.charged_units) == (1, 120, 30, 0)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_an_integrity_error_is_quiet_only_when_the_call_row_exists(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    duplicate: bool,
+) -> None:
+    """A lost race on the same call is quiet; any other integrity error logs a warning (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        caplog: Pytest's log capture.
+        duplicate: Whether another writer recorded the same call first.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    evidence = {"status": "ok", "model": "m", "usage": {"prompt_tokens": 1, "completion_tokens": 1}}
+    if duplicate:
+        # The other writer commits between this writer's check and its insert, so the insert hits the unique key.
+        record("a" * 64, evidence)
+        real = loop_host._cli_call_recorded
+        checks: list[bool] = []
+
+        def late(session: Session, budget_id: str, key: str) -> bool:
+            """Miss the row on the first check, as a writer that checks before the other commits would.
+
+            Args:
+                session: The open session.
+                budget_id: The run's budget.
+                key: The call's operation key.
+
+            Returns:
+                False first, then whether the row exists.
+            """
+            checks.append(True)
+            return len(checks) > 1 and real(session, budget_id, key)
+
+        monkeypatch.setattr(loop_host, "_cli_call_recorded", late)
+    else:
+
+        def broken(**fields: Any) -> Any:
+            """Fail the flush as a broken constraint would.
+
+            Args:
+                fields: The usage row's columns.
+
+            Raises:
+                IntegrityError: Always.
+            """
+            raise IntegrityError("INSERT", {}, Exception("NOT NULL constraint failed"))
+
+        monkeypatch.setattr(loop_host, "ExecutionUsageEvidenceModel", broken)
+    with caplog.at_level(logging.WARNING, logger=loop_host.logger.name):
+        record("a" * 64, evidence)
+
+    warned = [entry for entry in caplog.records if "not recorded" in entry.getMessage()]
+    assert len(warned) == (0 if duplicate else 1)
+    if duplicate:
+        # The second check ran only after the insert hit the unique key.
+        assert len(checks) == 2
+    with Session(engine) as session:
+        rows = session.scalars(
+            select(ExecutionOperationModel).where(ExecutionOperationModel.operation_key.startswith("cli-call:"))
+        ).all()
+    assert len(rows) == (1 if duplicate else 0)
+
+
+def test_the_binding_puts_the_recorder_on_the_context(
+    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+) -> None:
+    """The engine context that the binding gives carries its CLI call recorder, or none (SKY-1227).
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+    """
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+
+    def recorder(key: str, evidence: Mapping[str, Any]) -> None:
+        """Take a call and keep nothing.
+
+        Args:
+            key: The call key.
+            evidence: The call's evidence.
+        """
+
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees), record_cli_call=recorder).context().record_cli_call is (
+        recorder
+    )
+    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees)).context().record_cli_call is None
+
+
+@pytest.mark.parametrize(("local_mode", "recorded"), [(True, True), (False, False)])
+def test_the_host_gives_the_job_a_recorder_only_in_local_mode(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    local_mode: bool,
+    recorded: bool,
+) -> None:
+    """The host binds a subscription run to a CLI call recorder in the Mac app, and to none when hosted.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+        local_mode: Whether the worker runs in the Mac app.
+        recorded: Whether the job's context gets a recorder.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
+    recorders: list[Any] = []
+    # The job's own context, taken while the loop is open.
+    monkeypatch.setattr(
+        loop_host,
+        "run_service_in_subprocess",
+        lambda payload, artifact, events, loop: recorders.append(loop.context().record_cli_call),
+    )
+    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex"}}
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model()) == []
+
+    [recorder] = recorders
+    assert (recorder is not None) is recorded

@@ -70,6 +70,20 @@ test("signed-out pages load the brand icons and artwork", () => {
   }
 });
 
+test("authorization servers read the OAuth client document signed-out", () => {
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/client.json", {}), "pass");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/client.jsonx", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/other", {}), "auth");
+});
+
+test("authorization servers read the per-callback OAuth client document signed-out", () => {
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cdEF34/client.json", {}), "pass");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/short/client.json", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cdEF345/client.json", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cdEF34/client.jsonx", {}), "auth");
+  assert.equal(proxyRoute("staging.skynetml.com", "/oauth/Ab-_12cd.F34/client.json", {}), "auth");
+});
+
 test("an optimization share link stays gated", () => {
   assert.equal(proxyRoute("staging.skynetml.com", "/share/abc123", {}), "auth");
 });

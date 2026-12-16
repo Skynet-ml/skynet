@@ -754,8 +754,6 @@ class Agent:
         kind: str,
         grant_list_id: str,
         work: Callable[[], tuple[dict[str, Any], str | None]],
-        *,
-        bills_budget: bool = False,
     ) -> str:
         """Commit one step that no lease pays for, such as a read or the record of a failed box step.
 
@@ -763,30 +761,18 @@ class Agent:
             kind: ``command`` or ``model``.
             grant_list_id: The grant list that the step names.
             work: Gives the step body and its tree id; it runs only after the seq check.
-            bills_budget: Whether ``work`` bills the run's budget itself, as a subscription call does; a closed or
-                fenced run then refuses it before the work.
 
         Returns:
             The step id.
 
         Raises:
             ValueError: The agent's next seq is past ``SEQ_MAX``; the work did not start.
-            RuntimeError: With ``bills_budget``, the run is closed; the work did not start.
-            LeaseExhaustedError: With ``bills_budget``, a recovery moved the budget generation or the job's
-                ``execution_generation`` past the run's own; the work did not start.
         """
         # The same lock as ``step``, so the seq check comes before the work. A successful box step of the engine loop
         # commits through the tree sandbox and moves ``next_seq`` outside this lock; the loop's lock for each agent
         # keeps the agent's seqs unique.
         with self._lock:
             _check_count("next_seq", self.next_seq, SEQ_MAX)
-            if bills_budget:
-                # A subscription call bills the budget through its own reservation (SKY-1144), and that reservation
-                # refuses a closed or blocked budget, so a reached limit still stops the run with BudgetReached.
-                # Only a closed run and a fence of the job's generation stay unseen there.
-                if self.run._closed:
-                    raise RuntimeError(f"run {self.run.run_id} is closed")
-                self._check_fence()
             body, tree_id = work()
             step_id = self.run.step_log.commit(
                 run_id=self.run.run_id,

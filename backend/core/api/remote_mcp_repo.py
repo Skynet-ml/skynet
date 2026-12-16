@@ -45,10 +45,11 @@ from ..billing.operation_pricing import json_fingerprint
 from ..billing.service import StripeBillingService
 from ..config import settings
 from ..connectors import github, repo_hosts
+from ..connectors.github_repo import RepoFetchError
 from ..connectors.transport import label
 from ..connectors.vault import ConnectorVault
 from ..exceptions import ServiceError
-from ..local.cli_catalog import parse_subscription_model_id
+from ..local import git_access
 from ..models.blackbox import (
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
     BLACKBOX_ITERATION_LIMIT_ENGINES,
@@ -58,7 +59,7 @@ from ..models.blackbox import (
     BlackboxRepoSource,
     BlackboxRunRequest,
 )
-from ..models.common import PROVIDER_SORTS, ModelConfig, ProviderRouting
+from ..models.common import PROVIDER_SORTS, ModelConfig, ProviderRouting, SplitFractions
 from ..service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     METRIC_GUIDE,
@@ -76,7 +77,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
 )
 from ..service_gateway.optimization.blackbox.service import engine_catalog, validate_job
 from ..storage.models import McpRunDraftModel
-from .agent_engine import fill_proposer_host_cli
+from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
 from .errors import DomainError
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
@@ -107,7 +108,6 @@ from .routers.submissions import (
     run_budget_uncapped,
     staged_repo_cases,
     submit_repo_payload,
-    takes_no_lease,
 )
 from .routers.wizard_preflight import checked_preflight, localize_preflight
 from .submission_idempotency import resolve_submission_replay_keys
@@ -154,7 +154,7 @@ _IN_FLIGHT_LOCK = Lock()
 # thread, and the judge's stored claim keeps that from scoring twice.
 _RUNNING: dict[tuple[Any, ...], Future[dict[str, Any]]] = {}
 
-TokenSource = Literal["managed", "byok", "subscription"]
+TokenSource = Literal["managed", "byok"]
 StepCheck = Callable[[dict[str, Any], str], tuple[list[str], list[str], dict[str, Any]]]
 
 
@@ -325,25 +325,35 @@ def repository_issues(
     """
     provider = repo_hosts.provider_of(repo)
     host = label(provider)
-    if provider == github.PROVIDER:
-        token = _github_token(job_store, username)
-    else:
-        token = _github_token(job_store, username, provider)
-    notes: list[str] = []
-    if token is None:
-        notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
     ref = repo.get("commit") or repo.get("branch") or ""
-    try:
+    where = f" at '{ref}'" if ref else ""
+    notes: list[str] = []
+    mac_git = git_access.method_for(provider)
+    if mac_git is not None:
+        # The Mac app reads with the Mac's own git access, never a Skynet token (SKY-1249).
+        try:
+            tree = git_access.tree_entries(mac_git, repo["repository"], ref)
+        except RepoFetchError as error:
+            return [f"Cannot read {repo['repository']}{where} on {host}: {error}"], notes, [], None
+    else:
         if provider == github.PROVIDER:
-            tree = github.tree_entries(token, repo["repository"], ref)
+            token = _github_token(job_store, username)
         else:
-            tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
-    except DomainError as error:
-        where = f" at '{ref}'" if ref else ""
-        issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
-        if token is None:
-            issue += f" For a private repository, connect {host} in Skynet first."
-        return [issue], notes, [], None
+            token = _github_token(job_store, username, provider)
+        if token is None and not settings.local_mode:
+            notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
+        try:
+            if provider == github.PROVIDER:
+                tree = github.tree_entries(token, repo["repository"], ref)
+            else:
+                tree = repo_hosts.host(provider).tree_entries(token, repo["repository"], ref)
+        except DomainError as error:
+            issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
+            if settings.local_mode:
+                issue += f" {repo_hosts.mac_advice(provider)}"
+            elif token is None:
+                issue += f" For a private repository, connect {host} in Skynet first."
+            return [issue], notes, [], None
     paths = {entry["path"] for entry in tree["entries"]}
     has_contract = True if CONSTRAINTS_FILE in paths else (None if tree["truncated"] else False)
     top_level = sorted({path.split("/", 1)[0] for path in paths})[:_TREE_SAMPLE]
@@ -632,47 +642,36 @@ def _own_nodes(function: ast.FunctionDef | ast.AsyncFunctionDef) -> Iterator[ast
         pending.extend(ast.iter_child_nodes(node))
 
 
-def _model_entries(models: dict[str, Any]) -> list[tuple[str, str, str | None]]:
-    """List the ``(name, token_source, cli_provider)`` of every model of the draft's models part.
-
-    Like ``normalize_model_token_sources``, the Mac app reads a
-    ``subscription/<cli>/<slug>`` name as a subscription model on that CLI,
-    whatever source the step names.
+def _model_entries(models: dict[str, Any]) -> list[tuple[str, str]]:
+    """List the ``(name, token_source)`` of every model of the draft's models part.
 
     Args:
         models: The draft's models part.
 
     Returns:
-        One entry for each model; ``cli_provider`` is ``None`` unless the
-        name is a subscription model id.
+        One entry for each model.
     """
     names = [models["reflection_model"], *models.get("extra_models", [])]
     if models.get("scorer_model"):
         names.append(models["scorer_model"])
-    entries: list[tuple[str, str, str | None]] = []
-    for name in names:
-        parsed = parse_subscription_model_id(name.strip("/"))
-        source = "subscription" if parsed is not None and settings.local_mode else models["token_source"]
-        entries.append((name, source, parsed[0] if parsed is not None and source == "subscription" else None))
-    return entries
+    return [(name, models["token_source"]) for name in names]
 
 
-def _model_config(entry: tuple[str, str, str | None], models: dict[str, Any]) -> dict[str, Any]:
+def _model_config(entry: tuple[str, str], models: dict[str, Any]) -> dict[str, Any]:
     """Build the request model config of one ``_model_entries`` entry.
 
     Args:
-        entry: The model's name, token source and CLI.
+        entry: The model's name and token source.
         models: The draft's models part, read for the model's provider routing.
 
     Returns:
         The model config of the run request.
     """
-    name, source, cli = entry
+    name, source = entry
     routing = (models.get("provider_routing") or {}).get(name)
     return {
         "name": name,
         "token_source": source,
-        **({"cli_provider": cli} if cli else {}),
         **({"provider_routing": routing} if routing else {}),
     }
 
@@ -717,7 +716,7 @@ def routing_issues(models: dict[str, Any]) -> list[str]:
         models: The draft's models part.
 
     Returns:
-        One issue for each routed model on a subscription or a non-OpenRouter key.
+        One issue for each routed model on a non-OpenRouter key.
     """
     return [
         f"provider_routing applies only to managed models or an OpenRouter key. Remove it from '{entry[0]}'."
@@ -736,10 +735,8 @@ def _reaches_openrouter(config: dict[str, Any]) -> bool:
         config: A ``_model_config`` result.
 
     Returns:
-        False for a subscription model or a config that does not validate.
+        False for a config that does not validate.
     """
-    if config["token_source"] == "subscription":
-        return False
     try:
         return routes_through_openrouter(ModelConfig.model_validate(config))
     except ValidationError:
@@ -760,20 +757,17 @@ def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]
         The issues and the notes.
     """
     entries = _model_entries(models)
-    sources = {source for _, source, _ in entries}
+    sources = {source for _, source in entries}
+    # A draft saved before SKY-1208 can still name the removed CLI subscription source.
+    if sources - {"managed", "byok"}:
+        return ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."], []
     if settings.local_mode and "managed" in sources:
-        return ["The Mac app cannot use managed models. Use token_source 'subscription' or 'byok'."], []
-    if not settings.local_mode and "subscription" in sources:
-        return ["A subscription model runs only in the Mac app. Use token_source 'managed' or 'byok'."], []
-    issues = [
-        f"Name the subscription model '{name}' as subscription/<codex|claude|antigravity>/<model>, so Skynet knows the CLI."
-        for name, source, cli in entries
-        if source == "subscription" and cli is None
-    ]
+        return ["The Mac app cannot use managed models. Use token_source 'byok'."], []
     if "managed" not in sources:
-        return issues, ["Skynet cannot check a model on your own key or subscription before the run starts."]
+        return [], ["Skynet cannot check a model on your own key before the run starts."]
+    issues: list[str] = []
     with http_client() as client:
-        for name, source, _cli in entries:
+        for name, source in entries:
             if call_hold_cents(name, source, client=client) is None:
                 issues.append(f"Skynet has no verified price for model '{name}'. Choose another model.")
     return issues, []
@@ -847,6 +841,8 @@ def build_request(spec: dict[str, Any]) -> BlackboxRunRequest:
         "staged_dataset_id": data.get("staged_dataset_id"),
         "input_fields": data.get("input_fields") or [],
         "expected_field": data.get("expected_field"),
+        # A draft without a split, or from before SKY-1196, keeps the 70/15/15 default.
+        "split": data.get("split"),
         "budget": spec.get("budget") or {},
         "strategy": {"mode": "single", "engine": spec["engine"]["engine"]},
         "target": {
@@ -885,7 +881,7 @@ def repo_floor_cents(spec: dict[str, Any], http_client: Callable[[], httpx.Clien
     """Estimate the smallest spending limit a repository draft can start with.
 
     It mirrors the wizard and ``check_run``: the boxes' hold plus one call of
-    the dearest model. A run on the user's subscription needs only the boxes.
+    the dearest model.
 
     Args:
         spec: The whole draft.
@@ -897,11 +893,9 @@ def repo_floor_cents(spec: dict[str, Any], http_client: Callable[[], httpx.Clien
     entries = _model_entries(spec["models"])
     boxes = math.ceil(box_hold_cents())
     unpriced: list[str] = []
-    if all(source == "subscription" for _, source, _cli in entries):
-        return boxes, unpriced
     holds: list[Decimal] = []
     with http_client() as client:
-        for name, source, _cli in entries:
+        for name, source in entries:
             hold = call_hold_cents(name, source, client=client)
             if hold is None:
                 unpriced.append(name)
@@ -1016,10 +1010,9 @@ def review_draft(
     # A capped run takes its budget in leases, so the limit needs at least one lease. A setup check
     # that bills the balance takes none of the limit; one that bills the limit spends up to the floor
     # and must keep one lease for the run, as submit requires (SKY-925). A local BYOK run with a limit
-    # takes leases too, so submit asks it for one lease. A local subscription run settles each call on
-    # the limit with no lease (SKY-1144), and a judge session charges each scored call directly and
-    # takes no lease (SKY-923).
-    if judge_session or takes_no_lease(request.reflection_model_settings.token_source, request.token_source):
+    # takes leases too, so submit asks it for one lease. A judge session charges each scored call
+    # directly and takes no lease (SKY-923).
+    if judge_session:
         minimum = floor
     elif settings.local_mode or bills_setup_from_wallet(job_store.engine, user.username):
         minimum = max(floor, CHUNK_CENTS)
@@ -1156,7 +1149,7 @@ def preflight_draft(
     # gets the BYOK refusal and no budget row (SKY-960). A copy keeps the request as the
     # check reads it; the check runs the same gate again.
     gated = request.model_copy(deep=True)
-    fill_proposer_host_cli(job_store, user.username, gated)
+    check_subscription_clis(gated)
     configs, _ = normalize_model_token_sources(gated)
     _admit_byok_models(
         job_store,
@@ -1321,10 +1314,13 @@ def judge_draft(
             )
         )
     provider = repo_hosts.provider_of(spec.get("repository") or {})
-    if provider == github.PROVIDER:
-        token = _github_token(job_store, user.username)
-    else:
-        token = _github_token(job_store, user.username, provider)
+    token = None
+    # The Mac app's judge fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+    if git_access.method_for(provider) is None:
+        if provider == github.PROVIDER:
+            token = _github_token(job_store, user.username)
+        else:
+            token = _github_token(job_store, user.username, provider)
     if job is None or is_opening(job):
         request, key, budget_key = _ready_request(
             spec,
@@ -1607,6 +1603,13 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         ] = None,
         input_fields: Annotated[list[str] | None, Field(description="Staged columns that form a case.")] = None,
         expected_field: Annotated[str | None, Field(description="Staged column with the expected answer.")] = None,
+        split: Annotated[
+            SplitFractions | None,
+            Field(
+                description="Train/validation/test fractions that sum to 1.0. Unset keeps 70/15/15;"
+                ' {"train": 1.0, "val": 0.0, "test": 0.0} holds nothing out.'
+            ),
+        ] = None,
     ) -> dict[str, Any]:
         """Set the cases the scorer runs on. Optional: skip it when the scorer needs no cases.
 
@@ -1620,6 +1623,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
                 "staged_dataset_id": staged_dataset_id,
                 "input_fields": input_fields or [],
                 "expected_field": expected_field,
+                "split": split.model_dump() if split else None,
             }
             if cases or staged_dataset_id
             else None
@@ -1729,7 +1733,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         ],
         token_source: Annotated[
             TokenSource,
-            Field(description="managed: Skynet pays and charges you; byok: your key; subscription: your CLI."),
+            Field(description="managed: Skynet pays and charges you; byok: your key."),
         ] = "managed",
         extra_models: Annotated[
             list[str],

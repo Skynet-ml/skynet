@@ -23,7 +23,7 @@ registerHooks({
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { RepoLookupError, RepoPicker, isOtherHostUrl, pastedRepoPath } = await import("./RepoPicker");
+const { RepoLookupError, RepoPicker, githubRepoPath, isOtherHostUrl, pastedRepoPath } = await import("./RepoPicker");
 
 const HEBREW = /[֐-׿]/;
 const otherHost = new ApiError("connectors.other_repo_host", {
@@ -58,6 +58,25 @@ void describe("RepoLookupError", () => {
     setClientLocale("en");
     const html = renderToStaticMarkup(<RepoLookupError error={new Error("socket hang up")} />);
     assert.doesNotMatch(html, /socket hang up/);
+  });
+});
+
+// SKY-1239: the Mac picker takes a typed or pasted GitHub repository when its git cannot list.
+void describe("githubRepoPath", () => {
+  void it("reads owner/name, GitHub web URLs and clone addresses", () => {
+    assert.equal(githubRepoPath("octo/app"), "octo/app");
+    assert.equal(githubRepoPath("https://github.com/octo/app"), "octo/app");
+    assert.equal(githubRepoPath("https://www.github.com/octo/app.git"), "octo/app");
+    assert.equal(githubRepoPath("https://github.com/octo/app/tree/main/src"), "octo/app");
+    assert.equal(githubRepoPath("git@github.com:octo/app.git"), "octo/app");
+  });
+
+  void it("refuses other hosts and text that is no repository", () => {
+    assert.equal(githubRepoPath("https://gitlab.com/octo/app"), null);
+    assert.equal(githubRepoPath("git@gitlab.com:octo/app.git"), null);
+    assert.equal(githubRepoPath("https://github.com/octo"), null);
+    assert.equal(githubRepoPath("octo"), null);
+    assert.equal(githubRepoPath("not a url://x"), null);
   });
 });
 
@@ -153,6 +172,84 @@ void describe("RepoPicker in a DOM", () => {
   });
 
   after(() => dom.window.close());
+
+  /** Mount a picker in a tooltip provider, let its list load, and return its container. */
+  async function mountPicker(host: "github" | "gitlab" | "bitbucket", value: string) {
+    setClientLocale("en");
+    const { createRoot } = await import("react-dom/client");
+    const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    await React.act(async () => {
+      root.render(
+        <TooltipProvider>
+          <RepoPicker value={value} onPick={() => {}} host={host} />
+        </TooltipProvider>,
+      );
+    });
+    await React.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    const unmount = async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    };
+    return { container, unmount };
+  }
+
+  const OWNER_REPO = {
+    full_name: "owner/repo",
+    private: true,
+    description: "A bot that sorts mail",
+    language: "Python",
+    default_branch: "main",
+    updated_at: null,
+    pushed_at: null,
+  };
+
+  void it("opens a listed repository on its own host in a new tab", async () => {
+    answer = () => ({ status: 200, body: { repositories: [OWNER_REPO] } });
+    const cases = [
+      ["github", "https://github.com/owner/repo", "GitHub"],
+      ["gitlab", "https://gitlab.com/owner/repo", "GitLab"],
+      ["bitbucket", "https://bitbucket.org/owner/repo", "Bitbucket"],
+    ] as const;
+    for (const [host, href, name] of cases) {
+      const { container, unmount } = await mountPicker(host, "");
+      try {
+        const link = container.querySelector("li a[href]");
+        assert.ok(link, `no link for ${host}`);
+        assert.equal(link.getAttribute("href"), href);
+        assert.equal(link.getAttribute("target"), "_blank");
+        assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+        assert.match(link.getAttribute("aria-label") ?? "", new RegExp(`${name}: owner/repo`));
+      } finally {
+        await unmount();
+      }
+    }
+  });
+
+  void it("shows only the name and a pencil on the chosen repository card", async () => {
+    answer = () => ({ status: 200, body: { repositories: [OWNER_REPO] } });
+    const { container, unmount } = await mountPicker("github", "owner/repo");
+    try {
+      const text = container.textContent ?? "";
+      assert.match(text, /owner\/repo/);
+      assert.equal(container.querySelector("a"), null, "the chosen card has a link");
+      const buttons = container.querySelectorAll("button");
+      assert.equal(buttons.length, 1);
+      assert.equal(
+        buttons[0]!.getAttribute("aria-label"),
+        buildActiveCatalog("en")["submit.blackbox.repo.change"],
+      );
+      assert.doesNotMatch(text, /A bot that sorts mail/);
+      assert.doesNotMatch(text, /Python/);
+      assert.doesNotMatch(text, /Private|Public/);
+    } finally {
+      await unmount();
+    }
+  });
 
   /** Mount a picker, optionally type ``typed`` into its search, and return its text. */
   async function render(host: "gitlab" | "bitbucket", typed?: string): Promise<string> {

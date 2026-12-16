@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { getStorageUsage, STORAGE_QUOTA_EVENT, type StorageUsageResponse } from "@/shared/lib/api";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { StorageQuotaModal } from "./StorageQuotaModal";
 
 const BYTES_PER_MB = 1024 * 1024;
@@ -38,7 +39,9 @@ export function StorageQuotaModalHost() {
       setUsage(seedFromDetail((event as CustomEvent).detail));
       setOpen(true);
       setLoading(true);
-      getStorageUsage()
+      // The Mac's own data has no budget (SKY-1187), so a 409 in the Mac app
+      // comes from the web account; show the web figures.
+      getStorageUsage(isLocalMode() ? "hosted" : undefined)
         .then((res) => setUsage(res))
         .catch(() => {
           /* keep the seeded headline; the breakdown just stays empty */

@@ -7,7 +7,6 @@ from unittest.mock import Mock
 
 import pytest
 
-from ...billing.cli_dispatch import THINKING_LABEL_ROLE, CliDispatcher
 from ...local.cli_catalog import CLI_MODELS, cli_model_arg
 from .. import interview_model, model_catalog, model_router
 from ..errors import DomainError
@@ -102,27 +101,15 @@ def test_stale_managed_pick_runs_the_default(monkeypatch: pytest.MonkeyPatch) ->
 
 
 @pytest.mark.parametrize("slug", ["anthropic/claude-haiku-4.5", "anthropic/claude-sonnet-4.5"])
-def test_removed_cli_model_runs_the_cli_default(slug: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Route a stored removed CLI selection to the CLI default, at routing and at dispatch.
+def test_removed_cli_model_runs_the_cli_default(slug: str) -> None:
+    """Run a stored removed CLI selection on the CLI default.
 
     Args:
         slug: Removed Claude model.
-        monkeypatch: Enable local routing without starting a process.
     """
-    monkeypatch.setattr(model_router.settings, "local_mode", True)
     assert slug not in CLI_MODELS["claude"]
     default = next(iter(CLI_MODELS["claude"]))
-    assert model_router.route_menu_model(f"subscription/claude/{slug}") == f"subscription/claude/{default}"
-    assert CliDispatcher(None, "claude", slug, "agent", SimpleNamespace(local_mode=True)).model == default
     assert cli_model_arg("claude", slug) == CLI_MODELS["claude"][default]
-
-
-def test_internal_label_keeps_fixed_haiku() -> None:
-    """Keep the fixed label model without exposing it as a user selection."""
-    dispatcher = CliDispatcher(
-        None, "claude", "anthropic/claude-haiku-4.5", THINKING_LABEL_ROLE, SimpleNamespace(local_mode=True)
-    )
-    assert dispatcher.model == "anthropic/claude-haiku-4.5"
 
 
 @pytest.mark.parametrize("levels", [[], ["none"], ["low", "high"]])

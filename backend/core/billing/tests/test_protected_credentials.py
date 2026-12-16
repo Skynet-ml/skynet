@@ -531,48 +531,19 @@ def test_repo_secret_without_value_or_reference_is_refused(harness: _Harness) ->
         )
 
 
-def test_local_subscription_model_passes_without_provider_credentials(
-    harness: _Harness, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Keep a local subscription role on its CLI and drop any endpoint or key it carries.
+@pytest.mark.parametrize("local_mode", [True, False], ids=["local_mode", "hosted"])
+def test_subscription_model_is_refused(harness: _Harness, monkeypatch: pytest.MonkeyPatch, local_mode: bool) -> None:
+    """Refuse the removed CLI subscription source in every mode (SKY-1208).
 
     Args:
         harness: Encrypted vault with no saved connections.
-        monkeypatch: Turns local mode on.
+        monkeypatch: Sets local mode.
+        local_mode: Whether the Mac app runs.
     """
-    monkeypatch.setattr(settings, "local_mode", True)
-    payload = {
-        "model_config": {
-            "name": "anthropic/claude-haiku-4.5",
-            "token_source": "subscription",
-            "cli_provider": "claude",
-            "base_url": "https://openrouter.ai/api/v1",
-            "byok_provider": "openrouter",
-            "extra": {"api_key": "fixture-leak", "temperature": 0},
-        }
-    }
-
-    resolved = prepare_protected_credentials(payload, username="alice", vault=harness.vault)
-
-    assert resolved["model_config"] == {
-        "name": "anthropic/claude-haiku-4.5",
-        "token_source": "subscription",
-        "cli_provider": "claude",
-        "extra": {"temperature": 0},
-    }
-
-
-def test_hosted_subscription_model_is_refused(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse a subscription role outside local mode, where no CLI can serve it.
-
-    Args:
-        harness: Encrypted vault with no saved connections.
-        monkeypatch: Keeps local mode off.
-    """
-    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "local_mode", local_mode)
     payload = {"model_config": {"name": "anthropic/claude-haiku-4.5", "token_source": "subscription"}}
 
-    with pytest.raises(ValueError, match="only in local mode"):
+    with pytest.raises(ValueError, match="must be managed or byok"):
         prepare_protected_credentials(payload, username="alice", vault=harness.vault)
 
 

@@ -28,6 +28,7 @@ const {
   inputsFromRoles,
   inputsIssue,
   inputsWithRoles,
+  normalizedSplit,
   rolesFromFields,
   rowsToCases,
   singleInputCase,
@@ -99,6 +100,27 @@ test("a zero test fraction holds nothing out", () => {
   const counts = heldOutCounts(20, { train: 0.8, val: 0.2, test: 0 }, "pairs");
   assert.equal(counts.test, 0);
   assert.equal(counts.heldOut, false);
+});
+
+test("a split that sums to one never leaves train empty (SKY-1196)", () => {
+  for (const total of [3, 20]) {
+    const all = { train: total, val: 0, test: 0, heldOut: false };
+    assert.deepEqual(heldOutCounts(total, { train: 1, val: 0, test: 0 }, "pairs"), all);
+    assert.deepEqual(heldOutCounts(total, { train: 0, val: 1, test: 0 }, "pairs"), all);
+    assert.deepEqual(heldOutCounts(total, { train: 0, val: 0, test: 1 }, "pairs"), all);
+  }
+  assert.deepEqual(heldOutCounts(20, { train: 0, val: 0.5, test: 0.5 }, "pairs"), {
+    train: 10,
+    val: 0,
+    test: 10,
+    heldOut: true,
+  });
+  assert.deepEqual(heldOutCounts(20, { train: 0.5, val: 0.3, test: 0.2 }, "pairs"), {
+    train: 10,
+    val: 6,
+    test: 4,
+    heldOut: true,
+  });
 });
 
 test("the inputs gate names what is missing", () => {
@@ -247,4 +269,31 @@ test("a wizard that mounts later keeps the agent's roles; the live event gets no
   );
   const handoff = { address: "input", lat: "ignore" } as const;
   assert.deepEqual(stagedDatasetRoles({ column_roles: handoff }, columns, shared), handoff);
+});
+
+test("a split that only rounds to 1.00 is scaled to sum to exactly 1 (SKY-1196)", () => {
+  const split = normalizedSplit({ train: 0.7, val: 0.15, test: 0.149 });
+  assert.ok(Math.abs(split.train + split.val + split.test - 1) < 1e-12);
+  assert.ok(Math.abs(split.train - 0.7 / 0.999) < 1e-12);
+  assert.ok(split.test > 0.149);
+  const exact = { train: 0.7, val: 0.15, test: 0.15 };
+  assert.equal(normalizedSplit(exact), exact);
+  const empty = { train: 0, val: 0, test: 0 };
+  assert.equal(normalizedSplit(empty), empty);
+});
+
+test("the field counts follow the run: train never empty and the split scaled to 1 (SKY-1196)", () => {
+  assert.deepEqual(heldOutCounts(20, { train: 0, val: 0.5, test: 0.5 }, "pairs"), {
+    train: 10,
+    val: 0,
+    test: 10,
+    heldOut: true,
+  });
+  assert.equal(heldOutCounts(1000, { train: 0.7, val: 0.15, test: 0.149 }, "pairs").train, 701);
+});
+
+test("a zero part stays zero when the split is scaled (SKY-1196)", () => {
+  const split = { train: 0.795, val: 0.2, test: 0 };
+  assert.equal(normalizedSplit(split).test, 0);
+  assert.equal(heldOutCounts(100, split, "pairs").test, 0);
 });

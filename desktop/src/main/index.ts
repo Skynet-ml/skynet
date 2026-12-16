@@ -1,11 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
-import { APP_SCHEME, appUrlFromArgv, appWindowUrl, HOSTED_APP_ORIGINS, hostedAppOrigin, parseLinkCallback, appDocsUrl } from "./app-url";
-import { createFolderIn, isAppPageSender, rememberPickedFolder } from "./folders";
-import { HostedLinkClient, type LinkCheck, watchLink } from "./hosted-link";
+import { APP_SCHEME, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl } from "./app-url";
+import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
+import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
-import { childPath, containerBin, probeClis, probeDocker, readCliLimits, searchDirs, type DockerStatus } from "./cli-detect";
+import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
 import { buildLogReport } from "./log-report";
@@ -23,7 +23,7 @@ import {
   type CopyChoice,
 } from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadOrCreateSecrets } from "./secrets";
+import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
@@ -61,15 +61,14 @@ if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_T
 }
 
 // The web app picks its language from Accept-Language, which Chromium takes
-// from its own locale (the system language). A forced onboarding language must
-// change that locale too, or the web app stays in the system language.
+// from its own locale (the system language). A forced language must change that
+// locale, or the web app stays in the system language.
 if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG === "he") {
   app.commandLine.appendSwitch("lang", process.env.SKYNET_DESKTOP_LANG);
 }
 
 let win: BrowserWindow | null = null;
-let state: OnboardingState = { kind: "checking", clis: [], runtime: null };
-let acceptedRateCap = false;
+let state: OnboardingState = { kind: "checking", runtime: null };
 let busy = false;
 let quitting = false;
 let relaunchAfterQuit = false;
@@ -103,22 +102,41 @@ let setupHeight = SETUP_SIZE.height;
 
 const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
+// Signed out, the window shows a full sign-in page as the Claude app does,
+// not a setup card, so it keeps one fixed size.
+const SIGN_IN_SIZE = { width: 600, height: 590 };
+
+/**
+ * The window shows the sign-in screen. The first hosted check at startup is
+ * "waiting" too, but it keeps the setup checklist; a browser sign-in that
+ * the user started (signInUrl) keeps the sign-in screen.
+ */
+const onSignInScreen = () => state.kind === "sign_in" && (state.signIn !== "waiting" || signInUrl !== null);
+
 function setState(next: OnboardingState): void {
+  const wasSignIn = onSignInScreen();
   state = next;
+  if (onSignInScreen() && !wasSignIn) useSignInSize();
+  // openApp sizes the window for the web app itself.
+  else if (wasSignIn && !onSignInScreen() && next.kind !== "ready") useSetupSize();
   log(`state ${next.kind}${next.step ? ` (${next.step})` : ""}${next.error ? `: ${next.error}` : ""}`);
   win?.webContents.send("onboarding:state", state);
-}
-
-function locale(): "en" | "he" {
-  const forced = process.env.SKYNET_DESKTOP_LANG;
-  if (forced === "en" || forced === "he") return forced;
-  return app.getLocale().toLowerCase().startsWith("he") ? "he" : "en";
 }
 
 function useSetupSize(): void {
   if (!win) return;
   win.setMinimumSize(SETUP_SIZE.width, SETUP_SIZE.height);
   win.setContentSize(SETUP_SIZE.width, setupHeight);
+  win.setResizable(false);
+  win.setMaximizable(false);
+  win.setFullScreenable(false);
+  win.center();
+}
+
+function useSignInSize(): void {
+  if (!win) return;
+  win.setContentSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
+  win.setMinimumSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
   win.setResizable(false);
   win.setMaximizable(false);
   win.setFullScreenable(false);
@@ -194,7 +212,7 @@ function showOnboarding(next?: OnboardingState): void {
   reportedTheme = null;
   applyTheme();
   useSetupSize();
-  void win?.loadFile(path.join(__dirname, "..", "renderer", "index.html"), { query: { lang: locale() } });
+  void win?.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
 
 /**
@@ -237,26 +255,19 @@ async function check(): Promise<void> {
       });
     }
     await stopStack();
-    setState({ kind: "checking", clis: [], runtime: null });
+    setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
     const loginPath = childPath(login.path);
     const env = buildChildEnv(process.env, { PATH: loginPath });
     const dirs = searchDirs(login.path);
     const bin = containerBin(bundledContainerBin(resourcesDir));
-    const [runtime, clis, docker] = await Promise.all([
+    const [runtime, docker] = await Promise.all([
       ensureRuntime(bin, process.getSystemVersion(), env),
-      probeClis(dirs, env),
       probeDocker(dirs, env),
     ]);
     if (runtime.error) log(`container runtime: ${runtime.error}`);
     dockerStatus = docker;
-    const next = computeOnboardingState({
-      runtime,
-      clis,
-      limits: readCliLimits(localStateDir),
-      now: new Date(),
-      acceptedRateCap,
-    });
+    const next = computeOnboardingState({ runtime });
     setState(next);
     if (next.kind !== "starting") return;
     runtimeCtx = { bin: runtime.path as string, env, log };
@@ -286,10 +297,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     setState({ ...base, kind: "starting", step: name, timeline });
   };
   const ctx = runtimeCtx as RuntimeCtx;
+  // The CLIs run only in helper and run VMs from their login folders (SKY-1219), so no host CLI path goes to the backend.
   const binEnv: Record<string, string> = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin };
-  for (const cli of base.clis) {
-    if (cli.path && cli.versionOk) binEnv[`APP_${cli.id.toUpperCase()}_BIN`] = cli.path;
-  }
 
   step("secrets");
   const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir);
@@ -332,6 +341,11 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
+  const secretsFile = writeStackSecrets(dataDir, {
+    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
+    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+    AUTH_SECRET: secrets.authSecret,
+  });
   const uvEnv = buildChildEnv(process.env, {
     PATH: loginPath,
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
@@ -348,8 +362,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // never disagree.
     PORT: String(ports.api),
     WORKER_ENABLED: "true",
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
-    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+    APP_SECRETS_FILE: secretsFile,
     ALLOWED_ORIGINS: feOrigin,
     // The MCP OAuth authorize step sends the browser to this origin's
     // /mcp/authorize consent page, so outside agents connect as on the web.
@@ -408,8 +421,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
       HOSTNAME: "127.0.0.1",
       APP_LOCAL_MODE: "1",
       API_URL: apiOrigin,
-      AUTH_SECRET: secrets.authSecret,
-      BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
+      APP_SECRETS_FILE: secretsFile,
       AUTH_URL: feOrigin,
       APP_HOSTED_APP_URL: hostedOrigin,
     }),
@@ -459,8 +471,9 @@ async function applyLinkCheck(result: LinkCheck): Promise<void> {
   if (quitting || state.kind !== "sign_in") return;
   if (result === "linked") return openApp();
   if (result === "signed_out") {
-    setState({ ...state, signIn: "waiting", error: undefined });
-    return signIn();
+    // As in the Claude app, a signed-out window shows only the sign-in step.
+    // The browser opens when the user asks for it, not on its own.
+    return setState({ ...state, signIn: "signed_out", error: undefined });
   }
   if (result === "failed") {
     // Hosted answered but did not confirm the link: "Try again" starts a new
@@ -538,6 +551,8 @@ async function openApp(): Promise<void> {
 async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
   if (quitting || state.kind !== "ready") return;
   linkEpoch += 1;
+  // A sign-out from the web app comes while the watcher still runs.
+  stopLinkWatch?.();
   stopLinkWatch = null;
   if (result === "signed_out") log("the account link is gone; asking for a sign-in again");
   showOnboarding({ ...state, kind: "sign_in", url: undefined, signIn: "waiting", error: undefined });
@@ -550,18 +565,18 @@ async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
  * back to handleAppUrl. Without a hosted link (or on an error) the onboarding
  * card offers a retry.
  */
-async function signIn(): Promise<void> {
+async function signIn(provider?: SignInProvider): Promise<void> {
   if (state.kind !== "sign_in" || !hostedLink) return;
   // "Try again" on the unreachable step first asks hosted again; a Mac that is
   // still linked then opens without a new sign-in.
-  if (state.signIn === "unreachable") return recheckLink();
+  if (state.signIn === "unreachable" && !provider) return recheckLink();
   // A new sign-in replaces the timed check and drops a check that still runs;
   // a second start() would open a second browser tab.
   stopReconnect();
   linkEpoch += 1;
   let result;
   try {
-    result = await hostedLink.start();
+    result = await hostedLink.start(provider);
   } catch (err) {
     result = { ok: false as const, reason: "failed" as const, detail: err instanceof Error ? err.message : String(err) };
   }
@@ -587,11 +602,41 @@ async function openSignInPage(): Promise<void> {
   }
 }
 
-/** The browser opened skynet://link/callback: finish the link, or show the retry card. */
+/** True when the window shows the local web app (not the onboarding page). */
+function showsWebApp(): boolean {
+  const current = win?.webContents.getURL();
+  return !!current && frontendUrl !== null && appWindowUrl(current, frontendUrl) === current;
+}
+
+/**
+ * The last connector result that the web app did not get yet. A cold start
+ * shows the onboarding page first, so the result waits for the web app.
+ */
+let pendingConnectorsChange: Omit<ConnectorsCallback, "kind"> | null = null;
+
+function sendConnectorsChanged(): void {
+  if (!pendingConnectorsChange || !showsWebApp()) return;
+  win?.webContents.send("connectors:changed", pendingConnectorsChange);
+  pendingConnectorsChange = null;
+}
+
+/**
+ * The browser opened a skynet:// URL: finish the account link, show the
+ * window, or tell the web app that a connector sign-in ended.
+ */
 async function handleAppUrl(raw: string): Promise<void> {
+  const connectors = parseConnectorsCallback(raw);
+  if (connectors) {
+    if (win?.isMinimized()) win.restore();
+    win?.focus();
+    log(`connector sign-in ended: ${connectors.status}`);
+    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, handle: connectors.handle, error: connectors.error };
+    return sendConnectorsChanged();
+  }
   const callback = parseLinkCallback(raw);
   if (!callback) {
-    // The local link callback page opens skynet://open to bring the app back.
+    // skynet://open only asks to show the window. No Skynet page sends it
+    // since the local callback page went away (SKY-1193); a typed URL still works.
     if (isOpenAppUrl(raw)) {
       if (win?.isMinimized()) win.restore();
       win?.focus();
@@ -749,6 +794,7 @@ function createWindow(): void {
   // Full screen hides the traffic lights, so the page needs no room for them.
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
+  win.webContents.on("did-finish-load", sendConnectorsChanged);
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -776,18 +822,11 @@ ipcMain.handle("onboarding:recheck", () => {
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
   if (copyChoice.offer(state.kind, busy, choice)) void check();
 });
-ipcMain.handle("onboarding:continue", () => {
-  acceptedRateCap = true;
-  void check();
-});
-ipcMain.handle("onboarding:copy", (_event, text: unknown) => {
-  if (typeof text === "string" && text.length < 500) clipboard.writeText(text);
-});
 ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   if (typeof height !== "number" || !Number.isFinite(height)) return;
   // openApp sends "ready" to this page before loadURL replaces it; a fit from that
   // last render would shrink the app window back to the setup size.
-  if (state.kind === "ready" || !win?.webContents.getURL().startsWith("file:")) return;
+  if (state.kind === "ready" || onSignInScreen() || !win?.webContents.getURL().startsWith("file:")) return;
   const before = win.getBounds();
   // A programmatic move or resize skips the macOS on-screen constrain, so keep the
   // window inside the work area (below the menu bar, above the Dock). The page
@@ -819,8 +858,29 @@ ipcMain.handle("onboarding:copy-logs", () => {
     }),
   );
 });
-ipcMain.handle("onboarding:sign-in", () => {
-  void signIn();
+ipcMain.handle("onboarding:sign-in", (_event, provider: unknown) => {
+  void signIn(provider === "google" || provider === "github" ? provider : undefined);
+});
+ipcMain.handle("onboarding:email-start", async (event, email: unknown): Promise<EmailResult> => {
+  if (!fromOnboardingPage(event) || state.kind !== "sign_in" || !hostedLink) return { ok: false, code: "desktop.not_ready" };
+  if (typeof email !== "string" || email.length > 320) return { ok: false, code: "accounts.invalid_email" };
+  return hostedLink.emailStart(email);
+});
+ipcMain.handle("onboarding:email-verify", async (event, input: unknown): Promise<EmailResult> => {
+  if (!fromOnboardingPage(event) || state.kind !== "sign_in" || !hostedLink || finishingSignIn) {
+    return { ok: false, code: "desktop.not_ready" };
+  }
+  const verify = parseEmailVerify(input);
+  if (!verify) return { ok: false, code: "desktop.invalid_code" };
+  // The same guard as the skynet:// finish: one sign-in ends at a time.
+  finishingSignIn = true;
+  try {
+    const result = await hostedLink.emailVerify(verify);
+    if (result.ok) await openApp();
+    return result;
+  } finally {
+    finishingSignIn = false;
+  }
 });
 ipcMain.on("theme:changed", (event, value: unknown) => {
   const theme = parseTheme(value);
@@ -828,6 +888,12 @@ ipcMain.on("theme:changed", (event, value: unknown) => {
   reportedTheme = theme;
   applyTheme();
 });
+
+/** True when a call comes from the bundled onboarding page in the main frame of the app window. */
+function fromOnboardingPage(event: IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  return win !== null && event.sender === win.webContents && frame === event.sender.mainFrame && frame.url.startsWith("file:");
+}
 
 /** True when a folder call comes from the local web app page in the app window. */
 function fromAppPage(event: IpcMainInvokeEvent): boolean {
@@ -842,6 +908,13 @@ function fromAppPage(event: IpcMainInvokeEvent): boolean {
   );
 }
 
+// The web app's "Log out" removes the link. Block the window at once instead
+// of after the next link check, so the app is not usable while signed out.
+ipcMain.handle("account:signed-out", async (event) => {
+  if (!fromAppPage(event) || !hostedLink) return;
+  const linked = await hostedLink.linked().catch(() => true);
+  if (!linked) await linkLost("signed_out");
+});
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
@@ -850,6 +923,11 @@ ipcMain.handle("folders:pick", async (event) => {
 ipcMain.handle("folders:create", (event, name: unknown) => {
   if (!fromAppPage(event)) return null;
   return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
+});
+// A file link in a chat bound to a picked folder. A runnable file only shows in Finder.
+ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return openPickedFile(localStateDir, folder, file, reveal, shell);
 });
 
 /**

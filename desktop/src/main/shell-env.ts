@@ -1,13 +1,13 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { SECRET_ENV_KEYS } from "./secrets";
 
 /**
  * The only variables a child inherits from the app's environment (§1.7). Every
  * other variable is dropped, so no provider key, base URL, profile, federation
  * id, socket or config switch reaches claude, codex or the stack. The
- * stack gets its settings (APP_*, REMOTE_DB_URL, ports, secrets) as explicit
- * overrides from index.ts, never from the user's shell.
- * CLAUDE_CODE_OAUTH_TOKEN stays: it is the subscription login itself.
+ * stack gets its settings (APP_*, ports) as explicit overrides from index.ts,
+ * never from the user's shell. Its secrets are in a file (writeStackSecrets).
  * The DOCKER_* keys select the Docker daemon (Colima, remote contexts); they
  * carry no provider credential.
  */
@@ -21,7 +21,6 @@ export const ALLOWED_ENV_KEYS = [
   "LANG",
   "TERM",
   "TZ",
-  "CLAUDE_CODE_OAUTH_TOKEN",
   "CLAUDE_CONFIG_DIR",
   "CODEX_HOME",
   "HTTP_PROXY",
@@ -47,11 +46,11 @@ export const ALLOWED_ENV_KEYS = [
 export const ALLOWED_ENV_PREFIXES = ["LC_", "XDG_"] as const;
 
 /** Whether a child may inherit this variable from the app's environment. */
-export function isAllowedEnvKey(key: string): boolean {
+function isAllowedEnvKey(key: string): boolean {
   return (ALLOWED_ENV_KEYS as readonly string[]).includes(key) || ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
 }
 
-export const LOGIN_SHELL_TIMEOUT_MS = 10_000;
+const LOGIN_SHELL_TIMEOUT_MS = 10_000;
 
 /** The PATH used when the login shell cannot be read. */
 export function fallbackPath(home: string = os.homedir()): string {
@@ -162,7 +161,9 @@ export async function loginShellPath(
  * env, plus explicit overrides. CLI checks pass only PATH; the stack passes its
  * own settings. ELECTRON_RUN_AS_NODE is not allowed, so a stray inherited copy
  * (it turns every spawned Electron binary into plain Node) is dropped, while an
- * explicit override still sets it for the bundled web server.
+ * explicit override still sets it for the bundled web server. A secret
+ * override throws: the stack reads its secrets from the file that
+ * APP_SECRETS_FILE names (SKY-1182).
  */
 export function buildChildEnv(
   base: NodeJS.ProcessEnv,
@@ -173,6 +174,7 @@ export function buildChildEnv(
     if (value !== undefined && isAllowedEnvKey(key)) env[key] = value;
   }
   for (const [key, value] of Object.entries(overrides)) {
+    if ((SECRET_ENV_KEYS as readonly string[]).includes(key)) throw new Error(`${key} goes in the secrets file, not in the environment`);
     if (value === undefined) delete env[key];
     else env[key] = value;
   }

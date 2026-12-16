@@ -67,7 +67,7 @@ L'esecuzione si arresta quando raggiunge il suo limite di spesa. Leggi [Fatturaz
 
 ## Sicurezza
 
-- Ogni client riceve una propria autorizzazione. Il client non vede mai la tua password.
+- Ogni client riceve una propria autorizzazione. Il client non vede mai i tuoi codici di accesso.
 - L'accesso usa PKCE (S256). Il client si registra tramite registrazione dinamica del client o un documento di metadati del client ID.
 - I token di accesso scadono dopo 1 ora. Il client li rinnova con un refresh token.
 - Un refresh token scade dopo 30 giorni di inutilizzo. Un'autorizzazione dura al massimo 90 giorni. Dopo devi approvare di nuovo la connessione.

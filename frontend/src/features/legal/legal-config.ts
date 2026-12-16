@@ -14,7 +14,7 @@ export const LEGAL_CONFIG = {
 
   // Date shown on both documents (ISO, formatted per UI locale). Update it
   // whenever the text changes.
-  lastUpdated: "2026-11-27",
+  lastUpdated: "2026-12-13",
 
   // The service is operated by an individual (sole proprietor); this legal name is
   // the operating party and, for the Privacy Policy, the data controller.

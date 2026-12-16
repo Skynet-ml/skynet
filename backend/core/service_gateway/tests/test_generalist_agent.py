@@ -28,7 +28,6 @@ from sqlalchemy.pool import StaticPool
 
 from core.api import mcp_mount
 from core.api.auth import get_authenticated_user
-from core.api.errors import DomainError
 from core.api.routers import artifact_library as library_router
 from core.api.routers import artifacts as artifacts_router
 from core.api.routers.artifact_bridge import MAX_NEW_COLUMNS
@@ -38,7 +37,7 @@ from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_r
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.local.picked_folders import is_picked
-from core.service_gateway.agents import connector_tools, docs_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
@@ -79,6 +78,7 @@ from core.service_gateway.agents.generalist import (
     note_sample_language,
     plan_tool,
     scope_wizard_tool,
+    screen_fields,
     screen_nav_tools,
     screen_signature,
     screen_snapshot,
@@ -104,7 +104,6 @@ from core.storage.models import (
     AgentMessageModel,
     ArtifactJobModel,
     Base,
-    UserConnectorModel,
 )
 
 from .test_pi_react import _ScriptedLM as _PiScriptedLM
@@ -194,6 +193,36 @@ def test_order_allows_name_and_task_in_one_patch() -> None:
     """A single patch may set the name AND the task — each satisfies its own step."""
     patch = {"job_name": "My run", "task_objective": "x", "repository": "acme/bot"}
     assert validate_wizard_patch_order(patch, WizardState()) is None
+
+
+def test_order_allows_a_branch_with_its_repository() -> None:
+    """The branch belongs to the Task step, so it may follow the repository in one patch or later."""
+    named = WizardState(job_name="My run", task_objective="x")
+    assert validate_wizard_patch_order({"repository": "acme/bot", "repo_branch": "dev"}, named) is None
+    assert validate_wizard_patch_order({"repo_branch": "dev"}, WizardState(**named, repository="acme/bot")) is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        WizardState(job_name="My run", task_objective="x"),
+        WizardState(job_name="My run", task_objective="x", repo_provider="local", repo_path="/tmp/app"),
+    ],
+)
+def test_order_refuses_a_branch_without_a_repository(state: WizardState) -> None:
+    """A branch with no repository, or for a local folder, has nothing to name, so it is refused.
+
+    Args:
+        state: A wizard with no repository.
+    """
+    err = validate_wizard_patch_order({"repo_branch": "dev"}, state)
+    assert err is not None
+    assert "repository" in err
+
+
+def test_artifact_screen_shows_the_branch() -> None:
+    """The Repository screen's agent can set the branch the user names."""
+    assert "repo_branch" in screen_fields("artifact")
 
 
 def test_order_rejects_inputs_before_task() -> None:
@@ -1396,6 +1425,13 @@ def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
     assert "create_github_repository" in SCREEN_FOCUS["artifact"]
 
 
+def test_repository_prompt_sets_the_branch_the_user_names() -> None:
+    """The Repository agent sets ``repo_branch``; it never says the wizard has no branch setting."""
+    prompt = SCREEN_FOCUS["artifact"]
+    assert "``repo_branch``" in prompt
+    assert "no branch setting" not in prompt
+
+
 def test_a_local_folder_run_completes_the_task_step_with_its_folder_alone() -> None:
     """A local run needs ``repo_path``, not ``repository``; a git run still needs ``repository``."""
     local = cast(
@@ -2468,6 +2504,48 @@ async def test_a_chat_rule_does_not_cover_the_host_shell() -> None:
         assert pending["chat_rule"] is False
 
 
+async def test_a_chat_rule_covers_an_import_only_while_its_read_tool_is_auto() -> None:
+    """In Ask mode "allow for this chat" skips an import card, unless the connection's read tool asks (SKY-1242)."""
+    approvals = {"huggingface_import": "auto"}
+    toolset = mcp_connector_tools.ConnectorToolset([], approvals)
+    flag = _TurnAuthoringFlag()
+    flag.chat_allowed = {"huggingface_import"}
+
+    async def call() -> dict[str, Any] | str:
+        """Call the wrapped import with the connection's approval gate.
+
+        Returns:
+            The approval card, or the tool result.
+        """
+        events: list[dict] = []
+        tool = _wrap_tool_with_approval(
+            _make_fake_tool("huggingface_import", return_value="ran"),
+            trust_mode="ask",
+            registry=ApprovalRegistry(),
+            emit=events.append,
+            outer_loop=asyncio.get_running_loop(),
+            authoring_flag=flag,
+            needs_approval=toolset.needs_approval,
+        )
+        running = asyncio.ensure_future(cast(Any, tool.func)._async_body())
+        for _ in range(200):
+            if running.done():
+                return running.result()
+            if pending := next((e["data"] for e in events if e["event"] == "pending_approval"), None):
+                running.cancel()
+                with suppress(asyncio.CancelledError):
+                    await running
+                return pending
+            await asyncio.sleep(0.01)
+        raise AssertionError("the call neither ran nor asked")
+
+    assert await call() == "ran"
+    approvals["huggingface_import"] = "approve"
+    pending = await call()
+    assert isinstance(pending, dict)
+    assert pending["chat_rule"] is False
+
+
 async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_changes() -> None:
     """With no auto-review (the Mac app, BYOK), Auto-safe asks for a Mac command or a secret change.
 
@@ -3009,6 +3087,17 @@ def test_agent_error_payload_plain_error_has_no_code() -> None:
     assert payload == {"error": "RuntimeError: boom"}
 
 
+def test_agent_error_payload_keeps_only_the_provider_text() -> None:
+    """A subscription limit shows the provider's words, not the litellm wrapper."""
+    limit = "You've hit your weekly limit · resets 11pm (America/New_York) · out of usage credits"
+    exc = dspy.utils.exceptions.LMServerError(
+        f"[litellm_proxy/anthropic/claude-opus-5.5] litellm.BadGatewayError: BadGatewayError: "
+        f"Litellm_proxyException - {limit}"
+    )
+    payload = _agent_error_payload(BaseExceptionGroup("unhandled errors in a TaskGroup", [exc]))
+    assert payload == {"error": limit}
+
+
 def test_always_on_catalog_and_lifecycle_tools_are_reachable() -> None:
     """Sample datasets, the engine and optimizer catalogs, and pause/resume/restart need no wizard progress."""
     allowed = tools_for(cast(WizardState, {}))
@@ -3278,7 +3367,7 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
         "submit",
     ]
     # The second request only appends to the first: the cacheable prefix holds.
-    assert lm.requests[1]["messages"][: len(first)] == first
+    assert lm.requests[1]["messages"][: len(first) - 1] == first[:-1]
     assert events[0]["event"] == "turn_metadata"
     assert events[0]["data"]["allowed_tools"] == [
         "ask_user",
@@ -3801,30 +3890,67 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
     assert stored[-1]["repo_path"] == str(project.resolve())
 
 
-def _linked_chat(monkeypatch: pytest.MonkeyPatch) -> FeedbackTarget:
-    """Store a chat for bob, who linked Hugging Face, while eve linked Google Drive.
+def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = None) -> FeedbackTarget:
+    """Store a chat for bob, whose Hugging Face dataset connection serves browse and import.
 
     Args:
         monkeypatch: The pytest monkeypatch fixture.
+        imported: Collects each import ref; the import fails with a reconnect error when None.
 
     Returns:
         The stored chat's target, which carries the engine and the user.
     """
     monkeypatch.setattr(settings, "firecrawl_api_key", None)
-    monkeypatch.setattr(connector_tools.hf, "current_token", lambda vault, username: "hf-tok")
-    monkeypatch.setattr(connector_tools.hf, "search_datasets", lambda token, search, limit: [{"id": "owner/set"}])
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         session.add(AgentConversationModel(id="c1", username="bob", title="t"))
         session.add(AgentMessageModel(conversation_id="c1", role="user", content="find a dataset"))
-        session.add(
-            UserConnectorModel(username="bob", provider="huggingface", auth_method="token", secret_ciphertext=b"x")
-        )
-        session.add(
-            UserConnectorModel(username="eve", provider="google_drive", auth_method="oauth", secret_ciphertext=b"x")
-        )
         session.commit()
+
+    async def browse(query: str = "") -> str:
+        """Answer as the connection's browse tool.
+
+        Args:
+            query: Ignored.
+
+        Returns:
+            The listing text.
+        """
+        return "owner/set"
+
+    async def import_ref(ref: str, name: str = "") -> dict[str, Any]:
+        """Answer as the import tool.
+
+        Args:
+            ref: The item ref.
+            name: Ignored.
+
+        Returns:
+            The queued result, or a reconnect error.
+        """
+        if imported is None:
+            return {"status": "error", "code": "connectors.reauth", "reconnect": True}
+        imported.append(ref)
+        return {"status": "queued", "tab": {"kind": "data", "ref": "ds1", "preview": True}}
+
+    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return the Hugging Face browse and import tools, both in ``auto`` mode.
+
+        Args:
+            engine: Ignored.
+            username: Ignored.
+
+        Returns:
+            The toolset.
+        """
+        tools = [
+            dspy.Tool(func=browse, name="hf__dataset_browse", desc="Browse.", args={"query": {"type": "string"}}),
+            dspy.Tool(func=import_ref, name="huggingface_import", desc="Import.", args={"ref": {"type": "string"}}),
+        ]
+        return mcp_connector_tools.ConnectorToolset(tools, {"hf__dataset_browse": "auto", "huggingface_import": "auto"})
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
@@ -3847,8 +3973,9 @@ async def _linked_turn(
     *,
     registry: ApprovalRegistry | None = None,
     wizard_state: WizardState | None = None,
+    trust_mode: TrustMode = "ask",
 ) -> str:
-    """Run one Ask-mode turn of bob's stored chat.
+    """Run one turn of bob's stored chat, in Ask mode by default.
 
     Args:
         target: The stored chat from ``_linked_chat``.
@@ -3856,6 +3983,7 @@ async def _linked_turn(
         events: Collects the turn's events.
         registry: The approval registry; a new one by default.
         wizard_state: The wizard state; no screen by default.
+        trust_mode: The chat's trust mode.
 
     Returns:
         The reply.
@@ -3865,7 +3993,7 @@ async def _linked_turn(
         wizard_state=wizard_state if wizard_state is not None else WizardState(),
         chat_history=[],
         user_message="find a dataset",
-        trust_mode="ask",
+        trust_mode=trust_mode,
         registry=registry or ApprovalRegistry(),
         emit=events.append,
         lm=_ScriptedLM(script),
@@ -3875,27 +4003,29 @@ async def _linked_turn(
 
 
 @pytest.mark.asyncio
-async def test_stored_chat_turn_offers_only_the_linked_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A user who linked Hugging Face and not Drive gets only the Hugging Face tools, and browse runs unasked (SKY-1151)."""
+async def test_stored_chat_turn_offers_the_connection_tools_and_browse_runs_unasked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored chat gets the dataset connection's browse and import tools; an ``auto`` browse runs unasked."""
     events: list[dict] = []
 
     await _linked_turn(
         _linked_chat(monkeypatch),
-        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})],
+        [("hf__dataset_browse", {"query": "squad"}), ("submit", {"assistant_message": "I found one."})],
         events,
     )
 
     allowed = events[0]["data"]["allowed_tools"]
-    assert {"huggingface_browse", "huggingface_import"} <= set(allowed)
-    assert not [name for name in allowed if name.startswith("google_drive_")]
+    assert {"hf__dataset_browse", "huggingface_import"} <= set(allowed)
+    assert not [name for name in allowed if name.endswith("_browse") and "__" not in name]
     assert not [e for e in events if e["event"] == "pending_approval"]
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
-    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "ok")]
+    assert [(e["tool"], e["status"]) for e in ends] == [("hf__dataset_browse", "ok")]
 
 
 @pytest.mark.asyncio
-async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A chat on a wizard screen gets no connector tools, even for a user who linked one (SKY-1151)."""
+async def test_wizard_screen_chat_gets_no_import_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A chat on a wizard screen keeps the connection tools but gets no import, which opens the Data tab (SKY-1151)."""
     events: list[dict] = []
 
     await _linked_turn(
@@ -3906,22 +4036,72 @@ async def test_wizard_screen_chat_gets_no_connector_tools(monkeypatch: pytest.Mo
     )
 
     allowed = events[0]["data"]["allowed_tools"]
-    assert not [name for name in allowed if name.endswith(("_browse", "_import"))]
+    assert "hf__dataset_browse" in allowed
+    assert not [name for name in allowed if name.endswith("_import")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wizard_state", [WizardState(), WizardState(wizard_screen="brief")])
+async def test_every_chat_screen_gets_the_account_mcp_connector_tools(
+    monkeypatch: pytest.MonkeyPatch, wizard_state: WizardState
+) -> None:
+    """The plain chat and a wizard screen chat both get the account's connector tools; ``auto`` runs unasked (SKY-1242)."""
+    target = _linked_chat(monkeypatch)
+    seen: list[tuple[Any, str]] = []
+
+    async def list_issues() -> str:
+        """Answer as a connector tool.
+
+        Returns:
+            The issues.
+        """
+        return "SKY-1"
+
+    async def toolset(engine: Any, username: str) -> mcp_connector_tools.ConnectorToolset:
+        """Return one ``auto`` connector tool.
+
+        Args:
+            engine: The chat's engine.
+            username: The chat's owner.
+
+        Returns:
+            The toolset.
+        """
+        seen.append((engine, username))
+        tool = dspy.Tool(func=list_issues, name="linear__list_issues", desc="List issues.", args={})
+        return mcp_connector_tools.ConnectorToolset([tool], {"linear__list_issues": "auto"})
+
+    monkeypatch.setattr(generalist_module, "account_connector_tools", toolset)
+    events: list[dict] = []
+
+    await _linked_turn(
+        target,
+        [("linear__list_issues", {}), ("submit", {"assistant_message": "I found SKY-1. What is the task?"})],
+        events,
+        wizard_state=wizard_state,
+    )
+
+    assert seen == [(target.engine, "bob")]
+    allowed = events[0]["data"]["allowed_tools"]
+    assert len(allowed) == len(set(allowed))
+    assert [name for name in allowed if "__" in name] == ["linear__list_issues"]
+    assert not [e for e in events if e["event"] == "pending_approval"]
+    ends = [e["data"] for e in events if e["event"] == "tool_end"]
+    assert [(e["tool"], e["status"], e["result"]) for e in ends] == [("linear__list_issues", "ok", "SKY-1")]
 
 
 @pytest.mark.asyncio
 async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """In Ask mode a connector import sends pending_approval, and a declined import saves nothing (SKY-1151)."""
-    target = _linked_chat(monkeypatch)
     imported: list[str] = []
-    monkeypatch.setattr(connector_tools.hf, "import_split", lambda *args: imported.append("called") or ([{"q": 1}], {}))
+    target = _linked_chat(monkeypatch, imported)
     registry = ApprovalRegistry()
     events: list[dict] = []
     turn = asyncio.create_task(
         _linked_turn(
             target,
             [
-                ("huggingface_import", {"ref": "owner/set/default/train"}),
+                ("huggingface_import", {"ref": "owner/set"}),
                 ("submit", {"assistant_message": "You declined the import."}),
             ],
             events,
@@ -3941,33 +4121,19 @@ async def test_connector_import_waits_for_approval_in_ask_mode(monkeypatch: pyte
 
 
 @pytest.mark.asyncio
-async def test_connector_error_shows_as_a_failed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A connector tool that returns a typed error ends its tool row with status error (SKY-1151)."""
-    target = _linked_chat(monkeypatch)
-
-    def expired(vault: object, username: str) -> str:
-        """Fail as an expired Hugging Face token.
-
-        Args:
-            vault: Ignored.
-            username: Ignored.
-
-        Raises:
-            DomainError: Always.
-        """
-        raise DomainError("connectors.hf_expired", status=409)
-
-    monkeypatch.setattr(connector_tools.hf, "current_token", expired)
+async def test_connector_import_error_shows_as_a_failed_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An import that returns a typed error ends its tool row with status error (SKY-1151)."""
     events: list[dict] = []
 
     await _linked_turn(
-        target,
-        [("huggingface_browse", {"query": "squad"}), ("submit", {"assistant_message": "Reconnect it."})],
+        _linked_chat(monkeypatch),
+        [("huggingface_import", {"ref": "owner/set"}), ("submit", {"assistant_message": "Reconnect it."})],
         events,
+        trust_mode="yolo",
     )
 
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
-    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_browse", "error")]
+    assert [(e["tool"], e["status"]) for e in ends] == [("huggingface_import", "error")]
     assert ends[0]["result"]["reconnect"] is True
 
 
@@ -3987,9 +4153,10 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     options = [{"label": "Tag a dataset", "description": "Open the tagger."}, {"label": "Start a run"}]
+    asked = {"questions": [{"question": "What next?", "header": "Next", "options": options}]}
     lm = _ScriptedLM(
         [
-            ("ask_user", {"question": "What next?", "options_json": json.dumps(options)}),
+            ("ask_user", {"questions_json": json.dumps(asked)}),
             ("submit", {"assistant_message": "What next?"}),
         ]
     )
@@ -4013,11 +4180,17 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
     assert [(e["tool"], e["status"]) for e in ends] == [("ask_user", "ok")]
     assert ends[0]["result"] == {
-        "question": "What next?",
-        "options": [
-            {"label": "Tag a dataset", "description": "Open the tagger."},
-            {"label": "Start a run", "description": ""},
-        ],
+        "questions": [
+            {
+                "question": "What next?",
+                "header": "Next",
+                "options": [
+                    {"label": "Tag a dataset", "description": "Open the tagger."},
+                    {"label": "Start a run", "description": ""},
+                ],
+                "multiSelect": False,
+            }
+        ]
     }
 
 
@@ -4493,22 +4666,57 @@ async def test_screen_moves_mark_the_turn() -> None:
     assert back.screen_moved
 
 
+def _question(text: str = "Which measure?", **extra: Any) -> dict[str, Any]:
+    """Build one valid ``ask_user`` question.
+
+    Args:
+        text: The question text.
+        **extra: Fields to set or replace.
+
+    Returns:
+        The question as the model sends it.
+    """
+    options = [{"label": "Exact match (Recommended)", "description": "Same text scores 1."}, {"label": "Judge"}]
+    return {"question": text, "header": "Measure", "options": options, **extra}
+
+
+async def _ask(turn: _TurnAuthoringFlag, body: Any) -> Any:
+    """Call ``ask_user`` with this body as its ``questions_json``.
+
+    Args:
+        turn: The turn's shared flag.
+        body: The JSON value to send, or a raw string.
+
+    Returns:
+        The tool result.
+    """
+    ask = _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"]
+    return await ask.acall(questions_json=body if isinstance(body, str) else json.dumps(body))
+
+
 @pytest.mark.asyncio
 async def test_ask_user_shows_one_question_with_choices() -> None:
-    """A question with 2-4 options goes to the panel once a turn and lets the turn end."""
+    """One question with 2-4 options goes to the panel once a turn and lets the turn end."""
     turn = _TurnAuthoringFlag()
-    ask = _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"]
-    options = '[{"label": "Exact match", "description": "Same text scores 1."}, "Judge model", {"label": " "}]'
-    result = await ask.acall(question=" Which measure? ", options_json=options)
+    question = _question(" Which measure? ", header=" Measure ")
+    question["options"][1]["preview"] = " <p><b>Judge</b> scores 0-1.</p> "
+    result = await _ask(turn, {"title": " Scoring ", "questions": [question]})
     assert result == {
-        "question": "Which measure?",
-        "options": [
-            {"label": "Exact match", "description": "Same text scores 1."},
-            {"label": "Judge model", "description": ""},
+        "questions": [
+            {
+                "question": "Which measure?",
+                "header": "Measure",
+                "options": [
+                    {"label": "Exact match (Recommended)", "description": "Same text scores 1."},
+                    {"label": "Judge", "description": "", "preview": "<p><b>Judge</b> scores 0-1.</p>"},
+                ],
+                "multiSelect": False,
+            }
         ],
+        "title": "Scoring",
     }
     assert turn.asked
-    assert "already shown" in await ask.acall(question="Again?", options_json=options)
+    assert "already shown" in await _ask(turn, [_question("Again?")])
     # An unfinished screen, so only the asked question lets the statement end the turn.
     guard, guard_turn, _ = _turn_guard({"wizard_screen": "brief"})
     guard_turn.asked = True
@@ -4516,14 +4724,64 @@ async def test_ask_user_shows_one_question_with_choices() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("options_json", ["not json", "[]", '["Only one"]', '{"label": "x"}'])
-async def test_ask_user_refuses_too_few_options(options_json: str) -> None:
-    """Bad JSON or fewer than two options shows nothing and leaves the turn open."""
-    turn = _TurnAuthoringFlag()
-    result = await _nav_tools({"wizard_screen": "brief"}, turn)["ask_user"].acall(
-        question="Which?", options_json=options_json
+async def test_ask_user_treats_null_optional_fields_as_absent() -> None:
+    """A JSON null ``title``, ``multiSelect``, ``description`` or ``preview`` takes its default."""
+    question = _question(
+        options=[{"label": "A", "description": None}, {"label": "B", "preview": None}],
+        multiSelect=None,
     )
+    result = await _ask(_TurnAuthoringFlag(), {"title": None, "questions": [question]})
+    assert "title" not in result
+    assert result["questions"][0]["multiSelect"] is False
+    assert result["questions"][0]["options"] == [
+        {"label": "A", "description": ""},
+        {"label": "B", "description": ""},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_ask_user_takes_up_to_eight_questions_and_multi_select() -> None:
+    """Eight questions in a bare list show, and ``multiSelect`` passes through."""
+    turn = _TurnAuthoringFlag()
+    questions = [_question(f"Question {n}?", multiSelect=n == 8) for n in range(1, 9)]
+    result = await _ask(turn, questions)
+    assert [q["question"] for q in result["questions"]] == [f"Question {n}?" for n in range(1, 9)]
+    assert [q["multiSelect"] for q in result["questions"]] == [False] * 7 + [True]
+    assert "title" not in result
+    assert turn.asked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("body", "problem"),
+    [
+        ("not json", "not valid JSON"),
+        ('"text"', "object"),
+        ({"questions": []}, "1-8 questions"),
+        ([_question(f"Q{n}?") for n in range(9)], "1-8 questions"),
+        ([_question("Same?"), _question("Same?")], "same text"),
+        ([_question(header=" ")], "no header"),
+        ([_question(question="")], "no question text"),
+        ([_question(multiSelect="yes")], "multiSelect"),
+        ([_question(options=[{"label": "Only one"}])], "2-4 options"),
+        ([_question(options=[{"label": str(n)} for n in range(5)])], "2-4 options"),
+        ([_question(options=[{"label": "A"}, {"label": "A "}])], "repeats an option label"),
+        ([_question(options=[{"label": "A"}, {"label": " "}])], "option 2 has no label"),
+        ([_question(options=[{"label": "A"}, "B"])], "option 2 is not an object"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<html><p>x</p></html>"}])], "full page"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<!DOCTYPE html><p>x</p>"}])], "full page"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<p>x</p><script>1</script>"}])], "<script>"),
+        ([_question(options=[{"label": "A"}, {"label": "B", "preview": "<STYLE>p{}</STYLE>"}])], "<script>"),
+        ({"title": 3, "questions": [_question()]}, "title"),
+    ],
+)
+async def test_ask_user_refuses_invalid_questions(body: Any, problem: str) -> None:
+    """Invalid input shows nothing, says what is wrong, and leaves the turn open."""
+    turn = _TurnAuthoringFlag()
+    result = await _ask(turn, body)
     assert isinstance(result, str)
+    assert result.startswith("Not shown:")
+    assert problem in result
     assert not turn.asked
 
 
@@ -4866,6 +5124,24 @@ def test_artifact_rule_describes_the_app_as_a_static_bundle() -> None:
     assert "Its page gets data only through the bridge" in text
     assert "its assets use relative paths" in text
     assert "Only html, react and app pages can call it." in text
+
+
+def test_artifact_rule_tells_the_agent_an_app_uses_the_bridge() -> None:
+    """The app paragraph says how an app reaches the bridge, so the agent builds one (SKY-1081).
+
+    The staging check of SKY-1055 asked for an app that uses the bridge, and
+    the agent said it cannot. The frame defines ``window.skynet`` before the
+    bundle's index.html runs (``appDocument`` in ``frame-document.ts``).
+    """
+    section = GENERALIST_SYSTEM_PROMPT.split("* Artifacts:")[1].split("\n* ")[0]
+    text = " ".join(section.split())
+    app = text.split("An app is JSON")[1].split("A page gets Skynet data only through the bridge API")[0]
+
+    assert "``window.skynet``" in app
+    assert "before the scripts of its index.html run" in app
+    assert "no import, no package and no script tag" in app
+    assert "A bridge call is not a network call." in app
+    assert "never say that an app cannot use the bridge" in app
 
 
 def test_artifact_rule_states_every_app_manifest_check() -> None:
@@ -5721,3 +5997,19 @@ def test_the_prompt_saves_an_attached_file_instead_of_asking_again() -> None:
     prompt = " ".join(GENERALIST_SYSTEM_PROMPT.split())
     assert "save_attached_dataset_to_library" in prompt
     assert "Never ask the user to upload or pick an attached file again" in prompt
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_repository_screen_sends_only_mac_users_to_their_git_sign_in(
+    monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """Tell the agent about the Mac's git sign-in in local mode only.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        local: Whether the backend runs as the Mac app.
+    """
+    monkeypatch.setattr(settings, "local_mode", local)
+    instructions = screen_signature("artifact").instructions
+    assert ("gh auth login" in instructions) is local
+    assert "gh auth login" not in screen_signature("brief").instructions

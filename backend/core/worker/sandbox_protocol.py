@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 35
+SANDBOX_PROTOCOL = 43
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -27,7 +27,8 @@ SANDBOX_PROTOCOL = 35
 # Protocol 17 added ``target.repo.contract_source`` (SKY-693). Only the worker
 # reads it, and an older image's models ignore a field they do not know, so an
 # older image runs the request the same way.
-# Protocol 18 (SKY-753) added ``proposer.host_cli_auto``, and the image runs the
+# Protocol 18 (SKY-753) added a proposer flag for a CLI that local mode picked
+# (SKY-1219 removed it), and the image runs the
 # contract file's ``[proposer] entry`` and ``setup``. An older image ignores the
 # staged snapshot's ``file_proposer`` and runs the entry as a plain custom
 # command: it skips ``setup`` and ``ASCENT_TASK``. The worker refuses every image before 18 for
@@ -101,12 +102,41 @@ SANDBOX_PROTOCOL = 35
 # image reads, so an image at 32 runs the request the same way and stays
 # readable.
 # Protocol 34 (SKY-1145) adds ``antigravity`` to each model config's
-# ``cli_provider`` and to the proposer's ``host_cli``. An image at 33 refuses
+# ``cli_provider`` and to the proposer's CLI field (SKY-1219 removed that field).
+# An image at 33 refuses
 # that value at validation, so the worker reads no image before 34.
 # Protocol 35 changes the ``is_private`` default from False to True. No image
 # reads ``is_private``, so an image at 34 would run the request the same way.
 # The worker still reads only the current protocol, so it reads no image
 # before 35.
+# Protocol 36 (SKY-1196) added ``split``: the run's train, validation and test
+# fractions. An image at 35 ignores it and splits every run 70/15/15, so the
+# worker reads no image before 36.
+# Protocol 37 (SKY-1208) removed the ``subscription`` token source and the model
+# ``cli_provider``. An image at 36 still accepts them, so the worker reads no
+# image before 37.
+# Protocol 38 (SKY-1217) added ``subscription_cli`` to each model config and to
+# the proposer, and ``task_subscription_cli`` to the request: a Mac app run's
+# CLI login. An image at 37 silently drops the fields, so the worker reads no
+# image before 38.
+# Protocol 39 (SKY-1218) added the ``claude_code`` harness and the ``claude`` and
+# ``codex`` values of ``subscription_cli``. An image at 38 refuses them, so the
+# worker reads no image before 39.
+# Protocol 40 (SKY-1219) removes the proposer's host CLI fields and refuses an
+# unknown proposer field. An image at 39 would run the request the same way, but
+# the worker reads only the current protocol, so it reads no image before 40.
+# Protocol 41 (SKY-1247) removes ``subscription_cli`` from each model config and
+# ``task_subscription_cli`` from the request: only the proposer takes a CLI login.
+# An image at 40 would still accept a task model on a subscription, so the worker
+# reads no image before 41.
+# Protocol 42 (SKY-1236) does not change the request shape. It adds
+# ``connectors`` to the proposer's ``_skynet_mcp_route``: the account's MCP
+# connectors that the guest writes into the harness's MCP config. An image at 41
+# ignores the field and the run gets no connectors, so the worker reads no image
+# before 42.
+# Protocol 43 (SKY-1190) adds the proposer's ``subscription_model``, the CLI's own
+# ``--model``. An image at 42 refuses the unknown field (extra=forbid), so the
+# worker reads no image before 43.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

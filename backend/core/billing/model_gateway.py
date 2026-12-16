@@ -9,20 +9,29 @@ import re
 import secrets
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict
 from decimal import Decimal
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 from urllib.parse import unquote, urlsplit
 
 import httpx
 
-from .. import config as app_config
-from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env
+from ..api.errors import DomainError
+from ..api.routers.mcp_proxy import (
+    AUTH_REASONS,
+    connector_auth_failure,
+    connector_title,
+    reconnect_url,
+    tool_annotations,
+)
+from ..config import VERCEL_SANDBOX_LIFETIME_CEILING_SECONDS, app_env, settings
+from ..connectors.dataset_mcp import DatasetCredentialError, DatasetToolsBroker, dataset_provider, is_linked
 from ..exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n_en import t_en
-from ..local.cli_catalog import CliProvider, parse_subscription_model_id
+from ..local import hosted_link, local_mcp
 from ..models.common import ProviderRouting
 from ..storage.run_call_store import call_candidate_key
 from .budgets import BudgetError, BudgetInsufficientError, settled_charges
@@ -35,14 +44,36 @@ from .byok_upstreams import (
     validate_byok_novelty,
     validate_custom_base,
 )
-from .cli_dispatch import CliDispatcher
 from .credential_safety import credential_fragments, scrub_model_config
 from .data_policy import data_policy_for
 from .dependency_lock import verify_dependency_lock
 from .env_connectors import CONNECTOR_ROUTES_KEY, CONNECTORS_KEY
 from .guest_model_proxy import MCP_PATH, METHOD_HEADER, SERVICE_PATH
-from .mcp_broker import McpToolsBroker, _pinned_address, _PinnedTransport
-from .mcp_oauth_client import McpOAuthError, access_token, connected_server_url
+from .mcp_broker import (
+    MAX_REQUEST_BYTES,
+    McpEndpointAuthError,
+    McpToolBlockedError,
+    McpToolRefusalError,
+    McpToolsBroker,
+    _pinned_address,
+    _PinnedTransport,
+)
+from .mcp_oauth_client import (
+    KIND_DATASET,
+    KIND_REMOTE,
+    SKYNET_META_KEY,
+    STATUS_CONNECTED,
+    STATUS_NEEDS_AUTH,
+    ConnectorToolsBroker,
+    McpOAuthError,
+    access_token,
+    auto_would_run,
+    connected_server_url,
+    connections_engine,
+    list_connections,
+    unattended_tool_refusal,
+)
+from .mcp_server_presets import DATASET_TOOL_NAMES
 from .model_batch import BatchCollector
 from .model_dispatch import MODEL_ATTEMPT_HEADER, ModelHTTPResult, OpenRouterDispatcher
 from .openrouter_quotes import resolve_model_slug
@@ -83,7 +114,6 @@ SHINKA_EMBEDDING_MODEL = "openai/text-embedding-3-small"
 # Descriptor key naming the hosts a parent-owned repository scoring box may
 # reach; when present, that box is funded alongside the outer sandbox.
 PARENT_HOSTS_KEY = "parent_allowed_hosts"
-_MAX_REQUEST_BYTES = 32 * 1024 * 1024
 _BUILTIN_PATHS = frozenset({"/v1/_sandbox", "/v1/_mcp", "/v1/_evaluator", "/v1/_packages", "/v1/_budget/state"})
 # The state read travels the sandbox mailbox relay, which can lag for seconds
 # under load; one slow reply must not discard a finished run's result.
@@ -125,7 +155,7 @@ def _tool_target(server: str, url: str, body: Mapping[str, Any]) -> str:
     return f"{server}@{host}/{body.get('method') or ''}"
 
 
-def _call_cost(route: OpenRouterDispatcher | CliDispatcher | None, charges: Mapping[str, Decimal]) -> float | None:
+def _call_cost(route: OpenRouterDispatcher | None, charges: Mapping[str, Decimal]) -> float | None:
     """Return what one model call cost the run, in dollars, for its run-call record (E28).
 
     Args:
@@ -151,7 +181,7 @@ def _unbound_capability(path: str, capabilities: Mapping[str, Any]) -> bool:
     """Return whether ``path`` names a gateway capability that this gateway does not serve.
 
     Args:
-        path: The request path, such as ``/v1/_host_agent``.
+        path: The request path.
         capabilities: The paths bound with ``bind_capability``.
 
     Returns:
@@ -246,6 +276,10 @@ class McpRelayEndpoint(Protocol):
         """Send one request to a service the role lists and return the masked answer."""
         ...
 
+    def record_secrets(self) -> Collection[str]:
+        """Return the role box's tokens, which each call record must mask."""
+        ...
+
 
 class SandboxControl(Protocol):
     """Describe the parent-owned sandbox boundary without importing optimizer code."""
@@ -303,6 +337,124 @@ def raise_gateway_stop(route: Mapping[str, Any]) -> None:
         raise UsagePendingError("The spending authority is awaiting reconciliation.")
 
 
+class AccountConnector(NamedTuple):
+    """One of the account's MCP connections, as the run sees it: no token, no URL."""
+
+    id: str
+    enabled: bool
+    status: str
+    tool_approvals: dict[str, str]
+    title: str = ""
+    kind: str = KIND_REMOTE
+    preset: str | None = None
+
+
+# The hosted MCP proxy's reasons for a connection the user must sign in to again.
+_REAUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
+
+
+def _desktop_token(engine: Any, username: str) -> str:
+    """Return the Mac's desktop token for the hosted MCP proxy, as a tool error when it fails.
+
+    ``hosted_link`` raises an HTTP ``DomainError``, which the guest paths do
+    not answer; a ``ValueError`` gives the agent a tool error instead of
+    ending its step.
+
+    Args:
+        engine: The local database engine.
+        username: The account.
+
+    Returns:
+        The desktop token.
+
+    Raises:
+        McpOAuthError: When the Mac is not linked, the token cannot refresh, or hosted is unreachable.
+    """
+    try:
+        return hosted_link.access_token(engine, username)
+    except DomainError as error:
+        params = {key: str(value) for key, value in error.params.items()}
+        raise McpOAuthError(error.code, error.status_code, **params) from error
+
+
+def _auth_failure_reason(body: bytes) -> str | None:
+    """Read the ``auth_reason`` of a Codex ``connector_auth_failure`` tool result.
+
+    The hosted MCP proxy answers a ``tools/call`` auth failure this way (SKY-1253).
+
+    Args:
+        body: The JSON-RPC answer body.
+
+    Returns:
+        The reason, or ``None`` when the body is not a tool error with an auth failure.
+    """
+    try:
+        result = json.loads(body).get("result")
+        failure = result["_meta"]["_codex_apps"]["connector_auth_failure"]
+    except (ValueError, RecursionError, AttributeError, KeyError, TypeError):
+        return None
+    if result.get("isError") is not True or not isinstance(failure, dict) or failure.get("is_auth_failure") is not True:
+        return None
+    reason = failure.get("auth_reason")
+    return reason if isinstance(reason, str) else None
+
+
+def _approval_mark(body: bytes) -> tuple[str, str, bool | None] | None:
+    """Read the hosted proxy's ``approval_required`` mark of a refused tool result.
+
+    Args:
+        body: The JSON-RPC answer body.
+
+    Returns:
+        The tool, its mode and whether Auto would let it run, or ``None`` when
+        the body has no such mark.
+    """
+    try:
+        result = json.loads(body).get("result")
+        mark = result["_meta"][SKYNET_META_KEY]["approval_required"]
+    except (ValueError, RecursionError, AttributeError, KeyError, TypeError):
+        return None
+    if result.get("isError") is not True or not isinstance(mark, dict):
+        return None
+    tool, mode, safe = mark.get("tool"), mark.get("approval"), mark.get("auto_would_run")
+    if not isinstance(tool, str) or not isinstance(mode, str):
+        return None
+    return tool, mode, safe if isinstance(safe, bool) else None
+
+
+def _listed_annotations(broker: McpToolsBroker, dataset_tools: bool, tool: str) -> Any:
+    """Return the MCP annotations of one connector tool for the run's approval gate.
+
+    Args:
+        broker: The connector's broker, after it listed the tools.
+        dataset_tools: The hosted proxy serves Skynet's dataset tools under
+            this connector, as on the Mac.
+        tool: The MCP tool name.
+
+    Returns:
+        The ``annotations`` object, or ``None`` when the listing had none.
+    """
+    if dataset_tools and tool in DATASET_TOOL_NAMES:
+        # Skynet's dataset tools only browse and read.
+        return {"readOnlyHint": True}
+    return tool_annotations(broker, tool)
+
+
+def _local_annotations(tool: str) -> Any:
+    """Return annotations that let a local MCP server's ``auto`` tool run, as before SKY-1253.
+
+    A local server's broker (``local_mcp``) keeps no annotations, so only the
+    tool's own mode decides for it.
+
+    Args:
+        tool: The MCP tool name.
+
+    Returns:
+        A read-only mark, so the shared policy refuses only a mode that is not ``auto``.
+    """
+    return {"readOnlyHint": True}
+
+
 class ModelGateway:
     """Keep upstream credentials and dispatch authority outside the optimizer child."""
 
@@ -325,7 +477,7 @@ class ModelGateway:
         self.budget_refusal: BudgetInsufficientError | None = None
         self._client = httpx.Client(timeout=timeout, follow_redirects=False, trust_env=False)
         self._provider_clients: list[httpx.Client] = []
-        self._routes: dict[str, OpenRouterDispatcher | CliDispatcher] = {}
+        self._routes: dict[str, OpenRouterDispatcher] = {}
         self._capabilities: dict[str, Callable[[bytes, dict[str, str]], ModelHTTPResult]] = {}
         self._capability_tokens: dict[str, str] = {}
         self._observers: dict[str, list[Callable[[Mapping[str, Any]], None]]] = {}
@@ -335,8 +487,17 @@ class ModelGateway:
         # Catalog connectors: each holds its own broker behind its own scoped token.
         self._connectors: dict[str, McpToolsBroker] = {}
         self._connector_tokens: dict[str, str] = {}
+        self._account: dict[str, AccountConnector] | None = None
+        # Set by the worker, so connector notices reach the run's own log:
+        # called with the event name, an English message and safe fields.
+        self.run_log: Callable[[str, str, dict[str, Any]], None] | None = None
         self._evaluator: EvaluatorEndpoint | None = None
         self._mcp_relays: dict[str, McpRelayEndpoint] = {}
+        # The account connectors each relay token also opens (SKY-1236).
+        self._relay_connectors: dict[str, frozenset[str]] = {}
+        self._noticed: set[tuple[str, str, str]] = set()
+        self._notice_lock = threading.Lock()
+        self._account_lock = threading.Lock()
         self._packages: PackageBroker | None = None
         self._package_token = secrets.token_urlsafe(32)
         self._evaluator_token = secrets.token_urlsafe(32)
@@ -359,7 +520,7 @@ class ModelGateway:
             def log_message(self, format: str, *args: Any) -> None:
                 """Avoid logging guest requests or scoped credentials."""
 
-            def _route(self) -> OpenRouterDispatcher | CliDispatcher | None:
+            def _route(self) -> OpenRouterDispatcher | None:
                 """Resolve a short-lived role token without accepting provider credentials."""
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                 if not token:
@@ -404,7 +565,7 @@ class ModelGateway:
                     )
                 )
 
-            def _unpriced(self, error: Exception, route: OpenRouterDispatcher | CliDispatcher | None = None) -> None:
+            def _unpriced(self, error: Exception, route: OpenRouterDispatcher | None = None) -> None:
                 """Map known route refusals to stable localized error keys.
 
                 Args:
@@ -472,7 +633,7 @@ class ModelGateway:
                     self._error(401, "unauthorized", "Unknown scoped MCP relay route.")
                     return
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 <= length <= _MAX_REQUEST_BYTES:
+                if not 0 <= length <= MAX_REQUEST_BYTES:
                     self._error(413, "request_too_large", "The MCP request exceeds the supported size.")
                     return
                 headers = {name.lower(): value for name, value in self.headers.items()}
@@ -526,7 +687,7 @@ class ModelGateway:
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         self._error(413, "request_too_large", "The model request exceeds the supported size.")
                         return
                     body = json.loads(self.rfile.read(length))
@@ -599,7 +760,7 @@ class ModelGateway:
                     return
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         self._error(413, "request_too_large", "The request exceeds the supported size.")
                         return
                     body = self.rfile.read(length)
@@ -633,7 +794,7 @@ class ModelGateway:
 
                 try:
                     length = int(self.headers.get("Content-Length", "0"))
-                    if not 0 < length <= _MAX_REQUEST_BYTES:
+                    if not 0 < length <= MAX_REQUEST_BYTES:
                         raise ValueError("Sandbox request exceeds the supported size.")
                     body = json.loads(self.rfile.read(length))
                     if not isinstance(body, dict) or not isinstance(body.get("payload"), dict):
@@ -814,24 +975,6 @@ class ModelGateway:
             provider_routing=provider_routing,
         )
 
-    def register_subscription(self, model: str, cli: CliProvider, role: str) -> dict[str, str]:
-        """Register one fixed role answered by a local CLI subscription.
-
-        Args:
-            model: OpenRouter catalog slug the guest names.
-            cli: The CLI that serves the role first.
-            role: Task, judge, or optimization usage attribution.
-
-        Returns:
-            Scoped guest route containing no credential.
-
-        Raises:
-            UnpricedOperationError: Outside local mode, or when ``cli`` cannot run ``model``.
-        """
-        token = secrets.token_urlsafe(32)
-        self._routes[token] = CliDispatcher(self.runtime, cli, model, role, app_config.settings)
-        return {"url": self.url, "token": token, "model": model, "role": role}
-
     def bind_capability(
         self,
         path: str,
@@ -842,7 +985,7 @@ class ModelGateway:
         """Serve a parent-side endpoint to callers that hold its token.
 
         Args:
-            path: Gateway path such as ``/v1/_host_agent``.
+            path: A ``/v1/_`` gateway path that no built-in endpoint uses.
             handler: Takes the raw request body and lower-cased headers.
             token: The only bearer that reaches the handler; a model route token
                 then gets 403. ``None`` admits any registered route token. The
@@ -924,7 +1067,7 @@ class ModelGateway:
         self._evaluator = evaluator
         return {"url": self.url, "token": self._evaluator_token}
 
-    def bind_mcp_relay(self, relay: McpRelayEndpoint) -> dict[str, str]:
+    def bind_mcp_relay(self, relay: McpRelayEndpoint, connectors: Collection[str] = ()) -> dict[str, str]:
         """Serve one role box's MCP servers at ``/v1/mcp/<name>`` and services at ``/v1/service/<name>/``.
 
         Both sit behind one token. Write the box's ``.mcp.json`` with
@@ -934,12 +1077,16 @@ class ModelGateway:
 
         Args:
             relay: Sends the role's MCP requests to its own servers.
+            connectors: Account connector names the same token opens at
+                ``/v1/mcp/<name>``. Their brokers stay in this process, so no
+                provider token or desktop token goes to the box (SKY-1236).
 
         Returns:
             The opaque route: this gateway's url and the relay's token.
         """
         token = secrets.token_urlsafe(32)
         self._mcp_relays[token] = relay
+        self._relay_connectors[token] = frozenset(connectors)
         return {"url": self.url, "token": token}
 
     def _mcp_relay(self, token: str) -> McpRelayEndpoint | None:
@@ -989,7 +1136,69 @@ class ModelGateway:
             name, _, rest = path[len(SERVICE_PATH) :].partition("/")
             return relay.service(unquote(name), rest, method, raw, lowered, recorder)
         name = unquote(path[len(MCP_PATH) :].partition("?")[0])
+        if name in self._token_connectors(token):
+            # Box code can put any token it holds into a call, as on the repo relay (SKY-640).
+            return self._account_connector_call(name, method, raw, lowered, (token, *relay.record_secrets()))
         return relay.dispatch(name, method, raw, lowered, recorder)
+
+    def _token_connectors(self, token: str) -> frozenset[str]:
+        """Return the account connector names a relay token opens.
+
+        Args:
+            token: The MCP relay token.
+
+        Returns:
+            The names, or an empty set for a token that opens none.
+        """
+        for relay_token, names in list(self._relay_connectors.items()):
+            if secrets.compare_digest(token.encode(), relay_token.encode()):
+                return names
+        return frozenset()
+
+    def _account_connector_call(
+        self, name: str, method: str, raw: bytes, headers: Mapping[str, str], box_secrets: Collection[str]
+    ) -> ModelHTTPResult:
+        """Serve one relayed MCP request with the connector's broker in this process.
+
+        The broker is stateless and answers one JSON-RPC request with one
+        answer, so a GET event stream or a DELETE gets a 405.
+
+        Args:
+            name: The connector name.
+            method: The HTTP method.
+            raw: The request body.
+            headers: The lowered request headers, read for the usage tags.
+            box_secrets: The box's relay token and route tokens, which the record masks.
+
+        Returns:
+            The broker's answer, written as a run call.
+        """
+        connector_token = self._connector_tokens.get(name, "")
+        broker = self._connectors.get(connector_token)
+        if broker is None:
+            message = {"error": {"type": "not_found", "code": "not_found", "message": "Unknown connector."}}
+            return ModelHTTPResult(404, "application/json", json.dumps(message).encode())
+        if method != "POST":
+            message = {"error": {"type": "method_not_allowed", "code": "method_not_allowed", "message": "POST only."}}
+            return ModelHTTPResult(405, "application/json", json.dumps(message).encode())
+        try:
+            request = json.loads(raw or b"null")
+        except ValueError:
+            request = None
+        if not isinstance(request, dict):
+            message = {
+                "error": {"type": "invalid_request", "code": "invalid_request", "message": "One JSON-RPC request."}
+            }
+            return ModelHTTPResult(400, "application/json", json.dumps(message).encode())
+        return self._recorded(
+            connector_token,
+            None,
+            request,
+            lambda: broker.dispatch(request),
+            tools=broker,
+            headers=headers,
+            record_secrets=box_secrets,
+        )
 
     def bind_sandbox(
         self, broker: SandboxControl, *, image: str, lifetime_seconds: float, allowed_hosts: tuple[str, ...] = ()
@@ -1186,9 +1395,7 @@ class ModelGateway:
         """
         self._observers.setdefault(role, []).append(observer)
 
-    def _observe(
-        self, route: OpenRouterDispatcher | CliDispatcher, body: Mapping[str, Any], response: ModelHTTPResult
-    ) -> None:
+    def _observe(self, route: OpenRouterDispatcher, body: Mapping[str, Any], response: ModelHTTPResult) -> None:
         """Pass one answered model call to its role's observers.
 
         Args:
@@ -1223,12 +1430,13 @@ class ModelGateway:
     def _recorded(
         self,
         token: str,
-        route: OpenRouterDispatcher | CliDispatcher | None,
+        route: OpenRouterDispatcher | None,
         body: Mapping[str, Any],
         dispatch: Callable[[], ModelHTTPResult],
         *,
         tools: McpToolsBroker | None = None,
         headers: Mapping[str, str] | None = None,
+        record_secrets: Collection[str] = (),
     ) -> ModelHTTPResult:
         """Run one model, tool or evaluator call and write it as a run call.
 
@@ -1245,10 +1453,13 @@ class ModelGateway:
             tools: The tool broker the call goes to, whose bound header and
                 URL query values are secrets for the record.
             headers: The request headers, read only for the usage tags.
+            record_secrets: More values the record masks, such as the calling box's tokens.
 
         Returns:
             The call's answer, unchanged.
         """
+        if tools is not None:
+            dispatch = partial(self._notice_reauthentication, token, body, dispatch)
         recorder = self.recorder
         if recorder is None:
             return dispatch()
@@ -1256,7 +1467,7 @@ class ModelGateway:
         candidate = tags.get("candidate")
         if candidate:
             recorder = recorder.bind(candidate_id=call_candidate_key(candidate, tags.get(LANE_KEY)))
-        secret_values = [token, *self._route_keys.get(token, ())]
+        secret_values = [token, *self._route_keys.get(token, ()), *record_secrets]
         if route is not None:
             kind, target, recorder = "model", route.model, recorder.bind(role=route.role)
         elif tools is not None:
@@ -1329,6 +1540,323 @@ class ModelGateway:
                 return broker
         return None
 
+    def _notice_reauthentication(
+        self, token: str, body: Mapping[str, Any], dispatch: Callable[[], ModelHTTPResult]
+    ) -> ModelHTTPResult:
+        """Serve one tool call, and tell the run log when its connector needs a new sign-in.
+
+        Args:
+            token: The scoped token the caller sent.
+            body: The JSON-RPC request.
+            dispatch: Serves the call.
+
+        Returns:
+            The call's answer. On the Mac, a tool result with the hosted
+            proxy's Codex ``connector_auth_failure`` also writes the notice, and
+            one with its ``approval_required`` mark writes that notice. On
+            hosted, a connector ``tools/call`` whose sign-in is not usable
+            answers that same tool result, as the hosted proxy does.
+
+        Raises:
+            McpOAuthError: The broker's sign-in error, after the run log notice.
+            McpEndpointAuthError: The endpoint refused the credential, after the notice.
+            McpToolRefusalError: The hosted proxy refused the call, after the notice.
+        """
+        try:
+            answer = dispatch()
+        except McpToolRefusalError as error:
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            # Only the hosted proxy, which the Mac calls, sends these reasons;
+            # another endpoint's error data is not trusted for a notice.
+            if name is not None and settings.local_mode:
+                if error.reason in _REAUTH_REASONS:
+                    self._reauthentication_required(name)
+                elif error.reason == "approval_required":
+                    # A hosted proxy from before SKY-1253 refuses a tool with this
+                    # error; the current proxy answers a tool result instead.
+                    self._approval_required(
+                        name, str(error.data.get("tool") or ""), str(error.data.get("approval") or ""), None
+                    )
+            raise
+        except (McpOAuthError, McpEndpointAuthError) as error:
+            # On the Mac a refused credential is the desktop token, not the
+            # connector's sign-in, so only hosted turns it into a reconnect notice.
+            reauth = (
+                error.code == "mcp_connection.reauth_required"
+                if isinstance(error, McpOAuthError)
+                else not error.insufficient_scope and not settings.local_mode
+            )
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            if reauth and name is not None:
+                self._reauthentication_required(name)
+            elif name is not None and settings.local_mode and isinstance(error, McpEndpointAuthError):
+                # The hosted proxy refused the desktop token, as after the Mac's link is revoked.
+                self._notify_run(
+                    "connector.hosted_link_failed",
+                    f"The run could not reach the connector {name} through your Skynet account: the account "
+                    "refused this Mac's link. Check the account link in Settings, then start the run again.",
+                    {"connector": name, "reason": "hosted_link.refused"},
+                )
+            elif isinstance(error, McpOAuthError) and error.code.startswith("hosted_link.") and name is not None:
+                self._notify_run(
+                    "connector.hosted_link_failed",
+                    f"The run could not reach the connector {name} through your Skynet account: {error.message} "
+                    "Check the account link in Settings, then start the run again.",
+                    {"connector": name, "reason": error.code},
+                )
+            result = self._auth_failure_result(name, body, error)
+            if result is None:
+                raise
+            return result
+        if settings.local_mode:
+            name = next((name for name, value in self._connector_tokens.items() if value == token), None)
+            mark = _approval_mark(answer.body)
+            if name is not None and _auth_failure_reason(answer.body) in _REAUTH_REASONS:
+                self._reauthentication_required(name)
+            elif name is not None and mark is not None:
+                # The run's own gate let the call through; the proxy refused it,
+                # as after a mode change in Settings during the run.
+                self._approval_required(name, *mark)
+        return answer
+
+    def _auth_failure_result(
+        self, name: str | None, body: Mapping[str, Any], error: McpOAuthError | McpEndpointAuthError
+    ) -> ModelHTTPResult | None:
+        """Build the hosted proxy's ``connector_auth_failure`` tool result for a hosted connector call.
+
+        Args:
+            name: The connector name, or ``None`` for another roster.
+            body: The JSON-RPC request.
+            error: The sign-in or endpoint error.
+
+        Returns:
+            The JSON-RPC answer, or ``None`` on the Mac, for another method,
+            another roster, or a sign-in error that is not about the connector.
+        """
+        if name is None or settings.local_mode or body.get("method") != "tools/call":
+            return None
+        record = self._account_connectors().get(name)
+        if record is None:
+            return None
+        url = None
+        if isinstance(error, McpOAuthError):
+            reason = AUTH_REASONS.get(error.code)
+            if reason is None:
+                return None
+            error_code, message = error.code, error.message
+        elif isinstance(error, DatasetCredentialError):
+            # Only the connectors page renews a connector credential, as on the hosted proxy.
+            reason, error_code, message = "reauthentication_required", "dataset.credential_invalid", str(error)
+            url = reconnect_url("")
+        elif error.insufficient_scope:
+            reason, error_code, message = "oauth_upgrade_required", "mcp_endpoint.insufficient_scope", str(error)
+        else:
+            reason, error_code, message = "reauthentication_required", "mcp_endpoint.unauthorized", str(error)
+        title = connector_title(record.title, name)
+        result = connector_auth_failure(record.id, title, reason, message, error_code, url=url)
+        answer = {"jsonrpc": "2.0", "id": body.get("id"), "result": result}
+        return ModelHTTPResult(200, "application/json", json.dumps(answer).encode())
+
+    def _notify_run(self, event: str, message: str, fields: dict[str, Any]) -> None:
+        """Write one connector notice to the run log, or to the process log without a run.
+
+        Args:
+            event: Stable event name, such as ``connector.approval_required``.
+            message: English text for the user.
+            fields: Token-free details.
+        """
+        # A tool the agent calls again and again would fill the run log.
+        key = (event, str(fields.get("connector")), str(fields.get("tool")))
+        with self._notice_lock:
+            if key in self._noticed:
+                return
+            self._noticed.add(key)
+        if self.run_log is None:
+            logger.warning("%s %s", message, fields)
+        else:
+            self.run_log(event, message, fields)
+
+    def _approval_required(self, name: str, tool: str, mode: str, safe: bool | None) -> None:
+        """Tell the run log that a connector tool needs an approval, so the run did not call it.
+
+        Args:
+            name: Connector name.
+            tool: Tool name.
+            mode: The tool's approval mode.
+            safe: Whether Auto would let the tool run, or ``None`` when not known.
+        """
+        if safe is False:
+            fix = "Its server does not mark it as safe to run without a person."
+        elif safe is True:
+            fix = "Set the tool to run automatically to let runs use it."
+        else:
+            fix = (
+                "Runs can use it only when it is set to run automatically and its server marks it "
+                "as safe to run without a person."
+            )
+        self._notify_run(
+            "connector.approval_required",
+            f"approval_required: the tool {tool} of the connector {name} needs an approval, "
+            f"so the run did not call it. {fix}",
+            {"connector": name, "tool": tool, "approval": mode, "reason": "approval_required"},
+        )
+
+    def _reauthentication_required(self, name: str) -> None:
+        """Tell the run log that a connector needs a new sign-in, and where to do it.
+
+        Args:
+            name: Connector name.
+        """
+        record = self._account_connectors().get(name)
+        # The Mac has no web connectors page; the user reconnects on the hosted app.
+        base = settings.hosted_app_url if settings.local_mode else None
+        self._notify_run(
+            "connector.reauthentication_required",
+            f"Sign in to the connector {name} again. Open the reconnect link, then start the run again.",
+            {
+                "connector": name,
+                "reason": "reauthentication_required",
+                "reconnect_url": reconnect_url(record.id if record else "", base),
+            },
+        )
+
+    def _local_server_failed(self, name: str, error: Exception) -> None:
+        """Tell the run log that a local MCP server on this Mac could not join the run.
+
+        Args:
+            name: The local server name.
+            error: Why its broker did not open.
+        """
+        reason = error.code if isinstance(error, McpOAuthError) else "mcp_connection.tools_unavailable"
+        self._notify_run(
+            "connector.local_server_failed",
+            f"The run could not open the local MCP server {name}, so it runs without it. "
+            "Check the server in Settings, then start the run again.",
+            {"connector": name, "reason": reason},
+        )
+
+    def _account_connectors(self) -> dict[str, AccountConnector]:
+        """Read the account's MCP connections once for this gateway.
+
+        Returns:
+            Each connection by name; empty when the list cannot be read.
+        """
+        # The gateway serves calls on many threads; the lock gives one read.
+        with self._account_lock:
+            if self._account is None:
+                self._account = self._read_account_connectors()
+            return self._account
+
+    def _read_account_connectors(self) -> dict[str, AccountConnector]:
+        """Read the account's MCP connections.
+
+        On the Mac they come from hosted, which keeps every provider token; on
+        hosted they come from the local table.
+
+        Returns:
+            Each connection by name; empty when the list cannot be read.
+        """
+        username = self.runtime.username
+        if settings.local_mode:
+            try:
+                rows = hosted_link.mcp_connections(self.runtime.service.engine, username)
+            except DomainError as error:
+                logger.warning("The run cannot read the hosted connector list: %s", error.code)
+                rows = []
+            return {
+                row["name"]: AccountConnector(
+                    id=str(row.get("id") or ""),
+                    enabled=row.get("enabled") is not False,
+                    status=str(row.get("status") or ""),
+                    tool_approvals=dict(row["tool_approvals"]) if isinstance(row.get("tool_approvals"), dict) else {},
+                    title=str(row.get("title") or ""),
+                    kind=str(row.get("kind") or KIND_REMOTE),
+                    preset=row["preset"] if isinstance(row.get("preset"), str) else None,
+                )
+                for row in rows
+                if isinstance(row.get("name"), str)
+            }
+        try:
+            views = list_connections(username)
+        except RuntimeError:
+            # A process that never bound the connection table has no connections.
+            views = []
+        return {
+            view.name: AccountConnector(
+                view.id, view.enabled, view.status, dict(view.tool_approvals), view.title, view.kind, view.preset
+            )
+            for view in views
+        }
+
+    def account_connector_names(self) -> list[str]:
+        """Return the account's connectors a run should get.
+
+        A connection that needs a new sign-in stays in the list, so the run log
+        tells the user how to reconnect it.
+
+        Returns:
+            Names of the enabled connections that are connected or need a new
+            sign-in, then on the Mac the enabled local MCP servers (SKY-1237).
+        """
+        account = self._account_connectors()
+        names = [
+            name
+            for name, record in account.items()
+            if record.enabled and record.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
+        ]
+        if settings.local_mode:
+            # An account connection keeps its name; a local server with the same name stays out.
+            names += [name for name in local_mcp.get_manager().run_server_names() if name not in account]
+        return names
+
+    def _approval_gate(
+        self,
+        name: str,
+        title: str,
+        approvals: Mapping[str, str],
+        annotations: Callable[[str], Any],
+        authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None,
+    ) -> Callable[[str, str, dict[str, Any]], bool]:
+        """Apply the connection's tool approvals before any other gate.
+
+        No person can approve a connector tool during a run, so the gate
+        refuses each tool that the shared policy does not let run unattended.
+
+        Args:
+            name: Connector name.
+            title: The connector title the user sees.
+            approvals: The connection's ``tool_approvals``.
+            annotations: Returns a tool's MCP annotations from the broker's listing.
+            authorize_tool: Optional blocking approval gate for protected chat tools.
+
+        Returns:
+            A gate that refuses a tool that needs an approval, then asks the other gate.
+        """
+
+        def gate(call_id: str, tool: str, arguments: dict[str, Any]) -> bool:
+            """Apply the shared approval policy, then ask the other gate.
+
+            Args:
+                call_id: The tool call id.
+                tool: Tool name.
+                arguments: The tool arguments.
+
+            Returns:
+                Whether the tool may run.
+
+            Raises:
+                McpToolBlockedError: When the tool needs an approval. No user is
+                    asked, so the agent must not read the answer as a decline.
+            """
+            listed = annotations(tool)
+            refusal = unattended_tool_refusal(approvals, title, tool, listed)
+            if refusal is not None:
+                self._approval_required(name, tool, refusal[0], auto_would_run(listed))
+                raise McpToolBlockedError(refusal[1])
+            return authorize_tool is None or authorize_tool(call_id, tool, arguments)
+
+        return gate
+
     def _connector_routes(
         self,
         names: Any,
@@ -1342,7 +1870,16 @@ class ModelGateway:
         adds the owner's token on the parent and has no meter, because the
         owner's account pays the service, as for BYOK. Catalog hosts get no
         route here: a role reaches them only through its own ``.mcp.json`` and
-        a ``managed`` secret binding (E49/E50).
+        a ``managed`` secret binding (E49/E50). On the Mac each broker calls
+        the hosted MCP proxy with the desktop token, so no provider token
+        reaches the Mac (SKY-1236). A disabled connection gets no route, and
+        one that needs a new sign-in gets a run log notice instead of a route.
+        On hosted a dataset connection's broker runs the dataset tools in
+        process, and a Notion or Hugging Face connection also gets the dataset
+        tools of its linked provider (SKY-1240). On the Mac a name with no
+        account connection may be an enabled local MCP server; its broker runs
+        on this Mac with the same tool approvals (SKY-1237). A local server
+        whose broker does not open gets a run log notice instead of a route.
 
         Args:
             names: OAuth connection names from the run's tool list.
@@ -1354,29 +1891,139 @@ class ModelGateway:
 
         Raises:
             ValueError: When the list is malformed.
-            McpOAuthError: When a name is not one of the owner's connections, or
-                its connection needs a new sign-in.
+            McpOAuthError: When a name is not one of the owner's connections.
         """
         if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
             raise ValueError("The connector list must be a list of connector names.")
-        oauth_urls: dict[str, str] = {}
+        account = self._account_connectors()
+        username = self.runtime.username
+        brokers: dict[str, tuple[str | None, Callable[[], str] | None, AccountConnector | None, str | None]] = {}
+        local_names: list[str] = []
+        local_servers = local_mcp.get_manager().run_server_names() if settings.local_mode else []
         for name in dict.fromkeys(names):
-            url = connected_server_url(self.runtime.username, name)
+            record = account.get(name)
+            if record is None and name in local_servers:
+                local_names.append(name)
+                continue
+            if record is not None and not record.enabled:
+                logger.info("The connector %s is off, so the run gets no route to it.", name)
+                continue
+            if record is not None and record.status == STATUS_NEEDS_AUTH:
+                self._reauthentication_required(name)
+                continue
+            if settings.local_mode:
+                if record is None or record.status != STATUS_CONNECTED:
+                    raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
+                engine = self.runtime.service.engine
+                brokers[name] = (
+                    hosted_link.mcp_proxy_url(record.id),
+                    partial(_desktop_token, engine, username),
+                    record,
+                    None,
+                )
+                continue
+            provider = dataset_provider(record.kind, record.preset) if record is not None else None
+            if record is not None and record.kind == KIND_DATASET:
+                if provider is None or record.status != STATUS_CONNECTED:
+                    raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
+                brokers[name] = (None, None, record, provider)
+                continue
+            try:
+                url = connected_server_url(username, name)
+            except McpOAuthError as error:
+                if error.code != "mcp_connection.reauth_required":
+                    raise
+                self._reauthentication_required(name)
+                continue
             if url is None:
                 raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
-            oauth_urls[name] = url
+            brokers[name] = (
+                url,
+                lambda name=name, url=url: access_token(username, name, url),
+                record,
+                provider,
+            )
         routes: dict[str, dict[str, str]] = {}
-        for name, url in oauth_urls.items():
+        for name, (url, token_source, record, provider) in brokers.items():
             token = self._connector_tokens.get(name)
             if token is None:
                 token = secrets.token_urlsafe(32)
-                self._connectors[token] = McpToolsBroker(
-                    url,
-                    token_source=lambda name=name: access_token(self.runtime.username, name),
-                    allow_private=allow_private,
-                    check_admission=self.runtime.check_admission,
-                    authorize_tool=authorize_tool,
+                approvals = record.tool_approvals if record is not None else {}
+                title = connector_title(record.title if record is not None else "", name)
+                # The gate reads annotations from the broker it guards, which
+                # exists only after the gate, so it reads the broker late.
+                chosen: list[tuple[McpToolsBroker, bool]] = []
+                gate = self._approval_gate(
+                    name,
+                    title,
+                    approvals,
+                    lambda tool, chosen=chosen: _listed_annotations(chosen[0][0], chosen[0][1], tool),
+                    authorize_tool,
                 )
+                remote = None
+                if url is not None:
+                    remote = ConnectorToolsBroker(
+                        url,
+                        token_source=token_source,
+                        allow_private=allow_private,
+                        check_admission=self.runtime.check_admission,
+                        # On the Mac every account connector goes through Skynet's
+                        # hosted proxy, whose auth-failure result the Mac must read.
+                        trust_codex_meta=settings.local_mode,
+                        authorize_tool=gate,
+                    )
+                broker: McpToolsBroker
+                in_process = provider is not None and (
+                    remote is None or is_linked(connections_engine(), username, provider)
+                )
+                if in_process:
+                    # Only a dataset connection raises on a dead credential, so
+                    # the run log asks the user to reconnect it. A shared row
+                    # keeps its working remote sign-in, so there it stays a
+                    # tool error.
+                    broker = DatasetToolsBroker(
+                        connections_engine(),
+                        username,
+                        provider,
+                        check_admission=self.runtime.check_admission,
+                        remote=remote,
+                        authorize_tool=gate,
+                        reconnect_errors=remote is None,
+                    )
+                elif remote is not None:
+                    broker = remote
+                else:
+                    raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
+                # Skynet's dataset tools run in process here, or on the Mac in the
+                # hosted proxy, which lists them with no annotations and checks
+                # every call again with the real roster.
+                dataset_tools = in_process or (
+                    settings.local_mode
+                    and record is not None
+                    and dataset_provider(record.kind, record.preset) is not None
+                )
+                chosen.append((broker, dataset_tools))
+                self._connectors[token] = broker
+                self._connector_tokens[name] = token
+            routes[name] = {"url": self.url, "token": token}
+        for name in local_names:
+            token = self._connector_tokens.get(name)
+            if token is None:
+                manager = local_mcp.get_manager()
+                # One broken server on this Mac must not stop a run that uses other connectors.
+                try:
+                    broker = manager.run_broker(
+                        name,
+                        check_admission=self.runtime.check_admission,
+                        authorize_tool=self._approval_gate(
+                            name, name, manager.tool_approvals(name), _local_annotations, authorize_tool
+                        ),
+                    )
+                except Exception as error:
+                    self._local_server_failed(name, error)
+                    continue
+                token = secrets.token_urlsafe(32)
+                self._connectors[token] = broker
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}
         return routes
@@ -1410,6 +2057,7 @@ class ModelGateway:
         allow_private_tools: bool = False,
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None = None,
         allow_batch: bool = True,
+        account_connectors: bool = False,
     ) -> dict[str, Any]:
         """Replace resolved provider credentials with fixed, metered model-role routes.
 
@@ -1419,6 +2067,8 @@ class ModelGateway:
             allow_private_tools: Explicit deployment opt-in for private MCP destinations.
             authorize_tool: Optional blocking approval gate for protected chat tools.
             allow_batch: Whether economy choices may route managed models through batches.
+            account_connectors: Add the account's enabled connectors to the
+                payload's connector list first, as for a repo run (SKY-1236).
 
         Returns:
             A copied payload carrying opaque role routes and no model provider keys.
@@ -1459,6 +2109,13 @@ class ModelGateway:
             )
             source["mcp_url"] = "https://scoped-tools.invalid/mcp"
             result["_skynet_tools_route"] = {"url": self.url, "token": self._tool_token}
+        listed = result.get(CONNECTORS_KEY) or []
+        if account_connectors and isinstance(listed, list):
+            # A malformed name stays in the list, so _connector_routes rejects it.
+            result[CONNECTORS_KEY] = [
+                *listed,
+                *(name for name in self.account_connector_names() if name not in listed),
+            ]
         if result.get(CONNECTORS_KEY):
             result[CONNECTOR_ROUTES_KEY] = self._connector_routes(
                 result[CONNECTORS_KEY],
@@ -1554,19 +2211,9 @@ class ModelGateway:
             routing = config.get("provider_routing")
             # The route forces the routing onto every call; guest bodies never carry it (SKY-961).
             provider = provider_body(ProviderRouting.model_validate(routing)) if isinstance(routing, dict) else {}
-            if source == "subscription":
-                if provider:
-                    raise UnpricedOperationError(
-                        "Provider routing works only on OpenRouter chat routes.",
-                        code="submission.byok_route_unsupported",
-                    )
-                route = self._register_subscription_config(config, role)
-                cleaned = scrub_model_config(config)
-                config.clear()
-                config.update(cleaned)
-                config["extra"] = {**dict(config.get("extra") or {}), ROUTE_KEY: route}
-                config.pop("base_url", None)
-                continue
+            if source not in ("managed", "byok"):
+                # A run saved before SKY-1208 can still name the removed CLI subscription source.
+                raise UnpricedOperationError(f"Unknown token source {source!r}.")
             endpoint = extra.get("api_base") or extra.get("base_url") or config.get("base_url")
             upstream = resolve_upstream(config) if source == "byok" else OPENROUTER
             if source == "managed" and endpoint and urlsplit(str(endpoint)).hostname != "openrouter.ai":
@@ -1659,28 +2306,6 @@ class ModelGateway:
             candidates.append(RouteCandidate(model, str(entry["api_key"]), ChargePolicy("byok_model"), upstream))
         return candidates
 
-    def _register_subscription_config(self, config: Mapping[str, Any], role: str) -> dict[str, str]:
-        """Register the subscription route a ``token_source: subscription`` model config names.
-
-        Args:
-            config: The model config; its name is a catalog slug or ``subscription/<cli>/<slug>``.
-            role: Usage attribution.
-
-        Returns:
-            The scoped route.
-
-        Raises:
-            UnpricedOperationError: Outside local mode, or without a CLI that can run the model.
-        """
-        if not app_config.settings.local_mode:
-            raise UnpricedOperationError("Subscription models run only in local mode.")
-        name = str(config.get("name") or "").removeprefix("openrouter/")
-        parsed = parse_subscription_model_id(name)
-        cli, model = parsed if parsed is not None else (config.get("cli_provider"), name)
-        if cli not in ("codex", "claude", "antigravity") or not model:
-            raise UnpricedOperationError("A subscription model needs a CLI that can run it.")
-        return self.register_subscription(model, cli, role)
-
     def close(self) -> None:
         """Finish covered requests before releasing the trusted transport and route tokens."""
         for route in self._routes.values():
@@ -1699,6 +2324,10 @@ class ModelGateway:
             self._routes.clear()
             self._capabilities.clear()
             self._tools = None
+            for broker in self._connectors.values():
+                # A local stdio server is a process this run started; it stops with the run.
+                if isinstance(broker, local_mcp.LocalStdioBroker | local_mcp.LocalHttpBroker):
+                    broker.close()
             self._connectors.clear()
             self._connector_tokens.clear()
             self._evaluator = None

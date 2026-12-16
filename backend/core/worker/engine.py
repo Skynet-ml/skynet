@@ -44,15 +44,6 @@ from ..billing.budgets import BudgetService
 from ..billing.byok_bridge import managed_model_names, provider_slug_for_model
 from ..billing.byok_vault import account_byok_only, byok_provider_for_litellm
 from ..billing.data_policy import data_policy_for
-from ..billing.host_agent import (
-    attach_host_agent_token,
-    bind_host_agent,
-    check_host_agent,
-    failure_message,
-    host_agent_failure,
-    host_proposer,
-    host_reasoning_effort,
-)
 from ..billing.model_gateway import ModelGateway, SandboxControl
 from ..billing.protected_credentials import (
     ProtectedCredentialVault,
@@ -78,7 +69,13 @@ from ..constants import (
 from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruptionError
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
-from ..models.blackbox import BLACKBOX_TARGET_REPO, HOST_CLI_AUTO_KEY, STORED_PAYLOAD_CONTEXT, TARGET_RETIRED
+from ..models.blackbox import (
+    BLACKBOX_LOCAL_HARNESSES,
+    BLACKBOX_TARGET_REPO,
+    CLAUDE_CODE_LOCAL_ONLY,
+    STORED_PAYLOAD_CONTEXT,
+    TARGET_RETIRED,
+)
 from ..models.results import TerminalOutcome, result_scores
 from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
@@ -86,8 +83,10 @@ from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
 from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
 from ..service_gateway.embedding_pipeline import embed_finished_job
+from ..service_gateway.optimization.blackbox import sandbox_log
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
+from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
@@ -202,6 +201,22 @@ class JobStalledError(InfrastructureInterruptionError):
 
 class WorkerShutdownError(InfrastructureInterruptionError):
     """Identify a worker shutdown that interrupted an already-running job."""
+
+
+def _connector_notice(optimization_id: str, event: str, message: str, fields: dict[str, Any]) -> None:
+    """Write one model-gateway connector notice into the run's own log (SKY-1236).
+
+    Args:
+        optimization_id: The run the notice belongs to.
+        event: Stable event name, such as ``connector.approval_required``.
+        message: English text for the user.
+        fields: Token-free details, such as the reconnect URL.
+    """
+    sandbox_log.stream_logger.warning(
+        "%s",
+        message,
+        extra=run_log.event_extra(source="host", event=event, fields=fields, sandbox_owner=optimization_id),
+    )
 
 
 def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: str) -> None:
@@ -811,6 +826,10 @@ class BackgroundWorker:
             # A stored text or agent run loads for its history, but it never runs again (SKY-834).
             if execution_payload.target.kind != BLACKBOX_TARGET_REPO:
                 raise ValueError(TARGET_RETIRED)
+            # A stored payload skips the Mac app check (the guest preflight needs that),
+            # so an old cloud Claude Code run is refused here before any box starts (SKY-1218).
+            if execution_payload.proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
+                raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
 
             self._update_owned_job(
                 optimization_id,
@@ -975,6 +994,7 @@ class BackgroundWorker:
                     )
                 )
                 run_gateway = budget_gateway
+                budget_gateway.run_log = partial(_connector_notice, optimization_id)
                 current_image = protected_image(settings)
                 sandbox_image = (
                     self._job_store.pin_sandbox_image(optimization_id, current_image)
@@ -988,6 +1008,7 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
+                    login_cli=login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(
@@ -1005,6 +1026,8 @@ class BackgroundWorker:
                             else ""
                         ),
                         allow_private_tools=settings.discover_allow_private,
+                        # A repo run gets every enabled connector of the account (SKY-1236).
+                        account_connectors=is_repo_payload(parent_payload),
                     )
                 except DomainError as error:
                     raise domain_service_error(error) from error
@@ -1013,17 +1036,6 @@ class BackgroundWorker:
                 # against one, so the parent hands it the ledger's allowance.
                 if payload_dict.get("max_cost_cents") is None:
                     payload_dict["max_cost_cents"] = budget_gateway.cost_ceiling_cents()
-                host = host_proposer(payload_dict)
-                # Staging clears a host CLI that local mode filled in (SKY-753,
-                # SKY-978), so that CLI gets no check here.
-                proposer_settings = payload_dict.get("proposer")
-                staging_decides_host = is_repo_payload(payload_dict) and bool(
-                    isinstance(proposer_settings, dict) and proposer_settings.get(HOST_CLI_AUTO_KEY)
-                )
-                # The bind waits for the staged hidden paths, but a host proposer
-                # it would refuse must fail before setup and the scorer cost money.
-                if host is not None and not staging_decides_host:
-                    check_host_agent(settings, cli=host[0], permission=host[1])
                 if is_repo_payload(payload_dict):
                     with self._renewing_lease(worker_id):
                         # Staging empties the secret list, so read the gate's inputs first.
@@ -1036,8 +1048,6 @@ class BackgroundWorker:
                             engine=byok_engine,
                             require_constraints=True,
                         )
-                        # The bind below reads the staged settings, so a cleared host CLI binds no token.
-                        host = host_proposer(payload_dict)
                         self._record_repo_commit(optimization_id, payload_dict["target"]["repo"]["commit"])
                         # Before the setup model and the scorer box, so a refused run costs nothing.
                         gate_failures = check_repository(
@@ -1124,19 +1134,6 @@ class BackgroundWorker:
                         # which now holds what staging recorded.
                         if recorded is not None:
                             checkpoint_tracker["payload"] = dict(recorded)
-                if host is not None:
-                    # The CLI and permission come from the stored run settings,
-                    # never from the guest, and only this run's proposer gets the token.
-                    # After staging, which works out the hidden paths the CLI must refuse.
-                    host_token = bind_host_agent(
-                        budget_gateway,
-                        settings,
-                        cli=host[0],
-                        permission=host[1],
-                        reasoning_effort=host_reasoning_effort(payload_dict),
-                        hidden_paths=staged_repository.hidden_paths if staged_repository is not None else (),
-                    )
-                    attach_host_agent_token(payload_dict, host_token)
                 if has_exposed_execution_credentials(
                     payload_dict,
                     allow_parent_model_routes=True,
@@ -1275,11 +1272,6 @@ class BackgroundWorker:
                         execution_budget_snapshot, settlement_error = self._close_budget_gateway(
                             optimization_id, closing_gateway, execution_generation
                         )
-                    host_failure = host_agent_failure(closing_gateway)
-                    if host_failure is not None:
-                        # A capped subscription stops every later turn, so the run
-                        # ends with the cap and its reset time, not a proposer error.
-                        raise OptimizerProcessError(failure_message(host_failure), "HostAgentRateLimited")
                     if settlement_error is not None and subprocess_error is None:
                         raise settlement_error
 
@@ -2039,7 +2031,6 @@ class BackgroundWorker:
             iteration_calls=calls_per_iteration(tracker.get(-1)),
         )
         if pace.stop and snapshot.state == "attached" and not tracker.get("_budget_stopped"):
-            tracker["_budget_stopped"] = True
             logger.info(
                 "Optimization %s: %s cents left cannot fund another %s-call round at %s cents per call; stopping",
                 optimization_id,
@@ -2048,6 +2039,8 @@ class BackgroundWorker:
                 pace.cents_per_call,
             )
             runtime.service.stop_admission(runtime.budget_id, runtime.username, reason=STOP_REASON_BUDGET_REACHED)
+            # Mark the stop only after it lands, so a failed write is retried on the next tick (SKY-1254).
+            tracker["_budget_stopped"] = True
         tracker["_paced_calls"] = done_calls
         tracker["_pace"] = pace_metrics(pace)
         return tracker["_pace"]

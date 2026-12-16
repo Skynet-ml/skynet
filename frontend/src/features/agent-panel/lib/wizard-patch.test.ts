@@ -53,6 +53,23 @@ test("a created repository keeps its created-by-Skynet mark", () => {
   assert.deepEqual(patch, { repository: "acme/new-bot", repo_created_by_skynet: true });
 });
 
+test("the agent's branch passes through, and an empty one picks the default branch", () => {
+  assert.deepEqual(extractWizardPatch({ wizard_state: { repository: "acme/bot", repo_branch: "feat/x" } }), {
+    repository: "acme/bot",
+    repo_branch: "feat/x",
+  });
+  assert.deepEqual(extractWizardPatch({ wizard_state: { repo_branch: "" } }), { repo_branch: "" });
+});
+
+test("another repository with no branch drops the old repository's branch", () => {
+  const withoutStaleBranch = declaration("withoutStaleBranch", {});
+  const prev = { repository: "me/x", repo_branch: "y" };
+  const moved = { repository: "me/z", repo_branch: "y" };
+  assert.deepEqual(withoutStaleBranch(prev, moved, { repository: "me/z" }), { repository: "me/z" });
+  assert.equal(withoutStaleBranch(prev, moved, { repository: "me/z", repo_branch: "y" }), moved);
+  assert.equal(withoutStaleBranch(prev, prev, { repository: "me/x" }), prev);
+});
+
 test("an agent's repository files pass through, and only their text values", () => {
   const patch = extractWizardPatch({
     wizard_state: { workspace_files: { "src/app.py": "x = 2\n", "bad.py": 3 } },

@@ -19,7 +19,6 @@ import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 
 import type { SplitFractions } from "@/shared/types/api";
 import { SplitRecommendationCard, type SplitPlanControls } from "../SplitRecommendationCard";
-import { splitExampleCounts } from "../../lib/split-example-counts";
 import { GuidedChoiceLine, isVisible, useExperienceLevel } from "@/features/experience";
 import { useSettingsModal } from "@/features/settings";
 
@@ -40,7 +39,9 @@ export function SplitSection({ w, totalRows }: { w: SplitControls; totalRows: nu
   // (or a draft) set stays fully on screen.
   const level = useExperienceLevel();
   const guidedAuto = !isVisible("wizard.split", level) && splitMode === "auto";
-  const counts = splitExampleCounts(totalRows, split);
+  // The plan's counts follow the run's own rules (small datasets, train never
+  // empty, a split scaled to sum to 1), so each field shows what the run uses.
+  const counts = splitPlan?.counts ?? { train: 0, val: 0, test: 0 };
   const examples = (count: number) =>
     msg("submit.split.example_count", {
       count: new Intl.NumberFormat(locale).format(count),

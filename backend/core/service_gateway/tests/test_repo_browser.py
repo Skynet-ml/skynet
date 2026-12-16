@@ -13,6 +13,7 @@ import pytest
 from ...api.errors import DomainError
 from ...config import settings
 from ...connectors import repo_drafts
+from ...connectors.github_repo import RepoFetchError
 from ...local.folder_tree import folder_entries, folder_source_id
 from ...local.tests.test_folder_tree import SHARED_VECTOR_ID
 from ...models.blackbox import LOCAL_REPO_PROVIDER
@@ -23,6 +24,7 @@ from ..agents.repo_browser import (
     LocalFolderBrowser,
     RepoBrowser,
     RepoCheckoutError,
+    checkout_commit,
     checkout_fetcher,
     checkout_tarball,
     fetch_repo_tarball,
@@ -215,17 +217,44 @@ def test_a_long_file_is_read_in_parts_by_start_line(monkeypatch: pytest.MonkeyPa
     assert first.splitlines()[0] == "   1 line 1"
     assert first.splitlines()[-2:] == [
         " 400 line 400",
-        "... (file cut here; call read_repo_file with start_line=401 for the next part)",
+        "... (file cut here; lines 1-400 came back; call read_repo_file with start_line=401 for the next part)",
     ]
     assert second.splitlines()[0] == " 401 line 401"
     assert second.splitlines()[-2:] == [
         " 800 line 800",
-        "... (file cut here; call read_repo_file with start_line=801 for the next part)",
+        "... (file cut here; lines 401-800 came back; call read_repo_file with start_line=801 for the next part)",
     ]
     assert third.splitlines() == [f"{n:>4} line {n}" for n in range(801, 902)]
     assert caps == [repo_browser.FILE_SCAN_BYTES] * 3
     assert browser._reads == 3
     assert browser.files_read == ["big.py"]
+
+
+def test_a_read_takes_lines_401_to_800_of_a_1000_line_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``start_line`` and ``limit`` pick one part; ``limit`` never goes past FILE_LINES, and the note names the rest."""
+    browser, _caps = _reading(monkeypatch, "\n".join(f"line {n}" for n in range(1, 1001)) + "\n")
+
+    part = browser.read_repo_file("big.py", start_line=401, limit=10_000)
+    assert isinstance(part, str)
+    assert part.splitlines()[0] == " 401 line 401"
+    assert part.splitlines()[-2:] == [
+        " 800 line 800",
+        "... (file cut here; lines 401-800 came back; call read_repo_file with start_line=801 for the next part)",
+    ]
+    short = browser.read_repo_file("big.py", start_line=401, limit=2)
+    assert short == (
+        " 401 line 401\n 402 line 402\n"
+        "... (file cut here; lines 401-402 came back; call read_repo_file with start_line=403 for the next part)"
+    )
+    # Another limit is another part, so it is a read; the same start and limit again is a repeat.
+    assert browser._reads == 2
+    assert browser.read_repo_file("big.py", start_line=401, limit=2) == {
+        "note": "big.py from line 401 was already read in this turn. Use the text from that read."
+    }
+    assert browser.read_repo_file("big.py", start_line=999, limit=0) == (
+        " 999 line 999\n"
+        "... (file cut here; lines 999-999 came back; call read_repo_file with start_line=1000 for the next part)"
+    )
 
 
 def test_a_repeat_of_a_part_is_a_note_and_a_new_part_is_a_read(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -265,12 +294,12 @@ def test_a_part_stops_at_the_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None
     # 39 lines of 1,000 bytes and their line ends fit in 40,000 bytes; the 40th does not.
     assert first.splitlines()[-2:] == [
         f"  39 {wide}",
-        "... (file cut here; call read_repo_file with start_line=40 for the next part)",
+        "... (file cut here; lines 1-39 came back; call read_repo_file with start_line=40 for the next part)",
     ]
     long_line = browser.read_repo_file("big.py", start_line=101)
     assert long_line == (
         f" 101 {'y' * repo_browser.FILE_BYTES} ... (line cut here; the rest of this line cannot be read)\n"
-        "... (file cut here; call read_repo_file with start_line=102 for the next part)"
+        "... (file cut here; lines 101-101 came back; call read_repo_file with start_line=102 for the next part)"
     )
     assert browser.read_repo_file("big.py", start_line=102) == " 102 end"
 
@@ -282,7 +311,10 @@ def test_a_part_counts_bytes_not_characters(monkeypatch: pytest.MonkeyPatch) -> 
 
     first = browser.read_repo_file("big.py")
     assert isinstance(first, str)
-    assert first.splitlines()[-1] == "... (file cut here; call read_repo_file with start_line=14 for the next part)"
+    assert (
+        first.splitlines()[-1]
+        == "... (file cut here; lines 1-13 came back; call read_repo_file with start_line=14 for the next part)"
+    )
     long_line = browser.read_repo_file("big.py", start_line=21)
     assert isinstance(long_line, str)
     # 40,000 bytes hold 13,333 whole characters; the cut drops the third of a character that is left.
@@ -294,7 +326,7 @@ def test_the_parts_stop_at_the_scan_limit(monkeypatch: pytest.MonkeyPatch) -> No
     browser, _caps = _reading(monkeypatch, "one\ntwo\nthr", truncated=True)
 
     assert browser.read_repo_file("big.py") == (
-        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+        "   1 one\n   2 two\n... (file cut here; lines 1-2 came back; the rest is past the read size limit)"
     )
     assert browser.read_repo_file("big.py", start_line=3) == {
         "error": f"Line 3 of big.py is past the read size limit of {repo_browser.FILE_SCAN_BYTES} bytes."
@@ -316,7 +348,7 @@ def test_a_cut_inside_a_crlf_line_end_keeps_the_last_line(monkeypatch: pytest.Mo
     browser, _caps = _reading(monkeypatch, "one\r\ntwo\r", truncated=True)
 
     assert browser.read_repo_file("big.py") == (
-        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+        "   1 one\n   2 two\n... (file cut here; lines 1-2 came back; the rest is past the read size limit)"
     )
 
 
@@ -325,11 +357,11 @@ def test_a_cut_inside_a_very_long_line_still_shows_its_start(monkeypatch: pytest
     browser, _caps = _reading(monkeypatch, "a\n" + "x" * (repo_browser.FILE_BYTES + 5), truncated=True)
 
     assert browser.read_repo_file("big.py") == (
-        "   1 a\n... (file cut here; call read_repo_file with start_line=2 for the next part)"
+        "   1 a\n... (file cut here; lines 1-1 came back; call read_repo_file with start_line=2 for the next part)"
     )
     assert browser.read_repo_file("big.py", start_line=2) == (
         f"   2 {'x' * repo_browser.FILE_BYTES} ... (line cut here; the rest of this line cannot be read)\n"
-        "... (file cut here; the rest is past the read size limit)"
+        "... (file cut here; lines 2-2 came back; the rest is past the read size limit)"
     )
 
 
@@ -338,7 +370,7 @@ def test_a_cut_at_a_line_end_keeps_the_last_line(monkeypatch: pytest.MonkeyPatch
     browser, _caps = _reading(monkeypatch, "one\ntwo\n", truncated=True)
 
     assert browser.read_repo_file("big.py") == (
-        "   1 one\n   2 two\n... (file cut here; the rest is past the read size limit)"
+        "   1 one\n   2 two\n... (file cut here; lines 1-2 came back; the rest is past the read size limit)"
     )
 
 
@@ -351,7 +383,7 @@ def test_a_local_folder_file_is_read_in_parts(tmp_path: Path) -> None:
     first = browser.read_repo_file("big.py")
     assert isinstance(first, str)
     assert first.endswith(
-        " 400 line 400\n... (file cut here; call read_repo_file with start_line=401 for the next part)"
+        " 400 line 400\n... (file cut here; lines 1-400 came back; call read_repo_file with start_line=401 for the next part)"
     )
     assert browser.read_repo_file("big.py", start_line=401) == "\n".join(f" {n} line {n}" for n in range(401, 451))
 
@@ -1065,3 +1097,77 @@ def test_a_checkout_fetch_reads_a_public_repository_when_the_token_fails(monkeyp
     assert _unpacked(fetch()) == {"a.txt": (b"a", 0o644)}
     assert reads == [1]
     assert "Authorization" not in seen[0]
+
+
+def test_a_mac_checkout_uses_the_macs_git_and_no_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app pins and packs a chat checkout with the Mac's own git, never a Skynet token (SKY-1249)."""
+    commit = "d" * 40
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(repo_browser.git_access, "resolve_commit", lambda method, name, branch: commit)
+    packed: list[tuple[str, str, str]] = []
+
+    def archive(method: str, name: str, ref: str, max_bytes: int) -> bytes:
+        """Record the pack and give a one-file archive under ``repo/``.
+
+        Args:
+            method: The picked method.
+            name: The repository.
+            ref: The commit.
+            max_bytes: The size cap.
+
+        Returns:
+            The archive.
+        """
+        packed.append((method, name, ref))
+        return _tarball([_member("repo/a.txt")], {"repo/a.txt": b"a"})
+
+    monkeypatch.setattr(repo_browser.git_access, "checkout_archive", archive)
+    monkeypatch.setattr(repo_browser.transport, "download", lambda *args, **kwargs: pytest.fail("used the GitHub API"))
+
+    def no_token() -> str:
+        """Fail if the checkout reads a Skynet token.
+
+        Returns:
+            Never.
+        """
+        pytest.fail("read a Skynet token")
+
+    assert checkout_commit(no_token, "acme/shop", "main") == commit
+    assert _unpacked(checkout_fetcher(no_token, "acme/shop", "main")()) == {"a.txt": (b"a", 0o644)}
+    assert packed == [("ssh", "acme/shop", commit)]
+
+
+def test_a_failed_mac_checkout_is_a_checkout_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git failure on the Mac becomes a checkout error with git's reason (SKY-1249)."""
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "gh")
+
+    def refuse(method: str, name: str, branch: str | None) -> str:
+        """Fail as git does without access.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git ls-remote failed.")
+
+    monkeypatch.setattr(repo_browser.git_access, "resolve_commit", refuse)
+    with pytest.raises(RepoCheckoutError, match="git ls-remote failed"):
+        checkout_fetcher(None, "acme/shop", "main")()
+    assert checkout_commit(None, "acme/shop", "main") == "main"
+
+
+def test_a_too_large_mac_checkout_is_a_permanent_checkout_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac checkout above the size cap fails the same way on every try, so it is permanent (SKY-1262)."""
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "ssh")
+
+    def too_large(method: str, name: str, ref: str, max_bytes: int) -> bytes:
+        """Fail as an archive above the cap does.
+
+        Raises:
+            RepoTooLargeError: Always.
+        """
+        raise repo_browser.git_access.RepoTooLargeError("acme/shop is larger than 1 MB compressed.")
+
+    monkeypatch.setattr(repo_browser.git_access, "checkout_archive", too_large)
+    with pytest.raises(RepoCheckoutError, match="larger than") as refused:
+        checkout_fetcher(None, "acme/shop", "d" * 40)()
+    assert refused.value.permanent

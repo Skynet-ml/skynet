@@ -45,6 +45,13 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
 import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mode";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import {
+  gitPickerPath,
+  rememberGitMethod,
+  savedGitMethod,
+  type GitMethod,
+  // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
+} from "./local-git-picker.ts";
 
 // Resolve the runtime API base lazily on every call. Capturing it once at
 // module load races the injected `window.__APP_ENV__` script: the framework
@@ -897,10 +904,7 @@ export interface PasskeyInfo {
 }
 
 export interface SecurityStatus {
-  has_password: boolean;
   totp_enabled: boolean;
-  email_2fa_enabled: boolean;
-  email_2fa_available: boolean;
   passkeys: PasskeyInfo[];
   identities: LinkedIdentity[];
 }
@@ -940,14 +944,6 @@ export function disableTotp(code: string) {
   return request<{ ok: boolean }>("/auth/security/totp/disable", {
     method: "POST",
     body: JSON.stringify({ code }),
-  });
-}
-
-/** Toggle emailed one-time sign-in codes for the caller's local account. */
-export function setEmailCodes(enabled: boolean) {
-  return request<{ ok: boolean }>("/auth/security/email-codes", {
-    method: "PUT",
-    body: JSON.stringify({ enabled }),
   });
 }
 
@@ -1214,27 +1210,6 @@ export function getLocalHostedWallet() {
 /** Unlink the Mac app from its hosted account. Local runs and settings stay. */
 export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
-}
-
-/**
- * Copy the linked hosted account's OAuth connection of one provider into the
- * Mac app. ``connected`` is false when the provider is not connected on hosted.
- */
-export function connectLocalRelay(provider: ConnectorProvider) {
-  return request<{ connected: boolean }>(`/local/hosted-link/connectors/${provider}`, {
-    method: "POST",
-  });
-}
-
-/**
- * Start linking the Mac app to a hosted account. The returned consent URL
- * redirects back to this API's loopback callback, which finishes the link.
- */
-export function startLocalHostedLink() {
-  return request<{ authorize_url: string }>("/local/hosted-link/start", {
-    method: "POST",
-    body: JSON.stringify({}),
-  });
 }
 
 /**
@@ -1557,15 +1532,9 @@ export async function exportAccountData(format: AccountExportFormat): Promise<vo
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-/**
- * Irreversibly delete the caller's account and all its data. Local accounts
- * must pass their current password; OAuth accounts leave it empty.
- */
-export function deleteAccount(password: string) {
-  return request<AccountDeletionResult>("/account/delete", {
-    method: "POST",
-    body: JSON.stringify({ password }),
-  });
+/** Irreversibly delete the caller's account and all its data. */
+export function deleteAccount() {
+  return request<AccountDeletionResult>("/account/delete", { method: "POST" });
 }
 
 export interface BillingUsageEntry {
@@ -1956,11 +1925,9 @@ export interface ConnectorStatus {
   connected: boolean;
   status: "connected" | "invalid" | null;
   account_label: string | null;
-  auth_method: "oauth" | "oauth_relay" | "token" | "service_account" | "credentials" | null;
+  auth_method: "oauth" | "token" | "service_account" | "credentials" | null;
   /** Whether the deployment can offer "Continue with <provider>" (OAuth app configured). */
   oauth_available: boolean;
-  /** Whether the Mac app can copy this OAuth link from the linked hosted account. */
-  relay_available: boolean;
   /** Whether the Google Picker can choose the files this OAuth link may read. */
   picker_available: boolean;
   connected_at: string | null;
@@ -2159,13 +2126,10 @@ export type ConnectorProvider =
   | "kaggle"
   | "google_sheets"
   | "google_drive"
-  | "onedrive"
   | "github"
   | "gitlab"
   | "bitbucket"
-  | "s3"
   | "gcs"
-  | "azure_blob"
   | "postgres"
   | "mysql"
   | "supabase"
@@ -2219,16 +2183,12 @@ export function removeConnector(provider: ConnectorProvider) {
   return request<ConnectorListResponse>(`/connectors/${provider}`, { method: "DELETE" });
 }
 
-/**
- * Mint the OAuth authorize URL for a provider the browser should be sent to.
- * ``fields`` carries what must be named before sign-in (Azure's storage account).
- */
-export function startConnectorOAuth(provider: ConnectorProvider, fields?: Record<string, string>) {
+/** Mint the OAuth authorize URL for a provider the browser should be sent to. */
+export function startConnectorOAuth(provider: ConnectorProvider) {
   // A caller that wants the callback to return to it remembers its path after this resolves.
   forgetOAuthReturn();
   return request<{ authorize_url: string }>(`/connectors/${provider}/oauth/start`, {
     method: "POST",
-    ...(fields ? { body: JSON.stringify({ fields }) } : {}),
   });
 }
 
@@ -2243,7 +2203,8 @@ export function browseConnector(provider: ConnectorProvider, location: string, s
 /** One repository the linked GitHub account can see, as the repository picker shows it. */
 export interface GithubRepository {
   full_name: string;
-  private: boolean;
+  /** Null when the Mac's git reads a typed repository and cannot tell (SKY-1249). */
+  private: boolean | null;
   description: string | null;
   language: string | null;
   default_branch: string | null;
@@ -2254,9 +2215,11 @@ export interface GithubRepository {
  * The linked account's repositories, most recently pushed first. A ``search``
  * written as ``owner/name`` also offers that public repository by itself.
  */
-export function listGithubRepositories(search: string, host: RepoHost = "github") {
+export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
-  return request<{ repositories: GithubRepository[] }>(`/connectors/${host}/repos?${params}`);
+  return request<{ repositories: GithubRepository[] }>(
+    `${await pickerPath("repos", host)}?${params}`,
+  );
 }
 
 /** What a new repository is seeded with: the task as README.md, plus the scorer and cases when given. */
@@ -2288,11 +2251,40 @@ export function createGithubRepository(
 }
 
 /** A repository's branch names and its default branch. */
-export function listGithubBranches(repo: string, host: RepoHost = "github") {
+export async function listGithubBranches(repo: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ repo });
   return request<{ default_branch: string | null; branches: string[] }>(
-    `/connectors/${host}/branches?${params}`,
+    `${await pickerPath("branches", host)}?${params}`,
   );
+}
+
+/** Which git logins work on this Mac, and the one the pickers use (SKY-1249). Local-only route. */
+export interface LocalGitAccess {
+  methods: Record<GitMethod, boolean>;
+  selected: GitMethod | null;
+}
+
+/** Read this Mac's git access methods and the saved one. */
+export function getLocalGitAccess() {
+  return request<LocalGitAccess>("/local/git-access");
+}
+
+/** Save the git method the Mac app's pickers use; null goes back to the GitHub connector. */
+export async function saveLocalGitMethod(method: GitMethod | null) {
+  const saved = await request<{ selected: GitMethod | null }>("/local/git-access", {
+    method: "PUT",
+    body: JSON.stringify({ method }),
+  });
+  rememberGitMethod(saved.selected);
+  return saved;
+}
+
+/** The picker list path; only the Mac app reads its saved git method. */
+async function pickerPath(list: "repos" | "branches", host: RepoHost) {
+  const method = isLocalMode()
+    ? await savedGitMethod(async () => (await getLocalGitAccess()).selected)
+    : null;
+  return gitPickerPath(list, host, method);
 }
 
 /** One recent commit of a repository branch, for the commit picker. */
@@ -3635,14 +3627,181 @@ export const setupDraftApi = {
 /**
  * Finish an OAuth sign-in at ``path`` (from ``oauthFinishPath``) with the state
  * and code that the callback passed in the URL fragment. The backend links the
- * account only for the user who started the sign-in. An MCP finish answers
- * with the server name, and a connector finish with the full connector list.
+ * account only for the user who started the sign-in. A connector finish
+ * answers with the full connector list.
  */
 export function finishOAuth(path: string, { state, code }: { state: string; code: string }) {
-  return request<{ name?: string; connectors?: ConnectorStatus[] } | undefined>(path, {
+  return request<{ connectors?: ConnectorStatus[] } | undefined>(path, {
     method: "POST",
     body: JSON.stringify({ state, code }),
   });
+}
+
+/** How a run may call one tool of an MCP server. */
+export type McpToolApproval = "auto" | "prompt" | "approve";
+
+/** The app that starts an MCP sign-in; the callback returns to it. */
+export type McpClientApp = "web" | "mac";
+
+/** One remote MCP server connection, without tokens (``GET /mcp/connections``). */
+export interface McpConnection {
+  id: string;
+  name: string;
+  title: string;
+  server_url: string;
+  /** ``pending``, ``connected``, ``needs_auth`` or ``failed``. */
+  status: string;
+  enabled: boolean;
+  /** An i18n error key, or null. */
+  last_error: string | null;
+  tool_approvals: Record<string, McpToolApproval>;
+}
+
+/** One preset of the connectors directory. */
+export interface McpDirectoryEntry {
+  name: string;
+  title: string;
+  url: string;
+  connected: boolean;
+}
+
+/** One tool that an MCP server lists, with its approval mode. */
+export interface McpTool {
+  name: string;
+  description?: string | null;
+  approval: McpToolApproval;
+}
+
+/** The connection and the sign-in URL, or null when the server needs no sign-in. */
+export interface McpConnectionStart {
+  connection: McpConnection;
+  authorize_url: string | null;
+}
+
+/** List the caller's MCP server connections. */
+export function listMcpConnections() {
+  return request<{ connections: McpConnection[] }>("/mcp/connections");
+}
+
+/** List the MCP server presets, each marked connected or not. */
+export function getMcpDirectory() {
+  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory");
+}
+
+/** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
+export function addMcpConnection(
+  body: { preset: string; client: McpClientApp } | { name: string; url: string; client: McpClientApp },
+) {
+  return request<McpConnectionStart>("/mcp/connections", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Start a new sign-in for one connection. */
+export function reconnectMcpConnection(id: string, client: McpClientApp) {
+  return request<McpConnectionStart>(`/mcp/connections/${encodeURIComponent(id)}/reconnect`, {
+    method: "POST",
+    body: JSON.stringify({ client }),
+  });
+}
+
+/**
+ * Finish a sign-in with the one-time handle from the callback. The handle goes
+ * only in the body, never in the URL, so no server log keeps it.
+ */
+export function finishMcpConnection(id: string, handle: string) {
+  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}/finish`, {
+    method: "POST",
+    body: JSON.stringify({ handle }),
+  });
+}
+
+/** Turn a connection on or off, or set the approval mode of some tools. */
+export function updateMcpConnection(
+  id: string,
+  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+) {
+  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Ask the server for its tools, each with its approval mode. */
+export function listMcpTools(id: string) {
+  return request<{ tools: McpTool[] }>(`/mcp/connections/${encodeURIComponent(id)}/tools`);
+}
+
+/** Revoke the tokens when the server allows it, and delete the connection. */
+export function deleteMcpConnection(id: string) {
+  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */
+export interface LocalMcpServer {
+  name: string;
+  type: "stdio" | "http";
+  command: string | null;
+  args: string[];
+  /** Environment variable names only; the values stay in the Mac's environment. */
+  env: string[];
+  url: string | null;
+  enabled: boolean;
+  tool_approvals: Record<string, McpToolApproval>;
+  /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
+  status: string | null;
+  /** An i18n error key, or null. */
+  error: string | null;
+  tools: string[] | null;
+  /** Set while a browser sign-in runs; the backend opens it in the system browser. */
+  authorization_url: string | null;
+}
+
+/** The fields of a new local server: a stdio command, or a URL. */
+export type LocalMcpServerInput =
+  | { name: string; type: "stdio"; command: string; args: string[]; env: string[] }
+  | { name: string; type: "http"; url: string };
+
+const localMcpPath = (name: string) => `/local/mcp/servers/${encodeURIComponent(name)}`;
+
+/** List the Mac's local MCP servers; the backend probes each one with no known state. */
+export function listLocalMcpServers() {
+  return request<{ servers: LocalMcpServer[] }>("/local/mcp/servers");
+}
+
+/** Add one local MCP server. */
+export function addLocalMcpServer(body: LocalMcpServerInput) {
+  return request<LocalMcpServer>("/local/mcp/servers", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+/** Replace some fields of one local server; ``tool_approvals`` replaces the whole map. */
+export function updateLocalMcpServer(
+  name: string,
+  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+) {
+  return request<LocalMcpServer>(localMcpPath(name), {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Remove one local server and its stored secrets. */
+export function deleteLocalMcpServer(name: string) {
+  return request<void>(localMcpPath(name), { method: "DELETE" });
+}
+
+/** Reconnect one local server; the backend opens the browser sign-in when it needs one. */
+export function connectLocalMcpServer(name: string) {
+  return request<LocalMcpServer>(`${localMcpPath(name)}/connect`, { method: "POST" });
+}
+
+/** Sign out of one local server: the backend deletes its stored tokens. */
+export function logoutLocalMcpServer(name: string) {
+  return request<LocalMcpServer>(`${localMcpPath(name)}/logout`, { method: "POST" });
 }
 
 export function getQueueStatus() {

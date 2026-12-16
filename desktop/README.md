@@ -7,8 +7,8 @@ API keys.
 On launch the app:
 
 1. Reads your login shell `PATH` so it finds Homebrew, nvm and `~/.local/bin` tools.
-2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then checks a coding CLI: installed, new enough, signed in, and not at its usage limit.
-   Each failed check shows an onboarding screen with the command to fix it.
+2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then looks for the coding CLIs. Startup needs no CLI.
+   Each failed check shows an onboarding screen that says what failed, with a Check again button.
 3. Stops any API or web server that a crashed earlier session left running (recorded in `stack.pids` by process group and start time),
    removes leftover `skynet.job` VMs, then starts Postgres (`pgvector/pgvector:pg16`, VM `skynet-local-postgres`, volume `skynet-local-pgdata`).
    Postgres and every job sandbox run in their own lightweight Linux VM. Docker is not used.
@@ -19,7 +19,7 @@ On launch the app:
 
 All services listen on `127.0.0.1` only (API 48100-48119, web 48120-48139). Postgres publishes no TCP port on the Mac: the app publishes its Unix socket into the private folder `pg` in the app data folder (SKY-1135). If that path reaches the 104-byte Unix socket limit or contains `%`, `+`, `&`, `#` or `:`, the socket goes into the private folder `~/.skynet-pg-<hash>`.
 Children inherit only an allow-list from the app's environment, so the CLIs run on your subscription and no child can bill a provider:
-`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`, `CLAUDE_CODE_OAUTH_TOKEN` (a subscription login),
+`PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `LANG`, `TERM`, `TZ`,
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, the proxy variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, upper and lower case),
 `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `CODEX_CA_CERTIFICATE`, the Docker daemon selectors
 (`DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CONFIG`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, used only for the one-time database copy) and every `LC_*` and `XDG_*` variable.
@@ -33,8 +33,8 @@ Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox 
 - macOS 26 or newer on Apple silicon. There is no Intel build.
 - No Docker, and no admin password: the app bundles the `container` CLI and its plugins and registers its service as a user launch agent.
 - A network connection on the first launch: `container system start` downloads its Linux kernel, and Postgres pulls its image.
-- One coding CLI, signed in: `claude` 2.1.226 or newer, or `codex` 0.160.0 or newer
-- For `codex`: a ChatGPT sign-in kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Skynet reads that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`.
+- Optional: one or more coding CLIs (`claude` 2.1.226 or newer, `codex` 0.160.0 or newer). Startup does not need them. Install and sign in to them in the app's setup tour or in Settings → Usage.
+- For `codex` runs: a ChatGPT sign-in that `codex login status` reports, kept in `~/.codex/auth.json` (or `$CODEX_HOME/auth.json`). Codex runs copy only that file, so a login kept only in the macOS Keychain does not count. Set `cli_auth_credentials_store = "file"` in `~/.codex/config.toml`, then run `codex login`. An API-key login does not count.
 
 ## Install a downloaded build
 
@@ -138,7 +138,7 @@ Some limits:
 | Path | Contents |
 | --- | --- |
 | `~/Library/Application Support/Skynet/secrets.json` | Postgres password and auth secrets for the local stack (mode 0600) |
-| `~/Library/Application Support/Skynet/local/` | Local state for the backend, including `cli_limits.json` |
+| `~/Library/Application Support/Skynet/local/` | Local state for the backend |
 | `~/Library/Application Support/Skynet/venv/` | Python environment |
 | `~/Library/Application Support/Skynet/runtime/` | The backend and frontend copied out of the app bundle |
 | `~/Library/Application Support/Skynet/stack.pids` | Process groups of the running API and web server; removed on a clean quit |
@@ -165,13 +165,11 @@ These variables are for development and tests:
 | Variable | Effect |
 | --- | --- |
 | `SKYNET_DESKTOP_FAKE_CLI_DIR` | Look up `container`, `docker`, `claude` and `codex` only in this directory. Put small shell scripts there to trigger each onboarding screen. |
-| `SKYNET_DESKTOP_DATA_DIR` | Use this directory instead of `~/Library/Application Support/Skynet`. Write `local/cli_limits.json` there to trigger the usage-limit screen. |
-| `SKYNET_DESKTOP_LANG` | `en` or `he`. Also sets Chromium's language, so the web app gets the same `Accept-Language` |
+| `SKYNET_DESKTOP_DATA_DIR` | Use this directory instead of `~/Library/Application Support/Skynet`. |
+| `SKYNET_DESKTOP_LANG` | `en` or `he`. Sets Chromium's language, so the web app gets that `Accept-Language`. The startup screens are always English |
 | `SKYNET_DESKTOP_THEME` | `light` or `dark` |
 | `SKYNET_DESKTOP_NO_UPDATE` | `1` turns off the update check |
 | `SKYNET_DESKTOP_PG_VOLUME` | Use this `container` volume for Postgres instead of `skynet-local-pgdata`, so a test run does not touch your data. Only a plain volume name is accepted |
-
-The version floors in `src/main/cli-detect.ts` copy `MIN_VERSIONS` from the backend CLI catalog. Change both together.
 
 ## Releases
 

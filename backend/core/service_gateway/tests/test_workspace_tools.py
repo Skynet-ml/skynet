@@ -22,7 +22,7 @@ import pytest
 from core.api.errors import DomainError
 from core.api.routers.generalist_agent import _merge_wizard_patch
 from core.config import settings
-from core.connectors.github_repo import RepoRateLimitError
+from core.connectors.github_repo import RepoFetchError, RepoRateLimitError
 from core.local import folder_tree
 from core.local.folder_tree import folder_source_id
 from core.local.picked_folders import PICKED_FOLDERS_FILE
@@ -431,12 +431,13 @@ def _repository_write(state: dict[str, Any], turn: _TurnAuthoringFlag) -> Any:
         turn: The turn's shared flag, which the write updates.
 
     Returns:
-        The gated tool; call ``func._async_body(repository=...)`` to write.
+        The gated tool; call ``func._async_body(repository=..., repo_branch=...)`` to write.
     """
 
-    async def update_wizard_state(repository: str = "") -> dict[str, Any]:
+    async def update_wizard_state(repository: str | None = None, repo_branch: str | None = None) -> dict[str, Any]:
         """Echo the write as the wizard route does."""
-        return {"wizard_state": {"repository": repository}}
+        written = {"repository": repository, "repo_branch": repo_branch}
+        return {"wizard_state": {key: value for key, value in written.items() if value is not None}}
 
     return _wrap_tool_with_approval(
         dspy.Tool(update_wizard_state, name="update_wizard_state"),
@@ -586,6 +587,86 @@ async def test_writing_the_same_repository_again_keeps_its_branch(
 
 
 @pytest.mark.asyncio
+async def test_a_new_repository_with_a_branch_is_read_at_that_branch(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A repository and the branch the user named, in one write, open at that branch, not the default."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+
+    await _repository_write(state, turn).func._async_body(repository="me/new", repo_branch="feat/x")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["feat/x"]
+
+
+@pytest.mark.asyncio
+async def test_a_new_branch_is_not_read_at_the_old_drafts_base(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A branch change drops the drafts, as the form does, so the new branch is read and not the drafts' base."""
+    refs: dict[str, list[str]] = {}
+    _two_repos(monkeypatch, refs)
+    turn = _TurnAuthoringFlag()
+    tools = _tools(_OLD_WITH_DRAFTS, turn, lambda: "gh-token")
+
+    await _repository_write(_OLD_WITH_DRAFTS, turn).func._async_body(repo_branch="feat/x")
+    assert "readme of me/old" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == ["feat/x"]
+    assert refs == {"me/old": [_HEAD]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("split", [False, True])
+async def test_a_new_repository_keeps_a_named_branch_the_old_one_also_held(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None], split: bool
+) -> None:
+    """The old repository's branch is not the new one's, so naming it again is a change.
+
+    Args:
+        monkeypatch: Replaces the repository reads.
+        pinned_head: Records the branch each read pins.
+        split: Whether the branch comes in a second write.
+    """
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    if split:
+        await write.func._async_body(repository="me/new")
+        await write.func._async_body(repo_branch="dev")
+    else:
+        await write.func._async_body(repository="me/new", repo_branch="dev")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert turn.wizard_patch.get("repo_branch") == "dev"
+    assert pinned_head == ["dev"]
+
+
+@pytest.mark.asyncio
+async def test_a_later_repository_write_drops_the_branch_written_before_it(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
+) -> None:
+    """A branch, then another repository: the form clears the branch, so the new one opens at its default."""
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    await write.func._async_body(repo_branch="feat/x")
+    await write.func._async_body(repository="me/new")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert pinned_head == [None]
+
+
+@pytest.mark.asyncio
 async def test_switching_repositories_keeps_one_read_limit_for_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     """A reopen on another repository keeps the turn's read count, so A, B, A cannot read three limits (SKY-756).
 
@@ -633,6 +714,52 @@ def test_open_repo_reads_the_run_ref_not_the_default_branch(
     assert pinned_head == ["feature/x"]
     assert set(refs) == {_HEAD}
     assert browser.branch == _HEAD
+
+
+def test_open_repo_in_the_mac_app_reads_with_the_macs_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app's agent lists and reads the repository with the Mac's own git, never a Skynet token (SKY-1249)."""
+    reads: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", lambda method, name, branch: _HEAD)
+    monkeypatch.setattr(
+        workspace_tools.git_access,
+        "tree_entries",
+        lambda method, name, ref: {"entries": [{"path": "app.py", "type": "file"}], "truncated": False},
+    )
+
+    def read_text_file(method: str, name: str, commit: str, path: str, max_bytes: int) -> tuple[str, bool]:
+        """Record the read and return a fixed text."""
+        reads.append((method, name, commit, path))
+        return "x = 1\n", False
+
+    monkeypatch.setattr(repo_browser.git_access, "read_text_file", read_text_file)
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", lambda *args: pytest.fail("used the GitHub API"))
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, lambda: pytest.fail("read a Skynet token"))
+
+    assert (reason, browser is not None) == ("", True)
+    assert browser is not None
+    assert browser.branch == _HEAD
+    assert "x = 1" in str(browser.read_repo_file("app.py"))
+    assert ("ssh", "acme/shop", _HEAD, "app.py") in reads
+
+
+def test_open_repo_in_the_mac_app_gives_gits_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed git read on the Mac leaves the agent without the repository, with git's reason (SKY-1249)."""
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "gh")
+
+    def refuse(method: str, name: str, branch: str | None) -> str:
+        """Fail as git does without access.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git ls-remote failed. This Mac's git used gh.")
+
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", refuse)
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, None)
+    assert browser is None
+    assert reason == "git ls-remote failed. This Mac's git used gh."
 
 
 def test_open_repo_reads_a_picked_commit_without_a_lookup(
@@ -734,6 +861,63 @@ def test_open_repo_says_only_a_public_repository_reads_without_a_link(monkeypatc
     assert "Connect GitHub to optimize a private repository." in reason
     assert linked_browser is None
     assert linked_reason == "GitHub refused to list acme/shop."
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected"),
+    [
+        (
+            "connectors.not_found",
+            404,
+            f"GitLab refused to list acme/shop. {workspace_tools.repo_hosts.mac_advice('gitlab')}",
+        ),
+        ("connectors.rate_limited", 429, "GitLab's rate limit is reached. Try again later."),
+    ],
+)
+def test_open_repo_on_the_mac_never_says_connect(
+    code: str, status: int, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, which links no repository host, a refused read gives the Mac advice, not Connect (SKY-1265).
+
+    Args:
+        code: The host's error code.
+        status: The host's HTTP status.
+        expected: The start of the reason.
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    def refused(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
+        """Answer like GitLab refusing an anonymous read."""
+        raise DomainError(code, status=status, provider="GitLab")
+
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", refused)
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, None)
+
+    assert browser is None
+    assert reason.startswith(expected)
+    assert "Connect" not in reason
+
+
+def test_open_repo_on_the_mac_reads_a_public_gitlab_repository_without_a_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac, a GitLab repository reads anonymously instead of asking for a link (SKY-1265)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    seen: list[str | None] = []
+
+    def tree(token: str | None, full_name: str, ref: str) -> dict[str, Any]:
+        """Return a public tree and record the token."""
+        seen.append(token)
+        return {"entries": [{"path": "README.md", "type": "file", "size": 3}], "truncated": False}
+
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", tree)
+    monkeypatch.setattr(workspace_tools.RepoBrowser, "preload_key_files", lambda self: None)
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, lambda: None)
+
+    assert reason == ""
+    assert browser is not None
+    assert seen == [None]
 
 
 def test_open_repo_reads_anonymously_when_the_token_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2954,14 +3138,54 @@ def test_scratch_writes_and_environment_changes_ask_only_in_ask_mode(name: str) 
 
 @pytest.mark.asyncio
 async def test_the_read_tool_reads_a_long_file_in_parts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """On the Repository screen the read tool takes ``start_line``, so the agent reaches the lines after 400."""
+    """On the Repository screen the read tool takes ``start_line`` and ``limit``, so the agent reaches the lines after 400."""
     state = {**_local_folder(monkeypatch, tmp_path), "wizard_screen": "artifact"}
     (tmp_path / "long.py").write_text("".join(f"v{n} = {n}\n" for n in range(1, 421)), encoding="utf-8")
     tools = _tools(state, _TurnAuthoringFlag())
 
     assert list(tools) == [LIST_REPO_TOOL, READ_REPO_TOOL]
-    assert "start_line" in (tools[READ_REPO_TOOL].args or {})
+    assert {"start_line", "limit"} <= set(tools[READ_REPO_TOOL].args or {})
     first = await tools[READ_REPO_TOOL].acall(path="long.py")
-    assert first.endswith("... (file cut here; call read_repo_file with start_line=401 for the next part)")
+    assert first.endswith(
+        "... (file cut here; lines 1-400 came back; call read_repo_file with start_line=401 for the next part)"
+    )
     rest = await tools[READ_REPO_TOOL].acall(path="long.py", start_line=401)
     assert rest == "\n".join(f" {n} v{n} = {n}" for n in range(401, 421))
+    part = await tools[READ_REPO_TOOL].acall(path="long.py", start_line=410, limit=2)
+    assert part == (
+        " 410 v410 = 410\n 411 v411 = 411\n"
+        "... (file cut here; lines 410-411 came back; call read_repo_file with start_line=412 for the next part)"
+    )
+
+
+def test_the_tool_texts_state_the_limits_from_their_constants(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Each limit a tool text states comes from its constant, so a new value changes the text too."""
+    state = _local_folder(monkeypatch, tmp_path)
+    limits = {
+        "READS_PER_TURN": 11,
+        "FILE_LINES": 401,
+        "FILE_BYTES": 40_001,
+        "FILES_PER_FOLDER": 13,
+        "TREE_LINE_BUDGET": 161,
+        "TREE_DEPTH": 4,
+        "FOLDER_DEPTH": 5,
+        "DRAFT_FILE_BYTES": 200_001,
+        "DRAFT_FILES_TOTAL_BYTES": 1_000_001,
+        "DRAFT_FILES_MAX": 52,
+    }
+    for name, value in limits.items():
+        monkeypatch.setattr(workspace_tools, name, value)
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+
+    listing = tools[LIST_REPO_TOOL].desc or ""
+    for part in ("5 levels deep", "4 levels deep", "13 files", "161 lines", "11 reads", "a failed read counts"):
+        assert part in listing
+    read = tools[READ_REPO_TOOL].desc or ""
+    for part in ("401 lines", "40001 bytes", "11 reads", "never your changes from this chat"):
+        assert part in read
+    assert "at most 401" in (tools[READ_REPO_TOOL].arg_desc or {})["limit"]
+    for name in (WRITE_FILE_TOOL, EDIT_FILE_TOOL):
+        text = tools[name].desc or ""
+        for part in ("200001 bytes", "1000001 bytes", "at most 50 changed files"):
+            assert part in text
+    assert EDIT_FILE_TOOL in (tools["apply_patch"].desc or "")

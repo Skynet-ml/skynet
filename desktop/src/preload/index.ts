@@ -6,13 +6,14 @@ if (window.location.protocol === "file:") {
   contextBridge.exposeInMainWorld("skynetDesktop", {
     getState: () => ipcRenderer.invoke("onboarding:get-state"),
     recheck: () => ipcRenderer.invoke("onboarding:recheck"),
-    continueAnyway: () => ipcRenderer.invoke("onboarding:continue"),
     chooseCopy: (choice: "keep" | "replace" | "empty") => ipcRenderer.invoke("onboarding:copy-choice", choice),
-    copy: (text: string) => ipcRenderer.invoke("onboarding:copy", text),
     fit: (height: number) => ipcRenderer.invoke("onboarding:fit", height),
     openLogs: () => ipcRenderer.invoke("onboarding:open-logs"),
     copyLogs: () => ipcRenderer.invoke("onboarding:copy-logs"),
-    signIn: () => ipcRenderer.invoke("onboarding:sign-in"),
+    signIn: (provider?: "google" | "github") => ipcRenderer.invoke("onboarding:sign-in", provider),
+    emailStart: (email: string) => ipcRenderer.invoke("onboarding:email-start", email),
+    emailVerify: (input: { email: string; code: string; totpCode?: string; recoveryCode?: string }) =>
+      ipcRenderer.invoke("onboarding:email-verify", input),
     onState: (listener: (state: unknown) => void) => {
       const handler = (_event: IpcRendererEvent, state: unknown) => listener(state);
       ipcRenderer.on("onboarding:state", handler);
@@ -23,9 +24,43 @@ if (window.location.protocol === "file:") {
   // Only the local web app gets the folder actions. The main process also
   // checks the sender's exact origin (with its port) on every call.
   if (window.location.protocol === "http:" && window.location.hostname === "127.0.0.1") {
+    type ConnectorsChange = {
+      status: "authorized" | "failed";
+      connection: string | null;
+      handle: string | null;
+      error: string | null;
+    };
+    const connectorsListeners = new Set<(change: ConnectorsChange) => void>();
+    let pendingConnectorsChange: ConnectorsChange | null = null;
+    ipcRenderer.on("connectors:changed", (_event: IpcRendererEvent, raw: Partial<ConnectorsChange> | null) => {
+      if (raw?.status !== "authorized" && raw?.status !== "failed") return;
+      const change: ConnectorsChange = {
+        status: raw.status,
+        connection: typeof raw.connection === "string" ? raw.connection : null,
+        handle: typeof raw.handle === "string" ? raw.handle : null,
+        error: typeof raw.error === "string" ? raw.error : null,
+      };
+      if (connectorsListeners.size === 0) pendingConnectorsChange = change;
+      for (const listener of connectorsListeners) listener(change);
+    });
     contextBridge.exposeInMainWorld("skynetDesktop", {
       pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
+      signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),
+      openFile: (folder: string, file: string, reveal: boolean): Promise<boolean> =>
+        ipcRenderer.invoke("files:open", folder, file, reveal),
+      onConnectorsChanged: (listener: (change: ConnectorsChange) => void): (() => void) => {
+        connectorsListeners.add(listener);
+        // A result from before the page subscribed (a cold start) goes to the first listener.
+        if (pendingConnectorsChange) {
+          const change = pendingConnectorsChange;
+          pendingConnectorsChange = null;
+          queueMicrotask(() => listener(change));
+        }
+        return () => {
+          connectorsListeners.delete(listener);
+        };
+      },
     });
   }
   // The web app marks its dark theme with a "dark" class on <html>. The main

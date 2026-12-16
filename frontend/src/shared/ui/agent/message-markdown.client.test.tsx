@@ -34,6 +34,8 @@ Object.assign(globalThis, {
   CustomEvent: dom.window.CustomEvent,
   NodeFilter: dom.window.NodeFilter,
   HTMLInputElement: dom.window.HTMLInputElement,
+  DOMParser: dom.window.DOMParser,
+  XMLSerializer: dom.window.XMLSerializer,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
   cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
@@ -80,8 +82,19 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 localStorage.setItem("skynet:code-appearance", JSON.stringify({ font: '"Fira Code"', size: 15 }));
 
 // The lazy KaTeX module imports its stylesheet, which node cannot load.
+// Mermaid needs browser layout that jsdom lacks, so a stand-in draws a fixed
+// diagram, and fails on source that has "bad" in it.
+const MERMAID = `export default {
+  initialize() {},
+  async render(id, code) {
+    if (code.includes("bad")) throw new Error("Parse error");
+    return { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 20"><text>' + id + '</text></svg>' };
+  },
+};`;
 registerHooks({
   load(url, context, nextLoad) {
+    if (/\/node_modules\/mermaid\/dist\/mermaid\.core\.mjs$/.test(url))
+      return { format: "module", source: MERMAID, shortCircuit: true };
     if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
     return nextLoad(url, context);
   },
@@ -89,16 +102,26 @@ registerHooks({
 
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
+const { FileLinkContext } = await import("./markdown-media");
 
 after(() => dom.window.close());
 
 const TABLE = "| a | b |\n|:-|-:|\n| **x** | 2 |";
 
-async function mount(content: string) {
+async function mount(
+  content: string,
+  allowLink?: (href: string) => boolean,
+  wrap: (node: React.ReactElement) => React.ReactElement = (node) => node,
+  streaming?: boolean,
+) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () => root.render(<MessageMarkdown content={content} />));
+  await React.act(async () =>
+    root.render(
+      wrap(<MessageMarkdown content={content} allowLink={allowLink} streaming={streaming} />),
+    ),
+  );
   return {
     container,
     unmount: async () => {
@@ -152,7 +175,7 @@ void test("shows an svg fence's source when its image fails to load", async () =
   const img = container.querySelector("img");
   assert.ok(img, container.innerHTML);
   await React.act(async () => img.dispatchEvent(new Event("error")));
-  assert.equal(container.querySelector("img"), null, container.innerHTML);
+  assert.ok(container.querySelector("img") === null, container.innerHTML);
   assert.ok(
     container.querySelector("pre")?.textContent?.includes("<svg><bad"),
     container.innerHTML,
@@ -167,9 +190,71 @@ void test("shows a latex fence that KaTeX cannot draw as highlighted code", asyn
   for (let i = 0; i < 50 && !container.querySelector("pre code span[style]"); i += 1)
     await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.ok(button(container, "Enable word wrap"), container.innerHTML);
-  assert.equal(button(container, "Show source"), null, container.innerHTML);
-  assert.equal(button(container, "Show preview"), null, container.innerHTML);
+  assert.ok(button(container, "Show source") === null, container.innerHTML);
+  assert.ok(button(container, "Show preview") === null, container.innerHTML);
   assert.ok(container.querySelector("pre code span[style]"), container.innerHTML);
   assert.ok(container.querySelector("pre")?.textContent?.includes("\\documentclass"));
+  await unmount();
+});
+
+void test("leaves a remote image that the link check rejects out of the viewer", async () => {
+  const { container, unmount } = await mount(
+    "![a](data:image/png;base64,iVBORw0KGgo=) ![b](https://a.b/i.png)",
+    () => false,
+  );
+  const zoom = container.querySelector<HTMLButtonElement>('button[aria-label^="Zoom"]');
+  assert.ok(zoom, container.innerHTML);
+  await React.act(async () => zoom.click());
+  assert.ok(document.querySelector('[role="dialog"]'), document.body.innerHTML);
+  assert.ok(button(document, "Next image") === null, "the viewer offers the rejected image");
+  await unmount();
+});
+
+void test("opens a file named in a Markdown link without following the link", async () => {
+  const opened: string[] = [];
+  const links = { canOpen: () => true, open: (path: string) => opened.push(path), local: true };
+  const { container, unmount } = await mount("[`src/a.ts`](https://x.y/a)", undefined, (node) => (
+    <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
+  ));
+  const file = container.querySelector<HTMLButtonElement>("a code.md-file-link button");
+  assert.ok(file, container.innerHTML);
+  const click = new MouseEvent("click", { bubbles: true, cancelable: true });
+  await React.act(async () => file.dispatchEvent(click));
+  assert.deepEqual(opened, ["src/a.ts"]);
+  assert.ok(click.defaultPrevented, "the click also follows the Markdown link");
+  await unmount();
+});
+
+/** Wait for the lazy diagram module and its render to settle. */
+async function settle(container: HTMLElement, done: () => boolean) {
+  for (let i = 0; i < 50 && !done(); i += 1)
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+}
+
+void test("draws a mermaid fence as an image, never as inline SVG", async () => {
+  const { container, unmount } = await mount("```mermaid\ngraph TD; A-->B\n```");
+  await settle(container, () => container.querySelector('img[alt="Mermaid"]') !== null);
+  const img = container.querySelector<HTMLImageElement>('img[alt="Mermaid"]');
+  assert.ok(img, container.innerHTML);
+  assert.ok(img.src.startsWith("data:image/svg+xml"), img.src);
+  assert.ok(decodeURIComponent(img.src).includes('width="40"'), img.src);
+  assert.ok(container.querySelector("svg text") === null, container.innerHTML);
+  assert.ok(container.querySelector("pre") === null, container.innerHTML);
+  await unmount();
+});
+
+void test("shows a mermaid fence that cannot parse as its source", async () => {
+  const { container, unmount } = await mount("```mermaid\ngraph bad\n```");
+  await settle(container, () => container.querySelector("pre") !== null);
+  assert.ok(container.querySelector("pre")?.textContent?.includes("graph bad"), container.innerHTML);
+  assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
+  await unmount();
+});
+
+void test("shows a mermaid fence that is still streaming as code", async () => {
+  const { container, unmount } = await mount("```mermaid\ngraph TD; A-->", undefined, undefined, true);
+  await settle(container, () => container.querySelector('img[alt="Mermaid"]') !== null);
+  assert.ok(container.querySelector("pre")?.textContent?.includes("graph TD"), container.innerHTML);
+  assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
   await unmount();
 });

@@ -45,11 +45,11 @@ Read [Datasets and splits](/docs/concepts/datasets) for the full rules.
 
 ## 4. Optimizer
 
-The third step is **Optimizer** ("Optimizer, models and budget").
+The third step is **Optimizer** ("How should it improve?").
 
 - Keep the optimizer on **Auto**.
 - Select a **Reflection model**. The optimizer uses it to write new versions. This model is required.
-- Under **Budget**, leave **Max scorer runs** empty. The total spending budget then stops the run.
+- Under **How much may it spend?**, leave **Max scorer runs** empty. The total spending budget then stops the run.
 
 Read [Engines](/docs/concepts/engines) to pick a specific engine.
 
