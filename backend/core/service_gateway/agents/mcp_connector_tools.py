@@ -404,18 +404,28 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
         Every tool of every enabled connection that is connected, plus one
         authenticate tool for each that needs a new sign-in, with the approval modes.
     """
+    # A connector failure never breaks the chat turn: Claude Code and Codex skip a failing server too.
+    try:
+        listed = await asyncio.to_thread(_connections, engine, username)
+    except Exception:
+        logger.warning("The chat cannot read the account's connectors", exc_info=True)
+        return ConnectorToolset()
     connections = [
         connection
-        for connection in await asyncio.to_thread(_connections, engine, username)
+        for connection in listed
         if connection.enabled and connection.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
     ]
     parts = await asyncio.gather(
-        *(asyncio.to_thread(_connection_tools, engine, username, connection) for connection in connections)
+        *(asyncio.to_thread(_connection_tools, engine, username, connection) for connection in connections),
+        return_exceptions=True,
     )
     tools: list[dspy.Tool] = []
     approvals: dict[str, str] = {}
     seen: set[str] = set()
-    for part in parts:
+    for connection, part in zip(connections, parts, strict=True):
+        if isinstance(part, BaseException):
+            logger.warning("The chat skips the connector %s", connection.name, exc_info=part)
+            continue
         for tool in part.tools:
             name = str(tool.name)
             # Two names can meet after the cut to 64 characters; the first one keeps it.

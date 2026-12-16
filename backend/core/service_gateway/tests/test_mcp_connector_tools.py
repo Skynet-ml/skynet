@@ -386,3 +386,32 @@ def test_a_server_given_reconnect_url_never_reaches_the_user(
         asyncio.run(toolset.tools[0].func())
     assert evil not in str(raised.value)
     assert "https://app.example/?settings=connectors&connection=id-linear" in str(raised.value)
+
+
+def test_a_connector_failure_never_breaks_the_chat_turn(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A list or server that fails in an unexpected way is skipped, as Claude Code and Codex skip a failing server."""
+
+    def broken(*_args: Any) -> Any:
+        """Fail as an unbound database does.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            LookupError: Always.
+        """
+        raise LookupError("no bind")
+
+    monkeypatch.setattr(module, "list_connections", broken)
+    assert asyncio.run(module.account_connector_tools(None, "bob")).tools == []
+
+    monkeypatch.setattr(module, "list_connections", lambda username: [_view("linear"), _view("notion")])
+    monkeypatch.setattr(
+        module,
+        "connected_server_url",
+        lambda username, name: broken() if name == "linear" else f"https://{name}.example/mcp",
+    )
+    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    assert [tool.name for tool in toolset.tools] == ["notion__list_issues", "notion__create_issue"]
