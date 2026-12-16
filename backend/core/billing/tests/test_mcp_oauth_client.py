@@ -32,7 +32,7 @@ import uvicorn
 from cryptography.fernet import Fernet
 from mcp.shared.auth import OAuthMetadata
 from pydantic import SecretStr
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -1470,3 +1470,29 @@ def test_a_sign_in_cannot_take_the_name_of_a_dataset_connection(
     assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
     stored = _stored(connections, name)
     assert (stored.kind, stored.server_url, stored.pending_state_hash) == (client.KIND_DATASET, "", None)
+
+
+def test_a_sign_in_cannot_finish_on_a_name_that_a_dataset_connection_took(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Refuse at finish when a dataset connection takes the name after the sign-in started, and keep the row."""
+    authorize_url = client.start_connection("alice", "kaggle", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    with Session(connections) as session:
+        row = session.execute(select(McpServerConnectionModel).filter_by(username="alice", name="kaggle")).scalar_one()
+        row.kind, row.preset, row.server_url, row.status = client.KIND_DATASET, "kaggle", "", "connected"
+        row.tool_approvals = {"dataset_read": "auto"}
+        session.commit()
+
+    with pytest.raises(client.McpOAuthError) as refused:
+        _complete(callback["state"][0], callback["code"][0])
+
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
+    stored = _stored(connections, "kaggle")
+    assert (stored.kind, stored.server_url, stored.credentials_encrypted, stored.tool_approvals) == (
+        client.KIND_DATASET,
+        "",
+        None,
+        {"dataset_read": "auto"},
+    )

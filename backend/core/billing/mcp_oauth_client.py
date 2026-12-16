@@ -951,7 +951,9 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
     Raises:
         McpOAuthError: ``not_found`` (404) for an unknown or foreign connection;
             ``state_invalid`` for a wrong or used handle, ``state_expired`` for an old one;
-            ``exchange_failed`` when the token endpoint refuses the code.
+            ``exchange_failed`` when the token endpoint refuses the code;
+            ``name_reserved`` (409) when a dataset connection of another
+            preset took the name after the sign-in started.
     """
     with Session(_db()) as session:
         row = (
@@ -1000,6 +1002,10 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         # the provider's one connection (SKY-1240 decision D1). The dataset
         # tools stay the same, so their approvals stay too.
         upgrade = row.kind == KIND_DATASET and row.preset == credentials.get("preset")
+        # A dataset connection can take the name after the sign-in started.
+        # Only its own preset may turn it remote, as in start_connection.
+        if row.kind == KIND_DATASET and not upgrade:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=row.name)
         # Approvals belong to the server the user granted them for. A sign-in
         # under the same name to another URL must not let a tool run unasked.
         if row.server_url != credentials["server_url"] and not upgrade:
