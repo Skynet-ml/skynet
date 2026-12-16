@@ -101,7 +101,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
-from .connector_tools import CONNECTOR_IMPORT_TOOLS, CONNECTOR_TOOLS, connector_tools
+from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
 from .feedback import FeedbackTarget, send_feedback_tool
 from .folder_workspace import FolderWorkspace, live_workspace, saved_setup_secrets
@@ -120,6 +120,7 @@ from .host_shell import (
     scratch_host_runner,
     use_folder_tool,
 )
+from .mcp_connector_tools import ConnectorToolset, account_connector_tools
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
@@ -641,7 +642,7 @@ def _needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
         or tool_name in _ASK_FILE_TOOLS
         or tool_name in _ASK_SCREEN_MOVES
         # A connector import saves a dataset, as a safe mutation writes (SKY-1151).
-        or tool_name in CONNECTOR_IMPORT_TOOLS
+        or tool_name in DATASET_IMPORT_TOOLS
     )
 
 
@@ -1272,7 +1273,7 @@ class _ApprovalGatedTool:
                 self._authoring_flag.data_mode_unknown = True
             failed = isinstance(shown, dict) and (
                 (self._tool_name in _ERROR_RESULT_TOOLS and bool(shown.get("error")))
-                or (self._tool_name in CONNECTOR_TOOLS and shown.get("status") == "error")
+                or (self._tool_name in DATASET_IMPORT_TOOLS and shown.get("status") == "error")
             )
             self._emit(
                 {
@@ -1327,9 +1328,16 @@ class _ApprovalGatedTool:
         """Tell whether a chat rule may cover this tool in this turn.
 
         Returns:
-            True when :func:`chat_rule_allowed` accepts the tool and the turn does not exclude it.
+            True when :func:`chat_rule_allowed` accepts the tool, the turn does not exclude it,
+            and the tool does not ask in every trust mode.
         """
-        return chat_rule_allowed(self._tool_name) and self._tool_name not in self._authoring_flag.no_chat_rule
+        # A connector import asks in every trust mode while its connection's read tool is not ``auto``;
+        # a chat rule must not skip that, also after the mode changes mid-turn (SKY-1242).
+        return (
+            chat_rule_allowed(self._tool_name)
+            and self._tool_name not in self._authoring_flag.no_chat_rule
+            and not self._needs_approval(self._tool_name, "yolo")
+        )
 
     async def _secret_save_hosts(self, kwargs: dict[str, Any]) -> tuple[str, ...] | None:
         """Name the hosts that a ``save_secret_from_command`` call sends the new value to.
@@ -3727,7 +3735,13 @@ Capabilities worth knowing about:
   build command, the files are the bundle, and output_dir (default .)
   needs an index.html. An app has no server and opens
   no port. Its page gets data only through the bridge, and its assets
-  use relative paths (./app.js, never /app.js).
+  use relative paths (./app.js, never /app.js). An app can use the
+  bridge below: the frame defines ``window.skynet`` before the scripts
+  of its index.html run, with no import, no package and no script tag,
+  and the app's own scripts call it as an html page does. A bridge call
+  is not a network call. When the user asks for an app that reads or
+  writes data, calls a model, or uses storage, a connector or a job,
+  build it with the bridge; never say that an app cannot use the bridge.
   A page gets Skynet data only through the bridge API on
   ``window.skynet``. Only html, react and app pages can call it. These are
   its only calls. Each returns a Promise; a failed call rejects with an
@@ -4085,6 +4099,15 @@ _LOCAL_FOLDER = (
     "a secret value."
 )
 _LOCAL_FOLDER_SCREENS = frozenset({"artifact", "metric", "check", "overview"})
+# The Mac reads repositories with its own git and links no host (SKY-1265).
+_LOCAL_REPO_HOSTS = (
+    "* This is the Mac app. It does not link GitHub, GitLab or Bitbucket and has no Connect button for them. "
+    "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
+    "never ask for a token. The run reads a private GitHub repository with this Mac's git sign-in: tell them to run "
+    "``gh auth login``, or set up git credentials or an SSH key for github.com, and to check the method under "
+    "Settings, Connectors, Git on this Mac. A private GitLab or Bitbucket repository cannot run from the Mac "
+    "app; offer a local folder or the web app."
+)
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
     "To check a candidate repository or answer a question about its code, read it with the GitHub tools "
@@ -4257,6 +4280,8 @@ def screen_signature(
         focus = f"{focus}\n* {_GITHUB_READ_RULE}"
     if settings.local_mode and screen in _LOCAL_FOLDER_SCREENS:
         focus = f"{focus}\n{_LOCAL_FOLDER}"
+    if settings.local_mode and screen == "artifact":
+        focus = f"{focus}\n{_LOCAL_REPO_HOSTS}"
     if cloned:
         focus = f"{focus}\n* {CLONE_FOCUS}"
     if complete:
@@ -5370,11 +5395,11 @@ async def _drive_generalist_agent(
                 FOLDER_REQUEST_PROMPT if host is not None else f"{FOLDER_REQUEST_PROMPT}\n\n{NO_FOLDER_SHELL_PROMPT}"
             )
             files_prompt = f"{files_prompt}\n\n{request_prompt}" if files_prompt else request_prompt
-        # A stored chat with no wizard screen gets a browse and an import tool for each linked connector (SKY-1151).
-        linked_tools = (
-            await asyncio.to_thread(connector_tools, feedback_target.engine, feedback_target.username)
-            if feedback_target is not None and screen is None
-            else []
+        # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
+        account_connectors = (
+            await account_connector_tools(feedback_target.engine, feedback_target.username)
+            if feedback_target is not None
+            else ConnectorToolset()
         )
         manage_tools: list[dspy.Tool] = []
         if feedback_target is not None:
@@ -5405,7 +5430,6 @@ async def _drive_generalist_agent(
                 secret_request_tool(),
                 *manage_tools,
                 *(file_tools or []),
-                *linked_tools,
                 # Each command asks first in Ask mode, as Claude Code's Bash tool does.
                 *host_tools,
                 *([request_folder_tool()] if folder_request else []),
@@ -5417,6 +5441,23 @@ async def _drive_generalist_agent(
                     else []
                 ),
             ]
+        ]
+        dspy_tools += [
+            _wrap_tool_with_approval(
+                tool,
+                trust_mode=trust_mode,
+                registry=registry,
+                emit=emit,
+                outer_loop=outer_loop,
+                wizard_state=wizard_state,
+                authoring_flag=authoring_flag,
+                # The connection's own approval mode wins over the trust mode, as on the hosted proxy.
+                needs_approval=account_connectors.needs_approval,
+                approval_owner=approval_owner,
+            )
+            for tool in account_connectors.tools
+            # An import opens the Data tab, so only a chat with no wizard screen gets it (SKY-1151).
+            if screen is None or tool.name not in DATASET_IMPORT_TOOLS
         ]
         if feedback_target is not None:
             dspy_tools.append(

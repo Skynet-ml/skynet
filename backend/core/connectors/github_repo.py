@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -22,10 +23,11 @@ from typing import Any
 from urllib.parse import quote
 
 from ..api.errors import DomainError
+from ..config import settings
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
-from .transport import get_json
+from .transport import get_json, label
 from .vault import ConnectorVault
 
 GITHUB_HOST = "https://github.com"
@@ -39,6 +41,16 @@ GIT_HOSTS = {
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
+_SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
+# A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub and
+# Bitbucket paths are only owner/name.
+_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 22, "bitbucket": 2}
+# The API URL that names a repository's current path, and the field that holds the path.
+_REPOSITORY_APIS = {
+    "gitlab": ("https://gitlab.com/api/v4/projects/{}", "path_with_namespace"),
+    "bitbucket": ("https://api.bitbucket.org/2.0/repositories/{}", "full_name"),
+}
+_PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 
 class RepoFetchError(RuntimeError):
@@ -49,8 +61,16 @@ class RepoRateLimitError(RepoFetchError):
     """The host's rate limit stopped the lookup, so the repository itself may be readable."""
 
 
+class RepoContentError(RepoFetchError):
+    """Git read the repository, but its content cannot become a snapshot, so sign-in advice does not apply."""
+
+
+class RepoSubmoduleError(RepoContentError):
+    """A submodule is not a github.com repository of the run's owner, so a clone with the Mac's own git refuses it."""
+
+
 def rate_limit_message(host: str, anonymous: bool) -> str:
-    """Explain a spent rate limit, with the advice to connect only for a read without a token.
+    """Explain a spent rate limit, with the advice to connect only for a read without a token off the Mac.
 
     Args:
         host: The repository host's display name.
@@ -60,7 +80,8 @@ def rate_limit_message(host: str, anonymous: bool) -> str:
         The message for the run's owner.
     """
     message = f"{host}'s rate limit is reached. Try again later."
-    return f"{message} Connect {host} to raise the limit." if anonymous else message
+    # The Mac cannot connect a host (SKY-1265), so that advice would lead nowhere.
+    return f"{message} Connect {host} to raise the limit." if anonymous and not settings.local_mode else message
 
 
 @dataclass(frozen=True)
@@ -71,6 +92,18 @@ class RepoSnapshot:
     archive: Path
     readonly_paths: tuple[str, ...]
     size_bytes: int
+
+
+def mac_git_advice() -> str:
+    """Tell a Mac user how to give this Mac's own git access to GitHub.
+
+    Returns:
+        The advice sentence.
+    """
+    return (
+        "Run gh auth login, or set up git credentials or an SSH key for github.com on this Mac, then try again."
+        " Or run a local folder, or run this repository on the web."
+    )
 
 
 def github_token(engine: Any, username: str) -> str:
@@ -84,8 +117,12 @@ def github_token(engine: Any, username: str) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When GitHub is not connected or the link expired.
+        RepoFetchError: When GitHub is not connected or the link expired, and
+            always on the Mac (``local_mode``), which holds no GitHub token.
     """
+    if settings.local_mode:
+        # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
+        raise RepoFetchError(f"This Mac has no git access to GitHub. {mac_git_advice()}")
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:
@@ -262,9 +299,32 @@ def _uses_lfs(root: Path) -> bool:
     for attributes in root.rglob(".gitattributes"):
         if ".git" in attributes.relative_to(root).parts[:-1]:
             continue
+        # A symlink could read a host file, and a FIFO would block the read; git ignores both too.
+        if attributes.is_symlink() or not attributes.is_file():
+            continue
         if "filter=lfs" in attributes.read_text(encoding="utf-8", errors="replace"):
             return True
     return False
+
+
+def _names_lfs_server(root: Path, environment: dict[str, str]) -> bool:
+    """Report whether the checkout's ``.lfsconfig`` sets its own LFS server.
+
+    Args:
+        root: Checkout root.
+        environment: Git environment.
+
+    Returns:
+        Whether ``.lfsconfig`` is a regular file that sets ``lfs.url`` or a remote's ``lfsurl``.
+    """
+    config = root / ".lfsconfig"
+    if config.is_symlink() or not config.is_file():
+        return False
+    try:
+        _git(["config", "--file", ".lfsconfig", "--get-regexp", r"^(lfs\.url|remote\..*\.lfsurl)$"], root, environment)
+    except RepoFetchError:
+        return False
+    return True
 
 
 def _readonly_paths(root: Path, environment: dict[str, str], lfs: bool) -> tuple[str, ...]:
@@ -328,19 +388,115 @@ def fetch_snapshot(
             or the packed tree is larger than the limit.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    # A hostile repository can name a local path as a submodule and copy a host
+    # repository into the snapshot (CVE-2022-39253, SKY-1250). Only a local test remote may.
+    local = remote is not None and remote.startswith("file://")
+    return clone_snapshot(
+        commit,
+        workdir,
+        remote or f"{origin}/{repository}.git",
+        git_auth_env(token, origin, user),
+        allow_local_submodules=local,
+        lfs_url=None if local else f"{origin}/{repository}.git/info/lfs",
+        token_owner=repository.split("/")[0],
+        api_token=token,
+        provider=provider,
+    )
+
+
+def clone_snapshot(
+    commit: str,
+    workdir: Path,
+    remote: str,
+    environment: dict[str, str],
+    *,
+    lfs_url: str | None,
+    allow_local_submodules: bool = False,
+    github_submodules_only: bool = False,
+    token_owner: str | None = None,
+    api_token: str | None = None,
+    provider: str = "github",
+) -> RepoSnapshot:
+    """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
+
+    The Mac's own git access (SKY-1249) calls this with its own environment
+    instead of a token one.
+
+    Args:
+        commit: The pinned 40-character commit id.
+        workdir: Empty parent-owned folder the clone and archive go in.
+        remote: The clone URL.
+        environment: The git environment for every git command.
+        lfs_url: The only Git LFS endpoint the clone may contact, or ``None``
+            to let the repository's ``.lfsconfig`` choose. Only a local test
+            remote passes ``None``.
+        allow_local_submodules: Whether a submodule may point at a path on this
+            machine. The Mac's own git passes ``False``: with the user's own
+            credentials, a hostile repository could copy another repository from
+            the Mac into the run.
+        github_submodules_only: Whether every submodule must be a repository
+            on github.com. The Mac's own git passes ``True``: its credentials
+            reach every host and every repository the user can read, not only
+            the one repository a token scopes.
+        token_owner: The owner, top-level group or workspace on ``provider``
+            whose repositories alone may use the credentials of ``environment``.
+            Every other submodule clones with no credential at all. ``None``
+            clones every submodule with ``environment``.
+        api_token: Host token for the repository lookup of ``token_owner``'s submodules.
+        provider: The host of ``remote`` and of ``token_owner``.
+
+    Returns:
+        The packed snapshot.
+
+    Raises:
+        RepoSubmoduleError: When ``github_submodules_only`` is set and a
+            submodule points anywhere else, or when ``token_owner`` is set and
+            a submodule outside that owner's repositories cannot be read without a credential.
+        RepoFetchError: When the clone fails, LFS content cannot be fetched,
+            or the packed tree is larger than the limit.
+    """
+    # A checkout that smudges LFS files would follow the repository's .lfsconfig; only the
+    # pinned ``lfs pull`` below may fetch LFS content.
+    environment = {**environment, "GIT_LFS_SKIP_SMUDGE": "1"}
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)
-    _git(["remote", "add", "origin", remote or f"{origin}/{repository}.git"], checkout, environment)
+    _git(["remote", "add", "origin", remote], checkout, environment)
     _git(["fetch", "--quiet", "--depth", "1", "origin", commit], checkout, environment)
     _git(["-c", "advice.detachedHead=false", "checkout", "--quiet", "FETCH_HEAD"], checkout, environment)
-    _git(["-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive"], checkout, environment)
+    file_protocol = "always" if allow_local_submodules else "never"
+    if github_submodules_only:
+        repository = _host_submodule(remote, None)
+        owner = None if repository is None else repository.split("/")[0]
+        _update_github_submodules(checkout, repository, owner, environment, file_protocol)
+    elif token_owner is not None:
+        anonymous = _anonymous_env(workdir / "no-credentials")
+        repository = _host_submodule(remote, None, provider)
+        _update_owner_submodules(
+            checkout, repository, token_owner, api_token, environment, anonymous, file_protocol, provider
+        )
+    else:
+        _git(
+            ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
+            checkout,
+            environment,
+        )
     lfs = _uses_lfs(checkout)
     if lfs:
         if shutil.which("git-lfs") is None:
-            raise RepoFetchError("The repository uses Git LFS, which this server cannot fetch.")
-        _git(["lfs", "pull"], checkout, environment)
+            raise RepoContentError("The repository uses Git LFS, which this server cannot fetch.")
+        # A repository's .lfsconfig can point LFS at any store or host; a command-line
+        # lfs.url wins over it (SKY-1250).
+        pin = [] if lfs_url is None else ["-c", f"lfs.url={lfs_url}"]
+        try:
+            _git([*pin, "lfs", "pull"], checkout, environment)
+        except RepoFetchError as error:
+            if lfs_url is None or not _names_lfs_server(checkout, environment):
+                raise
+            raise RepoContentError(
+                f"{error} The repository's .lfsconfig names another LFS server. Skynet ignores it "
+                f"and fetches LFS files only from {lfs_url}, so put the LFS files there."
+            ) from error
     readonly = _readonly_paths(checkout, environment, lfs)
     archive = workdir / "tree.tgz"
     with tarfile.open(archive, "w:gz") as packed:
@@ -350,8 +506,275 @@ def fetch_snapshot(
     size = archive.stat().st_size
     if size > MAX_ARCHIVE_BYTES:
         archive.unlink()
-        raise RepoFetchError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
+        raise RepoContentError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
     return RepoSnapshot(commit=commit, archive=archive, readonly_paths=readonly, size_bytes=size)
+
+
+def _host_submodule(url: str, parent: str | None, provider: str = "github") -> str | None:
+    """Resolve a submodule URL to a repository path on ``provider``'s host.
+
+    Args:
+        url: The URL from ``.gitmodules``.
+        parent: Path of the repository that holds the submodule, or ``None``
+            when it is not on that host.
+        provider: The repository host, see :data:`_SUBMODULE_HOSTS`.
+
+    Returns:
+        The path, like ``owner/name``, or ``None`` when the URL can point anywhere else.
+    """
+    if url.startswith(("./", "../")):
+        if parent is None:
+            return None
+        # git resolves a relative URL against the parent's URL as if it were a folder, and
+        # does not stop at the host: one ``../`` more than the parent has segments removes
+        # the host. So only 1 up to that many leading ``../`` keep the URL on the host.
+        segments = parent.split("/")
+        parts = url.split("/")
+        while parts and parts[0] == ".":
+            parts.pop(0)
+        climb = 0
+        while parts and parts[0] == "..":
+            parts.pop(0)
+            climb += 1
+        if not 1 <= climb <= len(segments):
+            return None
+        path = "/".join([*segments[: len(segments) - climb], *parts])
+    else:
+        host = re.escape(_SUBMODULE_HOSTS[provider])
+        # Bitbucket's clone URL names a user before the host. Only user name characters may
+        # come before the ``@``: git reads ``?``, ``#``, ``\`` or ``%`` there as the end of
+        # another host, as in ``https://evil.example?@bitbucket.org/``.
+        user = r"(?:[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]*)?@)?" if provider == "bitbucket" else ""
+        prefix = re.match(rf"https://{user}{host}/|git@{host}:|ssh://git@{host}/", url)
+        if prefix is None:
+            return None
+        # git drops one trailing slash from a URL, not more.
+        path = url[prefix.end() :].removesuffix("/")
+    parts = path.removesuffix(".git").split("/")
+    if not 2 <= len(parts) <= _MAX_PATH_SEGMENTS[provider] or not all(
+        _PATH_SEGMENT.fullmatch(part) and part not in {".", ".."} for part in parts
+    ):
+        return None
+    return "/".join(parts)
+
+
+def _gitmodules(root: Path, environment: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Read the ``url`` and ``path`` of each submodule in ``.gitmodules``.
+
+    Args:
+        root: The checkout that holds ``.gitmodules``.
+        environment: Git environment.
+
+    Returns:
+        Submodule name to its ``url`` and ``path`` fields.
+    """
+    entries: dict[str, dict[str, str]] = {}
+    # --null keeps a value with a line break from posing as a second entry.
+    for record in _git(["config", "--file", ".gitmodules", "--null", "--list"], root, environment).split("\0"):
+        key, _, value = record.partition("\n")
+        name, _, field = key.removeprefix("submodule.").rpartition(".")
+        if key.startswith("submodule.") and field in {"url", "path"}:
+            entries.setdefault(name, {})[field] = value
+    return entries
+
+
+def _anonymous_env(home: Path) -> dict[str, str]:
+    """Build a git environment that holds no credential of the user or of Skynet.
+
+    Args:
+        home: An empty folder to create and use as ``HOME``, so no ``.netrc`` or user git config is read.
+
+    Returns:
+        The environment: no auth header, no credential helper, no askpass and no SSH.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    return {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        # An empty GIT_ASKPASS also stops git from trying SSH_ASKPASS.
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS": "",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        # SSH would sign in with the machine's SSH agent or keys.
+        "GIT_CONFIG_KEY_1": "protocol.ssh.allow",
+        "GIT_CONFIG_VALUE_1": "never",
+    }
+
+
+def _owner_repository(token: str | None, repository: str, owner: str, provider: str) -> str | None:
+    """Return the repository's current path when the host API says ``owner`` holds it.
+
+    A host serves a moved repository at its old path: GitHub with a redirect that git
+    follows with the auth header, GitLab with no redirect at all. So the path as written
+    does not prove the owner.
+
+    Args:
+        token: Host token, or ``None`` for an anonymous lookup.
+        repository: The path as the submodule URL writes it.
+        owner: The run's owner, top-level group or workspace on the host.
+        provider: The repository host.
+
+    Returns:
+        The current path, or ``None`` when the lookup fails or another owner holds it.
+    """
+    if provider == "github":
+        url, field, headers = _repo_url(*repository.split("/")), "full_name", _headers(token)
+    else:
+        template, field = _REPOSITORY_APIS[provider]
+        url = template.format(quote(repository, safe="" if provider == "gitlab" else "/"))
+        headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
+    try:
+        body = get_json(url, provider=provider, headers=headers)
+    except DomainError:
+        return None
+    name = body.get(field) if isinstance(body, dict) else None
+    host = _SUBMODULE_HOSTS[provider]
+    current = _host_submodule(f"https://{host}/{name}", None, provider) if isinstance(name, str) else None
+    if current is None or current.split("/")[0].lower() != owner.lower():
+        return None
+    return current
+
+
+def _update_owner_submodules(
+    root: Path,
+    repository: str | None,
+    owner: str,
+    token: str | None,
+    environment: dict[str, str],
+    anonymous: dict[str, str],
+    file_protocol: str,
+    provider: str,
+) -> None:
+    """Check out the submodules level by level, with credentials only for the run owner's repositories.
+
+    A submodule on the host clones from its HTTPS URL there, so an SSH form of the URL
+    cannot carry the credentials elsewhere (SKY-1252, SKY-1256). A host serves a moved
+    repository at its old path, so a signed-in clone uses the current path that the host
+    API names, see :func:`_owner_repository`, and follows no redirect.
+
+    Args:
+        root: The checkout that holds the submodules.
+        repository: Path of that checkout on the host, or ``None``.
+        owner: The run's owner, top-level group or workspace on the host.
+        token: Host token for the repository lookup.
+        environment: Git environment with the run's credentials.
+        anonymous: Git environment with no credential, see :func:`_anonymous_env`.
+        file_protocol: The ``protocol.file.allow`` value.
+        provider: The repository host.
+
+    Raises:
+        RepoSubmoduleError: When a submodule outside the owner's repositories cannot be read without a
+            credential, or when two submodules share one path.
+    """
+    if not (root / ".gitmodules").is_file():
+        return
+    origin = git_host(provider)[0]
+    gitlinks = {
+        line.partition("\t")[2]
+        for line in _git(["ls-files", "--stage", "-z"], root, environment).split("\0")
+        if line.startswith("160000 ")
+    }
+    entries = _gitmodules(root, environment)
+    paths = [entry.get("path", name).strip("/") for name, entry in entries.items()]
+    # git maps a path to one of the names that share it, maybe not the one checked here.
+    shared = next((path for path in paths if paths.count(path) > 1), None)
+    if shared is not None:
+        raise RepoSubmoduleError(
+            f"The submodule path '{shared}' appears more than once in .gitmodules. Give each submodule its own path."
+        )
+    resolved: dict[str, str | None] = {}
+    for name, entry in entries.items():
+        path, url = entry.get("path", name).strip("/"), entry.get("url", "")
+        if path not in gitlinks:
+            continue
+        submodule = _host_submodule(url, repository, provider)
+        current = None
+        if submodule is not None and submodule.split("/")[0].lower() == owner.lower():
+            current = _owner_repository(token, submodule, owner, provider)
+        signed_in = current is not None
+        # A path like ``l*`` is a pathspec that also matches other submodules unless read literally.
+        _git(["--literal-pathspecs", "submodule", "init", "--", path], root, environment)
+        if current or submodule:
+            _git(["config", f"submodule.{name}.url", f"{origin}/{current or submodule}.git"], root, environment)
+        try:
+            no_redirect = ["-c", "http.followRedirects=false"] if signed_in else []
+            _git(
+                [
+                    "-c",
+                    f"protocol.file.allow={file_protocol}",
+                    *no_redirect,
+                    "--literal-pathspecs",
+                    "submodule",
+                    "update",
+                    "--",
+                    path,
+                ],
+                root,
+                environment if signed_in else anonymous,
+            )
+        except RepoFetchError as error:
+            if signed_in:
+                raise
+            raise RepoSubmoduleError(
+                f"The submodule '{path}' points at {url}. {label(provider)} does not confirm it as a repository "
+                f"of {owner}, so Skynet fetches it without your sign-in, and it cannot be read that way. "
+                f"Make it public, or move it to {owner}. ({error})"
+            ) from error
+        resolved[path] = current or submodule
+    for path, submodule in resolved.items():
+        _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol, provider)
+
+
+def _update_github_submodules(
+    root: Path, repository: str | None, owner: str | None, environment: dict[str, str], file_protocol: str
+) -> None:
+    """Check out the submodules level by level, and refuse any outside the run owner's github.com repositories.
+
+    Args:
+        root: The checkout that holds the submodules.
+        repository: ``owner/name`` of that checkout on github.com, or ``None``.
+        owner: The github.com owner of the run's repository, or ``None``.
+        environment: Git environment.
+        file_protocol: The ``protocol.file.allow`` value.
+
+    Raises:
+        RepoSubmoduleError: When a submodule points anywhere but a github.com
+            repository of ``owner``.
+    """
+    if not (root / ".gitmodules").is_file():
+        return
+    entries = _gitmodules(root, environment)
+    resolved = {}
+    for name, entry in entries.items():
+        url = entry.get("url", "")
+        submodule = _host_submodule(url, repository)
+        if submodule is None:
+            raise RepoSubmoduleError(
+                f"The submodule '{entry.get('path', name)}' points at {url}. "
+                "A run that uses this Mac's git fetches submodules only from github.com."
+            )
+        # The Mac's credentials can read every repository the user can; a submodule of
+        # another owner could copy a private repository into the run (SKY-1249).
+        if owner is None or submodule.split("/")[0].lower() != owner.lower():
+            raise RepoSubmoduleError(
+                f"The submodule '{entry.get('path', name)}' points at {url}. "
+                "A run that uses this Mac's git fetches submodules only from the github.com "
+                "owner of the run's repository."
+            )
+        resolved[entry.get("path", name).strip("/")] = submodule
+    _git(["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init"], root, environment)
+    # Recurse only into the paths git checked out: a .gitmodules path with no gitlink can name any folder.
+    checked_out = _git(["submodule", "foreach", "--quiet", 'echo "$sm_path"'], root, environment).splitlines()
+    for path in checked_out:
+        if path.strip("/") not in resolved:
+            raise RepoSubmoduleError(f"The submodule '{path}' has no URL that this Mac's git can check.")
+        _update_github_submodules(root / path, resolved[path.strip("/")], owner, environment, file_protocol)
 
 
 def commit_diff(
@@ -363,6 +786,7 @@ def commit_diff(
     *,
     remote: str | None = None,
     provider: str = "github",
+    git_env: Mapping[str, str] | None = None,
 ) -> str:
     """Fetch ``base`` and ``commit`` and return the binary diff between them.
 
@@ -372,8 +796,11 @@ def commit_diff(
         commit: A commit that descends from ``base``.
         token: Host token; ``None`` for a public or local remote.
         workdir: Empty parent-owned folder the fetch goes in.
-        remote: Clone URL override, used by tests with a local repository.
+        remote: Clone URL override, used by tests with a local repository,
+            and the Mac's own git access with ``git_env``.
         provider: Repository host, see :data:`GIT_HOSTS`.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token``; ``None`` uses ``token``.
 
     Returns:
         The output of ``git diff --binary base commit``, with every byte kept.
@@ -384,7 +811,7 @@ def commit_diff(
         UnicodeDecodeError: When the diff changes a text file that is not UTF-8.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
     checkout = workdir / "diff"
     checkout.mkdir(parents=True)
     try:
@@ -431,6 +858,7 @@ def patched_repo_zip(
     provider: str = "github",
     drafts: Mapping[str, str] | None = None,
     readonly_paths: Iterable[str] = (),
+    git_env: Mapping[str, str] | None = None,
 ) -> Path:
     """Clone ``repository`` at ``commit``, write the draft files, apply ``patch`` and zip the resulting tree.
 
@@ -447,6 +875,8 @@ def patched_repo_zip(
         provider: Repository host, see :data:`GIT_HOSTS`.
         drafts: The run's ``draft_files``, which the patch was made against; ``None`` for none.
         readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token`` (SKY-1259); ``None`` uses ``token``.
 
     Returns:
         The zip, its entries under one ``<name>/`` folder.
@@ -456,7 +886,7 @@ def patched_repo_zip(
             the patch does not apply, or the zip is larger than the limit.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)

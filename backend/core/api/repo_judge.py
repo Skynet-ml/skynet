@@ -65,6 +65,7 @@ from ..constants import (
     PAYLOAD_OVERVIEW_USERNAME,
 )
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local import git_access
 from ..models import BlackboxRunRequest, JobCancelResponse
 from ..models.blackbox import BLACKBOX_MODULE_NAME, BlackboxNamedScore, BlackboxRunResponse
 from ..sandbox.bridge import default_provider
@@ -278,7 +279,8 @@ def open_session(
         budget_key: Budget creation key of the session key.
         user: Account that pays.
         job_store: Store that persists the row, the budget and the credentials.
-        token: Repository host token, or ``None`` for a public repository.
+        token: Repository host token, or ``None`` for a public repository or
+            the Mac's own git access.
         floor_cents: Smallest limit of one scored call.
         draft_id: The draft.
         resume_id: Row an interrupted open left behind, to finish opening.
@@ -319,9 +321,14 @@ def open_session(
         raise DomainError("submission.validation_failed", status=400)
     if not repo.commit:
         # Every call diffs and stages against this one tree, so a branch is pinned once.
-        repo.commit = repo.draft_base or repo_hosts.resolve_commit(
-            repo_hosts.provider_of(repo.model_dump()), token, repo.repository, repo.branch
-        )
+        provider = repo_hosts.provider_of(repo.model_dump())
+        mac_git = git_access.method_for(provider)
+        if repo.draft_base:
+            repo.commit = repo.draft_base
+        elif mac_git is not None:
+            repo.commit = git_access.resolve_commit(mac_git, repo.repository, repo.branch)
+        else:
+            repo.commit = repo_hosts.resolve_commit(provider, token, repo.repository, repo.branch)
     budgets = BudgetService(engine=job_store.engine)
     try:
         budget = budgets.find_by_creation_key(username, budget_key) if budget_key else None
@@ -421,7 +428,8 @@ def _candidate_patch(
         base: The pinned base commit.
         candidate_commit: A commit that descends from ``base``, or ``None``.
         candidate_patch: A ``git diff`` against ``base``, or ``None``.
-        token: Repository host token, or ``None`` for a public repository.
+        token: Repository host token, or ``None`` for a public repository or
+            the Mac's own git access.
 
     Returns:
         The patch.
@@ -435,18 +443,21 @@ def _candidate_patch(
     else:
         assert candidate_commit is not None
         provider = repo_hosts.provider_of(repo)
+        mac_git = git_access.method_for(provider)
         with tempfile.TemporaryDirectory(prefix="skynet-judge-") as workdir:
             try:
-                patch = commit_diff(
-                    repo["repository"],
-                    base,
-                    candidate_commit,
-                    token,
-                    Path(workdir),
-                    **repo_hosts.git_kwargs(provider),
-                )
+                if mac_git is None:
+                    hosted: dict[str, Any] = dict(repo_hosts.git_kwargs(provider))
+                    patch = commit_diff(repo["repository"], base, candidate_commit, token, Path(workdir), **hosted)
+                else:
+                    # The Mac app fetches with the Mac's own git access, never a Skynet token (SKY-1249).
+                    remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
+                    patch = commit_diff(
+                        repo["repository"], base, candidate_commit, None, Path(workdir), remote=remote, git_env=git_env
+                    )
             except RepoFetchError as error:
-                raise JudgeError("judge.candidate_refused", str(error)[:_MESSAGE_CHARS]) from error
+                reason = git_access.access_error(error, mac_git) if mac_git is not None else error
+                raise JudgeError("judge.candidate_refused", str(reason)[:_MESSAGE_CHARS]) from error
             except UnicodeDecodeError:
                 raise JudgeError(
                     "judge.candidate_refused", "The candidate changes a text file that is not UTF-8."

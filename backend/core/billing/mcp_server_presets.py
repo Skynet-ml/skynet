@@ -55,3 +55,18 @@ PRESETS: dict[str, McpServerPreset] = {
         _preset("huggingface", "Hugging Face", "https://huggingface.co/mcp"),
     )
 }
+
+# These presets share their name with a dataset connector provider. One
+# connection per provider serves both the remote tools and the dataset tools
+# (SKY-1240 decision D1), so a connection from one of them also gets the
+# dataset tools when the user linked that provider.
+DATASET_PRESETS: frozenset[str] = frozenset({"notion", "huggingface"})
+
+# The in-process dataset tools (core.connectors.dataset_mcp). They live here,
+# in a leaf module, next to the presets that share them.
+DATASET_TOOL_NAMES: tuple[str, str, str] = ("dataset_browse", "dataset_preview", "dataset_read")
+# The tools only read the user's own data, so a link that the user makes runs
+# them without a question, as Codex does for a readOnlyHint tool. A link made
+# before SKY-1240 keeps the prompt mode, so no run gains unattended access
+# silently. A mode the user set in Settings always wins.
+DATASET_AUTO_APPROVALS: dict[str, str] = dict.fromkeys(DATASET_TOOL_NAMES, "auto")

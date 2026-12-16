@@ -659,16 +659,24 @@ function LocalApplyRow({
   );
 }
 
-type PullRequestDetail = { url: string; number: number; branch: string } | { error: string };
+type PullRequestDetail =
+  | { url: string; number: number; branch: string }
+  // The push worked but no pull request opened, as with the Mac's plain git (SKY-1259).
+  | { url: string; branch: string }
+  | { error: string };
 
-/** The draft pull request the worker opened, or why it couldn't, from the run's details. */
+/** The draft pull request the worker opened, the branch it only pushed, or why it couldn't, from the run's details. */
 function readPullRequest(details: Record<string, unknown>): PullRequestDetail | null {
   const raw = details?.pull_request as Record<string, unknown> | undefined;
   if (!raw) return null;
   if (typeof raw.url === "string" && typeof raw.number === "number") {
     return { url: raw.url, number: raw.number, branch: String(raw.branch ?? "") };
   }
-  return typeof raw.error === "string" ? { error: raw.error } : null;
+  if (typeof raw.error === "string") return { error: raw.error };
+  // A pushed branch shows only with the page that opens its pull request.
+  return typeof raw.branch === "string" && raw.branch && typeof raw.url === "string" && raw.url
+    ? { url: raw.url, branch: raw.branch }
+    : null;
 }
 
 function PullRequestRow({ pullRequest }: { pullRequest: PullRequestDetail }) {
@@ -688,7 +696,9 @@ function PullRequestRow({ pullRequest }: { pullRequest: PullRequestDetail }) {
     >
       <GitPullRequest className="size-4 shrink-0 text-primary" aria-hidden="true" />
       <span className="min-w-0 flex-1 truncate">
-        {formatMsg("optimization.blackbox.repo.pr_open", { p1: pullRequest.number })}
+        {"number" in pullRequest
+          ? formatMsg("optimization.blackbox.repo.pr_open", { p1: pullRequest.number })
+          : msg("optimization.blackbox.repo.branch_pushed")}
         {pullRequest.branch && (
           <span className="ms-2 font-mono text-xs text-muted-foreground">{pullRequest.branch}</span>
         )}

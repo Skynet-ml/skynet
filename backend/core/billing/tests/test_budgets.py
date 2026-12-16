@@ -1698,3 +1698,89 @@ def test_a_lease_slice_settles_each_step_once_by_its_step_id(engine: Engine) -> 
     with Session(engine) as session:
         assert session.scalar(select(func.count()).select_from(ExecutionUsageEvidenceModel)) == 3
         assert session.get(BillingCustomerModel, "alice").balance_cents == 47
+
+
+def _fail_stop_admission(service: BudgetService, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the service's admission stop fail, as on a short database error.
+
+    Args:
+        service: The budget service to patch.
+        monkeypatch: Patches ``stop_admission``.
+    """
+
+    def failing_stop(*args: Any, **kwargs: Any) -> None:
+        """Fail the stop.
+
+        Args:
+            *args: Positional arguments of ``BudgetService.stop_admission``.
+            **kwargs: Keyword arguments of ``BudgetService.stop_admission``.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        del args, kwargs
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(service, "stop_admission", failing_stop)
+
+
+def test_a_wait_refusal_trips_the_latch_when_stop_admission_fails(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the run's own waiting boxes hold the room; a failed admission stop still stops the run (SKY-1110)."""
+    service = BudgetService(engine=engine)
+    budget = _attached(service, 60, "wait-stop-fails")
+    runtime = _setup_runtime(service, budget.id, phase="run", wait=5)
+    _pinned_box(runtime, "box", 47)
+    _fail_stop_admission(service, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        runtime.reserve(_quote(20), operation_key="call", cost_kind="model", box=box_tag("box"))
+    with pytest.raises(BudgetReached, match=r"needs up to \$0\.20"):
+        runtime.stop.check()
+
+
+def test_a_budget_refusal_trips_the_latch_when_stop_admission_fails(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A call above the limit stops the run even when the admission stop fails (SKY-1110)."""
+    service = BudgetService(engine=engine)
+    budget = _attached(service, 20, "refusal-stop-fails")
+    runtime = _setup_runtime(service, budget.id, phase="run", wait=0)
+    _fail_stop_admission(service, monkeypatch)
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        runtime.reserve(_quote(30), operation_key="call", cost_kind="model")
+    with pytest.raises(BudgetReached):
+        runtime.stop.check()
+
+
+def test_an_extension_refusal_trips_the_latch_when_stop_admission_fails(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox extension the budget cannot pay stops the run even when the admission stop fails (SKY-1110)."""
+    service = BudgetService(engine=engine)
+    budget = _attached(service, 20, "extend-stop-fails")
+    runtime = _setup_runtime(service, budget.id, phase="run", wait=0)
+    box = runtime.reserve(_quote(10), operation_key="box", cost_kind="sandbox", role="runtime")
+    _fail_stop_admission(service, monkeypatch)
+
+    def refusing_extension(*args: Any, **kwargs: Any) -> None:
+        """Refuse the extension, as a budget with no room left does.
+
+        Args:
+            *args: Positional arguments of ``BudgetService.extend_coverage``.
+            **kwargs: Keyword arguments of ``BudgetService.extend_coverage``.
+
+        Raises:
+            BudgetInsufficientError: Always.
+        """
+        del args, kwargs
+        raise BudgetInsufficientError("The budget cannot pay for the extension.")
+
+    monkeypatch.setattr(service, "extend_coverage", refusing_extension)
+
+    with pytest.raises(RuntimeError, match="database unavailable"):
+        runtime.extend(box.id, _quote(50), evidence_key="grow", evidence={}, deadline=time.monotonic())
+    with pytest.raises(BudgetReached, match="cannot pay for the extension"):
+        runtime.stop.check()

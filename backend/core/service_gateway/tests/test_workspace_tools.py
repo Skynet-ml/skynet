@@ -22,7 +22,7 @@ import pytest
 from core.api.errors import DomainError
 from core.api.routers.generalist_agent import _merge_wizard_patch
 from core.config import settings
-from core.connectors.github_repo import RepoRateLimitError
+from core.connectors.github_repo import RepoFetchError, RepoRateLimitError
 from core.local import folder_tree
 from core.local.folder_tree import folder_source_id
 from core.local.picked_folders import PICKED_FOLDERS_FILE
@@ -635,6 +635,52 @@ def test_open_repo_reads_the_run_ref_not_the_default_branch(
     assert browser.branch == _HEAD
 
 
+def test_open_repo_in_the_mac_app_reads_with_the_macs_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app's agent lists and reads the repository with the Mac's own git, never a Skynet token (SKY-1249)."""
+    reads: list[tuple[Any, ...]] = []
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "ssh")
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", lambda method, name, branch: _HEAD)
+    monkeypatch.setattr(
+        workspace_tools.git_access,
+        "tree_entries",
+        lambda method, name, ref: {"entries": [{"path": "app.py", "type": "file"}], "truncated": False},
+    )
+
+    def read_text_file(method: str, name: str, commit: str, path: str, max_bytes: int) -> tuple[str, bool]:
+        """Record the read and return a fixed text."""
+        reads.append((method, name, commit, path))
+        return "x = 1\n", False
+
+    monkeypatch.setattr(repo_browser.git_access, "read_text_file", read_text_file)
+    monkeypatch.setattr(workspace_tools.github, "tree_entries", lambda *args: pytest.fail("used the GitHub API"))
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, lambda: pytest.fail("read a Skynet token"))
+
+    assert (reason, browser is not None) == ("", True)
+    assert browser is not None
+    assert browser.branch == _HEAD
+    assert "x = 1" in str(browser.read_repo_file("app.py"))
+    assert ("ssh", "acme/shop", _HEAD, "app.py") in reads
+
+
+def test_open_repo_in_the_mac_app_gives_gits_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed git read on the Mac leaves the agent without the repository, with git's reason (SKY-1249)."""
+    monkeypatch.setattr(workspace_tools.git_access, "method_for", lambda provider: "gh")
+
+    def refuse(method: str, name: str, branch: str | None) -> str:
+        """Fail as git does without access.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git ls-remote failed. This Mac's git used gh.")
+
+    monkeypatch.setattr(workspace_tools.git_access, "resolve_commit", refuse)
+    browser, reason = open_repo({**_REPO_METRIC, "repo_branch": "main"}, None)
+    assert browser is None
+    assert reason == "git ls-remote failed. This Mac's git used gh."
+
+
 def test_open_repo_reads_a_picked_commit_without_a_lookup(
     monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
 ) -> None:
@@ -734,6 +780,63 @@ def test_open_repo_says_only_a_public_repository_reads_without_a_link(monkeypatc
     assert "Connect GitHub to optimize a private repository." in reason
     assert linked_browser is None
     assert linked_reason == "GitHub refused to list acme/shop."
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "expected"),
+    [
+        (
+            "connectors.not_found",
+            404,
+            f"GitLab refused to list acme/shop. {workspace_tools.repo_hosts.mac_advice('gitlab')}",
+        ),
+        ("connectors.rate_limited", 429, "GitLab's rate limit is reached. Try again later."),
+    ],
+)
+def test_open_repo_on_the_mac_never_says_connect(
+    code: str, status: int, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, which links no repository host, a refused read gives the Mac advice, not Connect (SKY-1265).
+
+    Args:
+        code: The host's error code.
+        status: The host's HTTP status.
+        expected: The start of the reason.
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    def refused(token: str | None, full_name: str, branch: str) -> dict[str, Any]:
+        """Answer like GitLab refusing an anonymous read."""
+        raise DomainError(code, status=status, provider="GitLab")
+
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", refused)
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, None)
+
+    assert browser is None
+    assert reason.startswith(expected)
+    assert "Connect" not in reason
+
+
+def test_open_repo_on_the_mac_reads_a_public_gitlab_repository_without_a_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac, a GitLab repository reads anonymously instead of asking for a link (SKY-1265)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    seen: list[str | None] = []
+
+    def tree(token: str | None, full_name: str, ref: str) -> dict[str, Any]:
+        """Return a public tree and record the token."""
+        seen.append(token)
+        return {"entries": [{"path": "README.md", "type": "file", "size": 3}], "truncated": False}
+
+    monkeypatch.setattr(workspace_tools.repo_hosts.host("gitlab"), "tree_entries", tree)
+    monkeypatch.setattr(workspace_tools.RepoBrowser, "preload_key_files", lambda self: None)
+
+    browser, reason = open_repo({**_REPO_METRIC, "repo_provider": "gitlab"}, lambda: None)
+
+    assert reason == ""
+    assert browser is not None
+    assert seen == [None]
 
 
 def test_open_repo_reads_anonymously_when_the_token_lookup_fails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,6 +18,8 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.service import GRANT_CENTS, grant_cents
 from ...config import settings
+from ...connectors.github_repo import RepoFetchError
+from ...local import git_access
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...models.blackbox import BlackboxProposer
 from ...registry.core import ServiceRegistry
@@ -132,6 +134,14 @@ def test_local_skills_lists_the_chat_folder_skills(
     folders: list[str | None] = []
 
     def fake_discover(folder: str | None) -> list[SimpleNamespace]:
+        """Record the folder and return one fixed skill.
+
+        Args:
+            folder: The folder the router asks about.
+
+        Returns:
+            One ``review`` skill.
+        """
         folders.append(folder)
         return [SimpleNamespace(name="review", description="Review the diff.")]
 
@@ -724,3 +734,89 @@ def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert resp.status_code == 201, resp.text
     assert "plan_shares" not in store._jobs[resp.json()["optimization_id"]]["payload"]
+
+
+def test_local_git_access_lists_saves_and_clears_the_method(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``/local/git-access`` reports the Mac's methods, saves and clears the pick, and refuses others (SKY-1249).
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the detection.
+        tmp_path: The local state folder.
+    """
+    # With a state folder set, the 404 can only come from the local-mode gate.
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    assert local_client.get("/local/git-access").status_code == 404
+    assert local_client.put("/local/git-access", json={"method": "ssh"}).status_code == 404
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    found = {"gh": False, "credential_helper": True, "ssh": True}
+    monkeypatch.setattr(git_access, "available_methods", lambda: found)
+
+    assert local_client.get("/local/git-access").json() == {"methods": found, "selected": None}
+    assert local_client.put("/local/git-access", json={"method": "ssh"}).json() == {"selected": "ssh"}
+    assert git_access.saved_method(str(tmp_path)) == "ssh"
+    assert local_client.get("/local/git-access").json()["selected"] == "ssh"
+    assert local_client.put("/local/git-access", json={"method": "token"}).status_code == 422
+    assert local_client.put("/local/git-access", json={"method": None}).json() == {"selected": None}
+    assert git_access.saved_method(str(tmp_path)) is None
+
+
+def test_local_git_access_lists_repositories_and_branches_with_the_saved_method(
+    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The picker lists come from the Mac's own git with the saved method, and only in local mode (SKY-1249).
+
+    Args:
+        local_client: Client over the local routes.
+        monkeypatch: Pytest fixture used to turn on local mode and fake the git lookups.
+        tmp_path: The local state folder.
+    """
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    assert local_client.get("/local/git-access/repos").status_code == 404
+    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).status_code == 404
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    # With no saved method the lists are empty, so the routes need no error text.
+    assert local_client.get("/local/git-access/repos").json() == {"repositories": []}
+    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).json() == {
+        "default_branch": None,
+        "branches": [],
+    }
+
+    git_access.save_method(str(tmp_path), "gh")
+    repo = {
+        "full_name": "acme/app",
+        "private": True,
+        "description": None,
+        "language": None,
+        "default_branch": "main",
+        "pushed_at": None,
+    }
+    calls: list[tuple[str, str]] = []
+
+    def repositories(method: str, search: str) -> list[dict[str, Any]]:
+        calls.append((method, search))
+        return [repo]
+
+    def branches(method: str, repository: str) -> dict[str, Any]:
+        calls.append((method, repository))
+        if repository == "acme/gone":
+            raise RepoFetchError("git ls-remote failed: Repository not found. Run `gh auth login`.")
+        return {"default_branch": "main", "branches": ["main"]}
+
+    monkeypatch.setattr(git_access, "list_repositories", repositories)
+    monkeypatch.setattr(git_access, "list_branches", branches)
+
+    assert local_client.get("/local/git-access/repos", params={"search": "app"}).json() == {"repositories": [repo]}
+    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).json() == {
+        "default_branch": "main",
+        "branches": ["main"],
+    }
+    assert calls == [("gh", "app"), ("gh", "acme/app")]
+    gone = local_client.get("/local/git-access/branches", params={"repo": "acme/gone"})
+    assert gone.status_code == 502
+    assert "gh auth login" in gone.json()["detail"]
+    assert local_client.get("/local/git-access/branches", params={"repo": "not a repo"}).status_code == 422

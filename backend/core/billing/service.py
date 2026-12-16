@@ -123,6 +123,9 @@ LOCAL_CUSTOMER_PREFIX = "local:"
 # Width of the ``billing_customers.stripe_customer_id`` column.
 _CUSTOMER_ID_MAX_LENGTH = 64
 
+# Checkout Session events that can carry a paid session to credit.
+_CHECKOUT_CREDIT_EVENTS = frozenset({"checkout.session.completed", "checkout.session.async_payment_succeeded"})
+
 
 def local_customer_id(username: str) -> str:
     """Build the placeholder ``stripe_customer_id`` for a customerless account.
@@ -1830,7 +1833,7 @@ class StripeBillingService:
         # on the money path itself: the purchase is already committed.
         if purchase is not None:
             self._after_purchase(event_id, *purchase)
-        if str(event["type"]) == "checkout.session.completed":
+        if str(event["type"]) in _CHECKOUT_CREDIT_EVENTS:
             self._monitor_float()
 
     def _after_purchase(self, event_id: str, username: str, cents: int, pack_id: str) -> None:
@@ -1890,7 +1893,9 @@ class StripeBillingService:
         event_type = str(event["type"])
         obj = event["data"]["object"]
         event_id = str(event["id"])
-        if event_type == "checkout.session.completed":
+        # A delayed payment method (for example a US bank account) completes the
+        # session unpaid and settles later with async_payment_succeeded (SKY-1183).
+        if event_type in _CHECKOUT_CREDIT_EVENTS:
             return self._on_checkout_completed(session, event_id, obj)
         if event_type == "charge.refunded":
             self._on_charge_refunded(session, event_id, obj)
@@ -1911,7 +1916,8 @@ class StripeBillingService:
 
         Returns:
             ``(username, cents, pack_id)`` for a credited purchase, or ``None``
-            when the session was not a paid one-time payment worth crediting.
+            when the session was not a paid one-time payment worth crediting,
+            or when its PaymentIntent already has a top-up row.
         """
         if obj.get("mode") != "payment" or obj.get("payment_status") != "paid":
             return None
@@ -1922,6 +1928,16 @@ class StripeBillingService:
         pack_id = str(metadata.get("pack_id") or "")
         payment_intent = str(obj.get("payment_intent") or "") or None
         if not username or cents <= 0:
+            return None
+        # The completion and the async success are two event ids for one
+        # purchase, so the event-id ledger alone cannot stop a second credit.
+        if (
+            payment_intent is not None
+            and session.query(WalletLedgerModel.id)
+            .filter_by(kind="topup", stripe_payment_intent_id=payment_intent)
+            .first()
+            is not None
+        ):
             return None
         customer = session.get(BillingCustomerModel, username)
         if customer is None:

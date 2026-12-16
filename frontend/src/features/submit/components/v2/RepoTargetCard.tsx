@@ -24,10 +24,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { CONNECTORS_CHANGED_EVENT, useConnectors } from "@/features/connectors";
-import { useSettingsModal } from "@/features/settings";
+import { useConnectors } from "@/features/connectors";
 import {
-  connectLocalRelay,
   createGithubRepository,
   listGithubBranches,
   previewLocalEnvSecrets,
@@ -321,16 +319,36 @@ export function desktopFolderBridge(): boolean {
  * The host to name in the Continue toast: the draft's host, when no repository
  * is picked yet and that host has no linked account. Null when the toast names
  * what is missing instead, also while the accounts load or fail to load.
+ * `macGit` is whether the Mac app has a saved git method, which lists GitHub
+ * with no link (SKY-1258).
  */
 export function unlinkedRepoHost(
   issue: string | null,
   repo: RepoDraft,
   accounts: Pick<ReturnType<typeof useConnectors>, "byProvider" | "loading" | "error">,
+  macGit = false,
 ): RepoHost | null {
   if (issue !== "submit.v2.repo.issue.repository" || isLocalRepo(repo) || !repo.provider) return null;
+  if (macGit && repo.provider === "github") return null;
   if (accounts.loading || accounts.error) return null;
   const account = accounts.byProvider(repo.provider);
   return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
+}
+
+/**
+ * The host the Continue toast names. For GitHub, `readMacGit` (the Mac app's
+ * saved git method read; null on the web) runs first, because that method
+ * lists GitHub with no link (SKY-1258).
+ */
+export async function continueRepoHost(
+  issue: string | null,
+  repo: RepoDraft,
+  accounts: Parameters<typeof unlinkedRepoHost>[2],
+  readMacGit: (() => Promise<boolean>) | null,
+): Promise<RepoHost | null> {
+  const host = unlinkedRepoHost(issue, repo, accounts);
+  if (host !== "github" || !readMacGit) return host;
+  return unlinkedRepoHost(issue, repo, accounts, await readMacGit());
 }
 
 /** A commit row: its short SHA, then its title. */
@@ -380,7 +398,6 @@ export function RepoTargetCard({
 }) {
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const { byProvider, loading } = useConnectors();
-  const { openTo: openSettingsTo } = useSettingsModal();
   const isLinked = (target: RepoHost) => {
     const account = byProvider(target);
     return account?.connected === true && account.status !== "invalid";
@@ -408,6 +425,14 @@ export function RepoTargetCard({
   );
   const host: RepoHost = hostPicked ?? "github";
   const linked = hostPicked !== null && isLinked(hostPicked);
+  // The Mac app lists GitHub with the Mac's own git login and holds no GitHub
+  // token, so its pickers need no GitHub link (SKY-1258, SKY-1239). Without a
+  // working login the picker says how to set one up. Creating a repository still
+  // needs the link. The runtime env is read in the browser only.
+  const [mac, setMac] = useState(false);
+  useEffect(() => setMac(isLocalMode()), []);
+  const canList = (target: RepoHost) => isLinked(target) || (mac && target === "github");
+  const listed = hostPicked !== null && canList(hostPicked);
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
@@ -537,7 +562,7 @@ export function RepoTargetCard({
   const repository = repo.repository.trim();
   useEffect(() => {
     setBranches([]);
-    if (!linked || !repository) return;
+    if (!listed || !repository) return;
     let cancelled = false;
     listGithubBranches(repository, host)
       .then((res) => {
@@ -549,7 +574,7 @@ export function RepoTargetCard({
     return () => {
       cancelled = true;
     };
-  }, [linked, repository, host]);
+  }, [listed, repository, host]);
 
   const branch = repo.branch.trim();
   useEffect(() => {
@@ -574,34 +599,12 @@ export function RepoTargetCard({
       ? [{ sha: repo.commit, title: "", date: null }, ...commits]
       : commits;
 
-  // The Mac app has no OAuth app of its own (SKY-986): it copies the link
-  // that the user's Skynet account holds. True when the copy worked, false when
-  // the account has no link yet, null when the request failed.
-  const copyHostedLink = async (target: RepoHost): Promise<boolean | null> => {
-    setConnecting(true);
-    try {
-      const { connected } = await connectLocalRelay(target);
-      if (connected) {
-        toast.success(msg("submit.v2.repo.relay.connected", { host: HOST_NAMES[target] }));
-        window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
-      }
-      return connected;
-    } catch (err) {
-      toast.error(
-        userErrorMessage(err, msg("submit.v2.repo.host.connect_failed", { host: HOST_NAMES[target] })),
-      );
-      return null;
-    } finally {
-      setConnecting(false);
-    }
-  };
   // Picking a host that has no linked account starts its sign-in; there is no separate connect card.
   const connect = async (target: RepoHost) => {
     if (loading || connecting || isLinked(target)) return;
-    const status = byProvider(target);
-    if (status && !status.oauth_available && status.relay_available) {
-      // Only a missing link opens Settings on this host's sign-in; a failed request has its own toast.
-      if ((await copyHostedLink(target)) === false) openSettingsTo("connectors", target);
+    // The Mac links no repository host: it reads GitHub with its own git (SKY-1265).
+    if (mac) {
+      toast.info(msg("submit.v2.repo.host.mac_no_link", { host: HOST_NAMES[target] }));
       return;
     }
     setConnecting(true);
@@ -626,6 +629,12 @@ export function RepoTargetCard({
       );
       setConnecting(false);
     }
+  };
+
+  /** Start a host's sign-in, unless the Mac's git lists it for the "existing" source. */
+  const pickHost = (next: RepoHost) => {
+    if (mac && source !== "new" && next === "github") return;
+    void connect(next);
   };
 
   const name = newName.trim();
@@ -857,15 +866,17 @@ export function RepoTargetCard({
                   commit: "",
                   createdBySkynet: false,
                 });
-              void connect(next);
+              pickHost(next);
             }}
             className="w-full"
             options={REPO_HOSTS.map((value) => ({
               value,
               label: HOST_NAMES[value],
               icon: <HostMark host={value} size={14} className="size-3.5" />,
-              tip: !isLinked(value)
-                ? msg("submit.v2.repo.host.connect", { host: HOST_NAMES[value] })
+              tip: !(source === "new" ? isLinked(value) : canList(value))
+                ? msg(mac ? "submit.v2.repo.host.mac_no_link" : "submit.v2.repo.host.connect", {
+                    host: HOST_NAMES[value],
+                  })
                 : source === "new"
                   ? msg("submit.v2.repo.host.create_tip", { host: HOST_NAMES[value] })
                   : msg("submit.v2.repo.host.pick_tip", { host: HOST_NAMES[value] }),
@@ -939,7 +950,7 @@ export function RepoTargetCard({
               )
             : // With no host account there is nothing to pick from; branch and
               // commit wait for a repository.
-              linked && (
+              listed && (
                 <>
                   <div className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-foreground">
@@ -1053,7 +1064,7 @@ export function RepoTargetCard({
 
           {/* Secrets belong to a chosen repository. A restored draft can hold secrets with no
               repository; the field stays so the user can see and remove them. */}
-          {linked && (repository || keepSecrets) && (
+          {listed && (repository || keepSecrets) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}

@@ -25,6 +25,14 @@ error whose ``data.reason`` is ``missing_link``, ``oauth_upgrade_required`` or
 ``reauthentication_required`` and whose ``data.reconnect_url`` is the web
 connectors page for the connection.
 
+A dataset connection (SKY-1240) has no token and no server: the route serves
+its tools in process with :class:`DatasetToolsBroker`, under the same policy.
+A Notion or Hugging Face connection also serves the dataset tools of its
+provider when the user linked that provider. Skynet's dataset tools only
+read, so the policy treats them as read-only. A dead connector credential
+answers ``reauthentication_required`` with the connectors page alone as the
+reconnect URL, because only that page renews the credential.
+
 ``guest_model_proxy.MCP_PATH`` is also ``/v1/mcp/``, but that path lives on the
 in-sandbox guest proxy, not on this API.
 
@@ -53,21 +61,34 @@ from ...billing.mcp_broker import (
     EndpointResolutionError,
     McpEndpointAuthError,
     McpToolBlockedError,
+    McpToolsBroker,
 )
 from ...billing.mcp_oauth_client import (
     ANNOTATIONS_UNKNOWN,
+    KIND_DATASET,
     SKYNET_META_KEY,
     ConnectionView,
     ConnectorToolsBroker,
     McpOAuthError,
     access_token_and_url,
     auto_would_run,
+    connections_engine,
     get_connection,
     mark_needs_auth,
     tool_approval_mode,
+    touch_connection,
     unattended_tool_refusal,
 )
+from ...billing.mcp_server_presets import DATASET_TOOL_NAMES
 from ...config import settings
+from ...connectors.dataset_mcp import (
+    WHOLE_READ_HEADER,
+    WHOLE_READ_VALUE,
+    DatasetCredentialError,
+    DatasetToolsBroker,
+    dataset_provider,
+    is_linked,
+)
 from ...i18n_en import t_en
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -160,7 +181,13 @@ def connector_title(title: str, name: str) -> str:
 
 
 def connector_auth_failure(
-    connection_id: str, title: str, reason: str, message: str, error_code: str, app_url: str | None = None
+    connection_id: str,
+    title: str,
+    reason: str,
+    message: str,
+    error_code: str,
+    app_url: str | None = None,
+    url: str | None = None,
 ) -> dict[str, Any]:
     """Build the tool result for a ``tools/call`` whose connector sign-in is not usable.
 
@@ -173,11 +200,13 @@ def connector_auth_failure(
         message: A token-free English message.
         error_code: A stable code for the failure.
         app_url: The web app base URL. The default is this deployment's public app URL.
+        url: The page where the user signs in again. The default is the
+            connection's own page.
 
     Returns:
         A tool result with ``isError`` and Codex's ``connector_auth_failure``.
     """
-    url = reconnect_url(connection_id, app_url)
+    url = url or reconnect_url(connection_id, app_url)
     # The field names match Codex's ``connector_auth_failure``. It has no
     # ``error_http_status_code``: the broker's error does not keep the status,
     # and Codex skips an empty field (``skip_serializing_if = Option::is_none``).
@@ -224,6 +253,7 @@ def _auth_error(
     message: str,
     *,
     error_code: str,
+    url: str | None = None,
 ) -> Response:
     """Answer an auth failure with its reason and the page where the user signs in again.
 
@@ -234,16 +264,18 @@ def _auth_error(
         reason: ``missing_link``, ``oauth_upgrade_required`` or ``reauthentication_required``.
         message: A token-free English message.
         error_code: A stable code for the failure.
+        url: The page where the user signs in again. The default is the
+            connection's own page.
 
     Returns:
         For ``tools/call``, a tool result with ``isError`` and Codex's
         ``connector_auth_failure``; else the JSON-RPC error answer.
     """
     if method != "tools/call":
-        url = reconnect_url(view.id)
-        return _reply(identity, error=_error(_AUTH_REQUIRED, message, {"reason": reason, "reconnect_url": url}))
+        data = {"reason": reason, "reconnect_url": url or reconnect_url(view.id)}
+        return _reply(identity, error=_error(_AUTH_REQUIRED, message, data))
     title = connector_title(view.title, view.name)
-    return _reply(identity, connector_auth_failure(view.id, title, reason, message, error_code))
+    return _reply(identity, connector_auth_failure(view.id, title, reason, message, error_code, url=url))
 
 
 def _disabled(identity: Any, view: ConnectionView) -> Response:
@@ -296,7 +328,30 @@ def _policy_refusal(identity: Any, view: ConnectionView, method: str, params: di
     )
 
 
-def _annotation_gate(view: ConnectionView, broker: ConnectorToolsBroker, refused: list[dict[str, Any]]) -> Any:
+def tool_annotations(broker: McpToolsBroker, tool: str) -> Any:
+    """Return the MCP annotations of one tool that a broker listed.
+
+    Args:
+        broker: The connection's broker, after it listed the tools.
+        tool: The MCP tool name.
+
+    Returns:
+        The ``annotations`` object, or ``None`` when the listing had none.
+    """
+    if isinstance(broker, DatasetToolsBroker):
+        if tool in DATASET_TOOL_NAMES:
+            # Skynet's own dataset tools only browse and read, and their
+            # definitions carry no annotations.
+            return {"readOnlyHint": True}
+        if broker.remote is None:
+            return None
+        broker = broker.remote
+    # A local server's broker keeps no annotations, so it has no lookup.
+    listed = getattr(broker, "tool_annotations", None)
+    return listed(tool) if listed is not None else None
+
+
+def _annotation_gate(view: ConnectionView, broker: McpToolsBroker, refused: list[dict[str, Any]]) -> Any:
     """Build the broker gate that refuses an ``auto`` tool whose annotations do not mark it as safe.
 
     Args:
@@ -324,7 +379,7 @@ def _annotation_gate(view: ConnectionView, broker: ConnectorToolsBroker, refused
                 answers a tool result with ``isError`` and the reason.
         """
         title = connector_title(view.title, view.name)
-        annotations = broker.tool_annotations(tool)
+        annotations = tool_annotations(broker, tool)
         refusal = unattended_tool_refusal(view.tool_approvals, title, tool, annotations)
         if refusal is not None:
             refused.append(approval_required_meta(tool, refusal[0], auto_would_run(annotations)))
@@ -354,13 +409,15 @@ async def _read_body(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
+def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes, whole_reads: bool = False) -> Response:
     """Check one JSON-RPC request against the connection's policy and forward it.
 
     Args:
         user: The caller.
         connection_id: Connection id from the path.
         raw: The request body.
+        whole_reads: Answer a dataset read with ``"all": true`` with every row;
+            only a Mac import request sets it.
 
     Returns:
         The JSON-RPC answer, or an empty 202 for a notification.
@@ -386,6 +443,22 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     refusal = _policy_refusal(identity, view, method, params)
     if refusal is not None:
         return refusal
+    provider = dataset_provider(view.kind, view.preset)
+    if view.kind == KIND_DATASET:
+        if provider is None:
+            return _reply(identity, error=_error(_INTERNAL_ERROR, "The dataset connection names no known provider."))
+        broker = DatasetToolsBroker(
+            connections_engine(),
+            user.username,
+            provider,
+            check_admission=lambda: None,
+            deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+            reconnect_errors=True,
+            whole_reads=whole_reads,
+        )
+        # A remote connection stamps it when it reads its token.
+        touch_connection(user.username, view.id)
+        return _dispatch(message, view, broker, user.username)
     try:
         # One row read gives the token and the server that issued it, so the
         # token never goes to another URL. It also stamps ``last_used_at``.
@@ -408,16 +481,87 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     if refusal is not None:
         return refusal
     try:
-        broker = ConnectorToolsBroker(
+        remote = ConnectorToolsBroker(
             token_url,
             check_admission=lambda: None,
             allow_private=settings.discover_allow_private,
             token_source=lambda: token,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
         )
-        refused: list[dict[str, Any]] = []
-        broker.authorize_tool = _annotation_gate(current, broker, refused)
+    except ValueError as error:
+        return _failed(identity, view, error)
+    engine = connections_engine()
+    broker = remote
+    if provider is not None and is_linked(engine, user.username, provider):
+        broker = DatasetToolsBroker(
+            engine,
+            user.username,
+            provider,
+            check_admission=lambda: None,
+            remote=remote,
+            deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+            reconnect_errors=True,
+            whole_reads=whole_reads,
+        )
+    return _dispatch(message, current, broker, user.username, token)
+
+
+def _failed(identity: Any, view: ConnectionView, error: ValueError) -> Response:
+    """Answer a broker failure with a token-free message.
+
+    Args:
+        identity: The request id.
+        view: The connection.
+        error: The failure.
+
+    Returns:
+        The JSON-RPC error answer.
+    """
+    # The broker's own refusals are fixed, token-free sentences. A subclass,
+    # such as a pydantic validation error, can quote the server's answer.
+    known = type(error) in (ValueError, EndpointResolutionError)
+    text = str(error) if known else "The MCP server could not complete the request."
+    logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
+    return _reply(identity, error=_error(_INTERNAL_ERROR, text))
+
+
+def _dispatch(
+    message: dict[str, Any],
+    view: ConnectionView,
+    broker: McpToolsBroker,
+    username: str,
+    token: str | None = None,
+) -> Response:
+    """Send one checked JSON-RPC request through a broker and answer it.
+
+    Args:
+        message: The JSON-RPC request.
+        view: The connection.
+        broker: The connection's broker.
+        username: The caller.
+        token: The provider token that the broker sends, or ``None`` for a dataset connection.
+
+    Returns:
+        The JSON-RPC answer, or an empty 202 for a notification.
+    """
+    identity, method = message.get("id"), message["method"]
+    refused: list[dict[str, Any]] = []
+    broker.authorize_tool = _annotation_gate(view, broker, refused)
+    try:
         answer = broker.dispatch(message)
+    except DatasetCredentialError as error:
+        # The connector credential died, not this row's sign-in: the row's own
+        # token still works, so it stays connected, and only the connectors
+        # page can renew the credential.
+        return _auth_error(
+            identity,
+            view,
+            method,
+            REAUTHENTICATION_REQUIRED,
+            str(error),
+            error_code="dataset.credential_invalid",
+            url=reconnect_url(""),
+        )
     except McpEndpointAuthError as error:
         if error.insufficient_scope:
             return _auth_error(
@@ -428,7 +572,8 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
                 str(error),
                 error_code="mcp_endpoint.insufficient_scope",
             )
-        mark_needs_auth(user.username, connection_id, token)
+        if token is not None:
+            mark_needs_auth(username, view.id, token)
         return _auth_error(
             identity,
             view,
@@ -438,12 +583,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             error_code="mcp_endpoint.unauthorized",
         )
     except ValueError as error:
-        # The broker's own refusals are fixed, token-free sentences. A subclass,
-        # such as a pydantic validation error, can quote the server's answer.
-        known = type(error) in (ValueError, EndpointResolutionError)
-        text = str(error) if known else "The MCP server could not complete the request."
-        logger.warning("The MCP proxy call for connection %s failed: %s", view.id, type(error).__name__)
-        return _reply(identity, error=_error(_INTERNAL_ERROR, text))
+        return _failed(identity, view, error)
     if answer.status == 202:
         return Response(status_code=202)
     body = json.loads(answer.body) if refused else None
@@ -496,7 +636,11 @@ def create_mcp_proxy_router() -> APIRouter:
             if raw is None:
                 error = _error(_INVALID_REQUEST, "The MCP request exceeds the supported size.")
                 return JSONResponse({"jsonrpc": "2.0", "id": None, "error": error}, status_code=413)
-            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, limiter=limiter)
+            # Only the Mac app's import asks for a whole read: one provider read
+            # for each import. A model's call through the same desktop token
+            # sends no import header, so it keeps the paged answers.
+            whole = user.desktop and request.headers.get(WHOLE_READ_HEADER) == WHOLE_READ_VALUE
+            return await anyio.to_thread.run_sync(_serve, user, connection_id, raw, whole, limiter=limiter)
         finally:
             active[user.username] -= 1
             if not active[user.username]:

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
+from ...local import git_access
 from ...worker import local_folder
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -87,6 +88,9 @@ class _FakeGithub:
         self.calls.append((path, params, auth))
         if auth == "Bearer revoked":
             return _response(401, {"message": "Bad credentials"})
+        if path.startswith("/repos/acme/secret/"):
+            # GitHub answers a private repository to an anonymous caller as not found.
+            return _response(404, {"message": "Not Found"})
         if path == TREE_PATH:
             return _response(
                 200,
@@ -375,6 +379,68 @@ def test_file_missing_at_the_commit_is_not_an_error(store: FakeJobStore, github:
     }
 
 
+def test_a_missing_file_on_the_mac_is_still_missing_when_the_repository_is_public(
+    store: FakeJobStore, github: _FakeGithub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a readable tree proves the file is missing, and both answers are cached (SKY-1265).
+
+    The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
+    client = _client(store)
+
+    first = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
+    second = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
+    other = client.get("/optimizations/repo-run/repository/file", params={"path": "src/other.py"})
+    tree = client.get("/optimizations/repo-run/repository/tree")
+
+    assert first.status_code == 200, first.text
+    assert first.json()["missing"] is True
+    assert second.json() == first.json()
+    assert other.json()["missing"] is True
+    assert tree.status_code == 200, tree.text
+    # The tree read once, for the first missing file; the next file and the tree route reuse it.
+    assert [call[0] for call in github.calls] == [
+        "/repos/acme/app/contents/src/new.py",
+        TREE_PATH,
+        "/repos/acme/app/contents/src/other.py",
+    ]
+
+
+def test_a_private_repository_file_on_the_mac_gives_the_mac_advice(
+    store: FakeJobStore, github: _FakeGithub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a file of a repository the host hides is not reported or cached as missing (SKY-1265).
+
+    The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: None)
+    store.seed_job(
+        "private-run",
+        payload={
+            "username": "alice",
+            "target": {
+                "kind": "repo",
+                "repo": {"repository": "acme/secret", "commit": COMMIT, "editable_paths": ["."]},
+            },
+        },
+    )
+    client = _client(store)
+
+    first = client.get("/optimizations/private-run/repository/file", params={"path": "src/main.py"})
+    second = client.get("/optimizations/private-run/repository/file", params={"path": "src/main.py"})
+
+    assert first.status_code == 404
+    assert first.json()["code"] == "connectors.mac_private_repo"
+    assert first.json()["params"]["provider"] == "GitHub"
+    assert second.json()["code"] == "connectors.mac_private_repo"
+    secret_tree = f"/repos/acme/secret/git/trees/{COMMIT}"
+    file_path = "/repos/acme/secret/contents/src/main.py"
+    assert [call[0] for call in github.calls] == [file_path, secret_tree, file_path, secret_tree]
+
+
 @pytest.mark.parametrize("path", ["logo.png", "latin1.txt"])
 def test_binary_files_carry_no_content(store: FakeJobStore, github: _FakeGithub, path: str) -> None:
     """NUL bytes or invalid UTF-8 mark a file binary.
@@ -586,6 +652,126 @@ def test_archive_reports_a_failed_clone(store: FakeJobStore) -> None:
 
     assert response.status_code == 502
     assert response.json()["code"] == "optimization.repo_archive_failed"
+
+
+def test_archive_on_the_mac_uses_the_saved_git_method(
+    store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With a saved method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def fake_zip(repository, commit, patch_text, token, workdir, **kwargs):
+        """Record the call and write a stand-in zip.
+
+        Args:
+            repository: Repository name.
+            commit: Pinned commit.
+            patch_text: The version's patch.
+            token: GitHub token.
+            workdir: Folder for the zip.
+            **kwargs: Clone options.
+
+        Returns:
+            The zip path.
+        """
+        calls.append((token, kwargs))
+        out = workdir / "app.zip"
+        out.write_bytes(b"PK")
+        return out
+
+    with patch.object(repository_module, "patched_repo_zip", side_effect=fake_zip):
+        response = _client(store).post("/optimizations/repo-run/repository/archive", json={"patch": ""})
+
+    assert response.status_code == 200, response.text
+    remote, environment = git_access.host_remote_and_env("ssh", "acme/app")
+    [(token, options)] = calls
+    assert token is None
+    assert (options["remote"], options["git_env"]) == (remote, environment)
+
+
+def test_tree_and_file_on_the_mac_read_with_the_saved_git_method(
+    store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With a saved method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""
+    git_access.save_method(str(tmp_path), "gh")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
+    reads: list[tuple[Any, ...]] = []
+
+    def tree(method: str, repository: str, ref: str) -> dict[str, Any]:
+        """Record the read and give a small tree.
+
+        Args:
+            method: The picked method.
+            repository: The repository.
+            ref: The commit.
+
+        Returns:
+            The tree.
+        """
+        reads.append((method, repository, ref))
+        return {
+            "entries": [{"path": "src", "type": "dir"}, {"path": "src/main.py", "type": "file"}],
+            "truncated": False,
+        }
+
+    def file_at(method: str, repository: str, commit: str, path: str, max_bytes: int) -> dict[str, Any]:
+        """Record the read and give the file.
+
+        Args:
+            method: The picked method.
+            repository: The repository.
+            commit: The commit.
+            path: The file.
+            max_bytes: The size cap.
+
+        Returns:
+            The file.
+        """
+        reads.append((method, repository, commit, path))
+        return {"content": b"x = 1\n", "size": 6, "missing": False, "too_large": False}
+
+    monkeypatch.setattr(repository_module.git_access, "tree_entries", tree)
+    monkeypatch.setattr(repository_module.git_access, "file_at", file_at)
+    client = _client(store)
+
+    listed = client.get("/optimizations/repo-run/repository/tree")
+    read = client.get("/optimizations/repo-run/repository/file", params={"path": "src/main.py"})
+
+    assert listed.status_code == 200, listed.text
+    assert [entry["path"] for entry in listed.json()["entries"]] == ["src", "src/main.py"]
+    assert read.json()["content"] == "x = 1\n"
+    assert reads == [("gh", "acme/app", COMMIT), ("gh", "acme/app", COMMIT, "src/main.py")]
+
+
+def test_a_failed_mac_git_read_is_a_502_with_gits_reason(
+    store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A git failure on the Mac becomes a 502 that keeps git's reason and advice (SKY-1249)."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+
+    def refuse(*args: Any) -> dict[str, Any]:
+        """Fail as git does without access.
+
+        Args:
+            *args: The read's arguments.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("git fetch failed: denied.")
+
+    monkeypatch.setattr(repository_module.git_access, "tree_entries", refuse)
+    response = _client(store).get("/optimizations/repo-run/repository/tree")
+    assert response.status_code == 502
+    assert "git fetch failed: denied." in response.text
 
 
 def test_a_local_run_reads_its_kept_folder_copy(

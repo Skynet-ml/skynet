@@ -8,7 +8,6 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
-import { toast } from "react-toastify";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 import type { RepoDraft } from "../../lib/wizard-v2";
@@ -74,9 +73,10 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
+const { RepoTargetCard, continueRepoHost, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
+const { toast } = await import("react-toastify");
 
 // The latest Settings modal state, so a test can see what the card asked it to open.
 let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -1251,107 +1251,51 @@ void test("the folder card lists .env clashes and a pick goes into the draft (SK
   });
 });
 
-void test("the Mac app copies the hosted GitHub link, and opens Settings on it when there is none", async () => {
+// SKY-1265: the Mac links no repository host, and refuses a pasted token for one.
+// A host pick there says so, opens no Settings paste field, and starts nothing.
+void test("the Mac app explains that it links no host, and opens no Settings", async () => {
   const linkedFetch = globalThis.fetch;
+  const showInfo = toast.info;
+  const infos: string[] = [];
+  toast.info = ((text: unknown) => {
+    infos.push(String(text));
+    return "";
+  }) as typeof toast.info;
   const calls: string[] = [];
-  let hostedLinked = false;
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
     calls.push(url);
-    const body = url.endsWith("/connectors")
-      ? {
-          connectors: [
-            {
-              provider: "github",
-              connected: hostedLinked,
-              status: hostedLinked ? "ok" : "missing",
-              oauth_available: false,
-              relay_available: true,
-            },
-          ],
-        }
-      : url.endsWith("/local/hosted-link/connectors/github")
-        ? { connected: hostedLinked }
-        : {};
-    return new Response(JSON.stringify(body), {
-      status: url.endsWith("/connectors") || url.includes("/hosted-link/") ? 200 : 500,
-      headers: { "Content-Type": "application/json" },
-    });
-  }) as typeof fetch;
-  const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
-  const { container, unmount } = await mount(empty);
-  try {
-    const cards = [...container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
-    await React.act(async () => cards[0]!.click());
-    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    // The Mac app has no OAuth app: the pick tries the copy, never the local sign-in.
-    await React.act(async () => hosts[0]!.click());
-    assert.ok(calls.some((url) => url.endsWith("/local/hosted-link/connectors/github")));
-    assert.ok(!calls.some((url) => url.endsWith("/oauth/start")));
-    // Nothing to copy yet: Settings opens on Connectors, focused on GitHub, with no dialog here.
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    assert.equal(settings?.open, true);
-    assert.equal(settings?.targetTab, "connectors");
-    assert.equal(settings?.targetFocus, "github");
-    // Settings links GitHub and says so; the card reloads its list.
-    hostedLinked = true;
-    const before = calls.filter((url) => url.endsWith("/connectors")).length;
-    await React.act(async () => {
-      dom.window.dispatchEvent(new dom.window.Event("skynet:connectors-changed"));
-    });
-    assert.ok(
-      calls.filter((url) => url.endsWith("/connectors")).length > before,
-      "no list refresh",
-    );
-  } finally {
-    await unmount();
-    globalThis.fetch = linkedFetch;
-  }
-});
-
-void test("the Mac app shows no website help when the link copy fails", async () => {
-  const linkedFetch = globalThis.fetch;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input);
     const ok = url.endsWith("/connectors");
     const body = ok
       ? {
           connectors: [
-            {
-              provider: "github",
-              connected: false,
-              status: "missing",
-              oauth_available: false,
-              relay_available: true,
-            },
+            { provider: "gitlab", connected: false, status: null, oauth_available: false },
           ],
         }
-      : { detail: "down" };
+      : {};
     return new Response(JSON.stringify(body), {
       status: ok ? 200 : 500,
       headers: { "Content-Type": "application/json" },
     });
   }) as typeof fetch;
-  const error = toast.error;
-  const errors: string[] = [];
-  toast.error = ((text: unknown) => {
-    errors.push(String(text));
-    return "";
-  }) as typeof toast.error;
-  const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" });
   try {
-    await React.act(async () => sourceCards(container)[0]!.click());
-    const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    await React.act(async () => hosts[0]!.click());
-    assert.equal(errors.length, 1);
-    assert.equal(document.querySelector('[role="dialog"]'), null);
-    // A failed request is not a missing link: Settings stays closed.
-    assert.notEqual(settings?.open, true);
-    assert.equal(settings?.targetFocus ?? null, null);
+    await asDesktop(undefined, true, async () => {
+      const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" });
+      try {
+        await React.act(async () => sourceCards(container)[0]!.click());
+        const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[1]!.click());
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/hosted-link/")));
+        assert.equal(settings?.open ?? false, false);
+        assert.equal(infos.length, 1);
+        assert.match(infos[0]!, /GitLab/);
+      } finally {
+        await unmount();
+      }
+    });
   } finally {
-    await unmount();
     globalThis.fetch = linkedFetch;
-    toast.error = error;
+    toast.info = showInfo;
   }
 });
 
@@ -1377,6 +1321,36 @@ void test("the Continue toast names only a picked host that has no linked accoun
   assert.equal(unlinkedRepoHost(null, draft({ provider: "gitlab" }), accounts), null);
   for (const state of [{ loading: true }, { error: true }])
     assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), { ...accounts, ...state }), null);
+});
+
+void test("with a saved Mac git method the Continue toast does not ask to connect GitHub (SKY-1258)", () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const accounts = { byProvider: () => null, loading: false, error: false };
+  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
+  // The Mac's own git lists GitHub, so the toast asks for a repository instead.
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, true), null);
+  // The Mac's git covers only GitHub: another host still needs its link.
+  assert.equal(unlinkedRepoHost(issue, draft("gitlab"), accounts, true), "gitlab");
+  assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, false), "github");
+});
+
+void test("Continue reads the Mac git method before it names GitHub, and only for GitHub (SKY-1258)", async () => {
+  const issue = "submit.v2.repo.issue.repository";
+  const accounts = { byProvider: () => null, loading: false, error: false };
+  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
+  let reads = 0;
+  const reader = (saved: boolean) => async () => {
+    reads += 1;
+    return saved;
+  };
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(true)), null);
+  assert.equal(reads, 1);
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(false)), "github");
+  // The web has no reader, and another host needs no read.
+  assert.equal(await continueRepoHost(issue, draft("github"), accounts, null), "github");
+  reads = 0;
+  assert.equal(await continueRepoHost(issue, draft("gitlab"), accounts, reader(true)), "gitlab");
+  assert.equal(reads, 0);
 });
 
 void test("a host pick under Create new goes into the draft", async () => {
@@ -1448,4 +1422,133 @@ void test("the new folder card keeps the picked folder in view", async () => {
       await unmount();
     }
   });
+});
+
+// SKY-1239: the Mac holds no GitHub token, so a GitHub pick under "existing"
+// never starts a sign-in. With no working git login the picker shows the
+// `gh auth login` advice and still takes a pasted repository URL.
+void test("a Mac GitHub pick with no git login shows the gh advice and takes a pasted URL", async () => {
+  const plain = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith("/connectors"))
+      return new Response(JSON.stringify({ connectors: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url.includes("/connectors/github/repos"))
+      return new Response(JSON.stringify({ detail: "GitHub is not connected." }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      });
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+  const sent: RepoDraft[] = [];
+  try {
+    // The method read fails, so no method is saved and none is kept for later tests.
+    await asDesktop(undefined, true, async () => {
+      const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" }, (next) =>
+        sent.push(next),
+      );
+      try {
+        await React.act(async () => sourceCards(container)[0]!.click());
+        const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[0]!.click());
+        await React.act(async () => {});
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/hosted-link/")));
+        assert.equal(settings?.open ?? false, false);
+        assert.ok(container.querySelector("#bb-repo-name"), "no repository picker");
+        assert.ok((container.textContent ?? "").includes("gh auth login"), "no gh advice");
+        const field = container.querySelector<HTMLInputElement>('input[type="search"], input');
+        assert.ok(field, "no search field");
+        await React.act(async () => {
+          const set = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!;
+          set.call(field, "https://github.com/octo/app.git");
+          field.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+        });
+        const row = buttonWithText(container, "octo/app");
+        assert.ok(row, "no row for the pasted URL");
+        await React.act(async () => row.click());
+        assert.equal(sent.at(-1)?.repository, "octo/app");
+      } finally {
+        await unmount();
+      }
+    });
+  } finally {
+    globalThis.fetch = plain;
+  }
+});
+
+// SKY-1258: in the Mac app a saved git method lists GitHub with the Mac's own
+// git, so the pickers show with no GitHub connector link.
+void test("a saved Mac git method shows the GitHub pickers with no connector link", async () => {
+  const plain = globalThis.fetch;
+  const { rememberGitMethod } = await import("@/shared/lib/local-git-picker");
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url.endsWith("/connectors")) return json({ connectors: [] });
+    if (url.endsWith("/local/git-access"))
+      return json({ methods: { gh: true, credential_helper: false, ssh: false }, selected: "gh" });
+    if (url.includes("/local/git-access/branches"))
+      return json({ default_branch: "main", branches: ["main", "dev"] });
+    if (url.includes("/local/git-access/repos")) return json({ repositories: [] });
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+  try {
+    // The hosted web keeps the connector gate: no picker, and no local route call.
+    {
+      const { container, unmount } = await mount(repo);
+      try {
+        assert.equal(container.querySelector("#v2-repo-branch"), null);
+        assert.ok(!calls.some((url) => url.includes("/local/")));
+      } finally {
+        await unmount();
+      }
+    }
+    await asDesktop(undefined, true, async () => {
+      const { container, unmount } = await mount(repo);
+      try {
+        await React.act(async () => {});
+        assert.ok(container.querySelector("#v2-repo-branch"), "no branch picker");
+        assert.ok(calls.some((url) => url.includes("/local/git-access/branches")));
+      } finally {
+        await unmount();
+      }
+      // A GitHub pick under "existing" starts no sign-in.
+      const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+      const sent: RepoDraft[] = [];
+      const picked = await mount(empty, (next) => sent.push(next));
+      try {
+        await React.act(async () => {});
+        const cards = [...picked.container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+        await React.act(async () => cards[0]!.click());
+        const hosts = [...picked.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[0]!.click());
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/relay")));
+        assert.equal(settings?.open ?? false, false);
+        assert.equal(sent.at(-1)?.provider, "github");
+        assert.ok(picked.container.querySelector("#bb-repo-name"), "no repository picker");
+        // Create new still needs the GitHub connector.
+        await React.act(async () => cards[1]!.click());
+        await React.act(async () => {
+          picked.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!.click();
+        });
+        assert.equal(picked.container.querySelector("#v2-repo-new-name"), null);
+      } finally {
+        await picked.unmount();
+      }
+    });
+  } finally {
+    rememberGitMethod(null);
+    globalThis.fetch = plain;
+  }
 });

@@ -93,7 +93,7 @@ def test_harness_entry_installs_then_writes_the_files_in_the_harness_folder() ->
     assert f"{{ {launch.install_command}; }} || exit $?" in script
     assert "python3 -I -c " in script
     assert all(f'"{name}"' in script for name in launch.files)
-    assert script.rstrip("\n").endswith(launch.run_command)
+    assert f"{launch.run_command}\n); echo $?" in script
 
 
 def test_run_ignores_repository_config_and_passes_the_config_as_content() -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import patch
@@ -30,16 +31,26 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...billing import mcp_oauth_client
+from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError
+from ...billing.model_dispatch import ModelHTTPResult
 from ...config import settings
+from ...connectors import dataset_mcp, kaggle, notion, registry
 from ...connectors import huggingface as hf
+from ...connectors import oauth as generic_oauth
+from ...connectors.base import Credential, Entry
+from ...connectors.github_repo import RepoFetchError
 from ...connectors.vault import ConnectorVault
-from ...local import hosted_link
+from ...local import git_access, hosted_link
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...storage.models import Base, UserConnectorModel
+from ...storage.models import Base, McpServerConnectionModel, UserConnectorModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..routers import connectors as connectors_router
 from ..routers.connectors import create_connectors_router
+from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
+from ..routers.optimizations import repository as repository_router
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -122,44 +133,9 @@ def test_list_is_empty_and_reports_oauth_unavailable(vault_key: str) -> None:
         "account_label": None,
         "auth_method": None,
         "oauth_available": False,
-        "relay_available": False,
         "picker_available": False,
         "connected_at": None,
     }
-
-
-def test_relay_is_offered_only_on_a_linked_mac_without_oauth(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Mac app shows the relay Connect button once it is linked to a hosted account (SKY-986).
-
-    Args:
-        vault_key: Fixture that configures the vault key.
-        monkeypatch: Pytest fixture used to set local mode and the link state.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "github_oauth_client_id", None)
-    for field in ("slug", "client_id", "client_secret"):
-        monkeypatch.setattr(settings, f"github_app_{field}", None)
-    client, _ = _make_client()
-
-    def relay(body: dict[str, Any]) -> dict[str, bool]:
-        """Map each provider to its ``relay_available`` flag.
-
-        Args:
-            body: The list response.
-
-        Returns:
-            Provider slug to flag.
-        """
-        return {entry["provider"]: entry["relay_available"] for entry in body["connectors"]}
-
-    monkeypatch.setattr(hosted_link, "link_status", lambda _engine, _username: None)
-    unlinked = relay(client.get("/connectors").json())
-    monkeypatch.setattr(hosted_link, "link_status", lambda _engine, _username: object())
-    linked = relay(client.get("/connectors").json())
-
-    assert not any(unlinked.values())
-    assert linked["github"] is True
-    assert linked["huggingface"] is True
 
 
 def test_save_token_verifies_and_stores_ciphertext(vault_key: str) -> None:
@@ -627,3 +603,1263 @@ def test_normalize_cell_handles_bytes_dates_and_nesting() -> None:
     stamp = datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert hf.normalize_cell({"a": [b"\x00\x01", stamp]}) == {"a": ["AAE=", stamp.isoformat()]}
     assert hf.normalize_cell(json.loads("null")) is None
+
+
+def _connection_kinds(store: _MemStore) -> list[tuple[str, str, str | None]]:
+    """Read alice's MCP connections.
+
+    Args:
+        store: The test store.
+
+    Returns:
+        ``(name, kind, preset)`` for each connection.
+    """
+    with Session(store.engine) as session:
+        rows = session.execute(select(McpServerConnectionModel).filter_by(username="alice")).scalars()
+        return sorted((row.name, row.kind, row.preset) for row in rows)
+
+
+def test_link_and_unlink_add_and_remove_the_dataset_connection(vault_key: str) -> None:
+    """Add one dataset connection when the user links Hugging Face, and delete it on disconnect."""
+    client, store = _make_client()
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+    linked = _connection_kinds(store)
+    client.delete("/connectors/huggingface")
+
+    assert linked == [("huggingface", "dataset", "huggingface")]
+    assert _connection_kinds(store) == []
+
+
+@pytest.fixture
+def bound_store(vault_key: str) -> Any:
+    """Mount the router and bind the MCP connection store to its engine.
+
+    Yields:
+        The client and the store.
+    """
+    client, store = _make_client()
+    mcp_oauth_client.configure_mcp_connections(store.engine)
+    yield client, store
+    mcp_oauth_client.configure_mcp_connections(None)
+
+
+def _approvals(store: _MemStore, name: str) -> dict[str, str]:
+    """Read the tool modes of one of alice's MCP connections.
+
+    Args:
+        store: The test store.
+        name: The connection name.
+
+    Returns:
+        The tool modes.
+    """
+    with Session(store.engine) as session:
+        row = session.execute(select(McpServerConnectionModel).filter_by(username="alice", name=name)).scalar_one()
+        return dict(row.tool_approvals or {})
+
+
+def test_a_reconnect_keeps_the_dataset_tool_modes_that_the_user_set(bound_store: Any) -> None:
+    """Keep ``prompt`` for a dataset tool when the user saves a new credential for a linked provider."""
+    client, store = bound_store
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+        first = _approvals(store, "huggingface")
+        (connection_id,) = [view.id for view in mcp_oauth_client.list_connections("alice")]
+        assert mcp_oauth_client.set_tool_approval("alice", connection_id, "dataset_read", "prompt")
+        client.put("/connectors/huggingface/token", json={"token": "hf_new_secret"})
+
+    assert first == dict.fromkeys(("dataset_browse", "dataset_preview", "dataset_read"), "auto")
+    assert _approvals(store, "huggingface") == {"dataset_browse": "auto", "dataset_preview": "auto"}
+
+
+def test_unlink_keeps_a_remote_connection_of_the_provider(vault_key: str) -> None:
+    """Keep the user's remote Hugging Face MCP connection when the user unlinks the connector."""
+    client, store = _make_client()
+    with Session(store.engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="hf-mcp",
+                title="hf-mcp",
+                preset="huggingface",
+                server_url="https://huggingface.co/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+    client.delete("/connectors/huggingface")
+
+    assert _connection_kinds(store) == [("hf-mcp", "remote", "huggingface")]
+
+
+def _with_mcp_routes(client: TestClient) -> None:
+    """Mount the MCP connection routes on the connectors test app, for the same caller.
+
+    Args:
+        client: A client from :func:`_make_client`.
+    """
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.include_router(create_mcp_connections_router())
+    _as(client, _ALICE)
+
+
+def _as(client: TestClient, user: AuthenticatedUser) -> None:
+    """Make every route of the test app answer as ``user``.
+
+    Args:
+        client: The test client.
+        user: The caller.
+    """
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[get_authenticated_user] = lambda: user
+    app.dependency_overrides[get_connectors_user] = lambda: user
+
+
+def _handle(callback: httpx.Response) -> tuple[str, str]:
+    """Read the connection id and the one-time handle from a web sign-in callback redirect.
+
+    Args:
+        callback: The provider callback answer.
+
+    Returns:
+        The connection id and the handle.
+    """
+    assert callback.status_code == 303
+    location = urlparse(callback.headers["location"])
+    assert location.netloc == "app.example"
+    query = parse_qs(location.query)
+    assert (query["settings"], query["mcp"]) == (["connectors"], ["authorized"])
+    return query["connection"][0], parse_qs(location.fragment)["handle"][0]
+
+
+def test_an_oauth_dataset_preset_connects_through_the_provider_callback(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sign in to Hugging Face from ``POST /mcp/connections``; only the owner's finish keeps the token (SKY-1240)."""
+    monkeypatch.setattr(settings, "hf_oauth_client_id", "client-123")
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "huggingface"})
+
+    assert started.status_code == 200, started.text
+    body = started.json()
+    url = urlparse(body["authorize_url"])
+    assert url.netloc == "huggingface.co"
+    assert parse_qs(url.query)["redirect_uri"] == ["http://testserver/connectors/huggingface/oauth/callback"]
+    assert (body["connection"]["kind"], body["connection"]["preset"]) == ("dataset", "huggingface")
+    assert body["connection"]["status"] == "pending"
+    state = parse_qs(url.query)["state"][0]
+    with patch("core.connectors.huggingface.httpx.post") as never:
+        callback = client.get(
+            "/connectors/huggingface/oauth/callback",
+            params={"code": "code-xyz", "state": state},
+            follow_redirects=False,
+        )
+    never.assert_not_called()
+    connection_id, handle = _handle(callback)
+    assert connection_id == body["connection"]["id"]
+    assert "code-xyz" not in callback.headers["location"]
+
+    legacy, post = _hf_finish(client, state)
+    assert (legacy.status_code, legacy.json()["code"]) == (400, "connectors.hf_oauth_state_invalid")
+    post.assert_not_called()
+
+    _as(client, _BOB)
+    stolen = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+    assert (stolen.status_code, stolen.json()["code"]) == (404, "mcp_connection.not_found")
+    _as(client, _ALICE)
+
+    token_body = {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 28800, "scope": "openid"}
+    with (
+        patch("core.connectors.huggingface.httpx.post", return_value=_response(200, token_body)) as post,
+        patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"preferred_username": "a-hf"})),
+    ):
+        finished = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+        reused = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert finished.status_code == 200, finished.text
+    assert (finished.json()["status"], finished.json()["kind"]) == ("connected", "dataset")
+    assert post.call_args.kwargs["data"]["code"] == "code-xyz"
+    assert reused.status_code == 400
+    assert ConnectorVault(store.engine).resolve("bob", "huggingface") is None
+    secret = ConnectorVault(store.engine).resolve("alice", "huggingface")
+    assert secret is not None
+    assert (secret.access_token, secret.refresh_token) == ("at-1", "rt-1")
+    listed = client.get("/mcp/connections").text
+    assert "at-1" not in listed
+    assert "rt-1" not in listed
+    assert _approvals(store, "huggingface") == dict.fromkeys(
+        ("dataset_browse", "dataset_preview", "dataset_read"), "auto"
+    )
+
+
+def test_a_generic_oauth_dataset_preset_ends_with_a_mac_handle(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sign in to Notion on its registered callback and finish through the Mac app redirect (SKY-1240)."""
+    monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
+    monkeypatch.setattr(settings, "notion_oauth_redirect_uri", "https://api.example/connectors/notion/oauth/callback")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "notion", "client": "mac"})
+
+    assert started.status_code == 200, started.text
+    query = parse_qs(urlparse(started.json()["authorize_url"]).query)
+    assert query["redirect_uri"] == ["https://api.example/connectors/notion/oauth/callback"]
+    callback = client.get(
+        "/connectors/notion/oauth/callback",
+        params={"code": "code-n", "state": query["state"][0]},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 303
+    location = urlparse(callback.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == "skynet://connectors/callback"
+    answer = parse_qs(location.query)
+    assert answer["status"] == ["authorized"]
+
+    legacy = client.post("/connectors/notion/oauth/finish", json={"state": query["state"][0], "code": "code-n"})
+    assert (legacy.status_code, legacy.json()["code"]) == (400, "connectors.oauth_state_invalid")
+
+    tokens = generic_oauth.TokenSet(access_token="nt-1", refresh_token=None, expires_at=None, scope=None)
+    with (
+        patch.object(generic_oauth, "exchange_code", return_value=tokens) as exchange,
+        patch.object(notion, "fetch_account_label", return_value="Alice's workspace"),
+    ):
+        finished = client.post(
+            f"/mcp/connections/{answer['connection'][0]}/finish", json={"handle": answer["handle"][0]}
+        )
+
+    assert finished.status_code == 200, finished.text
+    assert (finished.json()["status"], finished.json()["preset"]) == ("connected", "notion")
+    verifier = generic_oauth.parse_state(notion.oauth_app(), query["state"][0])["v"]
+    redirect_uri = "https://api.example/connectors/notion/oauth/callback"
+    assert exchange.call_args.args[1:] == ("code-n", verifier, redirect_uri)
+    secret = ConnectorVault(store.engine).resolve("alice", "notion")
+    assert secret is not None
+    assert secret.access_token == "nt-1"
+
+
+def test_a_credential_dataset_preset_checks_the_credentials_first(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse bad Kaggle credentials with the module's error and keep nothing; link good ones (SKY-1240)."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    def refuse(fields: dict[str, str]) -> Any:
+        """Refuse every pair, as Kaggle does for a bad key.
+
+        Args:
+            fields: The pasted fields.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.invalid_credentials", status=400)
+
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
+    monkeypatch.setattr(kaggle, "verify_credentials", refuse)
+    refused = client.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (400, "connectors.invalid_credentials")
+    assert "kg-secret" not in refused.text
+    assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
+    assert _connection_kinds(store) == []
+
+    monkeypatch.setattr(
+        kaggle,
+        "verify_credentials",
+        lambda fields: Credential(secret=json.dumps(fields), auth_method="credentials", account_label="alice"),
+    )
+    linked = client.post("/mcp/connections", json=body)
+
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["authorize_url"] is None
+    connection = linked.json()["connection"]
+    assert (connection["kind"], connection["preset"], connection["status"]) == ("dataset", "kaggle", "connected")
+    assert "kg-secret" not in linked.text
+    secret = ConnectorVault(store.engine).resolve("alice", "kaggle")
+    assert secret is not None
+    assert json.loads(secret.access_token)["key"] == "kg-secret"
+
+
+def test_a_dataset_preset_must_be_a_dataset_provider(bound_store: Any) -> None:
+    """Refuse a ``dataset`` connection for a provider that has no dataset tools."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    answer = client.post("/mcp/connections", json={"kind": "dataset", "preset": "linear"})
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.invalid_preset")
+    assert _connection_kinds(store) == []
+
+
+class _HostedKaggle:
+    """A fake Kaggle connector that only hosted runs, with the credential hosted stores."""
+
+    PROVIDER = "kaggle"
+    PRUNE_EMPTY_FOLDERS = False
+    ROWS = 250
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.tokens: list[str] = []
+        self.reads = 0
+
+    def browse(self, secret: Any, location: str, search: str) -> list[Entry]:
+        """List one file.
+
+        Args:
+            secret: The stored credential.
+            location: The folder ref.
+            search: The name filter.
+
+        Returns:
+            One entry.
+        """
+        self.tokens.append(secret.access_token)
+        return [Entry(ref=f"{location}data.csv", name="data.csv", kind="file", size=3)]
+
+    def preview(self, secret: Any, ref: str) -> dict[str, Any]:
+        """Show the first rows of a file.
+
+        Args:
+            secret: The stored credential.
+            ref: The file ref.
+
+        Returns:
+            The columns and the first rows.
+        """
+        self.tokens.append(secret.access_token)
+        return {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 0}], "num_rows_total": self.ROWS}
+
+    def import_ref(self, secret: Any, ref: str) -> tuple[list[dict[str, Any]], dict[str, Any], str]:
+        """Read every row of a file.
+
+        Args:
+            secret: The stored credential.
+            ref: The file ref.
+
+        Returns:
+            The rows, the column schema and the default name.
+        """
+        self.tokens.append(secret.access_token)
+        self.reads += 1
+        return [{"a": i} for i in range(self.ROWS)], {"column_order": ["a"]}, "data"
+
+
+class _ProxyBroker:
+    """Stand in for the broker to the hosted MCP proxy: hosted's own dataset broker answers.
+
+    Each call runs :class:`dataset_mcp.DatasetToolsBroker` on the hosted store,
+    as the hosted proxy does, so the Mac store never needs the credential.
+    """
+
+    hosted_engine: Any = None
+    provider: str = "kaggle"
+    refusal: Exception | None = None
+    made: list[_ProxyBroker] = []
+    # A hosted server before whole reads answers only pages, and hosted gives
+    # a whole read only to a request with the import header.
+    whole = True
+
+    def __init__(self, url: str, **kwargs: Any) -> None:
+        """Keep the URL and the token source that the route gives.
+
+        Args:
+            url: The proxy URL.
+            **kwargs: The broker options.
+        """
+        self.url = url
+        self.token_source = kwargs["token_source"]
+        self.headers = kwargs.get("headers")
+        self.calls: list[dict[str, Any]] = []
+        self._tool_names: set[str] | None = None
+        _ProxyBroker.made.append(self)
+
+    def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
+        """Answer one ``tools/call`` as the hosted proxy does.
+
+        Args:
+            body: The JSON-RPC request.
+
+        Returns:
+            The JSON-RPC answer.
+        """
+        self.calls.append(body["params"])
+        if self.refusal is not None:
+            raise self.refusal
+        hosted = dataset_mcp.DatasetToolsBroker(
+            self.hosted_engine,
+            "alice",
+            self.provider,
+            check_admission=lambda: None,
+            reconnect_errors=True,
+            whole_reads=self.whole
+            and (self.headers or {}).get(dataset_mcp.WHOLE_READ_HEADER) == dataset_mcp.WHOLE_READ_VALUE,
+        )
+        return hosted.dispatch(body)
+
+
+@pytest.fixture
+def mac(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Run the router as the Mac app, with Kaggle linked on a separate hosted store.
+
+    Args:
+        vault_key: Fixture that configures the vault key.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The Mac client, the Mac store and the fake connector.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://hosted.test")
+    fake = _HostedKaggle()
+    monkeypatch.setitem(registry.PROVIDERS, "kaggle", fake)
+    hosted = _MemStore()
+    ConnectorVault(hosted.engine).save(
+        "alice", "kaggle", access_token="kaggle-key", auth_method="token", account_label=None
+    )
+    rows = [
+        {"id": "c-wait", "name": "kaggle-2", "kind": "dataset", "preset": "kaggle", "status": "pending"},
+        {"id": "c-notion", "name": "notion", "kind": "remote", "preset": "notion", "status": "connected"},
+        {"id": "c-kaggle", "name": "kaggle", "kind": "dataset", "preset": "kaggle", "status": "connected"},
+    ]
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
+    monkeypatch.setattr(hosted_link, "access_token", lambda _engine, _username: "desktop-token")
+    monkeypatch.setattr(connectors_router, "McpToolsBroker", _ProxyBroker)
+    monkeypatch.setattr(_ProxyBroker, "hosted_engine", hosted.engine)
+    monkeypatch.setattr(_ProxyBroker, "refusal", None)
+    monkeypatch.setattr(_ProxyBroker, "made", [])
+    monkeypatch.setattr(_ProxyBroker, "whole", True)
+    client, store = _make_client()
+    return client, store, fake
+
+
+@pytest.fixture
+def mac_git(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Run the router as the Mac app, with the Mac's own git method set to ``gh`` and no real git.
+
+    Args:
+        vault_key: Fixture that configures the vault key.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The Mac client and store.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(git_access, "method_for", lambda provider: "gh")
+    return _make_client()
+
+
+def test_the_mac_lists_github_repositories_with_its_own_git(mac_git: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no saved method, the Mac picker lists and reads GitHub with the Mac's git, never a token (SKY-1265)."""
+    client, store = mac_git
+    ConnectorVault(store.engine).save("alice", "github", access_token="old", auth_method="token", account_label=None)
+    calls: list[tuple[str, str, str]] = []
+
+    def repositories(method: str, search: str) -> list[dict[str, Any]]:
+        """Record the listing and return one repository whose visibility git cannot tell.
+
+        Args:
+            method: The git method.
+            search: The search words.
+
+        Returns:
+            One repository.
+        """
+        calls.append(("repos", method, search))
+        return [{"full_name": "acme/app", "private": None, "default_branch": "main"}]
+
+    def branches(method: str, repo: str) -> dict[str, Any]:
+        """Record the branch listing.
+
+        Args:
+            method: The git method.
+            repo: The repository.
+
+        Returns:
+            The branches.
+        """
+        calls.append(("branches", method, repo))
+        return {"default_branch": "main", "branches": ["main"]}
+
+    monkeypatch.setattr(git_access, "list_repositories", repositories)
+    monkeypatch.setattr(git_access, "list_branches", branches)
+
+    listed = client.get("/connectors/github/repos", params={"search": "acme/app"})
+    branched = client.get("/connectors/github/branches", params={"repo": "acme/app"})
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json() == {"repositories": [{"full_name": "acme/app", "private": None, "default_branch": "main"}]}
+    assert branched.json() == {"default_branch": "main", "branches": ["main"]}
+    assert calls == [("repos", "gh", "acme/app"), ("branches", "gh", "acme/app")]
+
+
+def test_a_mac_git_failure_in_the_picker_is_a_502(mac_git: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A git or gh failure in the Mac picker answers 502 with the git advice."""
+    client, _ = mac_git
+
+    def refuse(*_: Any) -> Any:
+        """Fail the way a signed-out gh fails.
+
+        Args:
+            *_: Ignored arguments.
+
+        Raises:
+            RepoFetchError: Always.
+        """
+        raise RepoFetchError("gh is not signed in. Run gh auth login.")
+
+    monkeypatch.setattr(git_access, "list_repositories", refuse)
+    monkeypatch.setattr(git_access, "list_branches", refuse)
+
+    for path, params in [("/connectors/github/repos", {}), ("/connectors/github/branches", {"repo": "acme/app"})]:
+        response = client.get(path, params=params)
+        assert response.status_code == 502
+        assert "gh auth login" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+def test_the_mac_refuses_and_hides_a_repository_host_token(
+    provider: str, mac_git: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac saves no repository host token, shows an old one as unlinked and never reads it (SKY-1265)."""
+    client, store = mac_git
+    ConnectorVault(store.engine).save("alice", provider, access_token="old", auth_method="token", account_label="me")
+
+    saved = client.put(f"/connectors/{provider}/credentials", json={"fields": {"token": "new"}})
+    started = client.post(f"/connectors/{provider}/oauth/start")
+    listed = client.get("/connectors")
+    tree = client.get(f"/connectors/{provider}/tree", params={"repo": "acme/app"})
+    _with_mcp_routes(client)
+    pasted = client.post(
+        "/mcp/connections", json={"kind": "dataset", "preset": provider, "credentials": {"token": "new"}}
+    )
+    signed_in = client.post("/mcp/connections", json={"kind": "dataset", "preset": provider, "client": "mac"})
+
+    assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (pasted.status_code, pasted.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (signed_in.status_code, signed_in.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert _connection_kinds(store) == []
+    status = next(entry for entry in listed.json()["connectors"] if entry["provider"] == provider)
+    assert status["connected"] is False
+    if provider != "github":
+        assert (tree.status_code, tree.json()["code"]) == (409, "connectors.mac_uses_git")
+    secret = ConnectorVault(store.engine).resolve("alice", provider)
+    assert secret is not None
+    assert secret.access_token == "old"
+
+
+def test_the_web_still_saves_a_repository_host_token(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Outside the Mac app, a pasted GitLab token is checked and saved as before."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(
+        registry.PROVIDERS["gitlab"],
+        "verify_credentials",
+        lambda fields: Credential(secret=fields["token"], auth_method="token", account_label="me"),
+    )
+    client, store = _make_client()
+
+    saved = client.put("/connectors/gitlab/credentials", json={"fields": {"token": "glpat"}})
+
+    assert saved.status_code == 200, saved.text
+    secret = ConnectorVault(store.engine).resolve("alice", "gitlab")
+    assert secret is not None
+    assert secret.access_token == "glpat"
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "code"), [(True, "connectors.mac_private_repo"), (False, "connectors.not_found")]
+)
+def test_a_run_file_view_on_the_mac_explains_a_private_repository(
+    local_mode: bool, code: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On the Mac, a run's file view that cannot see the repository says why, not a bare not-found (SKY-1265).
+
+    Args:
+        local_mode: Whether the server is the Mac app.
+        code: The error code the view must answer.
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+
+    def read(token: str | None) -> Any:
+        """Fail the anonymous read the way a host hides a private repository.
+
+        Args:
+            token: The read token.
+
+        Raises:
+            DomainError: Always.
+        """
+        assert token is None
+        raise DomainError("connectors.not_found", status=404, provider="GitLab")
+
+    with pytest.raises(DomainError) as raised:
+        repository_router._read_as_owner(None, "alice", read, "gitlab")
+
+    assert (raised.value.code, raised.value.status_code, raised.value.params["provider"]) == (code, 404, "GitLab")
+
+
+def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
+    """Browse, preview and import on the Mac call the hosted connection's tools (SKY-1240)."""
+    client, store, fake = mac
+    browse = client.get("/connectors/kaggle/browse", params={"location": "owner/", "search": "x"})
+    preview = client.get("/connectors/kaggle/preview", params={"ref": "owner/data.csv"})
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert browse.status_code == 200, browse.text
+    assert browse.json() == {
+        "entries": [{"ref": "owner/data.csv", "name": "data.csv", "kind": "file", "size": 3, "modified": None}],
+        "location_url": None,
+        "truncated": False,
+    }
+    assert preview.json() == {"columns": [{"name": "a", "type": "int"}], "rows": [{"a": 0}], "num_rows_total": 250}
+    assert saved.status_code == 200, saved.text
+    assert (saved.json()["dataset"]["name"], saved.json()["dataset"]["row_count"]) == ("data", 250)
+    record = DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine)).list_datasets("alice")[0]
+    assert record.source == "kaggle"
+    brokers = _ProxyBroker.made
+    assert {broker.url for broker in brokers} == {"https://hosted.test/v1/mcp/c-kaggle"}
+    assert brokers[0].token_source() == "desktop-token"
+    assert [broker.calls[0]["name"] for broker in brokers] == ["dataset_browse", "dataset_preview", "dataset_read"]
+    assert brokers[2].calls[0]["arguments"] == {"ref": "owner/data.csv", "offset": 0, "all": True}
+    # Only the import sends the header that lets hosted answer a whole read.
+    marker = {dataset_mcp.WHOLE_READ_HEADER: dataset_mcp.WHOLE_READ_VALUE}
+    assert [broker.headers for broker in brokers] == [None, None, marker]
+    # 250 rows are three read pages, but one import is one provider read.
+    assert fake.reads == 1
+    assert set(fake.tokens) == {"kaggle-key"}
+    assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
+    assert "kaggle-key" not in browse.text + preview.text + saved.text
+
+
+def test_the_mac_imports_from_google_drive_with_no_local_token(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac import from Google Drive goes through the hosted proxy; the Mac holds no Drive token (SKY-1239).
+
+    Args:
+        mac: The Mac client, the Mac store and the fake connector.
+        monkeypatch: Pytest fixture used to serve Google Drive from the fake.
+    """
+    client, store, fake = mac
+    monkeypatch.setitem(registry.PROVIDERS, "google_drive", fake)
+    ConnectorVault(_ProxyBroker.hosted_engine).save(
+        "alice", "google_drive", access_token="ya29.hosted", auth_method="token", account_label=None
+    )
+    rows = [{"id": "c-drive", "name": "drive", "kind": "dataset", "preset": "google_drive", "status": "connected"}]
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
+    monkeypatch.setattr(_ProxyBroker, "provider", "google_drive")
+
+    saved = client.post("/connectors/google_drive/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert {broker.url for broker in _ProxyBroker.made} == {"https://hosted.test/v1/mcp/c-drive"}
+    assert set(fake.tokens) == {"ya29.hosted"}
+    assert ConnectorVault(store.engine).resolve("alice", "google_drive") is None
+    assert "ya29.hosted" not in saved.text
+
+
+def test_a_mac_import_pages_when_hosted_has_no_whole_reads(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hosted server that ignores ``all`` answers one page; the import reads the next pages and saves every row."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", False)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
+    assert [broker.calls[0]["arguments"]["offset"] for broker in _ProxyBroker.made] == [0, 100, 200]
+    assert [broker.headers is None for broker in _ProxyBroker.made] == [False, True, True]
+
+
+def test_a_mac_browse_through_hosted_keeps_the_location_link(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted browse keeps the provider's web link to the level, as the in-process browse does."""
+    client, _, fake = mac
+    monkeypatch.setattr(fake, "web_url", lambda _secret, location: f"https://kaggle.test/{location}", raising=False)
+
+    response = client.get("/connectors/kaggle/browse", params={"location": "owner/"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["location_url"] == "https://kaggle.test/owner/"
+
+
+def test_a_mac_file_import_has_no_row_limit(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file provider keeps only the byte limit through hosted, as in process: more rows than the record cap import."""
+    client, _, _ = mac
+    monkeypatch.setattr(settings, "connector_import_max_rows", 100)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
+
+
+def test_the_mac_raises_the_hosted_tool_error_as_its_own(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A provider failure on hosted reaches the Mac route with the same code, status and params."""
+    client, _, fake = mac
+
+    def refuse(_secret: Any, _ref: str) -> dict[str, Any]:
+        """Refuse the ref as a provider does.
+
+        Args:
+            _secret: The stored credential.
+            _ref: The file ref.
+
+        Raises:
+            DomainError: 404 ``connectors.not_found``.
+        """
+        raise DomainError("connectors.not_found", status=404, provider="Kaggle")
+
+    monkeypatch.setattr(fake, "preview", refuse)
+    response = client.get("/connectors/kaggle/preview", params={"ref": "gone.csv"})
+    assert (response.status_code, response.json()["code"]) == (404, "connectors.not_found")
+    assert response.json()["params"] == {"provider": "Kaggle"}
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "code"),
+    [
+        (McpToolRefusalError("reauthentication_required", {}), 409, "connectors.expired"),
+        (McpToolRefusalError("approval_required", {}), 409, "connectors.tool_not_auto"),
+        (McpToolRefusalError("disabled", {}), 409, "mcp_connection.disabled"),
+        (McpEndpointAuthError(insufficient_scope=False), 409, "hosted_link.revoked"),
+        (McpEndpointAuthError(insufficient_scope=True), 403, "desktop.scope_missing"),
+        (ValueError("The selected MCP endpoint could not complete the tool request."), 503, "hosted_link.unreachable"),
+    ],
+)
+def test_the_mac_maps_each_proxy_refusal_to_a_typed_error(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, refusal: Exception, status: int, code: str
+) -> None:
+    """A sign-in, approval, off, link or network refusal of the proxy is one typed route error."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "refusal", refusal)
+    response = client.get("/connectors/kaggle/browse")
+    assert (response.status_code, response.json()["code"]) == (status, code)
+
+
+def test_the_mac_needs_a_hosted_connection_for_the_provider(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no hosted connection that serves the provider, the route answers not connected and calls nothing."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [])
+    response = client.get("/connectors/kaggle/browse")
+    assert (response.status_code, response.json()["code"]) == (409, "connectors.not_connected")
+    assert _ProxyBroker.made == []
+
+
+def test_a_mac_import_refuses_a_row_too_wide_for_a_tool_answer(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read tool sends a placeholder for a very wide row, so the import stops and names the real limit."""
+    client, store, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", False)
+    monkeypatch.setattr(dataset_mcp, "READ_MAX_CHARS", 5)
+    response = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
+    assert (response.status_code, response.json()["code"]) == (413, "connectors.row_too_wide")
+    assert response.json()["params"] == {"provider": "Kaggle", "max_chars": 200_000}
+    assert DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine)).list_datasets("alice") == []
+
+
+def test_a_mac_hub_search_without_a_connection_stays_anonymous(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no Hugging Face connection, the Mac searches public Hub datasets in process with no token."""
+    client, _, _ = mac
+    with patch(
+        "core.connectors.huggingface.httpx.get", return_value=_response(200, [{"id": "owner/set", "downloads": 3}])
+    ) as get:
+        response = client.get("/connectors/huggingface/datasets", params={"search": "set"})
+    assert response.status_code == 200, response.text
+    assert [d["id"] for d in response.json()["datasets"]] == ["owner/set"]
+    assert "Authorization" not in (get.call_args.kwargs.get("headers") or {})
+    assert _ProxyBroker.made == []
+
+
+def test_a_mac_hub_split_list_uses_the_hosted_connection(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac lists a Hub dataset's splits through the hosted Hugging Face connection."""
+    client, _, _ = mac
+    rows = [{"id": "c-hf", "name": "huggingface", "kind": "dataset", "preset": "huggingface", "status": "connected"}]
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
+    split = {"ref": "owner/set/default/train", "name": "default / train", "num_rows": 7, "num_bytes": 90}
+    page = {"path": "owner/set", "rows": [split]}
+    result = {"content": [{"type": "text", "text": json.dumps(page)}], "isError": False}
+    answer = ModelHTTPResult(
+        200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
+    )
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: self.calls.append(body["params"]) or answer)
+    response = client.get("/connectors/huggingface/datasets/owner/set/splits")
+    assert response.json() == {"splits": [{"config": "default", "split": "train", "num_rows": 7, "num_bytes": 90}]}
+    assert _ProxyBroker.made[0].url == "https://hosted.test/v1/mcp/c-hf"
+    assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"path": "owner/set"}}]
+
+
+def _tool_answer(payload: Any, *, text: str | None = None) -> ModelHTTPResult:
+    """Build the hosted proxy's answer to one ``tools/call``.
+
+    Args:
+        payload: The tool's JSON payload.
+        text: The raw tool text instead of the payload's JSON.
+
+    Returns:
+        The JSON-RPC answer.
+    """
+    result = {"content": [{"type": "text", "text": json.dumps(payload) if text is None else text}], "isError": False}
+    return ModelHTTPResult(200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode())
+
+
+_HF_ROW = {"id": "c-hf", "name": "huggingface", "kind": "dataset", "preset": "huggingface", "status": "connected"}
+
+
+def _public_hub(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str | None]]:
+    """Fake the in-process Hub reads, and record the token that each read gets.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        ``(function, token)`` for each read.
+    """
+    tokens: list[tuple[str, str | None]] = []
+
+    def record(name: str, answer: Any) -> Callable[..., Any]:
+        """Build one fake Hub read.
+
+        Args:
+            name: The function name.
+            answer: What the read returns.
+
+        Returns:
+            The fake.
+        """
+
+        def read(token: str | None, *_args: Any) -> Any:
+            """Record the token and answer.
+
+            Args:
+                token: The Hub token, or ``None`` for an anonymous read.
+                *_args: The read arguments.
+
+            Returns:
+                The answer.
+            """
+            tokens.append((name, token))
+            return answer
+
+        return read
+
+    monkeypatch.setattr(hf, "search_datasets", record("search", [{"id": "owner/set"}]))
+    monkeypatch.setattr(hf, "list_splits", record("splits", [{"config": "default", "split": "train"}]))
+    monkeypatch.setattr(hf, "preview_rows", record("preview", {"columns": [], "rows": [], "num_rows_total": 1}))
+    monkeypatch.setattr(hf, "import_split", record("import", ([{"a": 1}], {"column_order": ["a"]})))
+    return tokens
+
+
+def _read_public_hub(client: TestClient) -> list[int]:
+    """Search, list, preview and import one public Hub split.
+
+    Args:
+        client: The Mac client.
+
+    Returns:
+        The status code of each call.
+    """
+    base = "/connectors/huggingface/datasets"
+    split = {"config": "default", "split": "train"}
+    return [
+        client.get(base, params={"search": "set"}).status_code,
+        client.get(f"{base}/owner/set/splits").status_code,
+        client.get(f"{base}/owner/set/preview", params=split).status_code,
+        client.post("/connectors/huggingface/import", json={"repo_id": "owner/set", **split}).status_code,
+    ]
+
+
+def test_a_mac_with_its_own_credential_reads_in_process(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A credential in the Mac's own vault wins: no proxy call, and a very wide row still imports."""
+    client, store, fake = mac
+    ConnectorVault(store.engine).save(
+        "alice", "kaggle", access_token="mac-key", auth_method="token", account_label=None
+    )
+    monkeypatch.setattr(dataset_mcp, "READ_MAX_CHARS", 5)
+
+    browse = client.get("/connectors/kaggle/browse")
+    preview = client.get("/connectors/kaggle/preview", params={"ref": "data.csv"})
+    saved = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
+
+    assert [browse.status_code, preview.status_code, saved.status_code] == [200, 200, 200], saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
+    assert _ProxyBroker.made == []
+    assert set(fake.tokens) == {"mac-key"}
+
+
+@pytest.mark.parametrize("code", ["hosted_link.not_linked", "hosted_link.not_configured"])
+def test_a_mac_without_a_hosted_link_reads_in_process(mac: Any, monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """With no hosted link, the Mac answers as it did before the proxy: not connected, and no proxy call."""
+    client, _, _ = mac
+
+    def refuse(_engine: Any, _username: str) -> list[dict[str, Any]]:
+        """Refuse as hosted_link does with no link.
+
+        Args:
+            _engine: The engine.
+            _username: The user.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError(code, status=409)
+
+    monkeypatch.setattr(hosted_link, "mcp_connections", refuse)
+    response = client.get("/connectors/kaggle/browse")
+    assert (response.status_code, response.json()["code"]) == (409, "connectors.not_connected")
+    assert _ProxyBroker.made == []
+
+
+@pytest.mark.parametrize("hosted", ["not_linked", "unreachable", "remote_row_without_the_tools"])
+def test_a_mac_reads_the_public_hub_without_a_hosted_dataset_link(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, hosted: str
+) -> None:
+    """Public Hub search, splits, preview and import keep working anonymously when hosted cannot serve them."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    if hosted == "remote_row_without_the_tools":
+        remote = {**_HF_ROW, "id": "c-hf-mcp", "name": "hf-mcp", "kind": "remote"}
+        monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [remote])
+
+        def dispatch(self: _ProxyBroker, body: dict[str, Any]) -> ModelHTTPResult:
+            """Refuse the dataset tool as a remote roster without it does.
+
+            Args:
+                self: The broker.
+                body: The JSON-RPC request.
+
+            Raises:
+                ValueError: Always.
+            """
+            self._tool_names = {"hub_search"}
+            raise ValueError("The selected MCP endpoint does not offer that tool.")
+
+        monkeypatch.setattr(_ProxyBroker, "dispatch", dispatch)
+    else:
+
+        def refuse(_engine: Any, _username: str) -> list[dict[str, Any]]:
+            """Refuse as hosted_link does.
+
+            Args:
+                _engine: The engine.
+                _username: The user.
+
+            Raises:
+                DomainError: Always.
+            """
+            raise DomainError(f"hosted_link.{hosted}", status=409)
+
+        monkeypatch.setattr(hosted_link, "mcp_connections", refuse)
+
+    assert _read_public_hub(client) == [200, 200, 200, 200]
+    assert tokens == [("search", None), ("splits", None), ("preview", None), ("import", None)]
+
+
+def test_a_public_hub_split_too_big_for_the_proxy_imports_anonymously(
+    mac: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Hub split over a hosted import limit still imports in process with no token, as before."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    monkeypatch.setattr(connectors_router, "HOSTED_IMPORT_SECONDS", -1.0)
+    split = {"repo_id": "owner/set", "config": "default", "split": "train"}
+
+    response = client.post("/connectors/huggingface/import", json=split)
+
+    assert response.status_code == 200, response.text
+    assert tokens == [("import", None)]
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_non_ascii_import_has_the_same_size_cap_on_both_sides(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    """Measure the size cap in UTF-8 bytes on hosted and on the Mac, so non-ASCII rows under the cap import."""
+    client, _, fake = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", whole)
+    rows = [{"a": "\u05e9" * 20} for _ in range(_HostedKaggle.ROWS)]
+    monkeypatch.setattr(fake, "import_ref", lambda _secret, _ref: (rows, {"column_order": ["a"]}, "data"))
+    utf8 = len(json.dumps(rows, ensure_ascii=False).encode())
+    # Escaped JSON is about 2.5 times larger, so a cap between the two tells them apart.
+    assert len(json.dumps(rows)) > 2 * utf8
+    monkeypatch.setattr(settings, "dataset_max_file_bytes", utf8 + 100)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == _HostedKaggle.ROWS
+    assert len(_ProxyBroker.made) == (1 if whole else 3)
+
+
+@pytest.mark.parametrize(
+    ("limit", "status", "code", "params"),
+    [
+        ("rows", 413, "connectors.import_too_many_rows", {"max_rows": 100}),
+        ("bytes", 413, "connectors.import_too_large", {"max_mb": 0.0}),
+        ("time", 504, "connectors.import_too_slow", {"provider": "Kaggle", "max_seconds": -1}),
+        ("changed", 409, "connectors.import_changed", {"provider": "Kaggle"}),
+    ],
+)
+def test_a_mac_paged_import_keeps_the_library_limits(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, limit: str, status: int, code: str, params: dict[str, Any]
+) -> None:
+    """Refuse a paged hosted import over the row, byte or time limit, or that changes between pages; save nothing."""
+    client, store, fake = mac
+    if limit == "rows":
+        monkeypatch.setattr(settings, "connector_import_max_rows", 100)
+        monkeypatch.setattr(connectors_router, "RECORD_PROVIDERS", frozenset({"kaggle"}))
+    elif limit == "bytes":
+        # Hosted refuses a whole read over the cap itself (test_dataset_mcp); here the Mac checks the pages.
+        monkeypatch.setattr(_ProxyBroker, "whole", False)
+        monkeypatch.setattr(settings, "dataset_max_file_bytes", 100)
+    elif limit == "time":
+        monkeypatch.setattr(connectors_router, "HOSTED_IMPORT_SECONDS", -1.0)
+    else:
+        monkeypatch.setattr(_ProxyBroker, "whole", False)
+        reads = iter(range(10))
+        rows = [{"a": i} for i in range(_HostedKaggle.ROWS)]
+        monkeypatch.setattr(
+            fake, "import_ref", lambda _secret, _ref: ([*rows[next(reads) :]], {"column_order": ["a"]}, "data")
+        )
+
+    response = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
+
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert response.json()["params"] == params
+    assert DatasetLibraryStore(store.engine, PostgresDatasetBlobStore(store.engine)).list_datasets("alice") == []
+    if limit == "rows":
+        # The first page reports the total, so the import stops before it reads more pages.
+        assert len(_ProxyBroker.made) == 1
+
+
+@pytest.mark.parametrize(("pages", "count", "truncated"), [(20, 250, False), (2, 200, True)])
+def test_a_mac_browse_lists_every_page_or_says_it_cut_the_list(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, pages: int, count: int, truncated: bool
+) -> None:
+    """Join the hosted browse pages; past the page cap, the answer says that the list is cut."""
+    client, _, fake = mac
+    entries = [Entry(ref=f"f{index}.csv", name=f"f{index}.csv", kind="file") for index in range(250)]
+    monkeypatch.setattr(fake, "browse", lambda _secret, _location, _search: entries)
+    monkeypatch.setattr(connectors_router, "HOSTED_BROWSE_MAX_PAGES", pages)
+
+    response = client.get("/connectors/kaggle/browse")
+
+    assert response.status_code == 200, response.text
+    assert [entry["ref"] for entry in response.json()["entries"]] == [f"f{index}.csv" for index in range(count)]
+    assert response.json()["truncated"] is truncated
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]"])
+def test_a_mac_refuses_a_tool_answer_that_is_not_a_json_object(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """A tool answer that is not a JSON object is a typed provider error, not a server crash."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(None, text=text))
+    response = client.get("/connectors/kaggle/preview", params={"ref": "data.csv"})
+    assert (response.status_code, response.json()["code"]) == (502, "connectors.provider_error")
+
+
+@pytest.mark.parametrize(("limit", "sent"), [(5, 5), (100, 100)])
+def test_a_mac_hub_search_sends_the_limit(mac: Any, monkeypatch: pytest.MonkeyPatch, limit: int, sent: int) -> None:
+    """The Mac passes the route's search limit to the hosted browse tool, as the in-process search uses it."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    page = {"rows": [{"ref": f"o/s{index}"} for index in range(sent)]}
+    monkeypatch.setattr(
+        _ProxyBroker, "dispatch", lambda self, body: self.calls.append(body["params"]) or _tool_answer(page)
+    )
+    response = client.get("/connectors/huggingface/datasets", params={"search": "s", "limit": limit})
+    assert len(response.json()["datasets"]) == sent
+    assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"query": "s", "limit": sent}}]
+
+
+def test_a_mac_hub_search_keeps_the_dataset_details(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted Hub search keeps the author, downloads and likes that the in-process search returns."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    row = {"ref": "o/s", "name": "o/s", "kind": "folder", "author": "o", "downloads": 12, "likes": 3, "gated": False}
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer({"rows": [row]}))
+
+    response = client.get("/connectors/huggingface/datasets", params={"search": "s"})
+
+    dataset = response.json()["datasets"][0]
+    assert (dataset["id"], dataset["author"], dataset["downloads"], dataset["likes"]) == ("o/s", "o", 12, 3)
+    assert dataset["gated"] is False
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        McpToolRefusalError("approval_required", {}),
+        McpToolRefusalError("disabled", {}),
+        McpEndpointAuthError(insufficient_scope=True),
+        "provider_error",
+    ],
+)
+def test_a_mac_reads_the_public_hub_when_hosted_refuses(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, refusal: Exception | str
+) -> None:
+    """Public Hub search, splits, preview and import fall back to an anonymous read when hosted refuses them."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    if isinstance(refusal, Exception):
+        monkeypatch.setattr(_ProxyBroker, "refusal", refusal)
+    else:
+        monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(None, text="not json"))
+
+    assert _read_public_hub(client) == [200, 200, 200, 200]
+    assert tokens == [("search", None), ("splits", None), ("preview", None), ("import", None)]
+
+
+def test_a_private_hub_split_keeps_the_hosted_refusal(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the anonymous read fails too, as for a private split, the Mac gets the hosted refusal."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    monkeypatch.setattr(_ProxyBroker, "refusal", McpToolRefusalError("approval_required", {}))
+
+    def private(_token: str | None, *_args: Any) -> Any:
+        """Refuse an anonymous read as the Hub does for a private dataset.
+
+        Args:
+            _token: The Hub token.
+            *_args: The read arguments.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.not_found", status=404, provider="Hugging Face")
+
+    for name in ("search_datasets", "list_splits", "preview_rows", "import_split"):
+        monkeypatch.setattr(hf, name, private)
+    base = "/connectors/huggingface/datasets"
+    split = {"config": "default", "split": "train"}
+
+    responses = [
+        client.get(f"{base}/owner/set/splits"),
+        client.get(f"{base}/owner/set/preview", params=split),
+        client.post("/connectors/huggingface/import", json={"repo_id": "owner/set", **split}),
+    ]
+
+    assert [(r.status_code, r.json()["code"]) for r in responses] == [(409, "connectors.tool_not_auto")] * 3
+
+
+def test_a_name_conflict_stores_no_pasted_credential(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a dataset link whose name another server holds before the check and the save; keep nothing."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    with Session(store.engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="kaggle",
+                title="kaggle",
+                server_url="https://mcp.example/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+    checked: list[dict[str, str]] = []
+    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
+
+    response = client.post("/mcp/connections", json=body)
+
+    assert (response.status_code, response.json()["code"]) == (409, "mcp_connection.name_reserved")
+    assert checked == []
+    assert ConnectorVault(store.engine).get("alice", "kaggle") is None
+
+
+def _start_notion(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
+    """Start a Notion dataset sign-in from the Mac and run the provider callback.
+
+    Args:
+        client: The client with the MCP routes.
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The connection id and the one-time handle.
+    """
+    monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
+    monkeypatch.setattr(settings, "notion_oauth_redirect_uri", "https://api.example/connectors/notion/oauth/callback")
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "notion", "client": "mac"})
+    state = parse_qs(urlparse(started.json()["authorize_url"]).query)["state"][0]
+    callback = client.get(
+        "/connectors/notion/oauth/callback", params={"code": "c", "state": state}, follow_redirects=False
+    )
+    answer = parse_qs(urlparse(callback.headers["location"]).query)
+    return answer["connection"][0], answer["handle"][0]
+
+
+def test_a_name_conflict_at_the_finish_stores_no_token(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse the finish when another server took the provider's name, before the token exchange; keep nothing."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    connection_id, handle = _start_notion(client, monkeypatch)
+    with Session(store.engine) as session:
+        pending = session.get(McpServerConnectionModel, connection_id)
+        assert pending is not None
+        pending.name = "notion-old"
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="notion",
+                title="notion",
+                server_url="https://mcp.example/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+
+    with patch.object(generic_oauth, "exchange_code") as exchange:
+        response = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert (response.status_code, response.json()["code"]) == (409, "mcp_connection.name_reserved")
+    exchange.assert_not_called()
+    assert ConnectorVault(store.engine).get("alice", "notion") is None
+    assert _connection_kinds(store) == [("notion", "remote", None)]
+
+
+def test_a_failed_exchange_leaves_no_pending_dataset_row(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Delete the new pending dataset row when the provider refuses the code, so no dead row stays."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+    connection_id, handle = _start_notion(client, monkeypatch)
+    assert _connection_kinds(store) == [("notion", "dataset", "notion")]
+
+    refused = DomainError("connectors.oauth_exchange_failed", status=400, provider="Notion")
+    with patch.object(generic_oauth, "exchange_code", side_effect=refused):
+        response = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert response.status_code == 400
+    assert _connection_kinds(store) == []
+    assert ConnectorVault(store.engine).get("alice", "notion") is None
+
+
+def test_a_credential_value_has_a_length_cap(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a pasted credential value over the cap before any provider check."""
+    client, _ = bound_store
+    _with_mcp_routes(client)
+    checked: list[dict[str, str]] = []
+    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "k" * 16385}}
+
+    response = client.post("/mcp/connections", json=body)
+
+    assert response.status_code == 422
+    assert checked == []

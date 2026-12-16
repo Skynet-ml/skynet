@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import copy
+import functools
 import hashlib
 import io
 import json
@@ -49,15 +50,18 @@ from ..connectors import repo_hosts
 from ..connectors.github_publish import (
     BEST_BRANCH,
     HardeningSummary,
+    PublishedChange,
     RepoPublishError,
     open_pull_request,
     push_candidates,
     push_version,
 )
 from ..connectors.github_repo import (
+    RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
     RepoSnapshot,
+    clone_snapshot,
     fetch_snapshot,
     github_token,
     resolve_commit,
@@ -66,6 +70,7 @@ from ..connectors.repo_drafts import DraftFileError, apply_to_archive
 from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local import git_access
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
@@ -355,6 +360,38 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
+def _mac_push(
+    mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
+) -> Any:
+    """Push with the Mac's own git access instead of a token (SKY-1259).
+
+    Args:
+        mac_git: The Mac method from :func:`~..local.git_access.method_for`.
+        repository: ``owner/name`` on github.com.
+        push: :func:`push_version` or :func:`push_candidates`.
+        *args: The push arguments.
+        **kwargs: The push options, without ``remote`` and ``git_env``.
+
+    Returns:
+        What ``push`` returns.
+
+    Raises:
+        RepoFetchError: When a git command of the push fails, with the method and the sign-in advice.
+        RepoPublishError: When the push fails for another reason, unchanged.
+    """
+    remote, git_env = git_access.host_remote_and_env(mac_git, repository)
+    try:
+        return push(*args, remote=remote, git_env=git_env, **kwargs)
+    except RepoFetchError as error:
+        raise git_access.access_error(error, mac_git) from error
+    except RepoPublishError as error:
+        # The push wraps a failed git command as the cause; a branch conflict or a stale
+        # version is not a sign-in problem, so its message stays as it is.
+        if not isinstance(error.__cause__, RepoFetchError):
+            raise
+        raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
+
+
 def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
@@ -363,9 +400,13 @@ def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchErr
         provider: The repository host.
 
     Returns:
-        The error with the advice to connect the host.
+        The error with the advice to connect the host, or on the Mac to give
+        its own git access to the host.
     """
     host = host_label(provider)
+    if settings.local_mode:
+        # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
+        return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
     return RepoFetchError(
         f"{error} Without a {host} connection, only a public repository can be read."
         f" Connect {host} to optimize a private repository."
@@ -413,7 +454,9 @@ def stage_repository(
         RepoGateError: When the agent's tree still shows a hidden path from ``hidden_repo_paths``,
             or when the draft files were written on another commit than the one the run starts from.
         RepoFetchError: When the repository cannot be read; without a host
-            connection, the message says to connect the host. A local folder
+            connection, the message says to connect the host. With the Mac's
+            own git access, it names the method and says how to sign in, except
+            for a submodule outside github.com, which it refuses as is. A local folder
             raises :class:`~.local_folder.LocalFolderError` when it cannot be
             packed, or when the run is not on this computer's Docker box.
     """
@@ -437,25 +480,29 @@ def stage_repository(
     )
     local = is_local(repo)
     # A local source has no host or token, and its commit is known only after packing.
-    provider, token, commit = "", None, ""
+    provider, token, commit, mac_git = "", None, "", None
     if local:
         # A local folder never leaves this computer, so only the local Docker box may run it (SKY-990).
         ensure_runs_here(result.get("sandbox_provider"))
     else:
         provider = repo_hosts.provider_of(repo)
-        token = _owner_token(engine, username, provider)
-        try:
-            if provider == repo_hosts.DEFAULT_PROVIDER:
-                commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
-            else:
-                commit = repo.get("commit") or repo_hosts.resolve_commit(
-                    provider, token, repo["repository"], repo.get("branch")
-                )
-        except RepoFetchError as error:
-            # A spent rate limit says nothing about whether the repository is public.
-            if token is not None or isinstance(error, RepoRateLimitError):
-                raise
-            raise _anonymous_fetch_error(error, provider) from error
+        mac_git = git_access.method_for(provider)
+        if mac_git is not None:
+            commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
+        else:
+            token = _owner_token(engine, username, provider)
+            try:
+                if provider == repo_hosts.DEFAULT_PROVIDER:
+                    commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
+                else:
+                    commit = repo.get("commit") or repo_hosts.resolve_commit(
+                        provider, token, repo["repository"], repo.get("branch")
+                    )
+            except RepoFetchError as error:
+                # A spent rate limit says nothing about whether the repository is public.
+                if token is not None or isinstance(error, RepoRateLimitError):
+                    raise
+                raise _anonymous_fetch_error(error, provider) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -468,6 +515,22 @@ def stage_repository(
                 bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode), local=True
             ):
                 raise RepoGateError(moved)
+        elif mac_git is not None:
+            remote, git_env = git_access.remote_and_env(mac_git, repo["repository"])
+            try:
+                snapshot = clone_snapshot(
+                    commit,
+                    workdir,
+                    remote,
+                    git_env,
+                    lfs_url=git_access.lfs_url(mac_git, repo["repository"]),
+                    allow_local_submodules=False,
+                    github_submodules_only=True,
+                )
+            except RepoContentError:
+                raise
+            except RepoFetchError as error:
+                raise git_access.access_error(error, mac_git) from error
         else:
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
@@ -4355,29 +4418,42 @@ def publish_improvement(
         try:
             provider = repo_hosts.provider_of(repo)
             github_host = provider == repo_hosts.DEFAULT_PROVIDER
-            token = github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
-            push_version(
+            push = functools.partial(
+                push_version,
                 repo["repository"],
                 repo["commit"],
                 _joined(patch, suite),
                 branch,
                 f"Apply the best version from {APP_NAME} run {optimization_id[:12]}",
-                token,
-                **repo_hosts.git_kwargs(provider),
-                **_drafts_kwargs(staged),
             )
-            change_fields = {
+            change_fields: dict[str, Any] = {
                 "head": branch,
                 "base_branch": repo.get("branch"),
                 "title": f"{APP_NAME}: optimized version from run {optimization_id[:12]}",
                 "body": _description(result, patch, run_url),
                 "hardening": hardening,
             }
-            if github_host:
-                change = open_pull_request(token, repo["repository"], **change_fields)
+            change: PublishedChange | None
+            mac_git = git_access.method_for(provider)
+            if mac_git is not None:
+                _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
+                # Plain git cannot open a pull request; only the gh login can.
+                change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
             else:
-                change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
-            outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
+                token = (
+                    github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
+                )
+                hosted: dict[str, Any] = {**repo_hosts.git_kwargs(provider), **_drafts_kwargs(staged)}
+                push(token, **hosted)
+                if github_host:
+                    change = open_pull_request(token, repo["repository"], **change_fields)
+                else:
+                    change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
+            if change is None:
+                # The owner gets GitHub's page that opens a pull request for the branch.
+                outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
+            else:
+                outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
         except (RepoFetchError, RepoPublishError) as error:
             outcome = {"error": str(error)}
         except Exception:  # isolation boundary: a finished run must keep its result
@@ -4664,14 +4740,12 @@ def publish_candidates(
         versions.append((best_id, ""))
     outcome: dict[str, Any]
     try:
-        pushed = push_candidates(
-            repo["repository"],
-            repo["commit"],
-            versions,
-            best_id,
-            github_token(engine, username),
-            **_drafts_kwargs(staged),
-        )
+        mac_git = git_access.method_for(repo_hosts.DEFAULT_PROVIDER)
+        target = (repo["repository"], repo["commit"], versions, best_id)
+        if mac_git is not None:
+            pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
+        else:
+            pushed = push_candidates(*target, github_token(engine, username), **_drafts_kwargs(staged))
         outcome = {
             "repository": repo["repository"],
             "best_branch": BEST_BRANCH,

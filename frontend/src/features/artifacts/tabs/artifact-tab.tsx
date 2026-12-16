@@ -6,6 +6,7 @@ import { msg } from "@/shared/lib/messages";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
 import type { PaneTab } from "../hooks/use-artifacts";
+import { titleDir } from "../components/ArtifactHeader";
 import { ArtifactPane } from "../components/ArtifactPane";
 import type { TabProps, TabView } from "./registry";
 
@@ -79,9 +80,14 @@ export function ArtifactDialog({
 /** An Artifact tab, one per artifact (id `artifact:<id>`); the artifact pane state holds its drafts. */
 export const artifactTab: TabView = {
   name: ({ artifact }: TabProps) => artifact?.title || msg("artifacts.untitled"),
-  Label: ({ artifact }: TabProps) => (
-    <span className="min-w-0 truncate">{artifact?.title || msg("artifacts.untitled")}</span>
-  ),
+  Label: ({ artifact }: TabProps) => {
+    const title = artifact?.title || msg("artifacts.untitled");
+    return (
+      <span dir={titleDir(title)} className="min-w-0 truncate">
+        {title}
+      </span>
+    );
+  },
   Body: ({ ctx, artifact }: TabProps) =>
     artifact ? (
       <div className="min-h-0 flex-1">

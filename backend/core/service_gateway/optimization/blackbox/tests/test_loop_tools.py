@@ -894,6 +894,8 @@ def test_ctx_propose_runs_the_pi_harness_as_one_step_and_returns_the_tree_withou
     assert len(steps) == 1
     assert f'export APP_HARNESS_DIR="$PWD/{loop_tools.PROPOSE_LAB}/harness"' in steps[0]
     assert "managed-key" not in steps[0]
+    # The agent reads the step's time limit with its task (SKY-1222).
+    assert f"Step limit: {loop_tools._COMMAND_TIMEOUT_SECONDS} seconds." in steps[0]
     assert commands.calls[-1][0] == f"rm -rf -- {loop_tools.PROPOSE_LAB}"
 
 

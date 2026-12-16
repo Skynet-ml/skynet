@@ -19,6 +19,7 @@ from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api.errors import DomainError
@@ -26,7 +27,7 @@ from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
-from ...storage.models import UserConnectorModel
+from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from .. import hosted_link
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
@@ -57,13 +58,14 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
 
 @pytest.fixture
 def engine() -> Engine:
-    """Return an in-memory database with the connector table.
+    """Return an in-memory database with the connector and connection tables.
 
     Returns:
         The engine.
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
+    McpServerConnectionModel.metadata.tables[McpServerConnectionModel.__tablename__].create(eng)
     return eng
 
 
@@ -397,7 +399,6 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     """
     _link(engine, hosted)
     vault = ConnectorVault(engine)
-    vault.save(_USER, "google_drive", access_token="ya29.fake", auth_method="oauth_relay", account_label="d")
     vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
     hosted.revoked = True
 
@@ -407,8 +408,72 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     assert exc.value.code == "hosted_link.revoked"
     assert exc.value.status_code == 401
     assert hosted_link.link_status(engine, _USER) is None
-    assert vault.get(_USER, "google_drive") is None
     assert vault.get(_USER, "notion") is not None
+
+
+def _connection(username: str, provider: str, kind: str) -> McpServerConnectionModel:
+    """Build a connected connection row for a provider.
+
+    Args:
+        username: The owner.
+        provider: The provider preset.
+        kind: ``dataset`` for a pasted token's row, or ``remote`` for a server connection.
+
+    Returns:
+        The unsaved row.
+    """
+    return McpServerConnectionModel(
+        username=username,
+        name=provider if kind == "dataset" else f"{provider}-server",
+        preset=provider,
+        server_url=f"https://mcp.{provider}.example.test",
+        kind=kind,
+        status="connected",
+    )
+
+
+def test_start_drops_the_old_mac_tokens_of_every_user(engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac deletes old relay copies and repository host tokens, and keeps the rest (SKY-1239, SKY-1265).
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    _link(engine, hosted)
+    vault = ConnectorVault(engine)
+    vault.save(_USER, "github", access_token="gho_copy", auth_method="oauth_relay", account_label="d")
+    vault.save(
+        "other@skynet.local", "google_drive", access_token="ya29.copy", auth_method="oauth_relay", account_label=None
+    )
+    vault.save("other@skynet.local", "github", access_token="ghp_pasted", auth_method="token", account_label="o")
+    vault.save(_USER, "gitlab", access_token="glpat_pasted", auth_method="token", account_label="g")
+    vault.save(_USER, "bitbucket", access_token="bb_oauth", auth_method="oauth", account_label="b")
+    vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
+    connections = [
+        _connection(_USER, "github", "dataset"),
+        _connection("other@skynet.local", "github", "dataset"),
+        _connection(_USER, "gitlab", "dataset"),
+        _connection(_USER, "notion", "dataset"),
+        _connection(_USER, "github", "remote"),
+    ]
+    with Session(engine) as session:
+        session.add_all(connections)
+        session.commit()
+
+    assert hosted_link.drop_old_mac_tokens(engine) == 5
+
+    assert vault.get(_USER, "github") is None
+    assert vault.get("other@skynet.local", "google_drive") is None
+    assert vault.get("other@skynet.local", "github") is None
+    assert vault.get(_USER, "gitlab") is None
+    assert vault.get(_USER, "bitbucket") is None
+    assert vault.get(_USER, "notion") is not None
+    assert hosted_link.link_status(engine, _USER) is not None
+    with Session(engine) as session:
+        kept = {(row.username, row.preset, row.kind) for row in session.query(McpServerConnectionModel)}
+    # A remote connection that serves GitHub keeps working without the token.
+    assert kept == {(_USER, "notion", "dataset"), (_USER, "github", "remote")}
+    assert hosted_link.drop_old_mac_tokens(engine) == 0
 
 
 def test_offline_is_a_clear_error(engine: Engine, hosted: FakeHosted) -> None:

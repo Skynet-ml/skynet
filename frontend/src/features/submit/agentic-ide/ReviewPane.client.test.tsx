@@ -82,6 +82,7 @@ const {
   useWizardStateOptional,
 } = await import("@/features/agent-panel");
 const { SessionProvider } = await import("next-auth/react");
+const { DeviceClassProvider, useIsPhone } = await import("@/shared/hooks/use-device-class");
 
 after(() => dom.window.close());
 afterEach(() => {
@@ -202,6 +203,167 @@ void test("each saved chat keeps its own pane state, and a chat seen first start
   await ide.render(at("hosted:pane-a", draft));
   assert.equal(open(ide.container), true, "the first chat keeps its open pane");
   await ide.unmount();
+});
+
+// The phone and desktop shells differ, so a resize across 768 px mounts the page again.
+let phoneNow = false;
+const mediaListeners = new Set<() => void>();
+dom.window.matchMedia = (() => ({
+  get matches() {
+    return phoneNow;
+  },
+  addEventListener: (_: string, listener: () => void) => mediaListeners.add(listener),
+  removeEventListener: (_: string, listener: () => void) => mediaListeners.delete(listener),
+})) as never;
+const flipDevice = () => {
+  phoneNow = !phoneNow;
+  for (const listener of [...mediaListeners]) listener();
+};
+
+function SavedChat({ id }: { id: string }) {
+  const report = useGeneralistPanelStateOptional()?.reportChats;
+  React.useEffect(() => report?.(id, new Set(), new Set()), [report, id]);
+  return null;
+}
+
+// The chat header's Changes button, as the agent panel reads it.
+let changesToggle: { open: boolean; toggle: () => void } | null = null;
+function ToggleProbe() {
+  changesToggle = useWizardStateOptional()?.changesToggle ?? null;
+  return null;
+}
+
+function ShellPage({ account, chat, empty }: { account: string; chat?: string; empty?: boolean }) {
+  const tree = (
+    <WizardStateProvider>
+      <GeneralistPanelProvider>
+        {chat && <SavedChat id={chat} />}
+        <ToggleProbe />
+        <AgenticIde
+          chat={<div />}
+          texts={empty ? {} : { "a.py": "x = 1\n" }}
+          repo={null}
+          busy={false}
+          onWrite={noop}
+          account={account}
+        />
+      </GeneralistPanelProvider>
+    </WizardStateProvider>
+  );
+  return useIsPhone() ? (
+    <div data-shell="phone">{tree}</div>
+  ) : (
+    <main data-shell="desktop">{tree}</main>
+  );
+}
+
+const shellPage = (props: {
+  account: string;
+  chat?: string;
+  mountKey?: string;
+  empty?: boolean;
+}) => (
+  <DeviceClassProvider initial="desktop">
+    <ShellPage
+      key={props.mountKey ?? "a"}
+      account={props.account}
+      chat={props.chat}
+      empty={props.empty}
+    />
+  </DeviceClassProvider>
+);
+const chips = (root: ParentNode) =>
+  [...root.querySelectorAll<HTMLElement>("[data-chip]")].map((c) => c.dataset.chip);
+const activeChip = (root: ParentNode) =>
+  root.querySelector('[data-chip] [aria-current="true"]')?.closest<HTMLElement>("[data-chip]")
+    ?.dataset.chip;
+const paneIsOpen = (root: ParentNode) =>
+  !root.querySelector<HTMLElement>('section[aria-label="Pane"]')!.hasAttribute("inert");
+
+/** Mount a new chat on the desktop shell, with the Tasks tab open and selected. */
+async function newChatWithTasks(account = "acct-a") {
+  phoneNow = false;
+  const page = await mount(shellPage({ account }));
+  assert.deepEqual(chips(page.container), ["changes"], "the first change opens the Changes tab");
+  await click(byLabel(page.container, "New tab")[0]!);
+  const tasks = [...page.container.querySelectorAll<HTMLElement>("[data-new-tab] button")].find(
+    (b) => b.textContent?.includes("Tasks"),
+  )!;
+  await click(tasks);
+  assert.deepEqual(chips(page.container), ["changes", "tasks"]);
+  return page;
+}
+
+async function done(page: Awaited<ReturnType<typeof mount>>) {
+  await page.unmount();
+  phoneNow = false;
+  assert.equal(mediaListeners.size, 0, "no shell stays mounted");
+}
+
+void test("a new chat keeps its pane over a resize between the phone and desktop shells", async () => {
+  const page = await newChatWithTasks();
+  await React.act(async () => flipDevice());
+  assert.ok(page.container.querySelector('[data-shell="phone"]'), "the phone shell shows");
+  assert.deepEqual(chips(page.container), ["changes", "tasks"], "the swap keeps the tabs");
+  assert.equal(activeChip(page.container), "tasks", "the swap keeps the selected tab");
+  assert.equal(paneIsOpen(page.container), true, "the swap keeps the pane open");
+  await React.act(async () => flipDevice());
+  assert.ok(page.container.querySelector('[data-shell="desktop"]'), "the desktop shell shows");
+  assert.deepEqual(chips(page.container), ["changes", "tasks"], "a second swap keeps the tabs");
+  assert.equal(activeChip(page.container), "tasks");
+  await done(page);
+});
+
+void test("a pane opened by hand on a new chat with no changes stays open over a resize", async () => {
+  phoneNow = false;
+  const page = await mount(shellPage({ account: "acct-a", empty: true }));
+  assert.equal(paneIsOpen(page.container), false, "no change opens the pane by itself");
+  await React.act(async () => changesToggle!.toggle());
+  assert.equal(paneIsOpen(page.container), true, "the header button opens the pane");
+  await React.act(async () => flipDevice());
+  await React.act(async () => flipDevice());
+  assert.ok(page.container.querySelector('[data-shell="desktop"]'), "the desktop shell shows");
+  assert.equal(paneIsOpen(page.container), true, "the swaps keep the pane open");
+  await done(page);
+});
+
+void test("a new chat started on purpose starts clean, also its auto-open", async () => {
+  const page = await newChatWithTasks();
+  await page.render(shellPage({ account: "acct-a", mountKey: "b" }));
+  assert.deepEqual(chips(page.container), ["changes"], "the new chat has only its Changes tab");
+  assert.equal(activeChip(page.container), "changes", "the auto-open selects Changes again");
+  assert.equal(paneIsOpen(page.container), true, "the auto-open opens the pane again");
+  await done(page);
+});
+
+void test("a fresh visit after a resize starts clean", async () => {
+  const first = await newChatWithTasks();
+  await first.unmount();
+  phoneNow = true;
+  const again = await mount(shellPage({ account: "acct-a" }));
+  assert.deepEqual(chips(again.container), ["changes"]);
+  await done(again);
+});
+
+void test("a new chat's pane never moves to another account", async () => {
+  const page = await newChatWithTasks("acct-a");
+  await React.act(async () => {
+    flipDevice();
+    void page.render(shellPage({ account: "acct-b", mountKey: "b" }));
+  });
+  assert.ok(page.container.querySelector('[data-shell="phone"]'));
+  assert.deepEqual(chips(page.container), ["changes"], "account B starts clean");
+  await done(page);
+});
+
+void test("a saved chat that renders first with no key never shows a new chat's tabs", async () => {
+  const page = await newChatWithTasks();
+  // The saved chat mounts its own panel, so its first render has no chat key yet.
+  await page.render(shellPage({ account: "acct-a", chat: "hosted:saved-x", mountKey: "b" }));
+  assert.ok(!chips(page.container).includes("tasks"), "the saved chat has no Tasks tab");
+  await React.act(async () => flipDevice());
+  assert.ok(!chips(page.container).includes("tasks"), "the saved chat's swap shows no Tasks tab");
+  await done(page);
 });
 
 void test("an edit in a file tab writes the file's new text", async () => {
