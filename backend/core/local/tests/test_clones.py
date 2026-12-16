@@ -92,6 +92,28 @@ def test_git_reads_the_clone_once_it_exists(mac: dict[str, Path | str], monkeypa
     assert git_access.remote_and_env("credential_helper", "acme/app")[0] == "https://github.com/acme/app.git"
 
 
+def test_the_clone_settings_use_only_remote_names_that_git_accepts(mac: dict[str, Path | str]) -> None:
+    """Git rejects a remote name that is a path, with a warning; every setting names the push remote "origin"."""
+    remote, environment = git_access.host_remote_and_env("credential_helper", "acme/app")
+    keys = [environment[f"GIT_CONFIG_KEY_{index}"] for index in range(int(environment["GIT_CONFIG_COUNT"]))]
+
+    read = subprocess.run(
+        ["git", "ls-remote", remote, "refs/heads/local-work"],
+        env={**os.environ, **environment},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert {key for key in keys if key.startswith("remote.")} == {
+        "remote.origin.uploadpack",
+        "remote.origin.receivepack",
+        "remote.origin.pushurl",
+    }
+    assert read.stdout.split()[0] == mac["local"]
+    assert read.stderr == ""
+
+
 def test_the_picker_lists_and_pins_the_clones_branches(mac: dict[str, Path | str]) -> None:
     """The branch list and the pin come from the clone, so a branch that is not pushed counts."""
     listed = git_access.list_branches("credential_helper", "acme/app")

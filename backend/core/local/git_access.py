@@ -351,13 +351,13 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         _check_clone(clone)
         # Git's local transport runs upload-pack and receive-pack inside the clone with the clone's own
         # config, and clears this environment for them. The run's push must not start the clone's
-        # hooks or fsmonitor on the host, write its checked-out files, or start a gc there. A remote
-        # named by its path reads the settings under its path; a workdir's remote is "origin".
-        for name in ("origin", str(clone)):
-            config += [
-                (f"remote.{name}.uploadpack", _CLONE_UPLOAD_PACK),
-                (f"remote.{name}.receivepack", _CLONE_RECEIVE_PACK),
-            ]
+        # hooks or fsmonitor on the host, write its checked-out files, or start a gc there. Every push
+        # goes through a workdir remote named "origin"; git rejects a remote name that is a path.
+        # Reads by the clone's path run the plain upload-pack, which starts no hook.
+        config += [
+            ("remote.origin.uploadpack", _CLONE_UPLOAD_PACK),
+            ("remote.origin.receivepack", _CLONE_RECEIVE_PACK),
+        ]
     environment["GIT_CONFIG_COUNT"] = str(len(config))
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key

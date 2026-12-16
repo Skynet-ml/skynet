@@ -2651,6 +2651,7 @@ export type MessageKey =
   | "optimization.blackbox.repo.apply"
   | "optimization.blackbox.repo.apply_failed"
   | "optimization.blackbox.repo.apply_hint"
+  | "optimization.blackbox.repo.branch_in_clone"
   | "optimization.blackbox.repo.branch_pushed"
   | "optimization.blackbox.repo.browser.apply_failed"
   | "optimization.blackbox.repo.browser.binary"
@@ -7465,6 +7466,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "optimization.blackbox.repo.apply": "החלה על התיקייה",
   "optimization.blackbox.repo.apply_failed": "לא הצלחנו להחיל את הגרסה הטובה ביותר על התיקייה.",
   "optimization.blackbox.repo.apply_hint": "כתיבת הגרסה הטובה ביותר במקום הקבצים הנוכחיים. אפשר לבטל אחר כך ולהחזיר כל קובץ למצבו הקודם.",
+  "optimization.blackbox.repo.branch_in_clone": "הענף נמצא בעותק המקומי של המאגר בלבד. Skynet לא דחף אותו:",
   "optimization.blackbox.repo.branch_pushed": "הענף נדחף. פתחו ממנו pull request:",
   "optimization.blackbox.repo.browser.apply_failed": "השינויים של הגרסה הזו לא תואמים לקובץ ב-commit ההתחלתי, ולכן אי אפשר להציג אותו במלואו.",
   "optimization.blackbox.repo.browser.binary": "קובץ בינארי, לא מוצג.",
@@ -21994,6 +21996,7 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "optimization.blackbox.repo.apply": "Apply to folder",
   "optimization.blackbox.repo.apply_failed": "The best version couldn't be applied to the folder.",
   "optimization.blackbox.repo.apply_hint": "Write the best version into your folder. Undo puts every file back.",
+  "optimization.blackbox.repo.branch_in_clone": "The branch is only in your local clone. Skynet did not push it:",
   "optimization.blackbox.repo.branch_pushed": "Branch pushed. Open a pull request from it:",
   "optimization.blackbox.repo.browser.apply_failed": "This version's changes don't line up with the file at the starting commit, so it can't be shown in full.",
   "optimization.blackbox.repo.browser.binary": "Binary file, not shown.",

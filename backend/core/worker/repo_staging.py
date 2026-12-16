@@ -71,7 +71,6 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local import git_access
-from ..local.clones import local_clone
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
     BlackboxProposer,
@@ -363,7 +362,7 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
 
 def _mac_push(
     mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
-) -> Any:
+) -> tuple[Any, str]:
     """Push with the Mac's own git access instead of a token (SKY-1259).
 
     Args:
@@ -374,7 +373,8 @@ def _mac_push(
         **kwargs: The push options, without ``remote`` and ``git_env``.
 
     Returns:
-        What ``push`` returns.
+        ``(result, remote)``: what ``push`` returns, and the remote it pushed to,
+        which is a folder path for the Mac app's local clone (SKY-875).
 
     Raises:
         RepoFetchError: When a git command of the push fails, with the method and the sign-in advice.
@@ -382,7 +382,7 @@ def _mac_push(
     """
     remote, git_env = git_access.host_remote_and_env(mac_git, repository)
     try:
-        return push(*args, remote=remote, git_env=git_env, **kwargs)
+        return push(*args, remote=remote, git_env=git_env, **kwargs), remote
     except RepoFetchError as error:
         raise git_access.access_error(error, mac_git) from error
     except RepoPublishError as error:
@@ -4440,10 +4440,11 @@ def publish_improvement(
             mac_git = git_access.method_for(provider)
             in_clone = False
             if mac_git is not None:
-                _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
+                _, remote = _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
                 # Plain git cannot open a pull request; only the gh login can. With a local clone the
                 # branch went into the clone, not GitHub, and the user decides if and how to push it (SKY-875).
-                in_clone = local_clone(repo["repository"]) is not None
+                # The pushed remote decides, not a second look: the clone can appear during the push.
+                in_clone = Path(remote).is_absolute()
                 opens_pr = mac_git == "gh" and not in_clone
                 change = git_access.open_pull_request(repo["repository"], **change_fields) if opens_pr else None
             else:
@@ -4458,7 +4459,7 @@ def publish_improvement(
                     change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
             if change is None and in_clone:
                 # GitHub has no copy of a branch that is only in the local clone, so no page can open its pull request.
-                outcome = {"branch": branch}
+                outcome = {"branch": branch, "local_clone": True}
             elif change is None:
                 # The owner gets GitHub's page that opens a pull request for the branch.
                 outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
@@ -4753,7 +4754,7 @@ def publish_candidates(
         mac_git = git_access.method_for(repo_hosts.DEFAULT_PROVIDER)
         target = (repo["repository"], repo["commit"], versions, best_id)
         if mac_git is not None:
-            pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
+            pushed, _ = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
         else:
             pushed = push_candidates(*target, github_token(engine, username), **_drafts_kwargs(staged))
         outcome = {
