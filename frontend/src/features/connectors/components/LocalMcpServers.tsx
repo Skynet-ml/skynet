@@ -48,6 +48,9 @@ const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MODES: readonly McpToolApproval[] = ["auto", "prompt", "approve"];
 // The backend runs a tool with no saved mode as "prompt".
 const DEFAULT_MODE: McpToolApproval = "prompt";
+// The probe error of a server that did not start or answer. Only this failure
+// retries by itself: a sign-in error would open the browser again on each retry.
+const TRANSPORT_FAILURE = "mcp_connection.tools_unavailable";
 
 type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
 
@@ -72,15 +75,16 @@ function signingIn(server: LocalMcpServer): boolean {
   return server.status === "needs_auth" && !!server.authorization_url;
 }
 
-/** True for an HTTP or HTTPS URL with a host and no credentials, like the backend rule. */
+/** True for an HTTP or HTTPS URL with a host and no "@" before the host, like the backend rule. */
 function isValidLocalUrl(raw: string): boolean {
   try {
     const url = new URL(raw);
+    // URL drops an empty user name ("http://@host"); the backend refuses any "@" in that part.
+    const authority = raw.replace(/^[a-z][a-z0-9+.-]*:\/\//i, "").split(/[/?#]/)[0] ?? "";
     return (
       (url.protocol === "http:" || url.protocol === "https:") &&
       !!url.hostname &&
-      !url.username &&
-      !url.password
+      !authority.includes("@")
     );
   } catch {
     return false;
@@ -103,12 +107,19 @@ function LocalToolApprovals({
   server: LocalMcpServer;
   onChange: (server: LocalMcpServer) => void;
 }) {
+  const [saving, setSaving] = React.useState(false);
   const tools = server.tools ?? [];
-  const options = MODES.map((mode) => ({ value: mode, label: msg(`connectors.mcp.mode.${mode}`) }));
+  // The PATCH replaces the whole map, so one change saves at a time and none is lost.
+  const options = MODES.map((mode) => ({
+    value: mode,
+    label: msg(`connectors.mcp.mode.${mode}`),
+    disabled: saving,
+  }));
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
     const before = server.tool_approvals;
     const approvals = { ...before, [tool]: mode };
+    setSaving(true);
     onChange({ ...server, tool_approvals: approvals });
     try {
       const saved = await updateLocalMcpServer(server.name, { tool_approvals: approvals });
@@ -117,6 +128,8 @@ function LocalToolApprovals({
     } catch (err) {
       onChange({ ...server, tool_approvals: before });
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -188,8 +201,12 @@ function LocalServerRow({
       setWorking(false);
     }
   };
+  // The PATCH makes the backend forget the probe, so a server turned on connects again.
   const toggle = (enabled: boolean) =>
-    run(async () => onChange(await updateLocalMcpServer(server.name, { enabled })));
+    run(async () => {
+      onChange(await updateLocalMcpServer(server.name, { enabled }));
+      if (enabled) onConnect();
+    });
   const signOut = () => run(async () => onChange(await logoutLocalMcpServer(server.name)));
   const remove = () =>
     run(async () => {
@@ -511,6 +528,11 @@ export function LocalMcpServers() {
   const [adding, setAdding] = React.useState(false);
   const [busy, setBusy] = React.useState<string | null>(null);
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  // Each follow of a row gets a new number; a request that returns under an old
+  // number, or after unmount, starts nothing.
+  const follows = React.useRef(new Map<string, number>());
+  const followSeq = React.useRef(0);
+  const mounted = React.useRef(false);
 
   const replace = React.useCallback((name: string, next: LocalMcpServer | null) => {
     setServers((list) =>
@@ -525,44 +547,59 @@ export function LocalMcpServers() {
   const stopFollow = React.useCallback((name: string) => {
     clearTimeout(timers.current.get(name));
     timers.current.delete(name);
+    followSeq.current += 1;
+    follows.current.set(name, followSeq.current);
   }, []);
 
   // During a sign-in, read the list until the backend ends it (it has its own
-  // timeout). After a failed connect, retry the connect a fixed number of times.
+  // timeout). After a server did not answer, retry the connect a fixed number
+  // of times, but never after a sign-in.
   const follow = React.useCallback(
     (first: LocalMcpServer) => {
-      const run = (server: LocalMcpServer, step: number) => {
+      const run = (server: LocalMcpServer, step: number, signedIn: boolean) => {
         stopFollow(server.name);
+        if (!mounted.current) return;
+        const id = follows.current.get(server.name);
         const waiting = signingIn(server);
-        if (!waiting && (server.status !== "failed" || step >= RETRY_DELAYS_MS.length)) return;
+        const retry =
+          !signedIn &&
+          server.status === "failed" &&
+          server.error === TRANSPORT_FAILURE &&
+          step < RETRY_DELAYS_MS.length;
+        if (!waiting && !retry) return;
         const delay = RETRY_DELAYS_MS[Math.min(step, RETRY_DELAYS_MS.length - 1)];
         const timer = setTimeout(async () => {
           timers.current.delete(server.name);
+          const current = () => mounted.current && follows.current.get(server.name) === id;
           try {
             let next: LocalMcpServer | undefined;
             if (waiting) {
               const { servers: list } = await listLocalMcpServers();
+              if (!current()) return;
               setServers(list);
               next = list.find((s) => s.name === server.name);
             } else {
               next = await connectLocalMcpServer(server.name);
+              if (!current()) return;
               replace(server.name, next);
             }
-            if (next) run(next, step + 1);
+            if (next) run(next, step + 1, signedIn || waiting);
           } catch {
             // The row keeps its last state; the user can reconnect by hand.
           }
         }, delay);
         timers.current.set(server.name, timer);
       };
-      run(first, 0);
+      run(first, 0, false);
     },
     [replace, stopFollow],
   );
 
   React.useEffect(() => {
+    mounted.current = true;
     const pending = timers.current;
     return () => {
+      mounted.current = false;
       for (const timer of pending.values()) clearTimeout(timer);
       pending.clear();
     };
@@ -572,13 +609,16 @@ export function LocalMcpServers() {
     setLoading(true);
     setError(false);
     try {
-      setServers((await listLocalMcpServers()).servers);
+      const list = (await listLocalMcpServers()).servers;
+      setServers(list);
+      // A sign-in can outlive this page; follow it again after a remount.
+      for (const server of list) if (signingIn(server)) follow(server);
     } catch {
       setError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [follow]);
 
   React.useEffect(() => {
     if (local) void load();

@@ -94,7 +94,10 @@ interface Call {
 // Each test sets the server answers; every request is kept in `calls`.
 let calls: Call[] = [];
 let servers: LocalMcpServer[] = [];
-let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
+// `wait` holds the answer back, to test what happens while a request is in flight.
+let extra: (
+  call: Call,
+) => { status?: number; body: unknown; wait?: Promise<unknown> } | undefined = () => undefined;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
@@ -110,6 +113,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       headers: { "Content-Type": "application/json" },
     });
   const custom = extra(call);
+  if (custom?.wait) await custom.wait;
   if (custom) return reply(custom.body, custom.status);
   if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
   throw new Error(`unexpected request ${call.method} ${call.path}`);
@@ -205,6 +209,42 @@ function field(id: string): HTMLElement {
   assert.ok(el, `no field ${id}`);
   return el;
 }
+
+/** Run `body` with each retry timer firing at once; return the delays it asked for. */
+async function withFastTimers(body: () => Promise<void>): Promise<number[]> {
+  const delays: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms) delays.push(ms);
+    return realSetTimeout(fn, 0);
+  }) as typeof setTimeout;
+  try {
+    await body();
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  return delays;
+}
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await React.act(flush);
+}
+
+function deferred() {
+  let resolve: () => void = () => {};
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const NOTES: Partial<LocalMcpServer> = {
+  name: "notes",
+  type: "http",
+  command: null,
+  args: [],
+  env: [],
+  url: "https://notes.example.com/mcp",
+};
+const AUTH_URL = "https://auth.example.com/authorize";
 
 function row(name: string): HTMLElement {
   const el = document.querySelector<HTMLElement>(`[data-local-mcp-server="${name}"]`);
@@ -325,6 +365,10 @@ void test("add a URL server sends only the name and the URL", async () => {
   await type(field("local-mcp-url"), "ftp://notes");
   await click(buttonByText("Add"));
   assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  // The backend refuses any "@" before the host, also an empty user name.
+  await type(field("local-mcp-url"), "http://@localhost:3000/mcp");
+  await click(buttonByText("Add"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
   await type(field("local-mcp-url"), "http://localhost:3000/mcp");
   await click(buttonByText("Add"));
   assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
@@ -372,11 +416,11 @@ void test("connect starts the sign-in, then reads the list until the sign-in end
   assert.match(row("notes").textContent ?? "", /Connected/);
 });
 
-void test("a failed reconnect retries with backoff, then stops", async () => {
-  servers = [server({ status: "failed", error: "mcp_connection.exchange_failed" })];
+void test("a server that does not answer retries with backoff, then stops", async () => {
+  servers = [server({ status: "failed", error: "mcp_connection.tools_unavailable" })];
   extra = (call) =>
     call.method === "POST" && call.path === "/local/mcp/servers/files/connect"
-      ? { body: server({ status: "failed", error: "mcp_connection.exchange_failed" }) }
+      ? { body: server({ status: "failed", error: "mcp_connection.tools_unavailable" }) }
       : undefined;
   const delays: number[] = [];
   const realSetTimeout = globalThis.setTimeout;
@@ -396,6 +440,157 @@ void test("a failed reconnect retries with backoff, then stops", async () => {
     calls.filter((c) => c.path === "/local/mcp/servers/files/connect").length,
     1 + RETRY_DELAYS_MS.length,
   );
+});
+
+void test("a failed sign-in is not retried, so the browser does not open again", async () => {
+  servers = [server({ ...NOTES, status: "failed", error: "mcp_connection.declined" })];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
+      ? { body: server({ ...NOTES, status: "failed", error: "mcp_connection.declined" }) }
+      : undefined;
+  const delays = await withFastTimers(async () => {
+    await mount();
+    await click(byLabel("Reconnect notes"));
+    await settle();
+  });
+  assert.deepEqual(delays, []);
+  assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
+});
+
+void test("after a sign-in ends, a failure is not retried", async () => {
+  servers = [server({ ...NOTES, status: "needs_auth", tools: null })];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
+      ? {
+          body: server({
+            ...NOTES,
+            status: "needs_auth",
+            tools: null,
+            authorization_url: AUTH_URL,
+          }),
+        }
+      : undefined;
+  const delays = await withFastTimers(async () => {
+    await mount();
+    servers = [server({ ...NOTES, status: "failed", error: "mcp_connection.tools_unavailable" })];
+    await click(byLabel("Reconnect notes"));
+    await settle();
+  });
+  assert.deepEqual(delays, [RETRY_DELAYS_MS[0]]);
+  assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
+  assert.match(row("notes").textContent ?? "", /Failed/);
+});
+
+void test("a request in flight at unmount starts no new timer", async () => {
+  servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
+  const held = deferred();
+  let reads = 0;
+  extra = (call) => {
+    if (call.method !== "GET") return undefined;
+    reads += 1;
+    // The first read loads the list; the second is the poll, held until after unmount.
+    return reads === 2 ? { body: { servers }, wait: held.promise } : undefined;
+  };
+  const delays = await withFastTimers(async () => {
+    await mount();
+    await settle();
+    assert.equal(reads, 2);
+    unmount?.();
+    unmount = null;
+    held.resolve();
+    await settle();
+  });
+  assert.deepEqual(delays, [RETRY_DELAYS_MS[0]]);
+  assert.equal(reads, 2);
+});
+
+void test("a retry in flight when the row is removed does not bring the row back", async () => {
+  const failed = server({ status: "failed", error: "mcp_connection.tools_unavailable" });
+  servers = [failed];
+  const held = deferred();
+  let connects = 0;
+  extra = (call) => {
+    if (call.method === "DELETE") return { status: 204, body: null };
+    if (call.method !== "POST" || call.path !== "/local/mcp/servers/files/connect")
+      return undefined;
+    connects += 1;
+    // The first connect is the click; the second is the retry, held until after the remove.
+    return connects === 2 ? { body: failed, wait: held.promise } : { body: failed };
+  };
+  const delays = await withFastTimers(async () => {
+    await mount();
+    await click(byLabel("Reconnect files"));
+    await settle();
+    assert.equal(connects, 2);
+    await click(byLabel("Remove files"));
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    assert.ok(dialog);
+    await click(buttonByText("Remove", dialog));
+    held.resolve();
+    await settle();
+  });
+  assert.deepEqual(delays, [RETRY_DELAYS_MS[0]]);
+  assert.equal(connects, 2);
+  assert.ok(!document.querySelector('[data-local-mcp-server="files"]'));
+});
+
+void test("a sign-in that runs at mount is followed until it ends", async () => {
+  servers = [server({ ...NOTES, status: "needs_auth", tools: null, authorization_url: AUTH_URL })];
+  let reads = 0;
+  extra = (call) => {
+    if (call.method !== "GET") return undefined;
+    reads += 1;
+    return reads === 1 ? undefined : { body: { servers: [server({ ...NOTES })] } };
+  };
+  const delays = await withFastTimers(async () => {
+    await mount();
+    await settle();
+  });
+  assert.deepEqual(delays, [RETRY_DELAYS_MS[0]]);
+  assert.match(row("notes").textContent ?? "", /Connected/);
+});
+
+void test("the switch turns the server on, then connects it", async () => {
+  servers = [server({ enabled: false, status: "disabled", tools: null })];
+  extra = (call) => {
+    if (call.method === "PATCH") return { body: server({ status: null, tools: null }) };
+    if (call.method === "POST" && call.path === "/local/mcp/servers/files/connect")
+      return { body: server() };
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Use files in runs"));
+  await settle();
+  assert.deepEqual(
+    calls.filter((c) => c.method !== "GET").map((c) => [c.method, c.path, c.body]),
+    [
+      ["PATCH", "/local/mcp/servers/files", { enabled: true }],
+      ["POST", "/local/mcp/servers/files/connect", null],
+    ],
+  );
+  assert.match(row("files").textContent ?? "", /Connected/);
+});
+
+void test("the tool modes stay locked while one change saves", async () => {
+  servers = [server()];
+  const held = deferred();
+  extra = (call) =>
+    call.method === "PATCH"
+      ? { body: server({ tool_approvals: { write_file: "approve" } }), wait: held.promise }
+      : undefined;
+  await mount();
+  await click(byLabel("Tools of files"));
+  await click(radio(byLabel("How runs call write_file"), "Approve"));
+  assert.ok(radio(byLabel("How runs call read_file"), "Auto").hasAttribute("disabled"));
+  await click(radio(byLabel("How runs call read_file"), "Auto"));
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 1);
+  held.resolve();
+  await settle();
+  assert.ok(!radio(byLabel("How runs call read_file"), "Auto").hasAttribute("disabled"));
+  await click(radio(byLabel("How runs call read_file"), "Auto"));
+  assert.deepEqual(calls.filter((c) => c.method === "PATCH")[1]?.body, {
+    tool_approvals: { write_file: "approve", read_file: "auto" },
+  });
 });
 
 void test("the switch turns the server off with PATCH", async () => {
