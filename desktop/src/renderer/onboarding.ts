@@ -149,9 +149,54 @@ const STEP_ICONS: Record<RowStatus, string[]> = {
   fail: ["M10 4.9Q12 1.5 14 4.9L21.3 17.5Q22.9 20.5 19.4 20.5H4.6Q1.1 20.5 2.7 17.5Z", "M12 9v4.4M12 16.9v.1"],
 };
 
-function stepIcon(status: RowStatus | "done"): SVGSVGElement {
-  const mark = icon(STEP_ICONS[status === "done" ? "ok" : status]);
-  mark.classList.add("tl-icon");
+// What each step works on; the mark turns into the check when the step is done.
+const STEP_GLYPHS: Record<string, string[]> = {
+  secrets: ["M13 8a5 5 0 1 1-10 0a5 5 0 1 1 10 0Z", "M11.6 11.6 21 21M17 17l3-3"],
+  runtime: ["M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"],
+  postgres: ["M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3s-3.6 3-8 3s-8-1.3-8-3Z", "M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],
+  sandbox: ["M12 2.8 20.5 7.4v9.2L12 21.2 3.5 16.6V7.4Z", "M3.8 7.6 12 12l8.2-4.4M12 12v9"],
+  python: ["M9 4H7.5A2.5 2.5 0 0 0 5 6.5V10l-2 2 2 2v3.5A2.5 2.5 0 0 0 7.5 20H9", "M15 4h1.5A2.5 2.5 0 0 1 19 6.5V10l2 2-2 2v3.5a2.5 2.5 0 0 1-2.5 2.5H15"],
+  migrations: ["M12 3 21 8l-9 5-9-5Z", "M3 12.5l9 5 9-5M3 17l9 5 9-5"],
+  api: ["M5 3.5h14a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2ZM5 13h14a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V15a2 2 0 0 1 2-2Z", "M7 7.25h.01M7 16.75h.01"],
+  frontend: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M3 9h18M7 6.6h.01"],
+};
+
+const MORPH_MS = 560;
+// When each step's check started to replace its glyph; a rebuild continues the morph.
+const morphStart = new Map<string, number>();
+
+function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLElement {
+  const layer = (paths: string[], className: string) => {
+    const svg = icon(paths);
+    svg.classList.add(className);
+    for (const path of svg.querySelectorAll("path")) path.setAttribute("pathLength", "1");
+    return svg;
+  };
+  const mark = el("span", { className: "tl-icon" });
+  if (phase === "fail") {
+    mark.append(layer(STEP_ICONS.fail, "tl-glyph"));
+    return mark;
+  }
+  const glyph = layer(STEP_GLYPHS[name] ?? STEP_ICONS.pending, "tl-glyph");
+  if (phase !== "done") {
+    morphStart.delete(name);
+    mark.append(glyph);
+    return mark;
+  }
+  const check = layer(STEP_ICONS.ok, "tl-check");
+  mark.append(glyph, check);
+  // Under the boot intro the rows are hidden, so the morph waits for them to arrive.
+  if (bootPhase !== "intro" && !morphStart.has(name)) {
+    const arrived = revealAt + 560 + index * 50;
+    morphStart.set(name, Math.max(Date.now(), arrived));
+  }
+  const start = morphStart.get(name);
+  if (start === undefined || Date.now() - start < MORPH_MS) {
+    mark.classList.add("tl-morph");
+    mark.style.setProperty("--morph-delay", `${(start ?? Date.now()) - Date.now()}ms`);
+  } else {
+    glyph.remove();
+  }
   return mark;
 }
 
@@ -211,7 +256,7 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
     const time = el("span", { className: "tl-time", dir: "ltr" });
     const fill = el("div", { className: "tl-fill" });
     const row = el("li", { className: `tl-step tl-${phase}` }, [
-      stepIcon(phase),
+      stepIcon(step.name, phase, index),
       el("span", { className: "tl-label", text: t(`step.${step.name}`) }),
       el("div", { className: "tl-bar" }, [fill]),
       time,
@@ -662,6 +707,9 @@ function render(state: State): void {
   show(state);
 }
 
+// These failures show only their error line: the failed step already names the problem.
+const BARE_FAILURES: State["kind"][] = ["runtime_stopped", "image_missing", "error"];
+
 function show(state: State): void {
   tick = null;
   document.body.dataset.state = state.kind;
@@ -691,6 +739,7 @@ function show(state: State): void {
   }
   document.body.toggleAttribute("data-progress", isProgress(state));
   const failed = FAILURES.includes(state.kind);
+  document.body.toggleAttribute("data-failed", failed);
   const timeline: Timeline | null =
     isProgress(state) || failed
       ? (state.timeline ?? { steps: STARTUP_STEPS.map((name) => ({ name })), firstLaunch: false })
@@ -709,7 +758,7 @@ function show(state: State): void {
   let body = panelBody(state);
   if (timeline) {
     const failure = failed
-      ? { step: failedStep(state, timeline), detail: el("div", { className: "tl-error-body" }, [...message, ...body]) }
+      ? { step: failedStep(state, timeline), detail: el("div", { className: "tl-error-body" }, BARE_FAILURES.includes(state.kind) ? body : [...message, ...body]) }
       : null;
     body = [timelinePanel(timeline, failure)];
   }
