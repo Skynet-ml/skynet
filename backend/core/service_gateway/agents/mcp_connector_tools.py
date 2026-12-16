@@ -13,6 +13,12 @@ A tool runs without a question only in ``auto`` mode. A ``prompt`` or
 connection that needs a new sign-in gets one ``<name>__authenticate`` tool, as
 Claude Code gives a server that needs auth, and a call that fails on its
 sign-in answers with the reconnect link.
+
+A dataset connection, and a Notion or Hugging Face connection whose provider
+the user linked, serves the dataset tools of SKY-1240 in process on hosted,
+as the hosted proxy does. Each connection that lists ``dataset_read`` also
+gives one ``<provider>_import`` tool: it reads the item page by page through
+that tool and saves the rows in the user's library.
 """
 
 from __future__ import annotations
@@ -42,16 +48,33 @@ from ...billing.mcp_broker import (
 )
 from ...billing.mcp_oauth_client import (
     DEFAULT_TOOL_APPROVAL,
+    KIND_DATASET,
+    KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_NEEDS_AUTH,
     McpOAuthError,
     access_token,
     connected_server_url,
+    connections_engine,
     list_connections,
 )
 from ...billing.model_gateway import _desktop_token
 from ...config import settings
+from ...connectors.dataset_mcp import (
+    BROWSE_TOOL,
+    PROVIDERS,
+    READ_MAX_ROWS,
+    READ_TOOL,
+    TOO_LARGE_KEY,
+    UNTRUSTED_NOTE,
+    DatasetCredentialError,
+    DatasetToolsBroker,
+    dataset_provider,
+    is_linked,
+)
+from ...connectors.transport import label
 from ...local import hosted_link
+from .connector_tools import DATASET_IMPORT_TOOLS, IMPORT_SUFFIX, import_error, save_import
 from .github_mcp import result_text, tool_from_mcp
 
 logger = logging.getLogger(__name__)
@@ -86,6 +109,9 @@ class Connection:
     enabled: bool
     status: str
     tool_approvals: dict[str, str] = field(default_factory=dict)
+    # The Mac's hosted list has no kind or preset, so there both keep their defaults.
+    kind: str = KIND_REMOTE
+    preset: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,12 +126,15 @@ class ConnectorToolset:
         """Ask for each tool that is not in ``auto`` mode, in every trust mode.
 
         Args:
-            tool_name: The chat tool name, ``<connection name>__<tool name>``.
+            tool_name: The chat tool name, ``<connection name>__<tool name>`` or ``<provider>_import``.
             trust_mode: The caller's trust level; the connection's mode wins over it.
 
         Returns:
             True when the call must wait for the user's approval.
         """
+        # An import saves a dataset, so it also asks in Ask mode, as a safe mutation does (SKY-1151).
+        if tool_name in DATASET_IMPORT_TOOLS and trust_mode == "ask":
+            return True
         # The hosted proxy runs only ``auto`` tools, so the Mac refuses the others
         # at once instead of asking for a call that must fail.
         # The gate runs on the event loop, so it reads only the turn's listing, never the database.
@@ -202,11 +231,41 @@ def _connections(engine: Any, username: str) -> list[Connection]:
     except RuntimeError:
         # A process that never bound the connection table has no connections.
         return []
-    return [Connection(view.id, view.name, view.enabled, view.status, dict(view.tool_approvals)) for view in views]
+    return [
+        Connection(
+            view.id,
+            view.name,
+            view.enabled,
+            view.status,
+            dict(view.tool_approvals),
+            kind=view.kind,
+            preset=view.preset,
+        )
+        for view in views
+    ]
+
+
+def _provider(connection: Connection) -> str | None:
+    """Return the connector provider whose dataset tools a connection serves.
+
+    Args:
+        connection: The connection.
+
+    Returns:
+        The provider slug, or ``None``. On the Mac the hosted list has no kind
+        or preset, so a connection named after a provider counts: the dataset
+        connections carry their provider's name (SKY-1240).
+    """
+    if settings.local_mode:
+        return connection.name if connection.name in PROVIDERS else None
+    return dataset_provider(connection.kind, connection.preset)
 
 
 def _broker(engine: Any, username: str, connection: Connection, deadline_seconds: float) -> McpToolsBroker | None:
     """Open the broker for one connection: the hosted proxy on the Mac, the server itself on hosted.
+
+    On hosted a dataset connection runs its tools in process, and a remote
+    connection of a linked dataset provider adds them, as the hosted proxy does.
 
     Args:
         engine: The local database engine.
@@ -222,20 +281,46 @@ def _broker(engine: Any, username: str, connection: Connection, deadline_seconds
         DomainError: When the build has no hosted API URL.
     """
     if settings.local_mode:
-        url = hosted_link.mcp_proxy_url(connection.id)
-        token_source: Callable[[], str] = lambda: _desktop_token(engine, username)  # noqa: E731
-    else:
-        server_url = connected_server_url(username, connection.name)
-        if server_url is None:
+        return McpToolsBroker(
+            hosted_link.mcp_proxy_url(connection.id),
+            check_admission=lambda: None,
+            token_source=lambda: _desktop_token(engine, username),
+            allow_private=settings.discover_allow_private,
+            deadline_seconds=deadline_seconds,
+        )
+    provider = _provider(connection)
+    if connection.kind == KIND_DATASET:
+        if provider is None:
             return None
-        url = server_url
-        token_source = lambda: access_token(username, connection.name, server_url)  # noqa: E731
-    return McpToolsBroker(
-        url,
+        # A dead connector credential raises DatasetCredentialError, so the chat can give the reconnect link.
+        return DatasetToolsBroker(
+            connections_engine(),
+            username,
+            provider,
+            check_admission=lambda: None,
+            deadline_seconds=deadline_seconds,
+            reconnect_errors=True,
+        )
+    server_url = connected_server_url(username, connection.name)
+    if server_url is None:
+        return None
+    remote = McpToolsBroker(
+        server_url,
         check_admission=lambda: None,
-        token_source=token_source,
+        token_source=lambda: access_token(username, connection.name, server_url),
         allow_private=settings.discover_allow_private,
         deadline_seconds=deadline_seconds,
+    )
+    if provider is None or not is_linked(connections_engine(), username, provider):
+        return remote
+    return DatasetToolsBroker(
+        connections_engine(),
+        username,
+        provider,
+        check_admission=lambda: None,
+        remote=remote,
+        deadline_seconds=deadline_seconds,
+        reconnect_errors=True,
     )
 
 
@@ -265,6 +350,22 @@ def _reconnect_message(connection: Connection) -> str:
     return (
         f"reauthentication_required: sign in to the connector {connection.name} again at "
         f"{_reconnect_link(connection)} then ask again."
+    )
+
+
+def _credential_message(connection: Connection) -> str:
+    """Build the chat's reconnect message for a dataset connector whose stored credential died.
+
+    Args:
+        connection: The connection.
+
+    Returns:
+        English text with the connectors page URL, for the agent to pass on.
+    """
+    # The connection's own sign-in still works; only the connectors page renews the credential, as on the proxy.
+    return (
+        f"reauthentication_required: the stored credential of the connector {connection.name} no longer works. "
+        f"Reconnect it at {reconnect_url('')} then ask again."
     )
 
 
@@ -300,6 +401,73 @@ def _auto_only(connection: Connection, name: str) -> str:
     )
 
 
+def _call_result(
+    broker: McpToolsBroker,
+    connection: Connection,
+    name: str,
+    approvals: dict[str, str],
+    username: str,
+    arguments: dict[str, Any],
+    gate: str | None = None,
+) -> dict[str, Any]:
+    """Run one tool through the broker and return its raw MCP result.
+
+    Args:
+        broker: The connection's broker.
+        connection: The connection.
+        name: The tool name on the server.
+        approvals: The turn's approval modes, by chat tool name.
+        username: The account.
+        arguments: The tool arguments.
+        gate: The chat tool whose approval covers this call; by default the tool's own chat name.
+
+    Returns:
+        The ``tools/call`` result, uncapped.
+
+    Raises:
+        RuntimeError: When the call fails; the message tells the user what to do,
+            with the reconnect URL for a sign-in failure.
+    """
+    if not settings.local_mode:
+        # The listing is as old as the turn, so hosted reads the mode again, as the proxy does.
+        mode = _current_mode(username, connection.name, name)
+        if mode is None:
+            raise RuntimeError(f"The connector {connection.name} is off or removed. Do not call its tools.")
+        chat_name = gate or tool_name(connection.name, name)
+        if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
+            approvals[chat_name] = mode
+            raise RuntimeError(
+                f"approval_required: the user changed the tool {name} of the connector {connection.name} "
+                "to ask first. Call it again to ask the user."
+            )
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
+    try:
+        answer = broker.dispatch(body)
+    except McpToolRefusalError as error:
+        if error.reason in _AUTH_REASONS:
+            raise RuntimeError(_reconnect_message(connection)) from error
+        if error.reason == "approval_required":
+            raise RuntimeError(_auto_only(connection, name)) from error
+        raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
+    except DatasetCredentialError as error:
+        raise RuntimeError(_credential_message(connection)) from error
+    except McpEndpointAuthError as error:
+        if settings.local_mode:
+            raise RuntimeError(
+                f"The chat could not reach the connector {connection.name} through your Skynet account: the "
+                "account refused this Mac's link. Check the account link in Settings."
+            ) from error
+        raise RuntimeError(_reconnect_message(connection)) from error
+    except McpOAuthError as error:
+        if error.code in _NEEDS_AUTH_CODES:
+            raise RuntimeError(_reconnect_message(connection)) from error
+        raise RuntimeError(error.message) from error
+    result = json.loads(answer.body).get("result") or {}
+    if _auth_failure(result) is not None:
+        raise RuntimeError(_reconnect_message(connection))
+    return result
+
+
 def _call(
     broker: McpToolsBroker,
     connection: Connection,
@@ -322,45 +490,106 @@ def _call(
         The tool's text, capped.
 
     Raises:
-        RuntimeError: When the call fails; the message tells the user what to do,
-            with the reconnect URL for a sign-in failure.
+        RuntimeError: When the call fails, as :func:`_call_result` says.
     """
-    if not settings.local_mode:
-        # The listing is as old as the turn, so hosted reads the mode again, as the proxy does.
-        mode = _current_mode(username, connection.name, name)
-        if mode is None:
-            raise RuntimeError(f"The connector {connection.name} is off or removed. Do not call its tools.")
-        chat_name = tool_name(connection.name, name)
-        if approvals.get(chat_name, _AUTO) == _AUTO and mode != _AUTO:
-            approvals[chat_name] = mode
-            raise RuntimeError(
-                f"approval_required: the user changed the tool {name} of the connector {connection.name} "
-                "to ask first. Call it again to ask the user."
+    return result_text(
+        CallToolResult.model_validate(_call_result(broker, connection, name, approvals, username, arguments))
+    )
+
+
+def _read_payload(result: Mapping[str, Any]) -> Any:
+    """Parse the JSON text of a ``dataset_read`` result.
+
+    Args:
+        result: The ``tools/call`` result.
+
+    Returns:
+        The parsed payload, or ``None`` when the result holds no JSON text.
+    """
+    for item in result.get("content") or []:
+        if isinstance(item, Mapping) and item.get("type") == "text" and isinstance(item.get("text"), str):
+            try:
+                return json.loads(item["text"])
+            except ValueError:
+                return None
+    return None
+
+
+def _import_rows(
+    engine: Any,
+    broker: McpToolsBroker,
+    connection: Connection,
+    provider: str,
+    approvals: dict[str, str],
+    username: str,
+    ref: str,
+    name: str,
+) -> dict[str, Any]:
+    """Read every page of one item through ``dataset_read`` and save the rows as a library dataset.
+
+    Args:
+        engine: The chat's database engine, which holds the dataset library.
+        broker: The connection's broker.
+        connection: The connection.
+        provider: The provider slug.
+        approvals: The turn's approval modes, by chat tool name.
+        username: The account.
+        ref: The item ref from ``dataset_browse``.
+        name: The dataset name; empty for ``<Provider> · <ref>``.
+
+    Returns:
+        The queued result with the Data tab request, or a typed error.
+
+    Raises:
+        RuntimeError: When a read call fails, as :func:`_call_result` says.
+    """
+    gate = provider + IMPORT_SUFFIX
+    fault = import_error(
+        provider, "connectors.provider_error", f"{label(provider)} sent a read result Skynet cannot use."
+    )
+    rows: list[dict[str, Any]] = []
+    column_schema: Any = {}
+    total: Any = None
+    offset = 0
+    while True:
+        arguments = {"ref": ref, "offset": offset, "limit": READ_MAX_ROWS}
+        result = _call_result(broker, connection, READ_TOOL, approvals, username, arguments, gate)
+        payload = _read_payload(result)
+        if not isinstance(payload, dict):
+            return fault
+        if result.get("isError"):
+            return import_error(
+                provider,
+                str(payload.get("code") or "connectors.provider_error"),
+                str(payload.get("message") or ""),
+                reconnect=payload.get("reconnect") is True,
             )
-    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
-    try:
-        answer = broker.dispatch(body)
-    except McpToolRefusalError as error:
-        if error.reason in _AUTH_REASONS:
-            raise RuntimeError(_reconnect_message(connection)) from error
-        if error.reason == "approval_required":
-            raise RuntimeError(_auto_only(connection, name)) from error
-        raise RuntimeError(f"The connector {connection.name} refused the call: {error.reason}.") from error
-    except McpEndpointAuthError as error:
-        if settings.local_mode:
-            raise RuntimeError(
-                f"The chat could not reach the connector {connection.name} through your Skynet account: the "
-                "account refused this Mac's link. Check the account link in Settings."
-            ) from error
-        raise RuntimeError(_reconnect_message(connection)) from error
-    except McpOAuthError as error:
-        if error.code in _NEEDS_AUTH_CODES:
-            raise RuntimeError(_reconnect_message(connection)) from error
-        raise RuntimeError(error.message) from error
-    result = json.loads(answer.body).get("result") or {}
-    if _auth_failure(result) is not None:
-        raise RuntimeError(_reconnect_message(connection))
-    return result_text(CallToolResult.model_validate(result))
+        page, column_schema = payload.get("rows"), payload.get("column_schema")
+        if (
+            not isinstance(page, list)
+            or not all(isinstance(row, dict) for row in page)
+            or not isinstance(column_schema, dict)
+        ):
+            return fault
+        # Each page reads the whole item again, so an item that changed between pages would mix two versions.
+        if total is not None and payload.get("num_rows_total") != total:
+            return import_error(
+                provider, "connectors.provider_error", "The item changed during the import. Import it again."
+            )
+        total = payload.get("num_rows_total")
+        if any(TOO_LARGE_KEY in row for row in page):
+            # The read tool sends a placeholder for a row too wide for the model; saving it would lose the row.
+            return import_error(
+                provider, "dataset.import.row_too_large", "A row of this item is too large to import from the chat."
+            )
+        rows.extend(page)
+        following = payload.get("next_offset")
+        if following is None:
+            break
+        if type(following) is not int or following <= offset:
+            return fault
+        offset = following
+    return save_import(engine, username, provider, name or f"{label(provider)} · {ref}", rows, column_schema)
 
 
 def _tool_func(
@@ -399,6 +628,64 @@ def _tool_func(
         return await _in_pool(username, _call, broker, connection, name, approvals, username, kwargs)
 
     return func
+
+
+def _import_tool(
+    engine: Any,
+    broker: McpToolsBroker,
+    connection: Connection,
+    provider: str,
+    refusal: str | None,
+    approvals: dict[str, str],
+    username: str,
+) -> dspy.Tool:
+    """Build ``<provider>_import``, which saves one item that ``dataset_read`` reads.
+
+    Args:
+        engine: The chat's database engine.
+        broker: The connection's broker.
+        connection: The connection.
+        provider: The provider slug.
+        refusal: The message to fail with at once, without a call, or ``None``.
+        approvals: The turn's approval modes, by chat tool name.
+        username: The account.
+
+    Returns:
+        The import tool.
+    """
+    title = label(provider)
+    browse = tool_name(connection.name, BROWSE_TOOL)
+
+    async def import_ref(ref: str, name: str = "") -> dict[str, Any]:
+        """Save one item as a dataset in the user's library and open it in the Data tab.
+
+        Args:
+            ref: A file ref from the browse tool.
+            name: Optional dataset name.
+
+        Returns:
+            The queued result with the Data tab request, or a typed error.
+        """
+        if refusal is not None:
+            raise RuntimeError(refusal)
+        return await _in_pool(
+            username, _import_rows, engine, broker, connection, provider, approvals, username, ref or "", name or ""
+        )
+
+    return dspy.Tool(
+        import_ref,
+        name=provider + IMPORT_SUFFIX,
+        desc=(
+            f"Save one {title} file as a dataset in the user's library. The chat then opens the dataset in the "
+            'Data tab as a preview. It returns {status: "queued", tab, dataset_id, name, provider, row_count, '
+            'deduplicated, untrusted}, or {status: "error", code, provider, message, reconnect}. '
+            f"{UNTRUSTED_NOTE}"
+        ),
+        arg_desc={
+            "ref": f"A file ref from {browse}.",
+            "name": f"Optional dataset name; by default '{title} · <ref>'.",
+        },
+    )
 
 
 def _authenticate_tool(connection: Connection) -> dspy.Tool:
@@ -489,6 +776,11 @@ def _connection_tools(
         tool.func = _tool_func(broker, connection, spec.name, refusal, turn_approvals, username)
         tools.append(tool)
         approvals[name] = mode
+        provider = _provider(connection) if spec.name == READ_TOOL else None
+        if provider is not None:
+            # The import runs ``dataset_read``, so that tool's mode decides whether it asks.
+            tools.append(_import_tool(engine, broker, connection, provider, refusal, turn_approvals, username))
+            approvals[provider + IMPORT_SUFFIX] = mode
     return ConnectorToolset(tools, approvals)
 
 

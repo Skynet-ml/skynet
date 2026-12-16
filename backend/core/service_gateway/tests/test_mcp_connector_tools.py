@@ -14,9 +14,10 @@ import pytest
 
 from core.billing import model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
-from core.billing.mcp_oauth_client import ConnectionView, McpOAuthError
+from core.billing.mcp_oauth_client import KIND_DATASET, KIND_REMOTE, ConnectionView, McpOAuthError
 from core.billing.model_dispatch import ModelHTTPResult
 from core.config import settings
+from core.connectors.dataset_mcp import READ_MAX_ROWS, TOO_LARGE_KEY, DatasetCredentialError
 from core.service_gateway.agents import mcp_connector_tools as module
 from core.service_gateway.agents.generalist import ApprovalRegistry, _wrap_tool_with_approval
 
@@ -35,6 +36,7 @@ class _FakeBroker:
 
     made: list[_FakeBroker] = []
     listings = 0
+    listing: list[dict[str, Any]] = _LISTING
     # Runs in the listing thread before each answer, so a test can make a server slow.
     on_listing: Callable[[str], Any] = staticmethod(lambda url: None)
     call: Callable[[dict[str, Any]], dict[str, Any]] = staticmethod(
@@ -52,6 +54,7 @@ class _FakeBroker:
         self.url = url
         self.token_source = token_source
         self.deadline_seconds = _kwargs.get("deadline_seconds")
+        self.options = _kwargs
         self.list_deadlines: list[float | None] = []
         self.calls: list[dict[str, Any]] = []
         _FakeBroker.made.append(self)
@@ -68,7 +71,7 @@ class _FakeBroker:
         if body["method"] == "tools/list":
             type(self).on_listing(self.url)
             self._list()
-            result: dict[str, Any] = {"tools": _LISTING}
+            result: dict[str, Any] = {"tools": type(self).listing}
         else:
             # The real broker lists its roster before its first call.
             if not self.list_deadlines:
@@ -105,11 +108,18 @@ def _fresh_counts(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch: Pytest monkeypatch.
     """
     monkeypatch.setattr(_FakeBroker, "listings", 0)
+    monkeypatch.setattr(_FakeBroker, "listing", _LISTING)
     monkeypatch.setattr(_FakeBroker, "on_listing", _FakeBroker.on_listing)
 
 
 def _view(
-    name: str, *, enabled: bool = True, status: str = "connected", approvals: dict[str, str] | None = None
+    name: str,
+    *,
+    enabled: bool = True,
+    status: str = "connected",
+    approvals: dict[str, str] | None = None,
+    kind: str = KIND_REMOTE,
+    preset: str | None = None,
 ) -> Any:
     """Build one hosted connection view.
 
@@ -118,11 +128,15 @@ def _view(
         enabled: Whether the user turned it on.
         status: Connection status.
         approvals: Tool approval modes.
+        kind: Connection kind.
+        preset: Connection preset.
 
     Returns:
         The view.
     """
     return ConnectionView(
+        kind=kind,
+        preset=preset,
         name=name,
         server_url=f"https://{name}.example/mcp",
         status=status,
@@ -760,3 +774,257 @@ def test_the_connection_list_is_read_off_the_connector_pool(
 def test_the_desktop_token_comes_from_the_run_path() -> None:
     """The chat and the run share one desktop token reader."""
     assert module._desktop_token is model_gateway._desktop_token
+
+
+_DATASET_LISTING = [
+    {"name": "dataset_browse", "description": "Browse.", "inputSchema": {"type": "object", "properties": {}}},
+    {"name": "dataset_read", "description": "Read rows.", "inputSchema": {"type": "object", "properties": {}}},
+]
+
+
+def _page(rows: list[dict[str, Any]], total: int, next_offset: int | None = None) -> dict[str, Any]:
+    """Build one ``dataset_read`` result.
+
+    Args:
+        rows: The page rows.
+        total: The item's row count.
+        next_offset: The next page offset, or ``None`` on the last page.
+
+    Returns:
+        The ``tools/call`` result.
+    """
+    payload: dict[str, Any] = {"rows": rows, "column_schema": {"q": {}}, "num_rows_total": total}
+    if next_offset is not None:
+        payload["next_offset"] = next_offset
+    return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+
+
+@pytest.fixture
+def dataset(hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Serve the dataset tools in process through the fake broker, and record each save.
+
+    Args:
+        hosted: The hosted fake brokers.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The recorded ``DatasetToolsBroker`` builds and saves.
+    """
+    record: dict[str, Any] = {"brokers": [], "saves": []}
+
+    def dataset_broker(engine: Any, username: str, provider: str, **options: Any) -> _FakeBroker:
+        """Build a fake in-process dataset broker.
+
+        Args:
+            engine: The app database.
+            username: The account.
+            provider: The provider slug.
+            **options: The broker options.
+
+        Returns:
+            The fake broker.
+        """
+        broker = _FakeBroker(f"dataset:{provider}", token_source=lambda: "", **options)
+        record["brokers"].append((engine, username, provider, options))
+        return broker
+
+    def save(engine: Any, username: str, provider: str, name: str, rows: list, column_schema: dict) -> dict:
+        """Record one save.
+
+        Args:
+            engine: The chat's database.
+            username: The account.
+            provider: The provider slug.
+            name: The dataset name.
+            rows: The rows.
+            column_schema: The column schema.
+
+        Returns:
+            A queued result.
+        """
+        record["saves"].append((username, provider, name, rows, column_schema))
+        return {"status": "queued", "row_count": len(rows)}
+
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(module, "DatasetToolsBroker", dataset_broker)
+    monkeypatch.setattr(module, "connections_engine", lambda: "app-db")
+    monkeypatch.setattr(module, "is_linked", lambda engine, username, provider: False)
+    monkeypatch.setattr(module, "save_import", save)
+    return record
+
+
+def _hf(approvals: dict[str, str] | None = None) -> Any:
+    """Build the hosted Hugging Face dataset connection.
+
+    Args:
+        approvals: Tool approval modes.
+
+    Returns:
+        The view.
+    """
+    return _view("hf", kind=KIND_DATASET, preset="huggingface", approvals=approvals)
+
+
+def test_a_dataset_connection_gets_an_import_tool_that_reads_every_page(
+    dataset: dict[str, Any], hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The import pages ``dataset_read`` from offset 0 to the last page, then saves every row once."""
+    pages = {0: _page([{"q": 1}, {"q": 2}], 3, next_offset=2), 2: _page([{"q": 3}], 3)}
+    monkeypatch.setattr(_FakeBroker, "call", lambda params: pages[params["arguments"]["offset"]])
+    toolset = _toolset([_hf({"dataset_read": "auto"})], monkeypatch)
+    tools = {str(tool.name): tool for tool in toolset.tools}
+
+    result = asyncio.run(tools["huggingface_import"].func(ref="owner/set"))
+
+    assert set(tools) == {"hf__dataset_browse", "hf__dataset_read", "huggingface_import"}
+    assert dataset["brokers"][0][:3] == ("app-db", "bob", "huggingface")
+    assert dataset["brokers"][0][3]["reconnect_errors"] is True
+    assert [call["arguments"] for call in _calls(hosted)] == [
+        {"ref": "owner/set", "offset": 0, "limit": READ_MAX_ROWS},
+        {"ref": "owner/set", "offset": 2, "limit": READ_MAX_ROWS},
+    ]
+    assert dataset["saves"] == [
+        ("bob", "huggingface", "Hugging Face · owner/set", [{"q": 1}, {"q": 2}, {"q": 3}], {"q": {}})
+    ]
+    assert result == {"status": "queued", "row_count": 3}
+
+
+def test_the_import_asks_in_ask_mode_and_follows_the_read_tool_mode(
+    dataset: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An import saves a dataset, so Ask mode asks; otherwise the ``dataset_read`` mode decides."""
+    auto = _toolset([_hf({"dataset_read": "auto"})], monkeypatch)
+    gated = _toolset([_hf({"dataset_read": "approve"})], monkeypatch)
+
+    assert auto.needs_approval("huggingface_import", "ask")
+    assert not auto.needs_approval("huggingface_import", "yolo")
+    assert gated.needs_approval("huggingface_import", "yolo")
+
+
+@pytest.mark.parametrize(
+    ("pages", "code"),
+    [
+        ({0: _page([{TOO_LARGE_KEY: True}], 1)}, "dataset.import.row_too_large"),
+        ({0: _page([{"q": 1}], 2, next_offset=1), 1: _page([{"q": 2}], 3)}, "connectors.provider_error"),
+        ({0: _page([{"q": 1}], 2, next_offset=0)}, "connectors.provider_error"),
+        ({0: {"content": [{"type": "text", "text": "not json"}]}}, "connectors.provider_error"),
+    ],
+)
+def test_an_unusable_read_saves_nothing_and_returns_a_typed_error(
+    dataset: dict[str, Any], monkeypatch: pytest.MonkeyPatch, pages: dict[int, Any], code: str
+) -> None:
+    """A too-large row, a changed item, a page that goes back, or a broken result stops the import."""
+    monkeypatch.setattr(_FakeBroker, "call", lambda params: pages[params["arguments"]["offset"]])
+    tools = {str(tool.name): tool for tool in _toolset([_hf({"dataset_read": "auto"})], monkeypatch).tools}
+
+    result = asyncio.run(tools["huggingface_import"].func(ref="owner/set"))
+
+    assert (result["status"], result["code"], result["provider"]) == ("error", code, "Hugging Face")
+    assert dataset["saves"] == []
+
+
+def test_a_read_error_result_keeps_its_code_and_reconnect_flag(
+    dataset: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``dataset_read`` error result reaches the model as the import's typed error."""
+    error = {"code": "connectors.not_found", "message": "No such item.", "reconnect": True}
+    monkeypatch.setattr(
+        _FakeBroker, "call", lambda params: {"isError": True, "content": [{"type": "text", "text": json.dumps(error)}]}
+    )
+    tools = {str(tool.name): tool for tool in _toolset([_hf({"dataset_read": "auto"})], monkeypatch).tools}
+
+    result = asyncio.run(tools["huggingface_import"].func(ref="x"))
+
+    assert result == {
+        "status": "error",
+        "code": "connectors.not_found",
+        "provider": "Hugging Face",
+        "message": "No such item.",
+        "reconnect": True,
+    }
+    assert dataset["saves"] == []
+
+
+def test_a_dead_dataset_credential_gives_the_connectors_page(
+    dataset: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored connector credential that no longer works gives the connectors page, never a server URL."""
+
+    def dead(params: dict[str, Any]) -> dict[str, Any]:
+        """Fail as a dead connector credential does.
+
+        Args:
+            params: Ignored.
+
+        Raises:
+            DatasetCredentialError: Always.
+        """
+        raise DatasetCredentialError("huggingface")
+
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    monkeypatch.setattr(_FakeBroker, "call", dead)
+    tools = {str(tool.name): tool for tool in _toolset([_hf({"dataset_read": "auto"})], monkeypatch).tools}
+
+    for call in (tools["hf__dataset_read"].func(ref="x"), tools["huggingface_import"].func(ref="x")):
+        with pytest.raises(RuntimeError) as caught:
+            asyncio.run(call)
+        assert "reauthentication_required" in str(caught.value)
+        assert "https://app.example/?settings=connectors then" in str(caught.value)
+
+
+def test_a_linked_preset_connection_adds_the_dataset_tools_to_its_server(
+    dataset: dict[str, Any], hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A remote Notion connection of a linked account gets the dataset tools around its server, as the proxy does."""
+    monkeypatch.setattr(module, "is_linked", lambda engine, username, provider: provider == "notion")
+
+    tools = {str(tool.name) for tool in _toolset([_view("notion", preset="notion")], monkeypatch).tools}
+
+    assert "notion_import" in tools
+    engine, username, provider, options = dataset["brokers"][0]
+    assert (engine, username, provider) == ("app-db", "bob", "notion")
+    assert options["remote"].url == "https://notion.example/mcp"
+
+
+def test_a_connection_with_no_dataset_provider_gets_no_import_tool(
+    dataset: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom server that lists ``dataset_read`` is not a dataset connector, so it gets no import tool."""
+    tools = {str(tool.name) for tool in _toolset([_view("custom")], monkeypatch).tools}
+
+    assert tools == {"custom__dataset_browse", "custom__dataset_read"}
+    assert dataset["brokers"] == []
+
+
+def test_the_mac_import_goes_through_the_hosted_proxy_and_needs_an_auto_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac the import reads through the hosted proxy, and refuses at once when ``dataset_read`` is not auto."""
+    _FakeBroker.made = []
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(_FakeBroker, "listing", _DATASET_LISTING)
+    monkeypatch.setattr(_FakeBroker, "call", lambda params: _page([{"q": 1}], 1))
+    monkeypatch.setattr(module, "McpToolsBroker", _FakeBroker)
+    monkeypatch.setattr(module, "save_import", lambda engine, username, provider, name, rows, schema: {"rows": rows})
+    monkeypatch.setattr(module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+    connections = [
+        {
+            "id": "c1",
+            "name": "huggingface",
+            "status": "connected",
+            "enabled": True,
+            "tool_approvals": {"dataset_read": "auto"},
+        },
+        {"id": "c2", "name": "notion", "status": "connected", "enabled": True},
+    ]
+    monkeypatch.setattr(module.hosted_link, "mcp_connections", lambda engine, username: connections)
+
+    toolset = asyncio.run(module.account_connector_tools(None, "bob"))
+    tools = {str(tool.name): tool for tool in toolset.tools}
+
+    assert asyncio.run(tools["huggingface_import"].func(ref="x")) == {"rows": [{"q": 1}]}
+    assert {broker.url for broker in _FakeBroker.made} == {
+        "https://api.hosted.example/v1/mcp/c1",
+        "https://api.hosted.example/v1/mcp/c2",
+    }
+    with pytest.raises(RuntimeError, match="approval_required"):
+        asyncio.run(tools["notion_import"].func(ref="x"))
