@@ -449,6 +449,7 @@
     "budget.below_minimum": "سقف هزینه کمتر از حداقلی است که این اجرا نیاز دارد. سقف بالاتری وارد کنید.",
     "mcp_connection.invalid_name": "از ۱ تا ۴۰ حرف کوچک لاتین، رقم، '-' یا '_' استفاده کنید که با یک حرف شروع شود.",
     "mcp_connection.name_reserved": "نام {name} متعلق به یک اتصال‌دهندهٔ {term.appName} است. نام دیگری انتخاب کنید.",
+    "mcp_connection.provider_taken": "اتصال دیگری از قبل {provider} را ارائه می‌دهد. از همان اتصال استفاده کنید یا ابتدا آن را حذف کنید.",
     "mcp_connection.invalid_url": "نشانی سرور MCP باید یک نشانی HTTPS بدون کوئری باشد.",
     "mcp_connection.blocked_address": "این نشانی سرور MCP مجاز نیست.",
     "mcp_connection.discovery_failed": "تنظیمات OAuth این سرور MCP خوانده نشد.",

@@ -270,6 +270,7 @@
     "connectors.hf_oauth_failed": "Hugging Face sign-in didn't complete. Try again.",
     "mcp_connection.invalid_name": "Use 1 to 40 lowercase letters, digits, '-' or '_', starting with a letter.",
     "mcp_connection.name_reserved": "The name {name} belongs to a {term.appName} connector. Use a different name.",
+    "mcp_connection.provider_taken": "Another connection already serves {provider}. Use that connection, or delete it first.",
     "mcp_connection.invalid_url": "The MCP server URL must be an HTTPS URL without a query.",
     "mcp_connection.blocked_address": "This MCP server address is not allowed.",
     "mcp_connection.discovery_failed": "The OAuth setup of this MCP server could not be read.",

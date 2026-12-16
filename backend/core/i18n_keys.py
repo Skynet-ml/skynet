@@ -282,6 +282,7 @@ class I18nKey(StrEnum):
     MCP_CONNECTION_NOT_FOUND = 'mcp_connection.not_found'
     MCP_CONNECTION_OAUTH_UNSUPPORTED = 'mcp_connection.oauth_unsupported'
     MCP_CONNECTION_PKCE_UNSUPPORTED = 'mcp_connection.pkce_unsupported'
+    MCP_CONNECTION_PROVIDER_TAKEN = 'mcp_connection.provider_taken'
     MCP_CONNECTION_REAUTH_REQUIRED = 'mcp_connection.reauth_required'
     MCP_CONNECTION_REGISTRATION_REQUIRED = 'mcp_connection.registration_required'
     MCP_CONNECTION_STATE_EXPIRED = 'mcp_connection.state_expired'

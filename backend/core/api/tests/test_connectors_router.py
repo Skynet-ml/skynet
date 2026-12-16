@@ -30,12 +30,13 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...billing import mcp_oauth_client
 from ...config import settings
 from ...connectors import huggingface as hf
 from ...connectors.vault import ConnectorVault
 from ...local import hosted_link
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
-from ...storage.models import Base, UserConnectorModel
+from ...storage.models import Base, McpServerConnectionModel, UserConnectorModel
 from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -627,3 +628,95 @@ def test_normalize_cell_handles_bytes_dates_and_nesting() -> None:
     stamp = datetime(2024, 1, 2, 3, 4, 5, tzinfo=UTC)
     assert hf.normalize_cell({"a": [b"\x00\x01", stamp]}) == {"a": ["AAE=", stamp.isoformat()]}
     assert hf.normalize_cell(json.loads("null")) is None
+
+
+def _connection_kinds(store: _MemStore) -> list[tuple[str, str, str | None]]:
+    """Read alice's MCP connections.
+
+    Args:
+        store: The test store.
+
+    Returns:
+        ``(name, kind, preset)`` for each connection.
+    """
+    with Session(store.engine) as session:
+        rows = session.execute(select(McpServerConnectionModel).filter_by(username="alice")).scalars()
+        return sorted((row.name, row.kind, row.preset) for row in rows)
+
+
+def test_link_and_unlink_add_and_remove_the_dataset_connection(vault_key: str) -> None:
+    """Add one dataset connection when the user links Hugging Face, and delete it on disconnect."""
+    client, store = _make_client()
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+    linked = _connection_kinds(store)
+    client.delete("/connectors/huggingface")
+
+    assert linked == [("huggingface", "dataset", "huggingface")]
+    assert _connection_kinds(store) == []
+
+
+@pytest.fixture
+def bound_store(vault_key: str) -> Any:
+    """Mount the router and bind the MCP connection store to its engine.
+
+    Yields:
+        The client and the store.
+    """
+    client, store = _make_client()
+    mcp_oauth_client.configure_mcp_connections(store.engine)
+    yield client, store
+    mcp_oauth_client.configure_mcp_connections(None)
+
+
+def _approvals(store: _MemStore, name: str) -> dict[str, str]:
+    """Read the tool modes of one of alice's MCP connections.
+
+    Args:
+        store: The test store.
+        name: The connection name.
+
+    Returns:
+        The tool modes.
+    """
+    with Session(store.engine) as session:
+        row = session.execute(select(McpServerConnectionModel).filter_by(username="alice", name=name)).scalar_one()
+        return dict(row.tool_approvals or {})
+
+
+def test_a_reconnect_keeps_the_dataset_tool_modes_that_the_user_set(bound_store: Any) -> None:
+    """Keep ``prompt`` for a dataset tool when the user saves a new credential for a linked provider."""
+    client, store = bound_store
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+        first = _approvals(store, "huggingface")
+        (connection_id,) = [view.id for view in mcp_oauth_client.list_connections("alice")]
+        assert mcp_oauth_client.set_tool_approval("alice", connection_id, "dataset_read", "prompt")
+        client.put("/connectors/huggingface/token", json={"token": "hf_new_secret"})
+
+    assert first == dict.fromkeys(("dataset_browse", "dataset_preview", "dataset_read"), "auto")
+    assert _approvals(store, "huggingface") == {"dataset_browse": "auto", "dataset_preview": "auto"}
+
+
+def test_unlink_keeps_a_remote_connection_of_the_provider(vault_key: str) -> None:
+    """Keep the user's remote Hugging Face MCP connection when the user unlinks the connector."""
+    client, store = _make_client()
+    with Session(store.engine) as session:
+        session.add(
+            McpServerConnectionModel(
+                username="alice",
+                name="hf-mcp",
+                title="hf-mcp",
+                preset="huggingface",
+                server_url="https://huggingface.co/mcp",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+    with patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"name": "alice-hf"})):
+        client.put("/connectors/huggingface/token", json={"token": "hf_secret"})
+    client.delete("/connectors/huggingface")
+
+    assert _connection_kinds(store) == [("hf-mcp", "remote", "huggingface")]
