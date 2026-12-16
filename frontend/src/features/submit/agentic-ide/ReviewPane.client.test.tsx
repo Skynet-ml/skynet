@@ -226,19 +226,29 @@ function SavedChat({ id }: { id: string }) {
   return null;
 }
 
-function ShellPage({ account, chat }: { account: string; chat?: string }) {
+// The chat header's Changes button, as the agent panel reads it.
+let changesToggle: { open: boolean; toggle: () => void } | null = null;
+function ToggleProbe() {
+  changesToggle = useWizardStateOptional()?.changesToggle ?? null;
+  return null;
+}
+
+function ShellPage({ account, chat, empty }: { account: string; chat?: string; empty?: boolean }) {
   const tree = (
-    <GeneralistPanelProvider>
-      {chat && <SavedChat id={chat} />}
-      <AgenticIde
-        chat={<div />}
-        texts={{ "a.py": "x = 1\n" }}
-        repo={null}
-        busy={false}
-        onWrite={noop}
-        account={account}
-      />
-    </GeneralistPanelProvider>
+    <WizardStateProvider>
+      <GeneralistPanelProvider>
+        {chat && <SavedChat id={chat} />}
+        <ToggleProbe />
+        <AgenticIde
+          chat={<div />}
+          texts={empty ? {} : { "a.py": "x = 1\n" }}
+          repo={null}
+          busy={false}
+          onWrite={noop}
+          account={account}
+        />
+      </GeneralistPanelProvider>
+    </WizardStateProvider>
   );
   return useIsPhone() ? (
     <div data-shell="phone">{tree}</div>
@@ -247,9 +257,19 @@ function ShellPage({ account, chat }: { account: string; chat?: string }) {
   );
 }
 
-const shellPage = (props: { account: string; chat?: string; mountKey?: string }) => (
+const shellPage = (props: {
+  account: string;
+  chat?: string;
+  mountKey?: string;
+  empty?: boolean;
+}) => (
   <DeviceClassProvider initial="desktop">
-    <ShellPage key={props.mountKey ?? "a"} account={props.account} chat={props.chat} />
+    <ShellPage
+      key={props.mountKey ?? "a"}
+      account={props.account}
+      chat={props.chat}
+      empty={props.empty}
+    />
   </DeviceClassProvider>
 );
 const chips = (root: ParentNode) =>
@@ -291,6 +311,19 @@ void test("a new chat keeps its pane over a resize between the phone and desktop
   assert.ok(page.container.querySelector('[data-shell="desktop"]'), "the desktop shell shows");
   assert.deepEqual(chips(page.container), ["changes", "tasks"], "a second swap keeps the tabs");
   assert.equal(activeChip(page.container), "tasks");
+  await done(page);
+});
+
+void test("a pane opened by hand on a new chat with no changes stays open over a resize", async () => {
+  phoneNow = false;
+  const page = await mount(shellPage({ account: "acct-a", empty: true }));
+  assert.equal(paneIsOpen(page.container), false, "no change opens the pane by itself");
+  await React.act(async () => changesToggle!.toggle());
+  assert.equal(paneIsOpen(page.container), true, "the header button opens the pane");
+  await React.act(async () => flipDevice());
+  await React.act(async () => flipDevice());
+  assert.ok(page.container.querySelector('[data-shell="desktop"]'), "the desktop shell shows");
+  assert.equal(paneIsOpen(page.container), true, "the swaps keep the pane open");
   await done(page);
 });
 

@@ -245,10 +245,11 @@ export function AgenticIde({
   const phone = useIsPhone();
   const [self] = React.useState(() => ({}));
   // Read in render: the swapped-out IDE is still mounted now, and unmounts in this commit.
-  // Before the pane reports its tabs, a clean start shows the same pane: the auto-open runs again.
+  // An auto-opened pane with no reported tabs starts clean: the auto-open runs again. A pane opened
+  // by hand shows the New tab page, which reports no tabs, so its open state alone makes it kept.
   const [kept] = React.useState(() =>
     newChat &&
-    newChatPane?.tabs &&
+    (newChatPane?.tabs || (newChatPane?.open && !newChatPane.autoOpened)) &&
     newChatPane.phone !== phone &&
     newChatPane.account === account
       ? newChatPane
