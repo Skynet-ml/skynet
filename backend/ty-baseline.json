@@ -10523,14 +10523,6 @@
         "lineCount": 1
       }
     ],
-    "core/local/tests/test_connector_relay.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 4,
-        "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
     "core/local/tests/test_folder_tree.py": [
       {
         "rule": "no-matching-overload",

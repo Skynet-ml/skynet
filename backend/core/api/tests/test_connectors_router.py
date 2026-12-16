@@ -131,44 +131,9 @@ def test_list_is_empty_and_reports_oauth_unavailable(vault_key: str) -> None:
         "account_label": None,
         "auth_method": None,
         "oauth_available": False,
-        "relay_available": False,
         "picker_available": False,
         "connected_at": None,
     }
-
-
-def test_relay_is_offered_only_on_a_linked_mac_without_oauth(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Mac app shows the relay Connect button once it is linked to a hosted account (SKY-986).
-
-    Args:
-        vault_key: Fixture that configures the vault key.
-        monkeypatch: Pytest fixture used to set local mode and the link state.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "github_oauth_client_id", None)
-    for field in ("slug", "client_id", "client_secret"):
-        monkeypatch.setattr(settings, f"github_app_{field}", None)
-    client, _ = _make_client()
-
-    def relay(body: dict[str, Any]) -> dict[str, bool]:
-        """Map each provider to its ``relay_available`` flag.
-
-        Args:
-            body: The list response.
-
-        Returns:
-            Provider slug to flag.
-        """
-        return {entry["provider"]: entry["relay_available"] for entry in body["connectors"]}
-
-    monkeypatch.setattr(hosted_link, "link_status", lambda _engine, _username: None)
-    unlinked = relay(client.get("/connectors").json())
-    monkeypatch.setattr(hosted_link, "link_status", lambda _engine, _username: object())
-    linked = relay(client.get("/connectors").json())
-
-    assert not any(unlinked.values())
-    assert linked["github"] is True
-    assert linked["huggingface"] is True
 
 
 def test_save_token_verifies_and_stores_ciphertext(vault_key: str) -> None:
@@ -997,6 +962,7 @@ class _ProxyBroker:
     """
 
     hosted_engine: Any = None
+    provider: str = "kaggle"
     refusal: Exception | None = None
     made: list[_ProxyBroker] = []
 
@@ -1026,7 +992,7 @@ class _ProxyBroker:
         if self.refusal is not None:
             raise self.refusal
         hosted = dataset_mcp.DatasetToolsBroker(
-            self.hosted_engine, "alice", "kaggle", check_admission=lambda: None, reconnect_errors=True
+            self.hosted_engine, "alice", self.provider, check_admission=lambda: None, reconnect_errors=True
         )
         return hosted.dispatch(body)
 
@@ -1097,6 +1063,31 @@ def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
     assert set(fake.tokens) == {"kaggle-key"}
     assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
     assert "kaggle-key" not in browse.text + preview.text + saved.text
+
+
+def test_the_mac_imports_from_google_drive_with_no_local_token(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac import from Google Drive goes through the hosted proxy; the Mac holds no Drive token (SKY-1239).
+
+    Args:
+        mac: The Mac client, the Mac store and the fake connector.
+        monkeypatch: Pytest fixture used to serve Google Drive from the fake.
+    """
+    client, store, fake = mac
+    monkeypatch.setitem(registry.PROVIDERS, "google_drive", fake)
+    ConnectorVault(_ProxyBroker.hosted_engine).save(
+        "alice", "google_drive", access_token="ya29.hosted", auth_method="token", account_label=None
+    )
+    rows = [{"id": "c-drive", "name": "drive", "kind": "dataset", "preset": "google_drive", "status": "connected"}]
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
+    monkeypatch.setattr(_ProxyBroker, "provider", "google_drive")
+
+    saved = client.post("/connectors/google_drive/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert {broker.url for broker in _ProxyBroker.made} == {"https://hosted.test/v1/mcp/c-drive"}
+    assert set(fake.tokens) == {"ya29.hosted"}
+    assert ConnectorVault(store.engine).resolve("alice", "google_drive") is None
+    assert "ya29.hosted" not in saved.text
 
 
 def test_the_mac_raises_the_hosted_tool_error_as_its_own(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:

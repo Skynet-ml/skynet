@@ -6,7 +6,6 @@ import { toast } from "react-toastify";
 import {
   ApiError,
   addMcpConnection,
-  connectLocalRelay,
   deleteMcpConnection,
   finishMcpConnection,
   getMcpDirectory,
@@ -31,7 +30,6 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { hostedAppUrl } from "@/shared/lib/share-link";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { ArrowsClockwise, CircleNotch, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
@@ -159,14 +157,12 @@ function datasetProvider(connection: McpConnection): ConnectorProvider | null {
   return DATASET_PROVIDERS.find((id) => id === connection.name) ?? null;
 }
 
-/** How a dataset connector signs in: OAuth on the web, or a copy of the web link on the Mac. */
-type DatasetSignIn = "oauth" | "relay";
+/** How a dataset connector signs in: OAuth on the web. */
+type DatasetSignIn = "oauth";
 
 /** The sign-in of a dataset connector; pasted credentials stay a second way when it has fields. */
 function datasetSignIn(meta: ProviderMeta, status: ConnectorStatus | null): DatasetSignIn | null {
   if (meta.oauthButton && status?.oauth_available) return "oauth";
-  // The Mac app has no OAuth apps; it copies the link the user made on the hosted account (SKY-986).
-  if (meta.oauthButton && status?.relay_available) return "relay";
   return null;
 }
 
@@ -799,8 +795,6 @@ export function McpConnectionsList({
   const [formFor, setFormFor] = React.useState<ConnectorProvider | null>(null);
   // Web: a dataset sign-in runs in its own tab; the next focus reloads the lists.
   const [datasetPending, setDatasetPending] = React.useState(false);
-  // Mac: the hosted connectors page is open; the next focus tries one copy of its link.
-  const [awaitingHosted, setAwaitingHosted] = React.useState<ProviderMeta | null>(null);
   const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
   const endSpotlight = React.useCallback(() => setSpotlight(null), []);
   const listRef = React.useRef<HTMLElement>(null);
@@ -1015,44 +1009,6 @@ export function McpConnectionsList({
     }
   };
 
-  const connectDatasetRelay = React.useCallback(async (meta: ProviderMeta, openHosted: boolean) => {
-    setStarting(meta.id);
-    try {
-      const { connected: copied } = await connectLocalRelay(meta.id);
-      if (copied) {
-        toast.success(meta.toastConnected, TOAST_OPTIONS);
-        notifyConnectorsChanged();
-        return;
-      }
-      if (!openHosted) return;
-      const url = hostedAppUrl("/?settings=connectors");
-      if (!url) {
-        toast.error(msg("connectors.toast.failed"), TOAST_OPTIONS);
-        return;
-      }
-      window.open(url, "_blank", "noopener,noreferrer");
-      setAwaitingHosted(meta);
-      toast.info(
-        formatMsg("connectors.relay.connect_on_web", { provider: meta.name }),
-        TOAST_OPTIONS,
-      );
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
-    } finally {
-      setStarting(null);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    if (!awaitingHosted) return;
-    const onFocus = () => {
-      setAwaitingHosted(null);
-      void connectDatasetRelay(awaitingHosted, false);
-    };
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, [awaitingHosted, connectDatasetRelay]);
-
   React.useEffect(() => {
     if (!datasetPending) return;
     const onFocus = () => {
@@ -1066,7 +1022,6 @@ export function McpConnectionsList({
   const connectDataset = (meta: ProviderMeta) => {
     const signIn = datasetSignIn(meta, links.byProvider(meta.id));
     if (signIn === "oauth") void connectDatasetOAuth(meta);
-    else if (signIn === "relay") void connectDatasetRelay(meta, true);
     // With no link status (the list failed to load) a pasted credential is still a way in.
     else setFormFor(meta.id);
   };

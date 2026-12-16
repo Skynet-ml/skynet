@@ -397,7 +397,6 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     """
     _link(engine, hosted)
     vault = ConnectorVault(engine)
-    vault.save(_USER, "google_drive", access_token="ya29.fake", auth_method="oauth_relay", account_label="d")
     vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
     hosted.revoked = True
 
@@ -407,8 +406,31 @@ def test_revoked_link_clears_local_data(engine: Engine, hosted: FakeHosted) -> N
     assert exc.value.code == "hosted_link.revoked"
     assert exc.value.status_code == 401
     assert hosted_link.link_status(engine, _USER) is None
-    assert vault.get(_USER, "google_drive") is None
     assert vault.get(_USER, "notion") is not None
+
+
+def test_start_drops_the_old_relay_copies_of_every_user(engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac deletes each provider token that the deleted relay copied, and keeps the rest (SKY-1239).
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+    """
+    _link(engine, hosted)
+    vault = ConnectorVault(engine)
+    vault.save(_USER, "github", access_token="gho_copy", auth_method="oauth_relay", account_label="d")
+    vault.save(
+        "other@skynet.local", "google_drive", access_token="ya29.copy", auth_method="oauth_relay", account_label=None
+    )
+    vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
+
+    assert hosted_link.drop_old_relay_copies(engine) == 2
+
+    assert vault.get(_USER, "github") is None
+    assert vault.get("other@skynet.local", "google_drive") is None
+    assert vault.get(_USER, "notion") is not None
+    assert hosted_link.link_status(engine, _USER) is not None
+    assert hosted_link.drop_old_relay_copies(engine) == 0
 
 
 def test_offline_is_a_clear_error(engine: Engine, hosted: FakeHosted) -> None:

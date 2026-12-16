@@ -1326,3 +1326,31 @@ def test_patched_zip_with_the_macs_git_environment_uses_it(tmp_path: Path, monke
     assert archive.exists()
     assert environments
     assert all(environment.items() >= mac_env.items() for environment in environments)
+
+
+def test_the_mac_never_reads_a_github_token_from_the_vault(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the Mac, ``github_token`` refuses with the ``gh auth login`` advice and reads no vault (SKY-1239).
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and watch the vault.
+    """
+
+    def read(*_: Any) -> str:
+        """Fail the test when the vault is read.
+
+        Args:
+            *_: Ignored arguments.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("The Mac must not read a git token from the vault.")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(github_repo, "current_oauth_token", read)
+
+    with pytest.raises(RepoFetchError) as raised:
+        github_repo.github_token(None, "alice")
+
+    assert "gh auth login" in str(raised.value)
+    assert "github.com" in str(raised.value)

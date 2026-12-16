@@ -35,7 +35,9 @@ logger = logging.getLogger(__name__)
 
 PROVIDER = "skynet_hosted"
 AUTH_METHOD = "desktop_link"
-RELAY_AUTH_METHOD = "oauth_relay"
+# The deleted connector relay (SKY-986) saved hosted OAuth tokens on the Mac under
+# this method; the Mac now reaches connectors through the hosted MCP proxy (SKY-1239).
+_OLD_RELAY_METHOD = "oauth_relay"
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
 # The Mac app opens the consent page in the default browser, which hands the
@@ -303,9 +305,6 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
         raise DomainError("hosted_link.failed", status=400)
     view = _save_pair(engine, username, response.json())
-    # The new link may be to another hosted account; the old account's copies must not
-    # survive. Delete them only after the new pair is saved, so a bad answer keeps the old link.
-    _clear_relay_copies(engine, username)
     logger.info("Linked the Mac app to a hosted account")
     return view
 
@@ -418,23 +417,31 @@ def link_status(engine: Engine, username: str) -> ConnectorView | None:
     return ConnectorVault(engine).get(username, PROVIDER)
 
 
-def _clear_relay_copies(engine: Engine, username: str) -> None:
-    """Delete every connector that came through the relay, and keep the link.
+def drop_old_relay_copies(engine: Engine) -> int:
+    """Delete every provider token that the deleted connector relay copied to this Mac.
+
+    The local backend calls this once at start (SKY-1239).
 
     Args:
         engine: Local database.
-        username: The local user.
+
+    Returns:
+        The number of deleted rows.
     """
     with Session(engine) as session:
-        session.query(UserConnectorModel).filter(
-            UserConnectorModel.username == username,
-            UserConnectorModel.auth_method == RELAY_AUTH_METHOD,
-        ).delete(synchronize_session=False)
+        deleted = (
+            session.query(UserConnectorModel)
+            .filter(UserConnectorModel.auth_method == _OLD_RELAY_METHOD)
+            .delete(synchronize_session=False)
+        )
         session.commit()
+    if deleted:
+        logger.info("Deleted %d connector tokens that the old relay copied to this Mac", deleted)
+    return deleted
 
 
 def clear_link(engine: Engine, username: str) -> None:
-    """Delete the hosted link and every connector that came through the relay.
+    """Delete the hosted link.
 
     Local runs, datasets and settings stay (addendum 2.8).
 
@@ -445,7 +452,7 @@ def clear_link(engine: Engine, username: str) -> None:
     with Session(engine) as session:
         session.query(UserConnectorModel).filter(
             UserConnectorModel.username == username,
-            (UserConnectorModel.provider == PROVIDER) | (UserConnectorModel.auth_method == RELAY_AUTH_METHOD),
+            UserConnectorModel.provider == PROVIDER,
         ).delete(synchronize_session=False)
         session.commit()
 

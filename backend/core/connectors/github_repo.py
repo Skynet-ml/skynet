@@ -23,6 +23,7 @@ from typing import Any
 from urllib.parse import quote
 
 from ..api.errors import DomainError
+from ..config import settings
 from .github import API_URL, PROVIDER, _headers, _repo_url, _split_repo, app_install_url, oauth_app
 from .oauth import current_oauth_token
 from .repo_drafts import MAX_ARCHIVE_BYTES, DraftFileError, write_to_checkout
@@ -92,6 +93,22 @@ class RepoSnapshot:
     size_bytes: int
 
 
+def mac_git_advice(host: str = "github.com") -> str:
+    """Tell a Mac user how to give this Mac's own git access to a repository host.
+
+    Args:
+        host: The host name, for example ``github.com``.
+
+    Returns:
+        The advice sentence.
+    """
+    gh = "Run `gh auth login`, or set" if host == "github.com" else "Set"
+    return (
+        f"{gh} up git credentials or an SSH key for {host} on this Mac, then try again."
+        " Or run a local folder, or run this repository on the web."
+    )
+
+
 def github_token(engine: Any, username: str) -> str:
     """Return a usable token from the user's GitHub connection.
 
@@ -103,8 +120,12 @@ def github_token(engine: Any, username: str) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When GitHub is not connected or the link expired.
+        RepoFetchError: When GitHub is not connected or the link expired, and
+            always on the Mac (``local_mode``), which holds no GitHub token.
     """
+    if settings.local_mode:
+        # The Mac uses its own git, gh or SSH, like Claude Code and Codex, and never a hosted token (SKY-1239).
+        raise RepoFetchError(f"This Mac has no git access to GitHub. {mac_git_advice()}")
     try:
         return current_oauth_token(oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:

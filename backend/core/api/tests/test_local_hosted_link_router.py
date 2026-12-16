@@ -19,7 +19,7 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault
-from ...local import connector_relay, hosted_link
+from ...local import hosted_link
 from ...local.tests.fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 from ...storage.models import UserConnectorModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -322,8 +322,8 @@ def test_start_falls_back_to_the_host_name_then_mac(
     assert _consent_device_name(client) == "Mac"
 
 
-def test_connector_relay_copies_the_hosted_oauth_token(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
-    """Connect copies hosted's OAuth token into the local vault and never returns it.
+def test_deleted_relay_route_answers_404(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
+    """The Mac has no route that copies a hosted provider token any more (SKY-1239).
 
     Args:
         client: The test client.
@@ -331,43 +331,30 @@ def test_connector_relay_copies_the_hosted_oauth_token(client: TestClient, engin
         hosted: The fake hosted server.
     """
     _link(client, hosted)
-    hosted.connectors["github"] = {"provider": "github", "access_token": "gho_relay", "account_label": "dana"}
+    calls = len(hosted.calls)
 
     response = client.post("/local/hosted-link/connectors/github")
 
-    assert response.json() == {"connected": True}
-    assert "gho_relay" not in response.text
-    secret = ConnectorVault(engine).resolve(_USER, "github")
-    assert secret is not None
-    assert (secret.access_token, secret.auth_method) == ("gho_relay", connector_relay.RELAY_AUTH_METHOD)
-
-
-def test_connector_relay_without_hosted_connection(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:
-    """When hosted has no OAuth connection, the answer says so and nothing is stored.
-
-    Args:
-        client: The test client.
-        engine: Local database.
-        hosted: The fake hosted server.
-    """
-    _link(client, hosted)
-
-    response = client.post("/local/hosted-link/connectors/github")
-
-    assert response.json() == {"connected": False}
+    assert response.status_code == 404
+    assert len(hosted.calls) == calls
     assert ConnectorVault(engine).resolve(_USER, "github") is None
 
 
-def test_connector_relay_rejects_bad_provider_and_unlinked_mac(client: TestClient, hosted: FakeHosted) -> None:
-    """A provider without OAuth is 404; a Mac with no link is 409 ``not_linked``.
+@pytest.mark.parametrize("local_mode", [True, False])
+def test_router_start_drops_old_relay_copies_only_on_the_mac(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, local_mode: bool
+) -> None:
+    """Building the router at start deletes the old relay copies in local mode only (SKY-1239).
 
     Args:
-        client: The test client.
-        hosted: The fake hosted server.
+        engine: Local database.
+        monkeypatch: Pytest fixture used to set local mode and record the cleanup.
+        local_mode: Whether the backend runs on the Mac.
     """
-    unknown = client.post("/local/hosted-link/connectors/webhook")
-    unlinked = client.post("/local/hosted-link/connectors/github")
+    cleaned: list[Engine] = []
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+    monkeypatch.setattr(hosted_link, "drop_old_relay_copies", cleaned.append)
 
-    assert (unknown.status_code, unknown.json()["code"]) == (404, "connectors.unknown_provider")
-    assert (unlinked.status_code, unlinked.json()["code"]) == (409, "hosted_link.not_linked")
-    assert hosted.calls == []
+    create_local_hosted_link_router(job_store=SimpleNamespace(engine=engine))
+
+    assert cleaned == ([engine] if local_mode else [])

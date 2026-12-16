@@ -415,9 +415,13 @@ def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchErr
         provider: The repository host.
 
     Returns:
-        The error with the advice to connect the host.
+        The error with the advice to connect the host, or on the Mac to give
+        its own git access to the host.
     """
     host = host_label(provider)
+    if settings.local_mode:
+        # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
+        return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
     return RepoFetchError(
         f"{error} Without a {host} connection, only a public repository can be read."
         f" Connect {host} to optimize a private repository."

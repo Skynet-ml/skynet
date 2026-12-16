@@ -54,6 +54,7 @@ from core.billing.runtime import UsagePendingError
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
+from core.connectors import github_repo, repo_hosts
 from core.connectors.github_publish import BranchConflictError, HardeningSummary, PublishedChange, RepoPublishError
 from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
@@ -1701,10 +1702,59 @@ def test_a_mac_clone_content_failure_keeps_its_message(
     assert str(raised.value) == reason
 
 
-def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
+def test_a_mac_run_with_no_saved_git_method_reads_no_vault(
+    provider: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no saved method, a Mac run clones with no Skynet token and never reads the vault (SKY-1239).
+
+    Git then uses only the Mac's own credentials, the same as Claude Code and Codex.
+
+    Args:
+        provider: The repository host.
+        tmp_path: An empty local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_hosts, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    tokens: list[str | None] = []
+
+    def fetch(repository: str, pinned: str, token: str | None, workdir: Path, **_: str) -> RepoSnapshot:
+        """Record the clone token and pack an empty tree.
+
+        Args:
+            repository: The repository to clone.
+            pinned: The pinned commit.
+            token: The clone token.
+            workdir: The scratch folder.
+            **_: The host keyword.
+
+        Returns:
+            A snapshot of an empty tree at the pinned commit.
+        """
+        tokens.append(token)
+        return RepoSnapshot(commit=pinned, archive=_tree(workdir, {}), readonly_paths=(), size_bytes=1)
+
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", fetch)
+    payload = _payload("c" * 40)
+    payload["target"]["repo"]["provider"] = provider
+
+    staged_payload, staged = repo_staging.stage_repository(payload, username="alice", binding_id="b", engine=None)
+
+    assert tokens == [None]
+    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
+    assert "extraheader" not in str(github_repo.git_auth_env(None))
+    staged.cleanup()
+
+
+def test_a_private_mac_repository_without_git_access_gives_the_gh_advice(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no saved method, a Mac run keeps today's token path, so this change breaks no run.
+    """A private repository that the Mac's git cannot read stops the run with the ``gh auth login`` advice.
 
     Args:
         tmp_path: An empty local state folder.
@@ -1712,12 +1762,30 @@ def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(
     """
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
+    monkeypatch.setattr(github_repo, "current_oauth_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
 
-    staged_payload, staged = _stage_with({}, monkeypatch)
+    def resolve(token: str | None, repository: str, branch: str | None) -> str:
+        """Refuse the lookup the way GitHub hides a private repository.
 
-    assert staged_payload["target"]["repo"]["commit"] == "c" * 40
-    staged.cleanup()
+        Args:
+            token: The lookup token.
+            repository: The repository to look up.
+            branch: The branch to pin.
+        """
+        assert token is None
+        raise RepoFetchError("GitHub could not find acme/app at 'main'.")
+
+    monkeypatch.setattr(repo_staging, "resolve_commit", resolve)
+    monkeypatch.setattr(repo_staging, "fetch_snapshot", _no_hosted_token)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload(None), username="alice", binding_id="b", engine=None)
+
+    message = str(raised.value)
+    assert "GitHub could not find acme/app" in message
+    assert "gh auth login" in message
+    assert "Connect GitHub" not in message
 
 
 def test_a_saved_git_method_outside_local_mode_keeps_the_token_path(

@@ -82,8 +82,6 @@ GITHUB_CASES_MAX_BYTES = 5 * 1024 * 1024
 REPO_PATH_MAX = 1024
 # macOS PATH_MAX; a local folder path is never longer.
 LOCAL_FOLDER_PATH_MAX = 1024
-# Providers whose hosted OAuth link the Mac app can copy (SKY-986).
-RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
 # The hosted MCP proxy answers these refusals when the connection must sign in again.
 HOSTED_AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
 # One hosted tool call reads a whole item from the provider, so a call may take long.
@@ -122,9 +120,6 @@ class ConnectorStatus(BaseModel):
         default=False, description="Whether the Google Picker can choose the files this OAuth link may read."
     )
     connected_at: str | None = None
-    relay_available: bool = Field(
-        default=False, description="Whether the Mac app can copy this OAuth link from the linked hosted account."
-    )
 
 
 class ConnectorListResponse(BaseModel):
@@ -391,8 +386,8 @@ def _serving_connection(engine: Any, username: str, provider: str) -> dict[str, 
 def hosted_connection(engine: Any, username: str, provider: str) -> dict[str, Any] | None:
     """Pick the hosted connection that serves a provider's dataset tools to this Mac.
 
-    A credential in the Mac's own vault (a pasted key, a local database, a
-    relay copy) wins, so that provider runs in process as before.
+    A credential in the Mac's own vault (a pasted key or a local database)
+    wins, so that provider runs in process as before.
 
     Args:
         engine: The local database engine.
@@ -630,7 +625,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The list envelope; one entry per supported provider.
         """
         entries: list[ConnectorStatus] = []
-        linked = settings.local_mode and hosted_link.link_status(job_store.engine, username) is not None
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
@@ -645,7 +639,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
                     oauth_available=available,
                     picker_available=registry.picker_available(provider),
                     connected_at=view.connected_at.isoformat() if view else None,
-                    relay_available=linked and not available and provider in RELAY_PROVIDERS,
                 )
             )
         return ConnectorListResponse(connectors=entries)

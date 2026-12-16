@@ -991,7 +991,7 @@ void test("mac: a finish slower than the focus wait shows no 'not finished' mess
   assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
 });
 
-/** One dataset link of `GET /connectors`, with its OAuth or relay path open or shut. */
+/** One dataset link of `GET /connectors`, with its OAuth path open or shut. */
 function link(provider: string, over: Partial<ConnectorStatus> = {}): ConnectorStatus {
   return {
     provider,
@@ -1000,7 +1000,6 @@ function link(provider: string, over: Partial<ConnectorStatus> = {}): ConnectorS
     account_label: null,
     auth_method: null,
     oauth_available: false,
-    relay_available: false,
     picker_available: false,
     connected_at: null,
     ...over,
@@ -1055,29 +1054,17 @@ void test("web: an OAuth dataset preset opens its sign-in in a new tab", async (
   assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
 });
 
-void test("mac: an OAuth dataset preset copies the web link, or sends the user to the web", async () => {
+// SKY-1239: the Mac copies no web link and opens no web page; a provider
+// with fields takes a pasted key there.
+void test("mac: a dataset preset with no OAuth app opens its key form and nothing else", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
-  links = [link("github", { relay_available: true })];
-  let relayed = false;
-  extra = (call) =>
-    call.method === "POST" && call.path === "/local/hosted-link/connectors/github"
-      ? { body: { connected: relayed } }
-      : undefined;
+  links = [link("github")];
   await mount();
   await click(byLabel("Connect GitHub"));
-  // Not connected on the web yet: the Mac opens the web app in the system browser.
-  assert.equal(opened.length, 1);
-  assert.match(String(opened[0]!.args[0]), /settings=connectors/);
-  assert.ok(!calls.some((c) => c.path.endsWith("/oauth/start")));
-  relayed = true;
-  connections = [dataset("github", "GitHub")];
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
-  await React.act(flush);
-  assert.equal(calls.filter((c) => c.path === "/local/hosted-link/connectors/github").length, 2);
-  assert.match(row("ds-github").textContent ?? "", /Connected/);
+  assert.ok(document.querySelector('[data-dataset-form="github"]'));
+  assert.equal(opened.length, 0);
+  assert.ok(!calls.some((c) => c.path.includes("/hosted-link/") || c.path.endsWith("/oauth/start")));
 });
 
 void test("a credential preset opens an empty form; an error shows a toast, a save reloads", async () => {
@@ -1175,21 +1162,20 @@ function linkRow(provider: string): HTMLElement {
   return el;
 }
 
-void test("a link with no dataset row (Mac copy of the web link) shows as connected and removes its credential", async () => {
+void test("a link with no dataset row (a pasted key) shows as connected and removes its credential", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
   links = [
     link("github", {
-      relay_available: true,
       connected: true,
       status: "connected",
       account_label: "octo-user",
-      auth_method: "oauth_relay",
+      auth_method: "token",
     }),
   ];
   extra = (call) => {
     if (call.method !== "DELETE" || call.path !== "/connectors/github") return undefined;
-    links = [link("github", { relay_available: true })];
+    links = [link("github")];
     return { body: { connectors: links } };
   };
   await mount();

@@ -13,11 +13,12 @@ from types import ModuleType
 from typing import Any
 
 from ..api.errors import DomainError
+from ..config import settings
 from . import bitbucket, github, gitlab
 from .github_create_repo import CreatedRepository, checked_paths, push_initial_commit
 from .github_create_repo import create_repository as github_create_repository
 from .github_publish import HardeningSummary, PublishedChange, open_pull_request
-from .github_repo import RepoFetchError
+from .github_repo import RepoFetchError, mac_git_advice
 from .github_repo import resolve_commit as github_resolve_commit
 from .oauth import current_oauth_token
 from .transport import label
@@ -76,6 +77,18 @@ def git_kwargs(provider: str) -> dict[str, str]:
     return {} if provider == DEFAULT_PROVIDER else {"provider": provider}
 
 
+def mac_advice(provider: str | None) -> str:
+    """Tell a Mac user how to give this Mac's own git access to a repository host.
+
+    Args:
+        provider: The repository host.
+
+    Returns:
+        The advice sentence, with the host's name.
+    """
+    return mac_git_advice(getattr(host(provider), "WEB_URL", "https://github.com").removeprefix("https://"))
+
+
 def host_token(engine: Any, username: str, provider: str | None) -> str:
     """Return a usable token from the user's connection to a repository host.
 
@@ -88,9 +101,14 @@ def host_token(engine: Any, username: str, provider: str | None) -> str:
         The bearer token, refreshed when an OAuth token went stale.
 
     Raises:
-        RepoFetchError: When the host is not connected or the link expired.
+        RepoFetchError: When the host is not connected or the link expired, and
+            always on the Mac (``local_mode``), which holds no host token.
     """
     module = host(provider)
+    if settings.local_mode:
+        # The Mac uses its own git credentials, like Claude Code and Codex, and never a hosted token (SKY-1239).
+        name = label(module.PROVIDER)
+        raise RepoFetchError(f"This Mac has no git access to {name}. {mac_advice(provider)}")
     try:
         return current_oauth_token(module.oauth_app(), ConnectorVault(engine), username)
     except DomainError as error:

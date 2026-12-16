@@ -8,7 +8,6 @@ import cycle through the API routers.
 from __future__ import annotations
 
 from ..api.errors import DomainError
-from ..local import connector_relay
 from . import oauth as generic_oauth
 from . import registry
 from .transport import label
@@ -34,9 +33,8 @@ def connector_secret(vault: ConnectorVault, username: str, provider: str) -> Con
     secret = vault.resolve(username, provider)
     if secret is None:
         raise DomainError("connectors.not_connected", status=409, provider=label(provider))
-    if secret.auth_method == "oauth" or connector_relay.is_relay(secret):
+    if secret.auth_method == "oauth":
         token = generic_oauth.current_oauth_token(module.oauth_app(), vault, username)
-        # Provider code branches on "oauth"; a relayed token is the same kind of grant.
         secret = ConnectorSecret(
             access_token=token,
             refresh_token=secret.refresh_token,

@@ -156,3 +156,37 @@ def test_create_repository_with_files_checks_paths_before_the_host(monkeypatch: 
     monkeypatch.setattr(gitlab, "create_repository", lambda *_a, **_k: pytest.fail("host called"))
     with pytest.raises(RepoCreateError):
         repo_hosts.create_repository_with_files("gitlab", "tok", "app", {"../x": "y"}, private=True)
+
+
+@pytest.mark.parametrize(("provider", "host"), [("gitlab", "gitlab.com"), ("bitbucket", "bitbucket.org")])
+def test_the_mac_never_reads_a_host_token_from_the_vault(
+    monkeypatch: pytest.MonkeyPatch, provider: str, host: str
+) -> None:
+    """On the Mac, ``host_token`` refuses with the git credentials advice and reads no vault (SKY-1239).
+
+    Args:
+        monkeypatch: Pytest fixture used to set local mode and watch the vault.
+        provider: The repository host.
+        host: The host name the advice names.
+    """
+
+    def read(*_: Any) -> str:
+        """Fail the test when the vault is read.
+
+        Args:
+            *_: Ignored arguments.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("The Mac must not read a git token from the vault.")
+
+    monkeypatch.setattr(repo_hosts.settings, "local_mode", True)
+    monkeypatch.setattr(repo_hosts, "current_oauth_token", read)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_hosts.host_token(None, "alice", provider)
+
+    message = str(raised.value)
+    assert f"git credentials or an SSH key for {host} on this Mac" in message
+    assert "gh auth login" not in message
