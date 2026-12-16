@@ -510,6 +510,10 @@ def create_mcp_connections_router() -> APIRouter:
                 tool name ``DEFAULT_MODE_KEY``.
         """
         _owned(user, connection_id)
+        # The setters commit one by one, so refuse the reserved name before
+        # any of them runs; else ``enabled`` and earlier tools would change.
+        if DEFAULT_MODE_KEY in (body.tool_approvals or {}):
+            raise _http_error(McpOAuthError("mcp_connection.invalid_tool_approval", 422))
         # Each setter answers False when a parallel delete removed the row.
         found = body.enabled is None or set_enabled(user.username, connection_id, body.enabled)
         try:

@@ -613,6 +613,20 @@ def test_update_sets_enabled_and_tool_approvals(api: TestClient, oauth_server: O
     assert view["tool_approvals"] == {"*": "auto"}
 
 
+def test_an_update_with_the_reserved_tool_name_changes_nothing(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Refuse the whole update when one tool name is the row default key, before any field changes."""
+    connection_id = _connect(api, oauth_server)
+
+    answer = api.patch(
+        f"/mcp/connections/{connection_id}",
+        json={"enabled": False, "tool_approvals": {"add": "prompt", "*": "prompt"}},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.invalid_tool_approval")
+    [view] = api.get("/mcp/connections").json()["connections"]
+    assert (view["enabled"], view["tool_approvals"]) == (True, {"*": "auto"})
+
+
 def test_approvals_reset_when_a_sign_in_moves_the_name_to_another_server(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811
