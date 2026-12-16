@@ -210,7 +210,7 @@ def git_auth_env(token: str | None, host: str = GITHUB_HOST, user: str = "x-acce
 
     Args:
         token: Host token; ``None`` for a public or local remote.
-        host: Origin, or origin and owner path, the header is scoped to, so other remotes never see it.
+        host: Origin the header is scoped to, so other remotes never see it.
         user: Basic-auth user name the host expects with a token.
 
     Returns:
@@ -365,17 +365,15 @@ def fetch_snapshot(
     # A hostile repository can name a local path as a submodule and copy a host
     # repository into the snapshot (CVE-2022-39253, SKY-1250). Only a local test remote may.
     local = remote is not None and remote.startswith("file://")
-    # The token reads every repository the user can, so a submodule of another owner could copy
-    # a private repository into the run (SKY-1252). git and Git LFS send the header only under
-    # the run owner's path; another owner's submodule clones without it, so only a public one works.
-    scope = f"{origin}/{repository.split('/')[0]}" if provider == "github" else origin
     return clone_snapshot(
         commit,
         workdir,
         remote or f"{origin}/{repository}.git",
-        git_auth_env(token, scope, user),
+        git_auth_env(token, origin, user),
         allow_local_submodules=local,
         lfs_url=None if local else f"{origin}/{repository}.git/info/lfs",
+        token_owner=repository.split("/")[0] if provider == "github" else None,
+        api_token=token,
     )
 
 
@@ -388,6 +386,8 @@ def clone_snapshot(
     lfs_url: str | None,
     allow_local_submodules: bool = False,
     github_submodules_only: bool = False,
+    token_owner: str | None = None,
+    api_token: str | None = None,
 ) -> RepoSnapshot:
     """Clone ``remote`` at ``commit`` with a ready git environment, then pack the tree.
 
@@ -410,13 +410,18 @@ def clone_snapshot(
             on github.com. The Mac's own git passes ``True``: its credentials
             reach every host and every repository the user can read, not only
             the one repository a token scopes.
+        token_owner: The github.com owner whose repositories alone may use the
+            credentials of ``environment``. Every other submodule clones with
+            no credential at all. ``None`` clones every submodule with ``environment``.
+        api_token: GitHub token for the repository lookup of ``token_owner``'s submodules.
 
     Returns:
         The packed snapshot.
 
     Raises:
         RepoSubmoduleError: When ``github_submodules_only`` is set and a
-            submodule points anywhere else.
+            submodule points anywhere else, or when ``token_owner`` is set and
+            a submodule outside that owner's repositories cannot be read without a credential.
         RepoFetchError: When the clone fails, LFS content cannot be fetched,
             or the packed tree is larger than the limit.
     """
@@ -434,6 +439,10 @@ def clone_snapshot(
         repository = _github_submodule(remote, None)
         owner = None if repository is None else repository.split("/")[0]
         _update_github_submodules(checkout, repository, owner, environment, file_protocol)
+    elif token_owner is not None:
+        anonymous = _anonymous_env(workdir / "no-credentials")
+        repository = _github_submodule(remote, None)
+        _update_owner_submodules(checkout, repository, token_owner, api_token, environment, anonymous, file_protocol)
     else:
         _git(
             ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--init", "--recursive"],
@@ -508,6 +517,146 @@ def _github_submodule(url: str, parent: str | None) -> str | None:
     return "/".join(parts)
 
 
+def _gitmodules(root: Path, environment: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Read the ``url`` and ``path`` of each submodule in ``.gitmodules``.
+
+    Args:
+        root: The checkout that holds ``.gitmodules``.
+        environment: Git environment.
+
+    Returns:
+        Submodule name to its ``url`` and ``path`` fields.
+    """
+    entries: dict[str, dict[str, str]] = {}
+    # --null keeps a value with a line break from posing as a second entry.
+    for record in _git(["config", "--file", ".gitmodules", "--null", "--list"], root, environment).split("\0"):
+        key, _, value = record.partition("\n")
+        name, _, field = key.removeprefix("submodule.").rpartition(".")
+        if key.startswith("submodule.") and field in {"url", "path"}:
+            entries.setdefault(name, {})[field] = value
+    return entries
+
+
+def _anonymous_env(home: Path) -> dict[str, str]:
+    """Build a git environment that holds no credential of the user or of Skynet.
+
+    Args:
+        home: An empty folder to create and use as ``HOME``, so no ``.netrc`` or user git config is read.
+
+    Returns:
+        The environment: no auth header, no credential helper, no askpass and no SSH.
+    """
+    home.mkdir(parents=True, exist_ok=True)
+    return {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        # An empty GIT_ASKPASS also stops git from trying SSH_ASKPASS.
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS": "",
+        "GIT_CONFIG_COUNT": "2",
+        "GIT_CONFIG_KEY_0": "credential.helper",
+        "GIT_CONFIG_VALUE_0": "",
+        # SSH would sign in with the machine's SSH agent or keys.
+        "GIT_CONFIG_KEY_1": "protocol.ssh.allow",
+        "GIT_CONFIG_VALUE_1": "never",
+    }
+
+
+def _owner_repository(token: str | None, repository: str, owner: str) -> str | None:
+    """Return the repository's current ``owner/name`` when GitHub says ``owner`` holds it.
+
+    GitHub serves a moved repository at its old path, and git sends the auth header on
+    that redirect, so the path as written does not prove the owner.
+
+    Args:
+        token: GitHub token, or ``None`` for an anonymous lookup.
+        repository: ``owner/name`` as the submodule URL writes it.
+        owner: The run's github.com owner.
+
+    Returns:
+        The current ``owner/name``, or ``None`` when the lookup fails or another owner holds it.
+    """
+    try:
+        body = get_json(_repo_url(*repository.split("/")), provider=PROVIDER, headers=_headers(token))
+    except DomainError:
+        return None
+    name = body.get("full_name") if isinstance(body, dict) else None
+    current = _github_submodule(f"{GITHUB_HOST}/{name}", None) if isinstance(name, str) else None
+    if current is None or current.split("/")[0].lower() != owner.lower():
+        return None
+    return current
+
+
+def _update_owner_submodules(
+    root: Path,
+    repository: str | None,
+    owner: str,
+    token: str | None,
+    environment: dict[str, str],
+    anonymous: dict[str, str],
+    file_protocol: str,
+) -> None:
+    """Check out the submodules level by level, with credentials only for the run owner's repositories.
+
+    A github.com submodule clones from its canonical HTTPS URL, so neither a redirect
+    nor an SSH form of the URL can carry the credentials elsewhere (SKY-1252).
+
+    Args:
+        root: The checkout that holds the submodules.
+        repository: ``owner/name`` of that checkout on github.com, or ``None``.
+        owner: The run's github.com owner.
+        token: GitHub token for the repository lookup.
+        environment: Git environment with the run's credentials.
+        anonymous: Git environment with no credential, see :func:`_anonymous_env`.
+        file_protocol: The ``protocol.file.allow`` value.
+
+    Raises:
+        RepoSubmoduleError: When a submodule outside the owner's repositories cannot be read without a credential.
+    """
+    if not (root / ".gitmodules").is_file():
+        return
+    origin = git_host("github")[0]
+    gitlinks = {
+        line.partition("\t")[2]
+        for line in _git(["ls-files", "--stage", "-z"], root, environment).split("\0")
+        if line.startswith("160000 ")
+    }
+    resolved: dict[str, str | None] = {}
+    for name, entry in _gitmodules(root, environment).items():
+        path, url = entry.get("path", name).strip("/"), entry.get("url", "")
+        if path not in gitlinks:
+            continue
+        submodule = _github_submodule(url, repository)
+        current = None
+        if submodule is not None and submodule.split("/")[0].lower() == owner.lower():
+            current = _owner_repository(token, submodule, owner)
+        signed_in = current is not None
+        _git(["submodule", "init", "--", path], root, environment)
+        if current or submodule:
+            _git(["config", f"submodule.{name}.url", f"{origin}/{current or submodule}.git"], root, environment)
+        try:
+            _git(
+                ["-c", f"protocol.file.allow={file_protocol}", "submodule", "update", "--", path],
+                root,
+                environment if signed_in else anonymous,
+            )
+        except RepoFetchError as error:
+            if signed_in:
+                raise
+            raise RepoSubmoduleError(
+                f"The submodule '{path}' points at {url}. GitHub does not confirm it as a repository "
+                f"of {owner}, so Skynet fetches it without your sign-in, and it cannot be read that way. "
+                f"Make it public, or move it to {owner}. ({error})"
+            ) from error
+        resolved[path] = current or submodule
+    for path, submodule in resolved.items():
+        _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol)
+
+
 def _update_github_submodules(
     root: Path, repository: str | None, owner: str | None, environment: dict[str, str], file_protocol: str
 ) -> None:
@@ -526,13 +675,7 @@ def _update_github_submodules(
     """
     if not (root / ".gitmodules").is_file():
         return
-    entries: dict[str, dict[str, str]] = {}
-    # --null keeps a value with a line break from posing as a second entry.
-    for record in _git(["config", "--file", ".gitmodules", "--null", "--list"], root, environment).split("\0"):
-        key, _, value = record.partition("\n")
-        name, _, field = key.removeprefix("submodule.").rpartition(".")
-        if key.startswith("submodule.") and field in {"url", "path"}:
-            entries.setdefault(name, {})[field] = value
+    entries = _gitmodules(root, environment)
     resolved = {}
     for name, entry in entries.items():
         url = entry.get("url", "")

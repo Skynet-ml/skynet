@@ -484,52 +484,105 @@ def test_auth_is_a_scoped_header_in_the_environment() -> None:
 
 
 class _RecordAuth(BaseHTTPRequestHandler):
-    """Answer every request with 404 and record each path with whether it carried a token."""
+    """Ask for a sign-in like GitHub, refuse every signed-in request, and record each credential."""
 
-    seen: list[tuple[str, bool]] = []
+    seen: list[tuple[str, str | None]] = []
 
     def do_GET(self) -> None:
-        """Record the request and refuse it, as GitHub does for a private repository without a token."""
-        self.seen.append((self.path, "Authorization" in self.headers))
-        self.send_response(404)
+        """Record the path and the credential, then ask for a sign-in or refuse the request."""
+        header = self.headers.get("Authorization")
+        self.seen.append((self.path, base64.b64decode(header.split(" ")[-1]).decode() if header else None))
+        self.send_response(404 if header else 401)
+        if not header:
+            self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
         self.end_headers()
 
     def log_message(self, format: str, *args: Any) -> None:
         """Keep the test output clean."""
 
 
-@pytest.mark.parametrize(("owner", "token_sent"), [("acme", True), ("victim", False)])
-def test_fetch_sends_the_token_only_to_the_run_owners_submodules(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str, token_sent: bool
+@pytest.mark.parametrize(
+    ("written", "canonical", "token", "fetched", "credential"),
+    [
+        ("acme/lib", "acme/lib", "ghp_token", "acme/lib", "x-access-token:ghp_token"),
+        ("Acme/lib", "acme/lib", "ghp_token", "acme/lib", "x-access-token:ghp_token"),
+        ("victim/private", None, "ghp_token", "victim/private", None),
+        ("victim/private", None, None, "victim/private", None),
+        ("acme/moved", "victim/moved", "ghp_token", "acme/moved", None),
+    ],
+)
+def test_fetch_signs_in_only_to_the_run_owners_submodules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    written: str,
+    canonical: str | None,
+    token: str | None,
+    fetched: str,
+    credential: str | None,
 ) -> None:
-    """A submodule of another owner gets no token, so it cannot copy that owner's private repository (SKY-1252).
+    """A submodule outside the run owner's repositories clones with no credential at all (SKY-1252).
+
+    The user's own credential helper must not sign it in either, and a repository that
+    moved away from the owner (GitHub redirects its old path) counts as another owner's.
 
     Args:
         tmp_path: Scratch folder.
-        monkeypatch: Points the github.com origin at a local server and hides the user's git config.
-        owner: Owner of the submodule's repository.
-        token_sent: Whether git may send the token for that submodule.
+        monkeypatch: Points github.com at a local server, fakes the API, and sets a credential helper.
+        written: ``owner/name`` in the submodule's github.com URL.
+        canonical: ``full_name`` the GitHub API reports, or ``None`` when it does not show the repository.
+        token: The run's GitHub token.
+        fetched: ``owner/name`` git must fetch.
+        credential: The only ``user:password`` git may send, or ``None``.
     """
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".gitconfig").write_text(
+        '[credential]\n\thelper = "!f() { echo username=u; echo password=helper-secret; }; f"\n'
+    )
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     _RecordAuth.seen = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"http://127.0.0.1:{server.server_address[1]}"
     monkeypatch.setitem(github_repo.GIT_HOSTS, "github", (origin, "x-access-token"))
+    asked: list[str] = []
+
+    def lookup(url: str, **_kwargs: Any) -> dict[str, str]:
+        """Answer the repository lookup with ``canonical``.
+
+        Args:
+            url: The API URL.
+            **_kwargs: Provider and headers.
+
+        Returns:
+            The repository, or an empty body when the API does not show it.
+        """
+        asked.append(url)
+        return {"full_name": canonical} if canonical else {}
+
+    monkeypatch.setattr(github_repo, "get_json", lookup)
     _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
-    pinned = _app_with_submodule(tmp_path / "app", f"{origin}/{owner}/private.git", library_commit)
+    pinned = _app_with_submodule(tmp_path / "app", f"https://github.com/{written}.git", library_commit)
 
     try:
-        with pytest.raises(RepoFetchError, match="clone 'lib'"):
-            fetch_snapshot("acme/app", pinned, "ghp_token", tmp_path / "work", remote=f"file://{tmp_path}/app")
+        with pytest.raises(RepoFetchError, match="'lib'") as raised:
+            fetch_snapshot("acme/app", pinned, token, tmp_path / "work", remote=f"file://{tmp_path}/app")
     finally:
         server.shutdown()
         server.server_close()
 
     assert _RecordAuth.seen
-    assert all(path.startswith(f"/{owner}/private.git/") for path, _ in _RecordAuth.seen)
-    assert {sent for _, sent in _RecordAuth.seen} == {token_sent}
+    assert all(path.startswith(f"/{fetched}.git/") for path, _ in _RecordAuth.seen)
+    assert {sent for _, sent in _RecordAuth.seen} - {None} == ({credential} if credential else set())
+    assert "helper-secret" not in str(raised.value)
+    if credential is None:
+        assert isinstance(raised.value, RepoSubmoduleError)
+        assert "without your sign-in" in str(raised.value)
+    else:
+        assert asked == [f"{github.API_URL}/repos/{written.split('/')[0]}/lib"]
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:
