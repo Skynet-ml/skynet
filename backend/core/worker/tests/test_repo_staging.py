@@ -121,6 +121,17 @@ from core.worker.tests.conftest import PINNED_STEP_ENGINES
 
 
 @pytest.fixture(autouse=True)
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own git config out of the real git commands; a test may set its own.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
+@pytest.fixture(autouse=True)
 def _local_boxes_run_without_root(monkeypatch: pytest.MonkeyPatch) -> None:
     """Drop the scorer's root flag in a local box, which refuses root on the developer's machine.
 

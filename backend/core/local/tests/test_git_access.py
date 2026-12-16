@@ -16,6 +16,17 @@ from .. import git_access
 _SHA = "b" * 40
 
 
+@pytest.fixture(autouse=True)
+def _no_user_git_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own git config out of the real git commands; a test may set its own.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+
 class _FakeRun:
     """Stand in for ``subprocess.run`` and answer each command from a table."""
 
@@ -228,6 +239,11 @@ def test_a_github_url_on_the_other_transport_uses_the_picked_one(
     [
         ("gh", '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
         ("credential_helper", '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
+        (
+            "ssh",
+            '[url "https://someone:not-a-real-secret@github.com/"]\n\tinsteadOf = git@github.com:\n',
+            "the GitHub CLI (gh) login",
+        ),
         ("ssh", '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n', "the GitHub CLI (gh) login"),
     ],
 )
@@ -246,8 +262,7 @@ def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_pick_a
     (tmp_path / ".gitconfig").write_text(rule, encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / ".gitconfig"))
     monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
 
     with pytest.raises(RepoFetchError, match="insteadOf") as caught:
@@ -255,6 +270,9 @@ def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_pick_a
 
     assert pick in str(caught.value)
     assert git_access.NO_ACCESS_ADVICE not in str(caught.value)
+    # A rewritten URL may carry a password or token, so the message never shows it.
+    assert "github.com/acme" not in str(caught.value)
+    assert "not-a-real-secret" not in str(caught.value)
 
 
 def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:

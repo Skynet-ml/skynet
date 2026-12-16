@@ -262,9 +262,10 @@ def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]
     else:
         moved, pick = url.startswith(("git@", "ssh://")), _LABELS["ssh"]
     if found.returncode == 0 and moved:
+        # The rewritten URL may hold a password or token, so the message does not show it.
         raise RepoFetchError(
-            f"This Mac's git config has a url.insteadOf rule that changes {remote} to {url}, "
-            f"so {_LABELS[method]} cannot read it. Pick {pick} instead, or remove that rule."
+            "This Mac's git config has a url.insteadOf rule that moves github.com to the other transport, "
+            f"so {_LABELS[method]} cannot read the repository. Pick {pick} instead, or remove that rule."
         )
 
 
