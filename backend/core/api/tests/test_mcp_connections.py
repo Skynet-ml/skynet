@@ -732,6 +732,7 @@ def test_a_server_failure_after_a_refused_event_stream_is_not_an_auth_error(
     answer = api.get(f"/mcp/connections/{connection_id}/tools")
 
     assert (answer.status_code, answer.json()["code"]) == (502, "mcp_connection.tools_unavailable")
+    assert oauth_server.get_answered.is_set()
     view = mcp_oauth_client.get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "connected"
