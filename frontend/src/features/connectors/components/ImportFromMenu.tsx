@@ -14,10 +14,10 @@ import {
 import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { useSettingsModal } from "@/features/settings";
-import { useMcpConnections } from "../hooks/use-connectors";
+import { useConnectors, useMcpConnections } from "../hooks/use-connectors";
 import { ConnectorImportDialog } from "./ConnectorImportDialog";
 import { HuggingFaceImportDialog } from "./HuggingFaceImportDialog";
-import { IMPORT_GROUPS, categoryLabel, providerMeta } from "./providers";
+import { IMPORT_GROUPS, categoryLabel, importProviders, providerMeta } from "./providers";
 
 /** Props for {@link ImportFromMenu}. */
 export interface ImportFromMenuProps {
@@ -47,14 +47,9 @@ export function ImportFromMenu({
   // The connections are fetched the first time the menu opens, and again on every open.
   const [menuOpened, setMenuOpened] = React.useState(false);
   const { connections, refetch } = useMcpConnections(menuOpened);
+  const links = useConnectors(menuOpened);
   const settingsModal = useSettingsModal();
-  // A dataset connection has the provider's name and no server URL. Only a
-  // connected and enabled one can import.
-  const ready = new Set(
-    connections
-      .filter((c) => !c.server_url && c.enabled && c.status === "connected")
-      .map((c) => c.name),
-  );
+  const ready = importProviders(connections, links.byProvider);
   const groups = IMPORT_GROUPS.map((group) => ({
     ...group,
     providers: group.providers.filter((id) => ready.has(id)),
@@ -72,6 +67,7 @@ export function ImportFromMenu({
           if (!open) return;
           setMenuOpened(true);
           refetch();
+          links.refetch();
         }}
       >
         <DropdownMenuTrigger asChild>
@@ -82,9 +78,6 @@ export function ImportFromMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[15rem]">
-          {groups.length === 0 && (
-            <DropdownMenuItem disabled>{msg("connector_import.none")}</DropdownMenuItem>
-          )}
           {groups.map((group, index) => (
             <React.Fragment key={group.category}>
               {index > 0 && <DropdownMenuSeparator />}

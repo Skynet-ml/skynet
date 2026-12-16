@@ -1052,10 +1052,7 @@ void test("mac: an OAuth dataset preset copies the web link, or sends the user t
     dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
   });
   await React.act(flush);
-  assert.equal(
-    calls.filter((c) => c.path === "/local/hosted-link/connectors/github").length,
-    2,
-  );
+  assert.equal(calls.filter((c) => c.path === "/local/hosted-link/connectors/github").length, 2);
   assert.match(row("ds-github").textContent ?? "", /Connected/);
 });
 
@@ -1100,14 +1097,17 @@ void test("a dataset row reconnect with a form opens the form on the row, empty"
   assert.equal(form.querySelector<HTMLInputElement>("#connector-postgres-url")?.value, "");
 });
 
-void test("disconnect of a dataset row deletes it with the MCP endpoint", async () => {
+void test("disconnect of a dataset row deletes it and the stored credential", async () => {
   connections = [dataset("github", "GitHub")];
   links = [link("github", { oauth_available: true, connected: true, status: "connected" })];
   extra = (call) => {
     if (call.method !== "DELETE") return undefined;
     connections = [];
-    links = [link("github", { oauth_available: true })];
-    return { status: 204, body: null };
+    // The row delete keeps a repository host's token; only the credential delete removes it.
+    if (call.path === "/connectors/github") links = [link("github", { oauth_available: true })];
+    return call.path.startsWith("/connectors/")
+      ? { body: { connectors: links } }
+      : { status: 204, body: null };
   };
   await mount();
   await click(byLabel("Disconnect GitHub"));
@@ -1120,7 +1120,7 @@ void test("disconnect of a dataset row deletes it with the MCP endpoint", async 
   await click(confirm);
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/mcp/connections/ds-github"],
+    ["/mcp/connections/ds-github", "/connectors/github"],
   );
   assert.ok(!document.querySelector('[data-mcp-connection="ds-github"]'));
   // The preset comes back under the directory.
@@ -1132,4 +1132,126 @@ void test("a deep link to a credential provider opens its form", async () => {
   links = [link("postgres")];
   await mount("postgres");
   assert.ok(document.querySelector('[data-dataset-form="postgres"]'));
+});
+
+/** Click the danger button of the open confirm dialog. */
+async function confirmDialog() {
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === "Disconnect",
+  );
+  assert.ok(confirm);
+  await click(confirm);
+}
+
+function linkRow(provider: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[data-dataset-link="${provider}"]`);
+  assert.ok(el, `no link row ${provider}`);
+  return el;
+}
+
+void test("a link with no dataset row (Mac copy of the web link) shows as connected and removes its credential", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  connections = [];
+  links = [
+    link("github", {
+      relay_available: true,
+      connected: true,
+      status: "connected",
+      account_label: "octo-user",
+      auth_method: "oauth_relay",
+    }),
+  ];
+  extra = (call) => {
+    if (call.method !== "DELETE" || call.path !== "/connectors/github") return undefined;
+    links = [link("github", { relay_available: true })];
+    return { body: { connectors: links } };
+  };
+  await mount();
+  const el = linkRow("github");
+  assert.match(el.textContent ?? "", /Connected/);
+  assert.match(el.textContent ?? "", /octo-user/);
+  assert.match(el.textContent ?? "", /Built in by Skynet/);
+  assert.ok(!document.querySelector('[aria-label="Connect GitHub"]'));
+  await click(byLabel("Disconnect GitHub"));
+  await confirmDialog();
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ["/connectors/github"],
+  );
+  assert.ok(!document.querySelector('[data-dataset-link="github"]'));
+  assert.ok(byLabel("Connect GitHub"));
+});
+
+void test("a sign-in provider with fields offers sign-in and a pasted key, also on reconnect", async () => {
+  connections = [dataset("gitlab", "GitLab", { status: "needs_auth" })];
+  links = [link("github", { oauth_available: true }), link("gitlab", { oauth_available: true })];
+  await mount();
+  // Directory: the sign-in button and the key form.
+  assert.ok(byLabel("Connect GitHub"));
+  await click(byLabel("Add a key for GitHub"));
+  assert.ok(document.querySelector('[data-dataset-form="github"]'));
+  assert.equal(opened.length, 0);
+  // Reconnect on the row: both ways again, and the form opens on the row.
+  assert.ok(byLabel("Reconnect GitLab"));
+  await click(byLabel("Add a key for GitLab"));
+  assert.ok(row("ds-gitlab").querySelector('[data-dataset-form="gitlab"]'));
+});
+
+void test("a rejected credential shows the account, the hint and both reconnect ways", async () => {
+  connections = [dataset("github", "GitHub")];
+  links = [
+    link("github", {
+      oauth_available: true,
+      connected: true,
+      status: "invalid",
+      account_label: "octo-user",
+    }),
+  ];
+  await mount();
+  const el = row("ds-github");
+  assert.match(el.textContent ?? "", /octo-user/);
+  assert.match(el.textContent ?? "", /GitHub rejected the stored credentials/);
+  assert.ok(byLabel("Reconnect GitHub"));
+  assert.ok(byLabel("Add a key for GitHub"));
+});
+
+void test("a custom server with a provider's name does not hide the provider's link", async () => {
+  connections = [connection({ id: GITHUB_ID, name: "notion", title: "My Notion" })];
+  links = [link("notion", { oauth_available: true })];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/connectors/notion/oauth/start"
+      ? { body: { authorize_url: "https://api.notion.com/v1/oauth/authorize?x=1" } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Notion"));
+  assert.equal(opened.length, 1);
+  // The backend links the provider but makes no dataset row; the link still shows.
+  links = [link("notion", { oauth_available: true, connected: true, status: "connected" })];
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(flush);
+  assert.ok(row(GITHUB_ID));
+  assert.match(linkRow("notion").textContent ?? "", /Connected/);
+  assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
+});
+
+void test("when the links fail to load, the list shows the error and a retry", async () => {
+  connections = [dataset("notion", "Notion", { status: "needs_auth" })];
+  let fail = true;
+  extra = (call) =>
+    call.method === "GET" && call.path === "/connectors" && fail
+      ? { status: 500, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.match(document.body.textContent ?? "", /Couldn't load your connectors/);
+  // With no sign-in known, reconnect still opens the key form on the row.
+  await click(byLabel("Reconnect Notion"));
+  assert.ok(row("ds-notion").querySelector('[data-dataset-form="notion"]'));
+  fail = false;
+  links = [link("notion", { oauth_available: true })];
+  await click(byLabel("Retry"));
+  assert.doesNotMatch(document.body.textContent ?? "", /Couldn't load your connectors/);
 });

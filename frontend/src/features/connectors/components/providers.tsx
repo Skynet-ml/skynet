@@ -30,6 +30,8 @@ import {
   startHuggingFaceOAuth,
   type ConnectorListResponse,
   type ConnectorProvider,
+  type ConnectorStatus,
+  type McpConnection,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
@@ -75,13 +77,7 @@ export const PROVIDER_GROUPS: Array<{
   { category: "hubs", providers: ["huggingface", "kaggle"] },
   {
     category: "files",
-    providers: [
-      "google_drive",
-      "github",
-      "gitlab",
-      "bitbucket",
-      "gcs",
-    ],
+    providers: ["google_drive", "github", "gitlab", "bitbucket", "gcs"],
   },
   { category: "docs", providers: ["google_sheets", "notion"] },
   {
@@ -102,6 +98,28 @@ export const IMPORT_GROUPS = PROVIDER_GROUPS.map((group) => ({
   ...group,
   providers: group.providers.filter((id) => !REPO_ONLY_PROVIDERS.has(id)),
 }));
+
+/**
+ * The providers that can import now. A dataset row (the provider's name, no
+ * server URL) imports only while it is connected and on. A provider with no
+ * dataset row imports when its link status says it is linked: a Mac copy of
+ * the web link and a remote connection that serves it make no row. Hugging
+ * Face imports public datasets with no link, so it is always listed.
+ */
+export function importProviders(
+  connections: McpConnection[],
+  byProvider: (provider: ConnectorProvider) => ConnectorStatus | null,
+): Set<ConnectorProvider> {
+  const ready = new Set<ConnectorProvider>(["huggingface"]);
+  for (const group of IMPORT_GROUPS) {
+    for (const id of group.providers) {
+      const row = connections.find((c) => !c.server_url && c.name === id);
+      if (row ? row.enabled && row.status === "connected" : byProvider(id)?.connected === true)
+        ready.add(id);
+    }
+  }
+  return ready;
+}
 
 /** Translated heading of one section. */
 export function categoryLabel(category: ProviderCategory): string {

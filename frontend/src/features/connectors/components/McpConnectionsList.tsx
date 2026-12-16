@@ -11,6 +11,8 @@ import {
   finishMcpConnection,
   getMcpDirectory,
   reconnectMcpConnection,
+  removeConnector,
+  removeHuggingFaceConnector,
   updateMcpConnection,
   type McpClientApp,
   type McpConnection,
@@ -32,7 +34,7 @@ import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, CircleNotch, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
+import { ArrowsClockwise, CircleNotch, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -157,14 +159,90 @@ function datasetProvider(connection: McpConnection): ConnectorProvider | null {
   return DATASET_PROVIDERS.find((id) => id === connection.name) ?? null;
 }
 
-/** How a dataset connector links: OAuth on the web, a copy of the web link on the Mac, or pasted credentials. */
-type DatasetMode = "oauth" | "relay" | "form";
+/** How a dataset connector signs in: OAuth on the web, or a copy of the web link on the Mac. */
+type DatasetSignIn = "oauth" | "relay";
 
-function datasetMode(meta: ProviderMeta, status: ConnectorStatus | null): DatasetMode | null {
+/** The sign-in of a dataset connector; pasted credentials stay a second way when it has fields. */
+function datasetSignIn(meta: ProviderMeta, status: ConnectorStatus | null): DatasetSignIn | null {
   if (meta.oauthButton && status?.oauth_available) return "oauth";
   // The Mac app has no OAuth apps; it copies the link the user made on the hosted account (SKY-986).
   if (meta.oauthButton && status?.relay_available) return "relay";
-  return meta.fields.length > 0 ? "form" : null;
+  return null;
+}
+
+/**
+ * Forget a provider's stored credential. Deleting a dataset row keeps a
+ * repository host's token, because repository reads use it; the user still
+ * removes it here.
+ */
+function removeLink(id: ConnectorProvider) {
+  return id === "huggingface" ? removeHuggingFaceConnector() : removeConnector(id);
+}
+
+/** The account line of a linked provider, and the hint for a credential that the provider rejected. */
+function LinkDetails({ meta, link }: { meta: ProviderMeta; link: ConnectorStatus | null }) {
+  return (
+    <>
+      {link?.connected && link.account_label && (
+        <span dir="auto" className="min-w-0 break-all text-start text-xs text-muted-foreground">
+          {link.account_label}
+        </span>
+      )}
+      {link?.connected && link.status === "invalid" && (
+        <span role="alert" className="text-start text-xs text-destructive">
+          {formatMsg("connectors.reconnect_hint", { provider: meta.name })}
+        </span>
+      )}
+    </>
+  );
+}
+
+/** The reconnect actions of a dataset connector: its sign-in, and the credential form when it has fields. */
+function DatasetReconnect({
+  meta,
+  label,
+  busy,
+  signIn,
+  onReconnect,
+  onAddKey,
+}: {
+  meta: ProviderMeta;
+  label: string;
+  busy: boolean;
+  signIn: boolean;
+  onReconnect: () => void;
+  onAddKey: () => void;
+}) {
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        onClick={onReconnect}
+        disabled={busy}
+        className="text-muted-foreground hover:text-foreground"
+        aria-label={formatMsg("connectors.mcp.reconnect", { name: label })}
+      >
+        {busy ? (
+          <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+        ) : (
+          <ArrowsClockwise className="size-4" />
+        )}
+      </Button>
+      {signIn && meta.fields.length > 0 && (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          onClick={onAddKey}
+          disabled={busy}
+          className="text-muted-foreground hover:text-foreground"
+          aria-label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
+        >
+          <Key className="size-4" />
+        </Button>
+      )}
+    </>
+  );
 }
 
 /**
@@ -264,6 +342,9 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
 function McpConnectionRow({
   connection,
   dataset,
+  link,
+  signIn,
+  onAddKey,
   focused,
   errorKey,
   busy,
@@ -275,6 +356,11 @@ function McpConnectionRow({
   connection: McpConnection;
   /** The provider of a dataset connection, which has no server to show. */
   dataset: ProviderMeta | null;
+  /** The provider's link status, for a dataset connection. */
+  link: ConnectorStatus | null;
+  /** True when a dataset connection can sign in again, so its credential form is a second way. */
+  signIn: boolean;
+  onAddKey: () => void;
   /** Deep-linked from an import of this provider: scroll here and frame the row. */
   focused: boolean;
   /** An error from the last callback, shown before the stored one. */
@@ -296,6 +382,7 @@ function McpConnectionRow({
   const [toggling, setToggling] = React.useState(false);
   const kind = statusKind(connection);
   const connected = connection.status === "connected";
+  const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
   const error = errorKey ?? connection.last_error;
   const errorText = error
     ? (knownErrorCodeMessage(error, { name: connection.title }) ?? msg("connectors.toast.failed"))
@@ -316,6 +403,13 @@ function McpConnectionRow({
     setRemoving(true);
     try {
       await deleteMcpConnection(connection.id);
+      if (dataset) {
+        await removeLink(dataset.id);
+        toast.success(
+          formatMsg("connectors.toast.provider_disconnected", { provider: dataset.name }),
+          TOAST_OPTIONS,
+        );
+      }
       setConfirmOpen(false);
       onDeleted();
     } catch (err) {
@@ -351,9 +445,12 @@ function McpConnectionRow({
               <StatusBadge kind={kind} />
             </span>
             {dataset ? (
-              <span className="min-w-0 text-start text-xs text-muted-foreground">
-                {msg("connectors.mcp.built_in")}
-              </span>
+              <>
+                <span className="min-w-0 text-start text-xs text-muted-foreground">
+                  {msg("connectors.mcp.built_in")}
+                </span>
+                <LinkDetails meta={dataset} link={link} />
+              </>
             ) : (
               <span
                 dir="ltr"
@@ -365,24 +462,35 @@ function McpConnectionRow({
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-          {!connected && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={onReconnect}
-              disabled={busy}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={formatMsg("connectors.mcp.reconnect", { name: connection.title })}
-            >
-              {busy ? (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              ) : (
-                <ArrowsClockwise className="size-4" />
-              )}
-            </Button>
+          {dataset && (!connected || invalid) ? (
+            <DatasetReconnect
+              meta={dataset}
+              label={connection.title}
+              busy={busy}
+              signIn={signIn}
+              onReconnect={onReconnect}
+              onAddKey={onAddKey}
+            />
+          ) : (
+            !connected && (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={onReconnect}
+                disabled={busy}
+                className="text-muted-foreground hover:text-foreground"
+                aria-label={formatMsg("connectors.mcp.reconnect", { name: connection.title })}
+              >
+                {busy ? (
+                  <CircleNotch
+                    className="animate-spin motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <ArrowsClockwise className="size-4" />
+                )}
+              </Button>
+            )
           )}
           {connected && connection.enabled && (
             <Button
@@ -431,6 +539,123 @@ function McpConnectionRow({
         onOpenChange={setConfirmOpen}
         variant="danger"
         title={formatMsg("connectors.mcp.disconnect_title", { name: connection.title })}
+        description={msg("connectors.mcp.disconnect_body")}
+        cancelLabel={msg("connectors.mcp.cancel")}
+        confirmLabel={msg("connectors.disconnect")}
+        onConfirm={() => void remove()}
+        pending={removing}
+      />
+    </li>
+  );
+}
+
+/**
+ * A provider that is linked but has no dataset row: a Mac copy of the web
+ * link, a remote connection of its preset that serves it, or a custom server
+ * that holds its name. It shows the link, so the user can see and remove it.
+ */
+function DatasetLinkRow({
+  meta,
+  link,
+  focused,
+  busy,
+  signIn,
+  onReconnect,
+  onAddKey,
+  onRemoved,
+  children,
+}: {
+  meta: ProviderMeta;
+  link: ConnectorStatus;
+  focused: boolean;
+  busy: boolean;
+  signIn: boolean;
+  onReconnect: () => void;
+  onAddKey: () => void;
+  onRemoved: () => void;
+  /** The credentials form, when it is open on this row. */
+  children?: React.ReactNode;
+}) {
+  const rowRef = React.useRef<HTMLLIElement>(null);
+  React.useEffect(() => {
+    if (focused) rowRef.current?.scrollIntoView({ block: "center" });
+  }, [focused]);
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [removing, setRemoving] = React.useState(false);
+  const invalid = link.status === "invalid";
+
+  const remove = async () => {
+    setRemoving(true);
+    try {
+      await removeLink(meta.id);
+      toast.success(
+        formatMsg("connectors.toast.provider_disconnected", { provider: meta.name }),
+        TOAST_OPTIONS,
+      );
+      setConfirmOpen(false);
+      onRemoved();
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  return (
+    <li
+      ref={rowRef}
+      data-dataset-link={meta.id}
+      className={cn(
+        "rounded-lg border border-border/50 px-3 py-2.5",
+        focused && "border-primary-fill ring-[3px] ring-primary/25",
+      )}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+            <meta.Mark size={18} />
+          </span>
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span dir="auto" className="text-sm font-medium text-foreground">
+                {meta.name}
+              </span>
+              <StatusBadge kind={invalid ? "needs_auth" : "connected"} />
+            </span>
+            <span className="min-w-0 text-start text-xs text-muted-foreground">
+              {msg("connectors.mcp.built_in")}
+            </span>
+            <LinkDetails meta={meta} link={link} />
+          </div>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {invalid && (
+            <DatasetReconnect
+              meta={meta}
+              label={meta.name}
+              busy={busy}
+              signIn={signIn}
+              onReconnect={onReconnect}
+              onAddKey={onAddKey}
+            />
+          )}
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            onClick={() => setConfirmOpen(true)}
+            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+            aria-label={formatMsg("connectors.mcp.disconnect", { name: meta.name })}
+          >
+            <Trash className="size-4" />
+          </Button>
+        </div>
+      </div>
+      {children}
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        variant="danger"
+        title={formatMsg("connectors.mcp.disconnect_title", { name: meta.name })}
         description={msg("connectors.mcp.disconnect_body")}
         cancelLabel={msg("connectors.mcp.cancel")}
         confirmLabel={msg("connectors.disconnect")}
@@ -777,36 +1002,33 @@ export function McpConnectionsList({
     }
   };
 
-  const connectDatasetRelay = React.useCallback(
-    async (meta: ProviderMeta, openHosted: boolean) => {
-      setStarting(meta.id);
-      try {
-        const { connected: copied } = await connectLocalRelay(meta.id);
-        if (copied) {
-          toast.success(meta.toastConnected, TOAST_OPTIONS);
-          notifyConnectorsChanged();
-          return;
-        }
-        if (!openHosted) return;
-        const url = hostedAppUrl("/?settings=connectors");
-        if (!url) {
-          toast.error(msg("connectors.toast.failed"), TOAST_OPTIONS);
-          return;
-        }
-        window.open(url, "_blank", "noopener,noreferrer");
-        setAwaitingHosted(meta);
-        toast.info(
-          formatMsg("connectors.relay.connect_on_web", { provider: meta.name }),
-          TOAST_OPTIONS,
-        );
-      } catch (err) {
-        toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
-      } finally {
-        setStarting(null);
+  const connectDatasetRelay = React.useCallback(async (meta: ProviderMeta, openHosted: boolean) => {
+    setStarting(meta.id);
+    try {
+      const { connected: copied } = await connectLocalRelay(meta.id);
+      if (copied) {
+        toast.success(meta.toastConnected, TOAST_OPTIONS);
+        notifyConnectorsChanged();
+        return;
       }
-    },
-    [],
-  );
+      if (!openHosted) return;
+      const url = hostedAppUrl("/?settings=connectors");
+      if (!url) {
+        toast.error(msg("connectors.toast.failed"), TOAST_OPTIONS);
+        return;
+      }
+      window.open(url, "_blank", "noopener,noreferrer");
+      setAwaitingHosted(meta);
+      toast.info(
+        formatMsg("connectors.relay.connect_on_web", { provider: meta.name }),
+        TOAST_OPTIONS,
+      );
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setStarting(null);
+    }
+  }, []);
 
   React.useEffect(() => {
     if (!awaitingHosted) return;
@@ -829,10 +1051,11 @@ export function McpConnectionsList({
   }, [datasetPending]);
 
   const connectDataset = (meta: ProviderMeta) => {
-    const mode = datasetMode(meta, links.byProvider(meta.id));
-    if (mode === "oauth") void connectDatasetOAuth(meta);
-    else if (mode === "relay") void connectDatasetRelay(meta, true);
-    else if (mode === "form") setFormFor(meta.id);
+    const signIn = datasetSignIn(meta, links.byProvider(meta.id));
+    if (signIn === "oauth") void connectDatasetOAuth(meta);
+    else if (signIn === "relay") void connectDatasetRelay(meta, true);
+    // With no link status (the list failed to load) a pasted credential is still a way in.
+    else setFormFor(meta.id);
   };
 
   const connectPreset = (preset: McpDirectoryEntry) =>
@@ -850,19 +1073,31 @@ export function McpConnectionsList({
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
   const linksShown = links.connectors.length > 0 || !links.loading;
+  const linksFailed = links.error && links.connectors.length === 0;
   const datasetIds = new Set<string>(DATASET_PROVIDERS);
   // A provider that is also a dataset connector (Notion, Hugging Face) links once, as the dataset entry.
   const available = listShown
     ? directory.filter((preset) => !names.has(preset.name) && !datasetIds.has(preset.name))
     : [];
+  // The link status, not a row's name, says that a provider is linked: a Mac
+  // copy of the web link or a remote connection that serves it makes no dataset row.
+  const rowProviders = new Set(
+    connections.map(datasetProvider).filter((p): p is ConnectorProvider => p !== null),
+  );
+  const linkedOnly = DATASET_PROVIDERS.filter(
+    (id) => !rowProviders.has(id) && links.byProvider(id)?.connected === true,
+  ).map(providerMeta);
+  const hasEntry = (id: ConnectorProvider) =>
+    rowProviders.has(id) || links.byProvider(id)?.connected === true;
+  const signInOf = (meta: ProviderMeta) => datasetSignIn(meta, links.byProvider(meta.id)) !== null;
   const availableDatasets =
     listShown && linksShown
-      ? DATASET_PROVIDERS.filter((id) => !names.has(id))
+      ? DATASET_PROVIDERS.filter((id) => !hasEntry(id))
           .map(providerMeta)
-          .filter((meta) => datasetMode(meta, links.byProvider(meta.id)) !== null)
+          .filter((meta) => signInOf(meta) || meta.fields.length > 0)
       : [];
   const formMeta = formFor ? providerMeta(formFor) : null;
-  const formOnRow = formFor !== null && names.has(formFor);
+  const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);
 
   // A deep link from an import shows the provider's row, or marks its connect step.
@@ -872,13 +1107,12 @@ export function McpConnectionsList({
     if (!focusReady || focusDone.current) return;
     focusDone.current = true;
     const id = DATASET_PROVIDERS.find((p) => p === focusProvider);
-    if (!id || names.has(id)) return;
-    const mode = datasetMode(providerMeta(id), links.byProvider(id));
-    if (mode === "form") setFormFor(id);
-    else if (mode) {
+    if (!id || hasEntry(id)) return;
+    const meta = providerMeta(id);
+    if (signInOf(meta)) {
       connectButton(id)?.scrollIntoView({ block: "center" });
       setSpotlight(id);
-    }
+    } else if (meta.fields.length > 0) setFormFor(id);
     // Runs once, when both lists are loaded.
   }, [focusReady]);
   // Keyboard users start on the marked button; Enter signs in, Tab moves on.
@@ -910,6 +1144,15 @@ export function McpConnectionsList({
         </p>
       )}
 
+      {linksFailed && (
+        <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
+          <p role="alert" className="text-sm text-muted-foreground">
+            {msg("connectors.error")}
+          </p>
+          <RetryIconButton label={msg("connectors.retry")} onClick={links.refetch} />
+        </div>
+      )}
+
       {loading && connections.length === 0 ? (
         <LoadingState className="py-4" />
       ) : error && connections.length === 0 ? (
@@ -917,7 +1160,7 @@ export function McpConnectionsList({
           <p className="text-sm text-muted-foreground">{msg("connectors.mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />
         </div>
-      ) : connections.length === 0 ? (
+      ) : connections.length === 0 && linkedOnly.length === 0 ? (
         <p className="text-xs text-muted-foreground">{msg("connectors.mcp.empty")}</p>
       ) : (
         <ul className="flex flex-col gap-2.5">
@@ -929,6 +1172,9 @@ export function McpConnectionsList({
                 key={connection.id}
                 connection={connection}
                 dataset={dataset}
+                link={provider ? links.byProvider(provider) : null}
+                signIn={dataset !== null && signInOf(dataset)}
+                onAddKey={() => provider && setFormFor(provider)}
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
@@ -939,12 +1185,29 @@ export function McpConnectionsList({
                   notifyConnectorsChanged();
                 }}
               >
-                {formMeta && formOnRow && formFor === connection.name && (
+                {formMeta && formOnRow && formFor === provider && (
                   <DatasetCredentialForm meta={formMeta} onDone={closeForm} />
                 )}
               </McpConnectionRow>
             );
           })}
+          {linkedOnly.map((meta) => (
+            <DatasetLinkRow
+              key={meta.id}
+              meta={meta}
+              link={links.byProvider(meta.id) as ConnectorStatus}
+              focused={meta.id === focusProvider}
+              busy={starting === meta.id}
+              signIn={signInOf(meta)}
+              onReconnect={() => connectDataset(meta)}
+              onAddKey={() => setFormFor(meta.id)}
+              onRemoved={notifyConnectorsChanged}
+            >
+              {formMeta && formOnRow && formFor === meta.id && (
+                <DatasetCredentialForm meta={formMeta} onDone={closeForm} />
+              )}
+            </DatasetLinkRow>
+          ))}
         </ul>
       )}
 
@@ -953,7 +1216,7 @@ export function McpConnectionsList({
           <p className="text-xs font-medium text-foreground">{msg("connectors.mcp.directory")}</p>
           <ul className="flex flex-wrap gap-1.5">
             {availableDatasets.map((meta) => (
-              <li key={meta.id}>
+              <li key={meta.id} className="flex items-center">
                 <Button
                   variant="outline"
                   size="sm"
@@ -961,8 +1224,7 @@ export function McpConnectionsList({
                   onClick={() => connectDataset(meta)}
                   disabled={starting !== null}
                   className={cn(
-                    spotlight === meta.id &&
-                      "ring-2 ring-primary motion-safe:animate-pulse",
+                    spotlight === meta.id && "ring-2 ring-primary motion-safe:animate-pulse",
                   )}
                   aria-label={formatMsg("connectors.mcp.connect", { name: meta.name })}
                 >
@@ -978,6 +1240,19 @@ export function McpConnectionsList({
                   )}
                   {meta.name}
                 </Button>
+                {/* A sign-in provider with fields also takes a pasted credential, as before. */}
+                {signInOf(meta) && meta.fields.length > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => setFormFor(meta.id)}
+                    disabled={starting !== null}
+                    className="ms-0.5 text-muted-foreground hover:text-foreground"
+                    aria-label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
+                  >
+                    <Key className="size-4" />
+                  </Button>
+                )}
               </li>
             ))}
             {available.map((preset) => (

@@ -128,6 +128,7 @@ const { createRoot } = await import("react-dom/client");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ConnectorsTab } = await import("./ConnectorsTab");
+const { importProviders } = await import("./providers");
 
 after(() => dom.window.close());
 
@@ -217,4 +218,25 @@ void test("a sign-in deep link frames the dataset connect button until the first
       container.remove();
     }
   }
+});
+
+void test("the import menu lists linked providers from the link status, and always Hugging Face", () => {
+  const linked = list(true).connectors[0]!;
+  const byProvider = (statuses: ConnectorStatus[]) => (id: string) =>
+    statuses.find((s) => s.provider === id) ?? null;
+  // Hugging Face imports public datasets with no link.
+  assert.deepEqual([...importProviders([], byProvider([]))], ["huggingface"]);
+  // A Mac copy of the web link makes no dataset row; the link status lists it.
+  assert.ok(importProviders([], byProvider([linked])).has("github"));
+  // A remote connection or a custom server with the provider's name does not hide the link.
+  const remote = { ...GITHUB_ROW, id: "remote", server_url: "https://mcp.example.test/mcp" };
+  assert.ok(importProviders([remote], byProvider([linked])).has("github"));
+  // A dataset row that the user switched off or that needs sign-in does not import.
+  assert.ok(importProviders([GITHUB_ROW], byProvider([])).has("github"));
+  assert.ok(
+    !importProviders([{ ...GITHUB_ROW, enabled: false }], byProvider([linked])).has("github"),
+  );
+  assert.ok(
+    !importProviders([{ ...GITHUB_ROW, status: "needs_auth" }], byProvider([linked])).has("github"),
+  );
 });
