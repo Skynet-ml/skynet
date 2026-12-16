@@ -484,7 +484,8 @@ def load_item(
     """
     ref = _check_ref(ref)
     if provider == hf.PROVIDER:
-        rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
+        repo_id, config, split = _hf_split(ref)
+        rows, column_schema = hf.import_split(_hf_token(vault, username), repo_id, config, split)
         return rows, column_schema, None
     module = registry.get_provider(provider)
     return module.import_ref(connector_secret(vault, username, provider), ref)
