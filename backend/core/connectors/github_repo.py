@@ -57,7 +57,7 @@ class RepoContentError(RepoFetchError):
 
 
 class RepoSubmoduleError(RepoContentError):
-    """A submodule points outside github.com, so a clone with the Mac's own git refuses it."""
+    """A submodule is not a github.com repository of the run's owner, so a clone with the Mac's own git refuses it."""
 
 
 def rate_limit_message(host: str, anonymous: bool) -> str:

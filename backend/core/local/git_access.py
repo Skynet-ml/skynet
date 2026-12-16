@@ -199,7 +199,8 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         use only the method's own transport.
 
     Raises:
-        RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed.
+        RepoFetchError: When the method is ``gh`` and the GitHub CLI is not installed, or
+            the user's git config moves the remote to the other transport.
     """
     environment = {
         "GIT_TERMINAL_PROMPT": "0",
@@ -231,9 +232,40 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key
         environment[f"GIT_CONFIG_VALUE_{index}"] = value
+    remote = f"{GITHUB_SSH}:{repository}.git" if method == "ssh" else f"{GITHUB_HTTPS}/{repository}.git"
+    _check_transport(method, remote, environment)
+    return remote, environment
+
+
+def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]) -> None:
+    """Stop when the user's git config moves the remote to the other transport.
+
+    A longer ``url.<base>.insteadOf`` prefix in the user's git config wins over
+    Skynet's rule, and the protocol block then refuses the rewritten URL.
+
+    Args:
+        method: The picked method.
+        remote: The run's clone URL.
+        environment: The method's git environment.
+
+    Raises:
+        RepoFetchError: When git would use the other transport for the remote.
+    """
+    try:
+        found = _run(["git", "ls-remote", "--get-url", remote], _CHECK_TIMEOUT_SECONDS, environment)
+    except (OSError, subprocess.TimeoutExpired):
+        # The real git command fails later with its own error.
+        return
+    url = found.stdout.strip()
     if method == "ssh":
-        return f"{GITHUB_SSH}:{repository}.git", environment
-    return f"{GITHUB_HTTPS}/{repository}.git", environment
+        moved, pick = url.startswith(("https://", "http://")), _LABELS["gh"]
+    else:
+        moved, pick = url.startswith(("git@", "ssh://")), _LABELS["ssh"]
+    if found.returncode == 0 and moved:
+        raise RepoFetchError(
+            f"This Mac's git config has a url.insteadOf rule that changes {remote} to {url}, "
+            f"so {_LABELS[method]} cannot read it. Pick {pick} instead, or remove that rule."
+        )
 
 
 def lfs_url(method: GitMethod, repository: str) -> str:

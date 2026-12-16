@@ -223,6 +223,40 @@ def test_a_github_url_on_the_other_transport_uses_the_picked_one(
     assert result.stdout.strip() == expected
 
 
+@pytest.mark.parametrize(
+    ("method", "rule", "pick"),
+    [
+        ("gh", '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
+        ("credential_helper", '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
+        ("ssh", '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n', "the GitHub CLI (gh) login"),
+    ],
+)
+def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_pick_another_method(
+    method: git_access.GitMethod, rule: str, pick: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A global insteadOf rule that sends the run's remote to the other transport stops with clear advice.
+
+    Args:
+        method: The git access method.
+        rule: The user's global git config.
+        pick: The method the error tells the user to pick.
+        tmp_path: The isolated home folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    (tmp_path / ".gitconfig").write_text(rule, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    with pytest.raises(RepoFetchError, match="insteadOf") as caught:
+        git_access.remote_and_env(method, "acme/app")
+
+    assert pick in str(caught.value)
+    assert git_access.NO_ACCESS_ADVICE not in str(caught.value)
+
+
 def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:
     """The saved method survives a reread, ``None`` clears it, and a bad file reads as no choice.
 
@@ -369,12 +403,14 @@ def test_resolve_commit_reads_the_branch_with_ls_remote(monkeypatch: pytest.Monk
     monkeypatch.setattr(git_access.subprocess, "run", fake)
 
     assert git_access.resolve_commit("ssh", "acme/app", "main") == _SHA
-    assert fake.calls[0]["argv"] == ["git", "ls-remote", "git@github.com:acme/app.git", "refs/heads/main"]
-    assert "BatchMode=yes" in fake.calls[0]["env"]["GIT_SSH_COMMAND"]
+    # The first call is the transport check; the lookup comes after it.
+    assert fake.calls[0]["argv"] == ["git", "ls-remote", "--get-url", "git@github.com:acme/app.git"]
+    assert fake.calls[1]["argv"] == ["git", "ls-remote", "git@github.com:acme/app.git", "refs/heads/main"]
+    assert "BatchMode=yes" in fake.calls[1]["env"]["GIT_SSH_COMMAND"]
 
     fake.answers["git"] = _done(0, stdout=f"{_SHA}\tHEAD\n")
     assert git_access.resolve_commit("ssh", "acme/app", None) == _SHA
-    assert fake.calls[1]["argv"][-1] == "HEAD"
+    assert fake.calls[3]["argv"][-1] == "HEAD"
 
 
 def test_resolve_commit_takes_only_the_exact_ref(monkeypatch: pytest.MonkeyPatch) -> None:
