@@ -16,6 +16,7 @@ import json
 import logging
 import secrets
 import socket
+import sqlite3
 import threading
 import time
 from collections.abc import Iterator
@@ -1696,18 +1697,29 @@ def _stored_all(engine: Any) -> list[McpServerConnectionModel]:
     return rows
 
 
-@pytest.mark.parametrize(("dialect", "locks"), [("postgresql", 1), ("sqlite", 0)])
-def test_the_user_lock_is_a_postgres_transaction_lock(dialect: str, locks: int) -> None:
-    """Take one transaction advisory lock per user on Postgres; SQLite writes one at a time already."""
+def test_the_user_lock_is_a_postgres_transaction_lock() -> None:
+    """Take one transaction advisory lock per user on Postgres."""
     calls: list[tuple[Any, ...]] = []
     session = SimpleNamespace(
-        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name=dialect)),
+        get_bind=lambda: SimpleNamespace(dialect=SimpleNamespace(name="postgresql")),
         execute=lambda *args: calls.append(args),
     )
 
     client.lock_user_connections(cast(Any, session), "alice")
 
-    assert len(calls) == locks
-    if locks:
-        assert "pg_advisory_xact_lock" in str(calls[0][0])
-        assert calls[0][1] == {"key": "mcp-connections:alice"}
+    assert len(calls) == 1
+    assert "pg_advisory_xact_lock" in str(calls[0][0])
+    assert calls[0][1] == {"key": "mcp-connections:alice"}
+
+
+def test_the_user_lock_takes_the_sqlite_write_lock_before_any_read(connections: Any) -> None:
+    """Make a second writer wait on SQLite once the lock is held, even though the holder read nothing yet."""
+    with Session(connections) as holder:
+        client.lock_user_connections(holder, "alice")
+        other = sqlite3.connect(connections.url.database, timeout=0)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        finally:
+            other.close()
+        holder.rollback()

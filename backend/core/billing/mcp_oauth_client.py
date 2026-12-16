@@ -700,16 +700,20 @@ def lock_user_connections(session: Session, username: str) -> None:
     A link and a sign-in finish each read the provider's rows and then write
     one. Without the lock, both can pass the check, and two rows serve one
     provider, or a link rewrites a row that a finish just made remote.
-    SQLite writes one at a time already.
+    Postgres takes a per-user advisory lock. SQLite takes its write lock at
+    the start: a deferred transaction lets both sides read before either writes.
 
     Args:
-        session: The open transaction; call before it reads the rows.
+        session: The new transaction; call before its first statement.
         username: The owner.
     """
-    if session.get_bind().dialect.name == "postgresql":
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
         session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"mcp-connections:{username}"}
         )
+    elif dialect == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE"))
 
 
 def _check_provider_free(session: Session, username: str, name: str, preset: str | None) -> None:
