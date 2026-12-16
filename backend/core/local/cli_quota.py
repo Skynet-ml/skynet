@@ -56,6 +56,13 @@ _ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaini
 _ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 # agy prints the Unix epoch when a window has no reset time, for example an unused window.
 _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
+# agy has no command that prints the account; only its log names it, so the
+# read keeps that one line of this run's own log.
+_ANTIGRAVITY_READ = (
+    'd=$(mktemp -d) && cd "$d" && { agy --log-file "$d/agy.log" usage </dev/null; rc=$?; '
+    "grep -ahoE 'authenticated successfully as [^ ]+' \"$d/agy.log\"; (exit $rc); }"
+)
+_ANTIGRAVITY_ACCOUNT = re.compile(r"^authenticated successfully as (\S+@\S+)$", re.MULTILINE)
 _TIMEOUT_SECONDS = 10.0
 # Claude Code 2.1 can take about 10 s of CPU to start on a busy Mac.
 _CLAUDE_USAGE_TIMEOUT_SECONDS = 75.0
@@ -633,15 +640,17 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
         The quota document; ``reconnect`` when agy asks for a sign-in, and
         ``unavailable`` when agy cannot answer or prints no known row.
     """
-    result = read_with_login("antigravity", settings, f"{_IN_TEMP_DIR}agy usage </dev/null", seconds=_TIMEOUT_SECONDS)
+    result = read_with_login("antigravity", settings, _ANTIGRAVITY_READ, seconds=_TIMEOUT_SECONDS)
     if result is None:
         return _quota("unavailable")
     if antigravity_signed_out(result.stdout + result.stderr):
         return _quota("reconnect")
+    found = _ANTIGRAVITY_ACCOUNT.findall(result.stdout)
+    account = _account(found[-1] if found else None, None)
     parsed = parse_antigravity_usage(result.stdout) if result.ok else {"windows": [], "models": []}
     if not parsed["windows"]:
-        return _quota("unavailable")
-    return _quota("ok", parsed["windows"], models=parsed["models"])
+        return _quota("unavailable", account=account)
+    return _quota("ok", parsed["windows"], account, models=parsed["models"])
 
 
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:

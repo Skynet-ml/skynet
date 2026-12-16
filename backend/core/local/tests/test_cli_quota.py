@@ -573,7 +573,19 @@ def test_antigravity_reads_its_quota_in_its_login_folder(monkeypatch: pytest.Mon
     assert [entry["name"] for entry in quota["models"]] == ["Claude and GPT models"]
     [(cli, command, _seconds, env)] = fake.calls
     assert (cli, env) == ("antigravity", {})
-    assert command.endswith("agy usage </dev/null")
+    assert 'agy --log-file "$d/agy.log" usage </dev/null' in command
+    assert quota["account"] is None
+
+
+@pytest.mark.parametrize(
+    ("usage", "status"), [(AGY_USAGE, "ok"), ("", "unavailable")], ids=["with_windows", "without_windows"]
+)
+def test_antigravity_gives_the_account_its_log_names(monkeypatch: pytest.MonkeyPatch, usage: str, status: str) -> None:
+    """Give the signed-in email from the run's log, also when no plan use shows."""
+    _fake_agy(monkeypatch, usage + "authenticated successfully as user@example.test\n")
+    quota = cli_quota.read_antigravity_quota(Settings())
+    assert quota["status"] == status
+    assert quota["account"] == {"email": "user@example.test", "plan": None}
 
 
 @pytest.mark.parametrize(

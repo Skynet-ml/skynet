@@ -521,7 +521,7 @@ export function LocalCliUsageView({
           iconOnly
           controls={PANEL_ID}
         />
-        {entry?.quota.status === "ok" && !terminal && (
+        {entry && (entry.quota.status === "ok" || entry.quota.account) && !terminal && (
           <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
         )}
         {access.button && !terminal && <div className="ms-auto">{access.button}</div>}
