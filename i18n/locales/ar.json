@@ -449,6 +449,7 @@
     "budget.below_minimum": "حدّ الإنفاق أقل من الحد الأدنى الذي يحتاجه هذا التشغيل. أدخل حدًا أعلى.",
     "mcp_connection.invalid_name": "استخدم من 1 إلى 40 حرفًا لاتينيًا صغيرًا أو رقمًا أو '-' أو '_'، على أن يبدأ بحرف.",
     "mcp_connection.name_reserved": "الاسم {name} يخص موصّلًا في {term.appName}. استخدم اسمًا آخر.",
+    "mcp_connection.provider_taken": "اتصال آخر يخدم {provider} بالفعل. استخدم ذلك الاتصال، أو احذفه أولًا.",
     "mcp_connection.invalid_url": "يجب أن يكون عنوان خادم MCP عنوان HTTPS بلا استعلام.",
     "mcp_connection.blocked_address": "عنوان خادم MCP هذا غير مسموح به.",
     "mcp_connection.discovery_failed": "تعذّرت قراءة إعداد OAuth لخادم MCP هذا.",

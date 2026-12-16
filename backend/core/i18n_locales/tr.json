@@ -449,6 +449,7 @@
     "budget.below_minimum": "Harcama limiti bu çalıştırmanın ihtiyaç duyduğu minimumun altında. Daha yüksek bir limit girin.",
     "mcp_connection.invalid_name": "1 ile 40 arasında küçük harf, rakam, '-' veya '_' kullanın ve bir harfle başlayın.",
     "mcp_connection.name_reserved": "{name} adı bir {term.appName} bağlayıcısına ait. Başka bir ad kullanın.",
+    "mcp_connection.provider_taken": "Başka bir bağlantı zaten {provider} hizmetini veriyor. O bağlantıyı kullanın veya önce silin.",
     "mcp_connection.invalid_url": "MCP sunucusu URL'si sorgusuz bir HTTPS URL'si olmalıdır.",
     "mcp_connection.blocked_address": "Bu MCP sunucusu adresine izin verilmiyor.",
     "mcp_connection.discovery_failed": "Bu MCP sunucusunun OAuth kurulumu okunamadı.",

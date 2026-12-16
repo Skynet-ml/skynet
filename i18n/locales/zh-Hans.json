@@ -449,6 +449,7 @@
     "budget.below_minimum": "支出上限低于本次运行所需的最低金额。请输入更高的上限。",
     "mcp_connection.invalid_name": "使用 1 到 40 个小写字母、数字、'-' 或 '_'，并以字母开头。",
     "mcp_connection.name_reserved": "名称 {name} 属于 {term.appName} 连接器。请使用其他名称。",
+    "mcp_connection.provider_taken": "另一个连接已在为 {provider} 提供服务。请使用该连接，或先将其删除。",
     "mcp_connection.invalid_url": "MCP 服务器 URL 必须是不带查询参数的 HTTPS URL。",
     "mcp_connection.blocked_address": "不允许使用此 MCP 服务器地址。",
     "mcp_connection.discovery_failed": "无法读取此 MCP 服务器的 OAuth 设置。",

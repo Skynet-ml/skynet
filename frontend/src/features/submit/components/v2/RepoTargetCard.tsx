@@ -29,6 +29,7 @@ import { useSettingsModal } from "@/features/settings";
 import {
   connectLocalRelay,
   createGithubRepository,
+  getLocalGitAccess,
   listGithubBranches,
   previewLocalEnvSecrets,
   SAVED_SECRETS_CHANGED_EVENT,
@@ -41,6 +42,7 @@ import {
   type RepoHost,
 } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { savedGitMethod } from "@/shared/lib/local-git-picker";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { UnifiedCase } from "@/shared/types/unified-run";
 import { rememberOAuthReturn } from "@/shared/lib/oauth-return";
@@ -408,6 +410,27 @@ export function RepoTargetCard({
   );
   const host: RepoHost = hostPicked ?? "github";
   const linked = hostPicked !== null && isLinked(hostPicked);
+  // In the Mac app a saved git method lists GitHub with the Mac's own git login,
+  // so the pickers need no GitHub link (SKY-1258). Creating a repository still does.
+  const [macGit, setMacGit] = useState(false);
+  // The read, so a GitHub pick made before it ends waits for it. Null on the web.
+  const macGitRead = useRef<Promise<boolean> | null>(null);
+  useEffect(() => {
+    if (!isLocalMode()) return;
+    let cancelled = false;
+    const read = savedGitMethod(async () => (await getLocalGitAccess()).selected).then(
+      (method) => method !== null,
+    );
+    macGitRead.current = read;
+    void read.then((saved) => {
+      if (!cancelled) setMacGit(saved);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const canList = (target: RepoHost) => isLinked(target) || (macGit && target === "github");
+  const listed = hostPicked !== null && canList(hostPicked);
   const reduceMotion = useReducedMotion();
   const [connecting, setConnecting] = useState(false);
   const [branches, setBranches] = useState<string[]>([]);
@@ -537,7 +560,7 @@ export function RepoTargetCard({
   const repository = repo.repository.trim();
   useEffect(() => {
     setBranches([]);
-    if (!linked || !repository) return;
+    if (!listed || !repository) return;
     let cancelled = false;
     listGithubBranches(repository, host)
       .then((res) => {
@@ -549,7 +572,7 @@ export function RepoTargetCard({
     return () => {
       cancelled = true;
     };
-  }, [linked, repository, host]);
+  }, [listed, repository, host]);
 
   const branch = repo.branch.trim();
   useEffect(() => {
@@ -626,6 +649,37 @@ export function RepoTargetCard({
       );
       setConnecting(false);
     }
+  };
+
+  // A GitHub pick held for the git method read: one at a time, and it signs in
+  // only if the card is still mounted on that host and source when the read ends.
+  const heldPick = useRef(false);
+  const mounted = useRef(true);
+  const view = useRef({ host: hostPicked, source, connect });
+  useEffect(() => {
+    view.current = { host: hostPicked, source, connect };
+  });
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  /** Start a host's sign-in, unless the Mac's git lists it for the "existing" source. */
+  const pickHost = async (next: RepoHost) => {
+    const read = macGitRead.current;
+    if (!read || source === "new" || next !== "github") return connect(next);
+    if (heldPick.current) return;
+    heldPick.current = true;
+    try {
+      if (await read) return;
+    } finally {
+      heldPick.current = false;
+    }
+    const now = view.current;
+    if (!mounted.current || now.host !== next || now.source !== source) return;
+    // The latest render's connect sees the current links and loading state.
+    await now.connect(next);
   };
 
   const name = newName.trim();
@@ -857,14 +911,14 @@ export function RepoTargetCard({
                   commit: "",
                   createdBySkynet: false,
                 });
-              void connect(next);
+              void pickHost(next);
             }}
             className="w-full"
             options={REPO_HOSTS.map((value) => ({
               value,
               label: HOST_NAMES[value],
               icon: <HostMark host={value} size={14} className="size-3.5" />,
-              tip: !isLinked(value)
+              tip: !(source === "new" ? isLinked(value) : canList(value))
                 ? msg("submit.v2.repo.host.connect", { host: HOST_NAMES[value] })
                 : source === "new"
                   ? msg("submit.v2.repo.host.create_tip", { host: HOST_NAMES[value] })
@@ -939,7 +993,7 @@ export function RepoTargetCard({
               )
             : // With no host account there is nothing to pick from; branch and
               // commit wait for a repository.
-              linked && (
+              listed && (
                 <>
                   <div className="flex flex-col gap-1.5">
                     <span className="text-sm font-medium text-foreground">
@@ -1053,7 +1107,7 @@ export function RepoTargetCard({
 
           {/* Secrets belong to a chosen repository. A restored draft can hold secrets with no
               repository; the field stays so the user can see and remove them. */}
-          {linked && (repository || keepSecrets) && (
+          {listed && (repository || keepSecrets) && (
             <RepoSecretsField
               secrets={repo.secrets ?? []}
               onChange={(secrets) => patch({ secrets })}
