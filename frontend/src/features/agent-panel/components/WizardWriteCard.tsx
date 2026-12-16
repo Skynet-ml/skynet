@@ -39,6 +39,7 @@ const FIELD_LABELS: Readonly<Record<string, MessageKey>> = {
   task_objective: "submit.v2.task.objective_label",
   task_background: "submit.v2.task.background_label",
   repository: "submit.v2.repo.repository_label",
+  repo_branch: "submit.blackbox.repo.branch_label",
   data_mode: "submit.v2.inputs.source.title",
   staged_dataset_id: "storage.type.dataset",
   split_fractions: "submit.v2.overview.row.split",
@@ -55,7 +56,7 @@ const FIELD_LABELS: Readonly<Record<string, MessageKey>> = {
 
 const MODEL_FIELDS = new Set(["model_config", "primary_model", "reflection_model_config", "reflection_model"]);
 const ID_FIELDS = new Set(["staged_dataset_id", "source_dataset_id"]);
-const CODE_LIKE_FIELDS = new Set(["repository", "expected_field", "data_mode"]);
+const CODE_LIKE_FIELDS = new Set(["repository", "repo_branch", "expected_field", "data_mode"]);
 const SPLIT_PARTS = ["train", "val", "test"] as const;
 function fieldLabel(field: string): string {
   const key = FIELD_LABELS[field];

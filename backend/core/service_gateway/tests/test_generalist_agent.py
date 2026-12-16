@@ -78,6 +78,7 @@ from core.service_gateway.agents.generalist import (
     note_sample_language,
     plan_tool,
     scope_wizard_tool,
+    screen_fields,
     screen_nav_tools,
     screen_signature,
     screen_snapshot,
@@ -192,6 +193,36 @@ def test_order_allows_name_and_task_in_one_patch() -> None:
     """A single patch may set the name AND the task — each satisfies its own step."""
     patch = {"job_name": "My run", "task_objective": "x", "repository": "acme/bot"}
     assert validate_wizard_patch_order(patch, WizardState()) is None
+
+
+def test_order_allows_a_branch_with_its_repository() -> None:
+    """The branch belongs to the Task step, so it may follow the repository in one patch or later."""
+    named = WizardState(job_name="My run", task_objective="x")
+    assert validate_wizard_patch_order({"repository": "acme/bot", "repo_branch": "dev"}, named) is None
+    assert validate_wizard_patch_order({"repo_branch": "dev"}, WizardState(**named, repository="acme/bot")) is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        WizardState(job_name="My run", task_objective="x"),
+        WizardState(job_name="My run", task_objective="x", repo_provider="local", repo_path="/tmp/app"),
+    ],
+)
+def test_order_refuses_a_branch_without_a_repository(state: WizardState) -> None:
+    """A branch with no repository, or for a local folder, has nothing to name, so it is refused.
+
+    Args:
+        state: A wizard with no repository.
+    """
+    err = validate_wizard_patch_order({"repo_branch": "dev"}, state)
+    assert err is not None
+    assert "repository" in err
+
+
+def test_artifact_screen_shows_the_branch() -> None:
+    """The Repository screen's agent can set the branch the user names."""
+    assert "repo_branch" in screen_fields("artifact")
 
 
 def test_order_rejects_inputs_before_task() -> None:
@@ -1392,6 +1423,13 @@ def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:
             assert banned not in text
     assert "auto" in (GENERALIST_SYSTEM_PROMPT or "")
     assert "create_github_repository" in SCREEN_FOCUS["artifact"]
+
+
+def test_repository_prompt_sets_the_branch_the_user_names() -> None:
+    """The Repository agent sets ``repo_branch``; it never says the wizard has no branch setting."""
+    prompt = SCREEN_FOCUS["artifact"]
+    assert "``repo_branch``" in prompt
+    assert "no branch setting" not in prompt
 
 
 def test_a_local_folder_run_completes_the_task_step_with_its_folder_alone() -> None:
