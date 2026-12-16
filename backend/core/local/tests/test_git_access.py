@@ -9,6 +9,7 @@ import subprocess
 import tarfile
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -900,29 +901,71 @@ def test_method_for_is_only_the_mac_apps_github_choice(tmp_path: Path, monkeypat
     assert git_access.method_for("gitlab") is None
 
 
-def test_method_for_without_a_saved_method_uses_the_detected_sign_in(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("gh", "ssh", "method", "checks"),
+    [
+        (True, True, "gh", ["gh"]),
+        (False, True, "ssh", ["gh", "ssh"]),
+        (False, False, "credential_helper", ["gh", "ssh"]),
+    ],
+)
+def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
+    gh: bool,
+    ssh: bool,
+    method: git_access.GitMethod,
+    checks: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no saved method, every Mac GitHub reader gets the sign-in a run finds, checked once a minute (SKY-1272).
+    """With no saved method, the Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1272).
+
+    A passed check stops the search, so a gh login does not wait for the SSH check.
 
     Args:
+        gh: Whether gh is signed in.
+        ssh: Whether github.com accepts the SSH key.
+        method: The method the Mac must use.
+        checks: The checks that must run, in order.
         tmp_path: An empty local state folder.
         monkeypatch: Pytest monkeypatch.
     """
-    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(git_access.settings, "local_mode", True)
-    checks: list[str] = []
-    monkeypatch.setattr(git_access, "gh_signed_in", lambda: checks.append("gh") or True)
+    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
+    ran: list[str] = []
 
-    assert git_access.method_for("github") == "gh"
-    assert git_access.method_for("github") == "gh"
-    assert checks == ["gh"]
+    def check(name: str, result: bool) -> Callable[[], bool]:
+        """Build a fake sign-in check that records its run.
+
+        Args:
+            name: The check's name.
+            result: What the check finds.
+
+        Returns:
+            The fake check.
+        """
+
+        def run() -> bool:
+            """Record the run and return the result.
+
+            Returns:
+                The fake result.
+            """
+            ran.append(name)
+            return result
+
+        return run
+
+    monkeypatch.setattr(git_access, "gh_signed_in", check("gh", gh))
+    monkeypatch.setattr(git_access, "ssh_signed_in", check("ssh", ssh))
+
+    assert git_access.method_for("github") == method
+    assert git_access.method_for("github") == method
+    assert ran == checks
     assert git_access.method_for("gitlab") is None
-    monkeypatch.setattr(git_access, "_DETECTED", [])
-    monkeypatch.setattr(git_access, "gh_signed_in", lambda: False)
-    monkeypatch.setattr(git_access, "ssh_signed_in", lambda: False)
-    # Plain HTTPS git still reads a public repository with no sign-in.
-    assert git_access.method_for("github") == "credential_helper"
+    git_access.save_method(str(tmp_path), "ssh")
+    assert git_access.method_for("github") == "ssh"
+    monkeypatch.setattr(git_access.settings, "local_mode", False)
+    assert git_access.method_for("github") is None
 
 
 def test_tree_entries_lists_files_and_folders_without_file_content(mac_repo: tuple[str, str]) -> None:
