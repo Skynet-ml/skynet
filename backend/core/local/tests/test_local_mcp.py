@@ -65,6 +65,34 @@ FAKE_SERVER = textwrap.dedent(
 )
 
 
+# A stdio MCP server that answers a tool call with the JSON-RPC error -32000, as a live server may.
+ERROR_SERVER = textwrap.dedent(
+    """
+    import json, os, sys
+
+    for line in sys.stdin:
+        message = json.loads(line)
+        if "id" not in message:
+            continue
+        method, answer = message["method"], {"jsonrpc": "2.0", "id": message["id"]}
+        if method == "initialize":
+            answer["result"] = {
+                "protocolVersion": message["params"]["protocolVersion"],
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "error", "version": "1"},
+            }
+        elif method == "tools/list":
+            schema = {"type": "object", "properties": {}}
+            answer["result"] = {"tools": [{"name": name, "inputSchema": schema} for name in ("pid", "fail")]}
+        elif method == "tools/call" and message["params"]["name"] == "fail":
+            answer["error"] = {"code": -32000, "message": "busy"}
+        else:
+            answer["result"] = {"content": [{"type": "text", "text": str(os.getpid())}]}
+        print(json.dumps(answer), flush=True)
+    """
+)
+
+
 class FakeAuthServer:
     """A fake MCP server behind a fake OAuth authorization server, on one mock transport."""
 
@@ -488,16 +516,19 @@ def _counted_starts(monkeypatch: pytest.MonkeyPatch, fail: bool = False) -> list
     return starts
 
 
-def _wait_seconds(broker: local_mcp.LocalStdioBroker) -> float:
-    """Return how long the broker waits before it starts the server again.
+def _waits(broker: local_mcp.LocalStdioBroker, step: float) -> bool:
+    """Tell whether the broker waits about one backoff step before it starts the server again.
+
+    The range allows a slow machine one second between the back-off and this check.
 
     Args:
         broker: The broker.
+        step: The expected step in seconds.
 
     Returns:
-        The seconds left, rounded to one decimal.
+        Whether the time left is in ``(step - 1, step]``.
     """
-    return round(broker._retry_at - time.monotonic(), 1)
+    return step - 1.0 < broker._retry_at - time.monotonic() <= step
 
 
 def test_a_dropped_stdio_server_starts_again_after_the_backoff(
@@ -510,11 +541,14 @@ def test_a_dropped_stdio_server_starts_again_after_the_backoff(
     try:
         first = _rpc(broker, "tools/call", {"name": "pid"})["content"][0]["text"]
         os.kill(int(first), signal.SIGKILL)
-        with pytest.raises(ValueError, match="could not complete"):
-            for _ in range(50):
+        # The call in flight sees "Connection closed"; a later call sees the closed transport.
+        for _ in range(50):
+            with pytest.raises(ValueError, match="could not complete"):
                 broker._run_request("tools/call", {"name": "pid"})
-                time.sleep(0.1)
-        assert _wait_seconds(broker) == 2.0
+            if broker._session is None:
+                break
+            time.sleep(0.1)
+        assert _waits(broker, 2.0)
         with pytest.raises(ValueError, match="could not complete"):
             broker._run_request("tools/call", {"name": "pid"})
         assert len(starts) == 1
@@ -533,19 +567,39 @@ def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
     broker = stdio_manager.run_broker("fake", check_admission=lambda: None, authorize_tool=None)
     assert isinstance(broker, local_mcp.LocalStdioBroker)
     starts = _counted_starts(monkeypatch, fail=True)
-    waits = []
     try:
-        for _ in range(6):
+        for step in (2.0, 5.0, 15.0, 30.0, 60.0, 60.0):
             with pytest.raises(ValueError, match="could not complete"):
                 broker._run_request("tools/list", {})
-            waits.append(_wait_seconds(broker))
+            assert _waits(broker, step)
             with pytest.raises(ValueError, match="could not complete"):
                 broker._run_request("tools/list", {})
             broker._retry_at = 0.0
-        assert waits == [2.0, 5.0, 15.0, 30.0, 60.0, 60.0]
         assert len(starts) == 6
     finally:
         broker.close()
+
+
+def test_a_json_rpc_error_from_a_live_stdio_server_keeps_the_server(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A JSON-RPC error with code -32000 fails only that call; the same server answers the next one."""
+    script = tmp_path / "error_server.py"
+    script.write_text(ERROR_SERVER)
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "error", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    broker = manager.run_broker("error", check_admission=lambda: None, authorize_tool=None)
+    assert isinstance(broker, local_mcp.LocalStdioBroker)
+    starts = _counted_starts(monkeypatch)
+    try:
+        first = broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"]
+        with pytest.raises(ValueError, match="could not complete"):
+            broker._run_request("tools/call", {"name": "fail"})
+        assert broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"] == first
+        assert len(starts) == 1
+    finally:
+        broker.close()
+        manager.close()
 
 
 def test_stdio_probe_reports_connected_and_tools(stdio_manager: local_mcp.LocalMcpManager) -> None:

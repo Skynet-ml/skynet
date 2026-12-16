@@ -55,8 +55,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthMetadata, ProtectedResourceMetadata
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
-from mcp.shared.exceptions import McpError
-from mcp.types import CONNECTION_CLOSED, LATEST_PROTOCOL_VERSION
+from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ..billing.mcp_broker import McpToolsBroker, ToolCall
@@ -502,7 +501,9 @@ class _StdioSession:
             The JSON result.
 
         Raises:
-            McpError: When the call fails; ``dropped`` is set when the server process is gone.
+            anyio.ClosedResourceError: When the server process is gone; this sets ``dropped``.
+                ``anyio.BrokenResourceError`` does the same. The call that is in flight when the
+                process exits gets ``McpError`` instead, and the next call gets the transport error.
         """
         session = self._session
         if session is None:
@@ -518,10 +519,8 @@ class _StdioSession:
             # Without this the call keeps running on the server after the run gave up on it.
             future.cancel()
             raise
-        except McpError as error:
-            self.dropped = self.dropped or error.error.code == CONNECTION_CLOSED
-            raise
         except (anyio.ClosedResourceError, anyio.BrokenResourceError):
+            # Only the transport tells a drop: a live server can also answer with JSON-RPC code -32000.
             self.dropped = True
             raise
         return result.model_dump(mode="json", by_alias=True, exclude_none=True)
