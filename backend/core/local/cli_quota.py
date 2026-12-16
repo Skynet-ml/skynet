@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -197,16 +198,15 @@ def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
     return {"email": email, "plan": plan if isinstance(plan, str) and plan else None}
 
 
-def claude_account(settings: Settings) -> dict[str, str | None] | None:
-    """Read the account that Claude Code is signed in as, from the config file in its login folder.
+def _parse_claude_account(text: str | None) -> dict[str, str | None] | None:
+    """Read the account from the text of a Claude Code config file.
 
     Args:
-        settings: Settings with the state folder.
+        text: The text of a ``.claude.json``, or ``None``.
 
     Returns:
-        ``{email, plan}``, or ``None`` when the file has no account.
+        ``{email, plan}``, or ``None`` when the text has no account.
     """
-    text = read_login_file("claude", settings, ".claude.json")
     try:
         account = json.loads(text).get("oauthAccount") if text else None
     except (ValueError, AttributeError):
@@ -214,6 +214,28 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     if not isinstance(account, dict):
         return None
     return _account(account.get("emailAddress"), account.get("planDisplayName"))
+
+
+def claude_account(settings: Settings) -> dict[str, str | None] | None:
+    """Read the account that Claude Code is signed in as.
+
+    The setup-token cannot read the profile, so its login folder names no
+    account. The Mac's own config file then gives the email and plan; it can
+    name another account than the one signed in here.
+
+    Args:
+        settings: Settings with the state folder.
+
+    Returns:
+        ``{email, plan}``, or ``None`` when neither config file has an account.
+    """
+    account = _parse_claude_account(read_login_file("claude", settings, ".claude.json"))
+    if account is not None or not settings.local_mode:
+        return account
+    try:
+        return _parse_claude_account((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _window(window: str, used: Any, resets_at: str | None) -> dict[str, Any] | None:

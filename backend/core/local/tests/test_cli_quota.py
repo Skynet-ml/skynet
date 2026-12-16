@@ -966,3 +966,17 @@ def test_a_read_while_a_sign_in_holds_the_lock_does_not_wait(tmp_path: Path, mon
     finally:
         sync_bridge.run(release)
     assert FakeVm.instances == []
+
+
+@pytest.mark.parametrize(("local_mode", "found"), [(True, True), (False, False)], ids=["mac_app", "server"])
+def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local_mode: bool, found: bool
+) -> None:
+    """Name the Mac's Claude Code account when the login folder names none, in local mode only."""
+    (tmp_path / ".claude.json").write_text(
+        '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": local_mode}))
+    assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
