@@ -1,6 +1,6 @@
 """Tests for the artifact job worker (SKY-1053).
 
-The worker runs on in-memory SQLite with a fake box, so the tests show the job
+The worker runs on a SQLite file with a fake box, so the tests show the job
 states, the progress lines, the stop through the heartbeat, the cap and the
 agent loop without a sandbox or a model.
 """
@@ -12,12 +12,12 @@ import re
 import threading
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
 
 from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import AccountFundsError, BudgetInsufficientError
@@ -122,13 +122,32 @@ def make_box(session: FakeSession, chat: Callable[[dict[str, Any]], dict[str, An
 
 
 @pytest.fixture
-def engine() -> Iterator[Engine]:
-    """Yield an in-memory SQLite engine with the schema and one chat.
+def engine(tmp_path: Path) -> Iterator[Engine]:
+    """Yield a SQLite file engine with the schema and one chat.
+
+    Args:
+        tmp_path: The test's own folder, for the database file.
 
     Yields:
         The engine.
     """
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    # SKY-1285: the monitor thread and the test thread must each have their own
+    # connection, like on PostgreSQL. On one shared in-memory connection, the
+    # heartbeat's session end rolled back a stop that the test had not yet
+    # committed, so the job ended "failed". BEGIN IMMEDIATE serializes the
+    # writers, so two read-then-write transactions cannot deadlock.
+    engine = create_engine(f"sqlite:///{tmp_path / 'jobs.db'}")
+
+    @event.listens_for(engine, "connect")
+    def _no_auto_begin(dbapi_connection: Any, _record: Any) -> None:
+        """Let the ``begin`` listener open each transaction."""
+        dbapi_connection.isolation_level = None
+
+    @event.listens_for(engine, "begin")
+    def _begin_immediate(connection: Any) -> None:
+        """Take the write lock when the transaction starts."""
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         session.add(AgentConversationModel(id="chat-owner", username=_OWNER, title="t"))
