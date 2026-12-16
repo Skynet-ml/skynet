@@ -4,7 +4,6 @@ import * as React from "react";
 import {
   ArrowDown,
   ArrowUp,
-  CircleNotch,
   FloppyDisk,
   Key,
   PencilSimple,
@@ -13,6 +12,7 @@ import {
   SignIn,
   Trash,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import {
   finishOAuth,
@@ -602,14 +602,7 @@ function SavedKeyItem({
                   aria-label={msg("settings.keys.verify")}
                   aria-describedby={nameId}
                 >
-                  {verifying ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <SealCheck className="size-4" />
-                  )}
+                  {verifying ? <Spinner /> : <SealCheck className="size-4" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>
@@ -732,11 +725,7 @@ function ProviderKeyRow({
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.keys.openrouter_oauth")}
                 >
-                  {oauthBusy ? (
-                    <CircleNotch className="size-3.5 animate-spin" />
-                  ) : (
-                    <SignIn className="size-3.5" />
-                  )}
+                  {oauthBusy ? <Spinner className="size-3.5" /> : <SignIn className="size-3.5" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.keys.openrouter_oauth")}</TooltipContent>

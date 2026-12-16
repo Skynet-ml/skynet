@@ -59,17 +59,18 @@ const _ready: Promise<ModelCatalogResponse> =
         }
       })();
 
-/** Check live priority support for the selected OpenRouter model. */
-export async function getModelFastMode(model: string): Promise<boolean> {
+/** Check live priority and Ultrafast support for the selected OpenRouter model. */
+export async function getModelFastMode(
+  model: string,
+): Promise<{ fast: boolean; ultrafast: boolean }> {
   const res = await fetchWithAuthRetry(
     `${apiBase()}/models/fast-mode?model=${encodeURIComponent(model)}`,
     {},
   );
-  if (!res.ok) return false;
+  if (!res.ok) return { fast: false, ultrafast: false };
   const data: unknown = await res.json();
-  return (
-    !!data && typeof data === "object" && "supports_fast" in data && data.supports_fast === true
-  );
+  const flags = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
+  return { fast: flags.supports_fast === true, ultrafast: flags.supports_ultrafast === true };
 }
 
 export function getModelCatalog(): Promise<ModelCatalogResponse> {

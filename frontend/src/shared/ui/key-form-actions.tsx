@@ -1,7 +1,8 @@
 "use client";
 
 import type * as React from "react";
-import { CircleNotch, X } from "@/shared/ui/icons";
+import { X } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { msg } from "@/shared/lib/messages";
@@ -44,14 +45,7 @@ export function KeyFormActions({
         aria-busy={busy || undefined}
         className={cn(TOUCH_FIELD_SM, "w-full")}
       >
-        {busy ? (
-          <CircleNotch
-            className="size-4 animate-spin motion-reduce:animate-none"
-            aria-hidden="true"
-          />
-        ) : (
-          submitIcon
-        )}
+        {busy ? <Spinner className="size-4" /> : submitIcon}
         {submitLabel}
       </Button>
     </div>

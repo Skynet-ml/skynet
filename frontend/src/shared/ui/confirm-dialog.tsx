@@ -1,11 +1,11 @@
 "use client";
 
 import * as React from "react";
-import { CircleNotch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { cn } from "@/shared/lib/utils";
+import { Spinner } from "@/shared/ui/spinner";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -61,7 +61,7 @@ export function ConfirmDialogBody({
         >
           {pending ? (
             <>
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <Spinner />
               {/* The spinner replaces the label, so keep the button's name for screen readers. */}
               <span className="sr-only">{confirmLabel}</span>
             </>

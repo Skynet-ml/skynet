@@ -62,7 +62,6 @@ import { ChatsCircle as ChatsCircleBase } from "@phosphor-icons/react/dist/ssr/C
 import { Check as CheckBase } from "@phosphor-icons/react/dist/ssr/Check";
 import { CheckCircle as CheckCircleBase } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { Checks as ChecksBase } from "@phosphor-icons/react/dist/ssr/Checks";
-import { CircleNotch as CircleNotchBase } from "@phosphor-icons/react/dist/ssr/CircleNotch";
 import { Clock as ClockBase } from "@phosphor-icons/react/dist/ssr/Clock";
 import { ClockCounterClockwise as ClockCounterClockwiseBase } from "@phosphor-icons/react/dist/ssr/ClockCounterClockwise";
 import { Code as CodeBase } from "@phosphor-icons/react/dist/ssr/Code";
@@ -290,7 +289,6 @@ export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
 export const Check = /* @__PURE__ */ bold(CheckBase);
 export const CheckCircle = /* @__PURE__ */ bold(CheckCircleBase);
 export const Checks = /* @__PURE__ */ bold(ChecksBase);
-export const CircleNotch = /* @__PURE__ */ bold(CircleNotchBase);
 export const Clock = /* @__PURE__ */ bold(ClockBase);
 export const ClockCounterClockwise = /* @__PURE__ */ bold(ClockCounterClockwiseBase);
 export const Code = /* @__PURE__ */ bold(CodeBase);

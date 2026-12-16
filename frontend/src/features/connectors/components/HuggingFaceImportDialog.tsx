@@ -11,10 +11,10 @@ import {
   ArrowSquareOut,
   CaretRight,
   Check,
-  CircleNotch,
   DownloadSimple,
   Lock,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Dialog,
@@ -509,10 +509,7 @@ export function HuggingFaceImportDialog({
                 </Button>
                 <Button onClick={handleImport} disabled={!selectedSplit || importing}>
                   {importing ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                    <Spinner />
                   ) : onPick ? (
                     <Check className="size-4" />
                   ) : (

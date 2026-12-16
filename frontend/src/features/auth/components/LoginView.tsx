@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import { signIn, getProviders, getSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
-import { CircleNotch, GithubLogo, Fingerprint } from "@/shared/ui/icons";
+import { GithubLogo, Fingerprint } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { GoogleMark } from "@/shared/ui/google-mark";
 import {
   browserSupportsWebAuthn,
@@ -477,7 +478,7 @@ export function LoginView() {
           <div className="flex flex-col items-center">
             <LoginHeader />
             <div className="mt-9 flex items-center gap-2 text-sm text-muted-foreground">
-              <CircleNotch className="size-4 animate-spin" />
+              <Spinner className="size-4" />
               <span>{msg(localSignIn ? "local_auth.signing_in" : "auth.login.loading")}</span>
             </div>
           </div>
@@ -519,10 +520,7 @@ export function LoginView() {
                       className="mt-5 h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                     >
                       {passkeyOffer === "saving" ? (
-                        <CircleNotch
-                          className="animate-spin motion-reduce:animate-none"
-                          aria-hidden="true"
-                        />
+                        <Spinner />
                       ) : (
                         <Fingerprint className="size-[18px]" />
                       )}
@@ -595,12 +593,7 @@ export function LoginView() {
                         disabled={loading || !twoFactorCode.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && (
-                          <CircleNotch
-                            className="animate-spin motion-reduce:animate-none"
-                            aria-hidden="true"
-                          />
-                        )}
+                        {loading && <Spinner />}
                         {msg("auth.login.twofa_verify")}
                       </Button>
                     </form>
@@ -672,12 +665,7 @@ export function LoginView() {
                         disabled={loading || !code.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && (
-                          <CircleNotch
-                            className="animate-spin motion-reduce:animate-none"
-                            aria-hidden="true"
-                          />
-                        )}
+                        {loading && <Spinner />}
                         {msg("auth.login.signin_submit")}
                       </Button>
                       <button
@@ -729,10 +717,7 @@ export function LoginView() {
                               className="h-[44px] w-full gap-2.5 text-[0.9375rem] font-medium"
                             >
                               {passkeyLoading ? (
-                                <CircleNotch
-                                  className="animate-spin motion-reduce:animate-none"
-                                  aria-hidden="true"
-                                />
+                                <Spinner />
                               ) : (
                                 <Fingerprint className="size-[18px]" />
                               )}
@@ -790,12 +775,7 @@ export function LoginView() {
                         disabled={loading || !email.trim()}
                         className="h-[44px] w-full gap-2 text-[0.9375rem] font-medium"
                       >
-                        {loading && (
-                          <CircleNotch
-                            className="animate-spin motion-reduce:animate-none"
-                            aria-hidden="true"
-                          />
-                        )}
+                        {loading && <Spinner />}
                         {msg("auth.login.continue_email")}
                       </Button>
                     </form>

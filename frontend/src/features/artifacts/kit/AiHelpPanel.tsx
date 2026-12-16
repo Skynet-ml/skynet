@@ -10,7 +10,8 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { CircleNotch, Sparkle } from "@/shared/ui/icons";
+import { Sparkle } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 import type { BridgeErrorCode } from "../lib/bridge-protocol";
@@ -173,7 +174,7 @@ export function AiHelpPanel({ node, kit }: { node: AiHelpNode; kit: KitState }) 
           onClick={() => now.state !== "asking" && void ask()}
         >
           {now.state === "asking" ? (
-            <CircleNotch className="animate-spin" aria-hidden />
+            <Spinner />
           ) : (
             <Sparkle aria-hidden />
           )}

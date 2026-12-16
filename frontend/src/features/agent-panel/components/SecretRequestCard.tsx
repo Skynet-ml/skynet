@@ -6,7 +6,8 @@ import { listSavedSecrets, saveSecret } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { secretHostMatches } from "@/shared/lib/secret-hosts";
 import { cn } from "@/shared/lib/utils";
-import { CircleNotch, Key } from "@/shared/ui/icons";
+import { Key } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 
@@ -142,7 +143,7 @@ export function SecretRequestCard({ payload, onResolve, className }: SecretReque
         </Button>
         <Button type="submit" disabled={busy || (!value && !alreadySaved)} className="flex-1 justify-center">
           {busy ? (
-            <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Spinner />
           ) : !value && alreadySaved ? (
             msg("agent.secret_card.keep")
           ) : (

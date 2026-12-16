@@ -302,6 +302,13 @@ class GeneralistAgentRequest(BaseModel):
             "Unsupported models ignore this flag."
         ),
     )
+    ultrafast_mode: bool = Field(
+        default=False,
+        description=(
+            "Run this turn on the model's OpenRouter Ultrafast endpoint; it wins over fast mode. "
+            "A model with no Ultrafast endpoint runs at the standard tier."
+        ),
+    )
     steer_key: str | None = Field(
         default=None,
         min_length=1,
@@ -386,6 +393,7 @@ class CompactChatRequest(BaseModel):
         default=None, description="The chat's reasoning-effort level; absent keeps the model's default."
     )
     fast_mode: bool = Field(default=False, description="The chat's fast mode.")
+    ultrafast_mode: bool = Field(default=False, description="The chat's Ultrafast mode.")
 
 
 class ConfirmApprovalRequest(BaseModel):
@@ -2230,6 +2238,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model: str | None,
         reasoning_effort: str | None,
         fast_mode: bool,
+        ultrafast_mode: bool = False,
     ) -> ModelConfig:
         """Resolve the model config of a chat turn or a compaction.
 
@@ -2238,9 +2247,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             model: The composer's model pick, or ``None``.
             reasoning_effort: The composer's effort pick, or ``None``.
             fast_mode: The composer's fast-mode switch.
+            ultrafast_mode: The composer's Ultrafast choice.
 
         Returns:
-            The routed model config, with effort and fast mode applied.
+            The routed model config, with effort and the speed tier applied.
 
         Raises:
             DomainError: When the turn needs the managed route and the account
@@ -2260,7 +2270,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
-        return await asyncio.to_thread(with_fast_mode, model_config, fast_mode)
+        return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
     async def _save_compaction_safely(
         conversation_id: str,
@@ -2451,7 +2461,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
             model_config = await _turn_model_config(
-                current_user.username, req.model, req.reasoning_effort, req.fast_mode
+                current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
             if req.media_ids and engine is None:
@@ -2772,7 +2782,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
         await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
-        model_config = await _turn_model_config(current_user.username, req.model, req.reasoning_effort, req.fast_mode)
+        model_config = await _turn_model_config(
+            current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
+        )
         window = await asyncio.to_thread(_context_window, model_config.name)
         usage_sink: list = []
 

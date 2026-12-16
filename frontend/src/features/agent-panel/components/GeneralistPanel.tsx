@@ -1563,6 +1563,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       onEffortChange={agent.setReasoningEffort}
       fast={agent.fastMode}
       onFastChange={agent.setFastMode}
+      ultrafast={agent.ultrafastMode}
+      onUltrafastChange={agent.setUltrafastMode}
       models={localMenu.models}
       allModels={localMenu.allModels}
       side={localMenu.side}
@@ -1603,6 +1605,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.setReasoningEffort(null);
           const cliRow = !!picked && isCliProvider(menuModelGroup(picked));
           if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
+          if (agent.ultrafastMode && !value.startsWith("openrouter/")) agent.setUltrafastMode(false);
           return;
         }
         case "new":

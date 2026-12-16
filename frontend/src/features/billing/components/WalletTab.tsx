@@ -6,7 +6,6 @@ import * as React from "react";
 import { motion } from "motion/react";
 import {
   ArrowSquareOut,
-  CircleNotch,
   ClockCounterClockwise,
   Coins,
   CreditCard,
@@ -16,6 +15,7 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -261,7 +261,7 @@ function AddFundsControls() {
           className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
-            <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+            <Spinner />
           ) : (
             <Coins aria-hidden="true" />
           )}
@@ -342,7 +342,7 @@ function TransactionHistory() {
           {msg("billing.transactions.title")}
         </h3>
         {loading && data != null && (
-          <CircleNotch className="size-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
+          <Spinner className="size-3.5 text-muted-foreground" />
         )}
       </div>
       {failed ? (
@@ -357,7 +357,7 @@ function TransactionHistory() {
           className="flex h-20 items-center justify-center border-y border-border/40"
           aria-busy="true"
         >
-          <CircleNotch className="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+          <Spinner className="size-4 text-muted-foreground" />
         </div>
       ) : data.entries.length === 0 ? (
         <EmptyState
@@ -581,10 +581,7 @@ function EditPaymentMethodDialog({
             </Button>
             <Button type="submit" disabled={busy || !expiryValid} aria-busy={busy || undefined}>
               {busy && (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
+                <Spinner />
               )}
               {msg("billing.payment_methods.save")}
             </Button>
@@ -649,7 +646,7 @@ function RemovePaymentMethodDialog({
             onClick={() => void remove()}
           >
             {busy && (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <Spinner />
             )}
             {msg("billing.payment_methods.remove")}
           </Button>
@@ -719,7 +716,7 @@ function BillingDetails() {
         className="flex h-28 items-center justify-center border-t border-border/40"
         aria-busy="true"
       >
-        <CircleNotch className="size-4 animate-spin text-muted-foreground" aria-hidden="true" />
+        <Spinner className="size-4 text-muted-foreground" />
       </div>
     );
   }
@@ -745,7 +742,7 @@ function BillingDetails() {
             aria-label={msg("billing.profile.edit")}
           >
             {portalFlow === "manage" ? (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <Spinner />
             ) : (
               <PencilSimple className="size-4" aria-hidden="true" />
             )}
@@ -787,7 +784,7 @@ function BillingDetails() {
             aria-label={msg("billing.payment_methods.add")}
           >
             {portalFlow === "payment_method" ? (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+              <Spinner />
             ) : (
               <Plus className="size-4" aria-hidden="true" />
             )}

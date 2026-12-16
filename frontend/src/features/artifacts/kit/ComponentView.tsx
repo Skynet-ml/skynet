@@ -16,7 +16,8 @@ import { listDatasets } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { CircleNotch, Warning } from "@/shared/ui/icons";
+import { Warning } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { bindArtifactDataset, bridgeApi } from "../lib/api";
@@ -546,7 +547,7 @@ function LiveView({
   if (data.load === "loading") {
     body = (
       <p role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-        <CircleNotch className="size-4 animate-spin" aria-hidden />
+        <Spinner className="size-4" />
         {msg("artifacts.loading")}
       </p>
     );

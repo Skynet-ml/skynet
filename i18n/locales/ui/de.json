@@ -1789,6 +1789,8 @@
   "agent.model_menu.fast_claude_note": "Schnellere Antworten. Verbraucht Nutzungsguthaben zu einem höheren Satz.",
   "agent.model_menu.fast_codex_note": "Schnellere Antworten. Verbraucht mehr von Ihrem Tarif.",
   "agent.model_menu.fast_on": "Schnellmodus an",
+  "agent.model_menu.ultrafast": "Ultrafast-Modus",
+  "agent.model_menu.ultrafast_on": "Ultrafast-Modus an",
   "agent.model_menu.group_byok": "Eigener Schlüssel",
   "agent.model_menu.group_credits": "{term.appName}-Credits",
   "agent.model_menu.group_subscriptions": "Meine Abos",

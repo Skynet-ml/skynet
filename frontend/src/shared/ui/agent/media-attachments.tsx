@@ -5,7 +5,6 @@ import {
   ArrowCounterClockwise,
   CaretLeft,
   CaretRight,
-  CircleNotch,
   DownloadSimple,
   Headphones,
   MagnifyingGlassMinus,
@@ -15,6 +14,7 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -1077,7 +1077,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
           aria-label={msg("shared.agent.media_buffering", { name })}
           className="pointer-events-none absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-black/55 text-white motion-safe:animate-in motion-safe:fade-in-0 motion-safe:delay-300 motion-safe:fill-mode-backwards"
         >
-          <CircleNotch className="size-7 motion-safe:animate-spin" aria-hidden />
+          <Spinner className="size-7" />
         </span>
       )}
       {!playing && (

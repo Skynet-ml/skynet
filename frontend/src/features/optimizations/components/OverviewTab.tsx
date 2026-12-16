@@ -1,6 +1,6 @@
 "use client";
 
-import { ProgressBar } from "@/shared/ui/progress-bar";
+import { TaskProgress } from "@/shared/ui/task-progress";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { memo, useMemo } from "react";
 import dynamic from "next/dynamic";
@@ -210,29 +210,23 @@ function OverviewTabImpl({
           return (
             <FadeIn>
               <div className="rounded-xl border border-border bg-card px-4 py-3.5">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <PingDot size="sm" />
-                    {msg("optimization.progress.blackbox")}
-                  </span>
-                  <span dir="ltr" className="flex items-baseline gap-1.5 font-mono tabular-nums">
-                    {tqdmPercent != null && (
-                      <span className="text-sm font-semibold text-foreground">
-                        {tqdmPercent.toFixed(0)}%
-                      </span>
-                    )}
-                    <span
-                      className={
-                        tqdmPercent != null
-                          ? "text-[0.6875rem] text-muted-foreground"
-                          : "text-sm font-semibold text-foreground"
-                      }
-                    >
-                      {tqdmPercent != null ? `${tqdmN ?? 0}/${tqdmTotal ?? "?"}` : tqdmN}
-                    </span>
-                  </span>
-                </div>
-                {tqdmPercent != null && <ProgressBar value={tqdmPercent} className="mt-2" />}
+                <TaskProgress
+                  icon={<PingDot size="sm" />}
+                  label={msg("optimization.progress.blackbox")}
+                  aria-label={msg("optimization.progress.blackbox")}
+                  value={tqdmPercent}
+                  max={100}
+                  count={
+                    tqdmPercent != null ? (
+                      <>
+                        <span>{tqdmPercent.toFixed(0)}%</span>{" "}
+                        <span className="text-muted-foreground">{`${tqdmN ?? 0}/${tqdmTotal ?? "?"}`}</span>
+                      </>
+                    ) : (
+                      tqdmN
+                    )
+                  }
+                />
               </div>
             </FadeIn>
           );

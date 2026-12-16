@@ -16,7 +16,8 @@ import { setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
-import { CircleNotch, GitFork } from "@/shared/ui/icons";
+import { GitFork } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
 const noEdit = () => false;
@@ -79,7 +80,7 @@ export default function ChatSharePage() {
   if (!chat) {
     return (
       <div className="flex min-h-dvh items-center justify-center">
-        <CircleNotch className="size-8 animate-spin text-primary" />
+        <Spinner className="size-8 text-primary" />
       </div>
     );
   }
@@ -100,7 +101,7 @@ export default function ChatSharePage() {
         </div>
         <Button type="button" size="sm" onClick={fork} disabled={forking}>
           {forking ? (
-            <CircleNotch className="size-3.5 animate-spin" aria-hidden="true" />
+            <Spinner className="size-3.5" />
           ) : (
             <GitFork className="size-3.5" aria-hidden="true" />
           )}

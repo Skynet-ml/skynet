@@ -2,7 +2,8 @@
 
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import * as React from "react";
-import { CircleNotch, Copy, Database, PencilSimple, Trash } from "@/shared/ui/icons";
+import { Copy, Database, PencilSimple, Trash } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
@@ -223,10 +224,7 @@ export function DatasetCard({
                   aria-label={msg("datasets.action.clone")}
                 >
                   {cloning ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                    <Spinner />
                   ) : (
                     <Copy className="size-4" />
                   )}

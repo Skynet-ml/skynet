@@ -5,7 +5,8 @@ import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useSession } from "next-auth/react";
-import { CircleNotch, Globe, Lock, ShareNetwork, User, UserPlus, X } from "@/shared/ui/icons";
+import { Globe, Lock, ShareNetwork, User, UserPlus, X } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
@@ -299,7 +300,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
               )
             ) : state === null ? (
               <div className="flex items-center justify-center gap-2 px-6 py-10 text-sm text-muted-foreground">
-                <CircleNotch className="size-4 animate-spin" />
+                <Spinner className="size-4" />
                 {msg("share.loading")}
               </div>
             ) : (
@@ -680,10 +681,7 @@ function InvitePeople({
             className="shrink-0 text-muted-foreground hover:text-foreground focus-visible:bg-accent focus-visible:text-foreground focus-visible:ring-0"
           >
             {inviting ? (
-              <CircleNotch
-                className="animate-spin motion-reduce:animate-none"
-                aria-hidden="true"
-              />
+              <Spinner />
             ) : (
               <UserPlus className="size-4" />
             )}
@@ -693,7 +691,7 @@ function InvitePeople({
           <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-48 overflow-y-auto rounded-md border border-border/70 bg-popover shadow-[var(--shadow-float)]">
             {searching ? (
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
-                <CircleNotch className="size-3.5 animate-spin" />
+                <Spinner className="size-3.5" />
                 {msg("share.searching")}
               </div>
             ) : results.length === 0 ? (

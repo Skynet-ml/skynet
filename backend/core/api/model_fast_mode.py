@@ -1,4 +1,4 @@
-"""Discover and select OpenRouter priority endpoints without changing model identity."""
+"""Discover and select OpenRouter speed-tier endpoints without changing model identity."""
 
 from __future__ import annotations
 
@@ -32,6 +32,20 @@ def fast_providers(model: str) -> tuple[str, ...]:
     return _fetch_fast_providers(model, int(time.monotonic() // 300))
 
 
+def ultrafast_providers(model: str) -> tuple[str, ...]:
+    """Return verified Ultrafast endpoint tags for an OpenRouter model.
+
+    Args:
+        model: The fully qualified model id.
+
+    Returns:
+        Ultrafast tags, or an empty tuple for unsupported or unavailable models.
+    """
+    if not _MODEL_ID.fullmatch(model):
+        return ()
+    return _fetch_tier_providers(model, int(time.monotonic() // 300), frozenset({"ultrafast"}))
+
+
 def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
     """Pick the working priority endpoints from the model's cached endpoint list.
 
@@ -42,11 +56,25 @@ def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
     Returns:
         Explicit priority endpoint tags; failures disable the control temporarily.
     """
+    return _fetch_tier_providers(model, window, frozenset({"priority", "fast"}))
+
+
+def _fetch_tier_providers(model: str, window: int, tiers: frozenset[str]) -> tuple[str, ...]:
+    """Pick the working endpoints of the given service tiers from the cached endpoint list.
+
+    Args:
+        model: A validated OpenRouter model id.
+        window: The five-minute cache window.
+        tiers: The OpenRouter ``service_tier`` values to keep.
+
+    Returns:
+        Explicit endpoint tags; failures disable the control temporarily.
+    """
     return tuple(
         dict.fromkeys(
             endpoint["tag"]
             for endpoint in _fetch_endpoints(model, window)
-            if endpoint.get("service_tier") in {"priority", "fast"} and endpoint.get("status", 0) == 0
+            if endpoint.get("service_tier") in tiers and endpoint.get("status", 0) == 0
         )
     )
 
@@ -94,27 +122,33 @@ def _fetch_endpoints(model: str, window: int) -> tuple[Mapping[str, Any], ...]:
         return ()
 
 
-def with_fast_mode(config: ModelConfig, enabled: bool) -> ModelConfig:
-    """Apply fast mode while preserving credentials and existing routing restrictions.
+def with_fast_mode(config: ModelConfig, enabled: bool, ultrafast: bool = False) -> ModelConfig:
+    """Apply the chosen speed tier while preserving credentials and existing routing restrictions.
 
     Args:
         config: The resolved managed or BYOK model config.
         enabled: Whether the user enabled fast mode.
+        ultrafast: Whether the user chose the Ultrafast tier; it wins over fast mode.
 
     Returns:
         A copied config for supported models, otherwise the original config.
 
     Raises:
         ProviderRoutingError: When the model's provider routing excludes every
-            priority endpoint, before any call is made or charged.
+            endpoint of the chosen tier, before any call is made or charged.
     """
-    if not enabled:
+    # Codex resets an unsupported Fast or Ultrafast choice to the standard tier, never to a
+    # slower premium tier, so a model with no Ultrafast endpoint runs at standard here too.
+    if ultrafast:
+        tags, label = ultrafast_providers(config.name), "ultrafast mode"
+    elif enabled:
+        tags, label = fast_providers(config.name), "fast mode"
+    else:
         return config
-    tags = fast_providers(config.name)
     if not tags:
         return config
     body = dict(config.extra.get("extra_body") or {})
     provider = {**(body.get("provider") or {}), **provider_body(config.provider_routing)}
     # Explicit tier tags let the existing billing quote reserve their actual prices.
-    body["provider"] = narrow_provider(provider, tags, label="fast mode")
+    body["provider"] = narrow_provider(provider, tags, label=label)
     return config.model_copy(update={"extra": {**config.extra, "extra_body": body}})

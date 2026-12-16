@@ -9,12 +9,12 @@ import {
   ArrowSquareOut,
   CaretRight,
   Check,
-  CircleNotch,
   DotsThree,
   DownloadSimple,
   FileText,
   Folder,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Dialog,
@@ -591,11 +591,7 @@ export function ConnectorImportDialog({
                 onClick={pickFiles}
                 disabled={picking}
               >
-                {picking ? (
-                  <CircleNotch className="size-4 animate-spin" />
-                ) : (
-                  <Folder className="size-4" />
-                )}
+                {picking ? <Spinner className="size-4" /> : <Folder className="size-4" />}
                 {msg("connector_import.pick_files")}
               </Button>
             )}
@@ -751,10 +747,7 @@ export function ConnectorImportDialog({
               </Button>
               <Button onClick={handleImport} disabled={importing}>
                 {importing ? (
-                  <CircleNotch
-                    className="animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
+                  <Spinner />
                 ) : onPick ? (
                   <Check className="size-4" />
                 ) : (

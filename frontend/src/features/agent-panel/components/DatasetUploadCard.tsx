@@ -4,7 +4,8 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
 import { toast } from "react-toastify";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { CircleNotch, UploadSimple } from "@/shared/ui/icons";
+import { UploadSimple } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
@@ -667,7 +668,7 @@ export function DatasetUploadCard({ call, disabled, onConfirm }: DatasetUploadCa
               {...fade}
               className="px-4 py-6 flex items-center justify-center gap-2 text-[0.75rem] text-[#6B5B4A] dark:text-[#cfbdaa]"
             >
-              <CircleNotch className="size-3.5 animate-spin" />
+              <Spinner className="size-3.5" />
               {msg("auto.features.agent.panel.components.datasetuploadcard.parsing")}
             </motion.div>
           )}

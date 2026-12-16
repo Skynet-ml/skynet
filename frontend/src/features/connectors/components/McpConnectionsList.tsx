@@ -32,7 +32,8 @@ import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, CircleNotch, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
+import { ArrowsClockwise, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -222,11 +223,7 @@ function DatasetReconnect({
         className="text-muted-foreground hover:text-foreground"
         aria-label={formatMsg("connectors.mcp.reconnect", { name: label })}
       >
-        {busy ? (
-          <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-        ) : (
-          <ArrowsClockwise className="size-4" />
-        )}
+        {busy ? <Spinner /> : <ArrowsClockwise className="size-4" />}
       </Button>
       {signIn && meta.fields.length > 0 && (
         <Button
@@ -488,14 +485,7 @@ function McpConnectionRow({
                 className="text-muted-foreground hover:text-foreground"
                 aria-label={formatMsg("connectors.mcp.reconnect", { name: connection.title })}
               >
-                {busy ? (
-                  <CircleNotch
-                    className="animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ArrowsClockwise className="size-4" />
-                )}
+                {busy ? <Spinner /> : <ArrowsClockwise className="size-4" />}
               </Button>
             )
           )}
@@ -1200,10 +1190,7 @@ export function McpConnectionsList({
                   aria-label={formatMsg("connectors.mcp.connect", { name: meta.name })}
                 >
                   {starting === meta.id ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                    <Spinner />
                   ) : (
                     <span className="flex size-4 items-center justify-center" aria-hidden="true">
                       <meta.Mark size={14} />
@@ -1236,10 +1223,7 @@ export function McpConnectionsList({
                   aria-label={formatMsg("connectors.mcp.connect", { name: preset.title })}
                 >
                   {starting === preset.name ? (
-                    <CircleNotch
-                      className="animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                    <Spinner />
                   ) : (
                     <Plug className="size-4" aria-hidden="true" />
                   )}

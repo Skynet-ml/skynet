@@ -9,7 +9,6 @@ import {
   At,
   BracketsCurly,
   ChartBar,
-  CircleNotch,
   Database,
   DownloadSimple,
   Eraser,
@@ -24,6 +23,7 @@ import {
   Trash,
   User,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
@@ -376,10 +376,7 @@ export function PrivacyTab() {
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (
-                  <CircleNotch
-                    className="size-3.5 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
+                  <Spinner className="size-3.5" />
                 ) : (
                   <DownloadSimple className="size-3.5" aria-hidden="true" />
                 )}
@@ -475,12 +472,7 @@ export function PrivacyTab() {
               disabled={deleting || !canDelete}
               className="w-full gap-2"
             >
-              {deleting && (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              )}
+              {deleting && <Spinner />}
               {msg("settings.privacy.delete.dialog.confirm")}
             </Button>
           </form>

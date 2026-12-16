@@ -13,7 +13,8 @@ import {
   type ArtifactKind,
 } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
-import { ArrowUpRight, CircleNotch, FileText, Warning } from "@/shared/ui/icons";
+import { ArrowUpRight, FileText, Warning } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import {
   Tooltip,
   TooltipContent,
@@ -235,7 +236,7 @@ export function ArtifactCard({ call }: { call: AgentToolCall }) {
     return (
       <div className={box} role={running ? "status" : undefined}>
         {running ? (
-          <CircleNotch className="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden />
+          <Spinner className="size-4 shrink-0 text-muted-foreground" />
         ) : (
           <Warning className="size-4 shrink-0 text-destructive" aria-hidden />
         )}
