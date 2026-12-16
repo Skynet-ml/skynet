@@ -5959,3 +5959,19 @@ def test_the_prompt_saves_an_attached_file_instead_of_asking_again() -> None:
     prompt = " ".join(GENERALIST_SYSTEM_PROMPT.split())
     assert "save_attached_dataset_to_library" in prompt
     assert "Never ask the user to upload or pick an attached file again" in prompt
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_repository_screen_sends_only_mac_users_to_their_git_sign_in(
+    monkeypatch: pytest.MonkeyPatch, local: bool
+) -> None:
+    """Tell the agent about the Mac's git sign-in in local mode only.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        local: Whether the backend runs as the Mac app.
+    """
+    monkeypatch.setattr(settings, "local_mode", local)
+    instructions = screen_signature("artifact").instructions
+    assert ("gh auth login" in instructions) is local
+    assert "gh auth login" not in screen_signature("brief").instructions
