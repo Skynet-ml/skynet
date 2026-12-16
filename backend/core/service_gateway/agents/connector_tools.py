@@ -31,6 +31,7 @@ from ...connectors.dataset_mcp import (
     _check_ref,
     _hf_split,
     _hf_token,
+    _mark_needs_auth,
 )
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
@@ -218,7 +219,9 @@ def import_item(engine: Engine, username: str, provider: str, ref: str, name: st
         name: The dataset name; empty for the provider's default name.
 
     Returns:
-        The queued result of :func:`save_import`, or a typed error.
+        The queued result of :func:`save_import`, or a typed error. A dead
+        credential also marks the dataset connection ``needs_auth``, as a
+        dataset tool call does.
     """
     try:
         rows, column_schema, default_name = _read_item(engine, username, provider, ref)
@@ -227,6 +230,7 @@ def import_item(engine: Engine, username: str, provider: str, ref: str, name: st
         # The backend English table lacks most connector keys; the shared English catalog has them all.
         message = t_locale("en", error.code, **error.params)
         if reconnect:
+            _mark_needs_auth(engine, username, provider)
             message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
         return import_error(provider, error.code, message, reconnect=reconnect)
     except Exception as error:

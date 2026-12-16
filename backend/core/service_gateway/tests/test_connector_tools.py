@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from core.api.errors import DomainError
+from core.billing.mcp_oauth_client import STATUS_NEEDS_AUTH
 from core.config import settings
-from core.connectors.dataset_mcp import PROVIDERS, READ_MAX_CHARS, READ_MAX_ROWS, UNTRUSTED_NOTE
+from core.connectors.dataset_mcp import PROVIDERS, READ_MAX_CHARS, READ_MAX_ROWS, UNTRUSTED_NOTE, link_connection
 from core.service_gateway.agents import connector_tools as tools_module
 from core.service_gateway.agents.connector_tools import (
     DATASET_IMPORT_TOOLS,
@@ -25,7 +26,7 @@ from core.service_gateway.agents.connector_tools import (
     save_import,
 )
 from core.storage import JobStore
-from core.storage.models import Base, UserConnectorModel
+from core.storage.models import Base, McpServerConnectionModel, UserConnectorModel
 
 # The chat opens the Data tab only for the import tools that this frontend map names (SKY-1151).
 _FRONTEND_REGISTRY = Path(__file__).resolve().parents[4] / "frontend/src/features/artifacts/tabs/registry.ts"
@@ -242,14 +243,18 @@ def test_import_item_reads_once_and_keeps_a_row_too_wide_for_one_read_page(reade
 
 
 def test_import_item_gives_a_reconnect_error_for_a_dead_credential(reader: dict[str, Any]) -> None:
-    """A reconnect code tells the model to send the user to the connectors settings, and saves nothing."""
+    """A reconnect code tells the model to send the user to the connectors settings, saves nothing and marks the connection."""
     reader["answer"] = DomainError("connectors.expired", status=401, provider="Hugging Face")
+    engine = _engine()
+    link_connection(engine, "bob", "huggingface")
 
-    result = import_item(_engine(), "bob", "huggingface", "owner/set/default/train", "x")
+    result = import_item(engine, "bob", "huggingface", "owner/set/default/train", "x")
 
     assert (result["status"], result["code"], result["reconnect"]) == ("error", "connectors.expired", True)
     assert "Settings, Connectors" in result["message"]
     assert reader["saves"] == []
+    with Session(engine) as session:
+        assert [row.status for row in session.query(McpServerConnectionModel)] == [STATUS_NEEDS_AUTH]
 
 
 def test_import_item_hides_a_provider_fault(reader: dict[str, Any]) -> None:
