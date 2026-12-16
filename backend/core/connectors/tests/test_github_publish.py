@@ -30,6 +30,7 @@ from ..github_publish import (
     push_candidates,
     push_version,
 )
+from ..github_repo import RepoFetchError
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -863,3 +864,16 @@ def test_a_mac_push_runs_no_user_hook_and_ignores_push_rewrites(
 
     assert _git(origin, "rev-parse", "skynet/optimize-1^") == pinned
     assert not ran.exists()
+
+
+def test_a_git_failure_in_a_push_keeps_the_git_error_as_its_cause(tmp_path: Path) -> None:
+    """Both pushes raise a git failure from its ``RepoFetchError``, which the Mac sign-in advice relies on (SKY-1259)."""
+    missing = f"file://{tmp_path / 'missing'}"
+
+    with pytest.raises(RepoPublishError) as version_error:
+        push_version("acme/app", "a" * 40, "", "skynet/optimize-1", "Apply it", None, remote=missing)
+    with pytest.raises(RepoPublishError) as candidates_error:
+        push_candidates("acme/app", "a" * 40, [("v1", "")], "v1", None, remote=missing)
+
+    assert isinstance(version_error.value.__cause__, RepoFetchError)
+    assert isinstance(candidates_error.value.__cause__, RepoFetchError)
