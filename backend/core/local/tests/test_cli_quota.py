@@ -818,7 +818,8 @@ def _login_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: CliProvi
     home = cli_login_folders.master_dir(cli, settings)
     binary = home / ".local" / "bin" / cli_login_folders.VENDORS[cli].binary
     binary.parent.mkdir(parents=True)
-    binary.write_text("", encoding="utf-8")
+    binary.write_text("#!/bin/sh\n", encoding="utf-8")
+    binary.chmod(0o755)
     return settings, home
 
 
