@@ -45,8 +45,13 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
 import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mode";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
-// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { gitPickerPath, rememberGitMethod, savedGitMethod, type GitMethod } from "./local-git-picker.ts";
+import {
+  gitPickerPath,
+  rememberGitMethod,
+  savedGitMethod,
+  type GitMethod,
+  // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+} from "./local-git-picker.ts";
 
 // Resolve the runtime API base lazily on every call. Capturing it once at
 // module load races the injected `window.__APP_ENV__` script: the framework
