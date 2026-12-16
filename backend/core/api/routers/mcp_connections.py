@@ -65,6 +65,7 @@ from ...config import settings
 from ...connectors import huggingface as hf
 from ...connectors import oauth as provider_oauth
 from ...connectors import registry
+from ...connectors.credentials import refuse_mac_repo_host
 from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
 from ...connectors.dataset_mcp import (
     REPOSITORY_HOSTS,
@@ -628,11 +629,14 @@ def create_mcp_connections_router() -> APIRouter:
         Raises:
             DomainError: 422 for an unknown preset, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client; 502 when discovery fails.
+                server needs a pre-registered client, or ``connectors.mac_uses_git``
+                for a repository host's dataset link on the Mac; 502 when discovery fails.
         """
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
                 raise _http_error(McpOAuthError("mcp_connection.invalid_preset", 422))
+            # Before a pasted token is saved or a sign-in starts: the Mac keeps no repository host token.
+            refuse_mac_repo_host(body.preset)
             if body.credentials is not None:
                 view = _link_dataset_credentials(user.username, body.preset, body.credentials)
                 return McpConnectionStartResponse(connection=_response(view), authorize_url=None)

@@ -1129,9 +1129,17 @@ def test_the_mac_refuses_and_hides_a_repository_host_token(
     started = client.post(f"/connectors/{provider}/oauth/start")
     listed = client.get("/connectors")
     tree = client.get(f"/connectors/{provider}/tree", params={"repo": "acme/app"})
+    _with_mcp_routes(client)
+    pasted = client.post(
+        "/mcp/connections", json={"kind": "dataset", "preset": provider, "credentials": {"token": "new"}}
+    )
+    signed_in = client.post("/mcp/connections", json={"kind": "dataset", "preset": provider, "client": "mac"})
 
     assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
     assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (pasted.status_code, pasted.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert (signed_in.status_code, signed_in.json()["code"]) == (409, "connectors.mac_uses_git")
+    assert _connection_kinds(store) == []
     status = next(entry for entry in listed.json()["connectors"] if entry["provider"] == provider)
     assert status["connected"] is False
     if provider != "github":

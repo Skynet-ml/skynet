@@ -26,9 +26,10 @@ from sqlalchemy import Engine, or_, text
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
+from ..billing.mcp_oauth_client import KIND_DATASET
 from ..config import settings
 from ..connectors.vault import ConnectorVault, ConnectorView, vault_cipher
-from ..storage.models import UserConnectorModel
+from ..storage.models import McpServerConnectionModel, UserConnectorModel
 from . import hosted_dns
 
 logger = logging.getLogger(__name__)
@@ -424,8 +425,8 @@ def drop_old_mac_tokens(engine: Engine) -> int:
 
     These are the tokens that the deleted connector relay copied to this Mac
     (SKY-1239), and every GitHub, GitLab or Bitbucket token, because the Mac
-    reads repositories only with its own git (SKY-1265). The local backend
-    calls this once at start.
+    reads repositories only with its own git (SKY-1265), with the dataset
+    connections that those tokens served. The local backend calls this once at start.
 
     Args:
         engine: Local database.
@@ -434,16 +435,25 @@ def drop_old_mac_tokens(engine: Engine) -> int:
         The number of deleted rows.
     """
     with Session(engine) as session:
-        deleted = (
-            session.query(UserConnectorModel)
-            .filter(
-                or_(
-                    UserConnectorModel.auth_method == _OLD_RELAY_METHOD,
-                    UserConnectorModel.provider.in_(_REPO_HOSTS),
-                )
+        old = session.query(UserConnectorModel).filter(
+            or_(
+                UserConnectorModel.auth_method == _OLD_RELAY_METHOD,
+                UserConnectorModel.provider.in_(_REPO_HOSTS),
             )
-            .delete(synchronize_session=False)
         )
+        pairs = {
+            (row.username, row.provider)
+            for row in old.with_entities(UserConnectorModel.username, UserConnectorModel.provider)
+        }
+        deleted = old.delete(synchronize_session=False)
+        # A pasted token also made a dataset connection that serves nothing without it.
+        # A remote connection that serves the provider is not a dataset row, so it stays.
+        for username, provider in pairs:
+            session.query(McpServerConnectionModel).filter(
+                McpServerConnectionModel.username == username,
+                McpServerConnectionModel.preset == provider,
+                McpServerConnectionModel.kind == KIND_DATASET,
+            ).delete(synchronize_session=False)
         session.commit()
     if deleted:
         logger.info("Deleted %d connector tokens that this Mac no longer uses", deleted)

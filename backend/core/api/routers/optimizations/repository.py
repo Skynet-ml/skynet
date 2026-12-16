@@ -296,6 +296,24 @@ def _read_as_owner(
         return read(None)
 
 
+def _tree_response(repository: str, commit: str, tree: dict[str, Any]) -> BlackboxRepoTreeResponse:
+    """Build the cached tree answer from a host's tree listing.
+
+    Args:
+        repository: ``owner/name`` of the repository.
+        commit: The pinned commit.
+        tree: The host's ``entries`` and ``truncated`` flag.
+
+    Returns:
+        The tree, sorted by path.
+    """
+    entries = sorted(
+        (BlackboxRepoTreeEntry(path=e["path"], type=e["type"], size=e.get("size")) for e in tree["entries"]),
+        key=lambda entry: entry.path,
+    )
+    return BlackboxRepoTreeResponse(repository=repository, commit=commit, entries=entries, truncated=tree["truncated"])
+
+
 def _file_response(path: str, fetched: dict[str, Any]) -> BlackboxRepoFileResponse:
     """Turn a fetched file into the response, decoding text and flagging binaries.
 
@@ -629,13 +647,7 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                     lambda token: repo_hosts.host(provider).tree_entries(token, repository, commit),
                     provider,
                 )
-            entries = sorted(
-                (BlackboxRepoTreeEntry(path=e["path"], type=e["type"], size=e.get("size")) for e in tree["entries"]),
-                key=lambda entry: entry.path,
-            )
-            cached = BlackboxRepoTreeResponse(
-                repository=repository, commit=commit, entries=entries, truncated=tree["truncated"]
-            )
+            cached = _tree_response(repository, commit, tree)
             _trees.put(key, cached)
         return _tree_with_drafts(cached, _run_drafts(job_data), _run_deleted(job_data))
 
@@ -693,17 +705,15 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                 )
                 # The host answers a private repository like a missing file, and the Mac reads with no token.
                 # A tree read tells them apart, and raises the Mac advice before a wrong answer is cached (SKY-1265).
-                if (
-                    settings.local_mode
-                    and fetched["missing"]
-                    and _trees.get((owner, provider, repository, commit)) is None
-                ):
-                    _read_as_owner(
+                tree_key = (owner, provider, repository, commit)
+                if settings.local_mode and fetched["missing"] and _trees.get(tree_key) is None:
+                    tree = _read_as_owner(
                         engine,
                         owner,
                         lambda token: repo_hosts.host(provider).tree_entries(token, repository, commit),
                         provider,
                     )
+                    _trees.put(tree_key, _tree_response(repository, commit, tree))
             cached = _file_response(clean, fetched)
             _files.put(key, cached, weight=len(cached.content or ""))
         return cached

@@ -382,17 +382,26 @@ def test_file_missing_at_the_commit_is_not_an_error(store: FakeJobStore, github:
 def test_a_missing_file_on_the_mac_is_still_missing_when_the_repository_is_public(
     store: FakeJobStore, github: _FakeGithub, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On the Mac, a readable tree proves the file is missing, and the answer is cached (SKY-1265)."""
+    """On the Mac, a readable tree proves the file is missing, and both answers are cached (SKY-1265)."""
     monkeypatch.setattr(settings, "local_mode", True)
     client = _client(store)
 
     first = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
     second = client.get("/optimizations/repo-run/repository/file", params={"path": "src/new.py"})
+    other = client.get("/optimizations/repo-run/repository/file", params={"path": "src/other.py"})
+    tree = client.get("/optimizations/repo-run/repository/tree")
 
     assert first.status_code == 200, first.text
     assert first.json()["missing"] is True
     assert second.json() == first.json()
-    assert [call[0] for call in github.calls] == ["/repos/acme/app/contents/src/new.py", TREE_PATH]
+    assert other.json()["missing"] is True
+    assert tree.status_code == 200, tree.text
+    # The tree read once, for the first missing file; the next file and the tree route reuse it.
+    assert [call[0] for call in github.calls] == [
+        "/repos/acme/app/contents/src/new.py",
+        TREE_PATH,
+        "/repos/acme/app/contents/src/other.py",
+    ]
 
 
 def test_a_private_repository_file_on_the_mac_gives_the_mac_advice(
