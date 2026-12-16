@@ -25,7 +25,7 @@ def _settings(tmp_path: Path, provider: str) -> Settings:
 
 
 def _install(tmp_path: Path, cli: str) -> None:
-    """Put an empty ``cli`` binary in its login folder.
+    """Put a small executable ``cli`` binary in its login folder.
 
     Args:
         tmp_path: The local state folder.
@@ -33,7 +33,8 @@ def _install(tmp_path: Path, cli: str) -> None:
     """
     path = tmp_path / "cli-logins" / cli / ".local" / "bin" / cli
     path.parent.mkdir(parents=True)
-    path.write_text("", encoding="utf-8")
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
 
 
 @pytest.fixture
