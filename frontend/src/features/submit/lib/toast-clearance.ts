@@ -4,8 +4,9 @@ const CLEARANCE_PX = 88;
 /**
  * Mark a footer with `data-toast-clearance` while it sits where a corner toast would cover it.
  *
- * An IntersectionObserver, because the footer also moves when a sibling mounts
- * without any element changing size.
+ * The IntersectionObserver catches a footer that moves without resizing (a sibling
+ * mounts). The ResizeObserver catches `display: none` on a footer that already sat
+ * outside the shrunk root, which sends no intersection entry.
  *
  * Args:
  *   footer: The footer element to watch and mark.
@@ -14,19 +15,20 @@ const CLEARANCE_PX = 88;
  *   A cleanup that stops watching and unmarks the footer, so a hidden tab lifts nothing.
  */
 export function watchToastClearance(footer: Element): () => void {
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const entry = entries.at(-1);
-      if (!entry) return;
-      const rect = entry.boundingClientRect;
-      const limit = entry.rootBounds?.bottom ?? window.innerHeight - CLEARANCE_PX;
-      footer.toggleAttribute("data-toast-clearance", rect.height > 0 && rect.bottom > limit);
-    },
-    { rootMargin: `0px 0px -${CLEARANCE_PX}px 0px`, threshold: [0, 1] },
-  );
-  observer.observe(footer);
+  const measure = () => {
+    const rect = footer.getBoundingClientRect();
+    footer.toggleAttribute("data-toast-clearance", rect.height > 0 && rect.bottom > window.innerHeight - CLEARANCE_PX);
+  };
+  const position = new IntersectionObserver(measure, {
+    rootMargin: `0px 0px -${CLEARANCE_PX}px 0px`,
+    threshold: [0, 1],
+  });
+  const size = new ResizeObserver(measure);
+  position.observe(footer);
+  size.observe(footer);
   return () => {
-    observer.disconnect();
+    position.disconnect();
+    size.disconnect();
     footer.removeAttribute("data-toast-clearance");
   };
 }
