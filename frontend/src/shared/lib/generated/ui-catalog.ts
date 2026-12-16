@@ -6429,7 +6429,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "connectors.gitAccess.error": "לא הצלחנו לקרוא את הגדרות ה-git של ה-Mac הזה.",
   "connectors.gitAccess.method.connector": "מחבר GitHub",
   "connectors.gitAccess.method.credential_helper": "Git credential helper",
-  "connectors.gitAccess.method.gh": "התחברות GitHub CLI (gh)",
+  "connectors.gitAccess.method.gh": "התחברות דרך GitHub CLI",
   "connectors.gitAccess.method.ssh": "מפתח SSH",
   "connectors.gitAccess.subtitle": "בחרו איך בוחרי המאגר והענף מתחברים ל-GitHub.",
   "connectors.gitAccess.title": "Git ב-Mac הזה",

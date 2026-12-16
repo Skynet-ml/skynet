@@ -2923,7 +2923,7 @@
   "connectors.gitAccess.title": "Git ב-Mac הזה",
   "connectors.gitAccess.subtitle": "בחרו איך בוחרי המאגר והענף מתחברים ל-GitHub.",
   "connectors.gitAccess.method.connector": "מחבר GitHub",
-  "connectors.gitAccess.method.gh": "התחברות GitHub CLI (gh)",
+  "connectors.gitAccess.method.gh": "התחברות דרך GitHub CLI",
   "connectors.gitAccess.method.credential_helper": "Git credential helper",
   "connectors.gitAccess.method.ssh": "מפתח SSH",
   "connectors.gitAccess.unavailable": "לא מוגדר ב-Mac הזה",
