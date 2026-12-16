@@ -204,6 +204,63 @@ def test_the_run_checkout_takes_the_owners_submodules_from_github(
         assert any(name.endswith("lib/lib.py") for name in archive.getnames())
 
 
+def test_an_ssh_run_checkout_fetches_a_submodule_commit_with_githubs_own_upload_pack(
+    mac: dict[str, Path | str], tmp_path: Path
+) -> None:
+    """The clone's upload-pack override stays out of the submodule step, which reads github.com over ssh."""
+    lib = tmp_path / "github" / "Acme" / "lib.git"
+    work = tmp_path / "lib-work"
+    work.mkdir()
+    _git(work, "init", "--quiet", "--initial-branch=main")
+    (work / "lib.py").write_text("LIB = 1\n")
+    _git(work, "add", ".")
+    _git(work, "commit", "--quiet", "-m", "lib")
+    (work / "lib.py").write_text("LIB = 2\n")
+    _git(work, "commit", "--quiet", "-am", "on no branch")
+    pinned = _git(work, "rev-parse", "HEAD")
+    _git(work, "reset", "--quiet", "--hard", "HEAD~1")
+    lib.parent.mkdir(parents=True)
+    _git(tmp_path, "init", "--quiet", "--bare", str(lib))
+    _git(lib, "config", "uploadpack.allowAnySHA1InWant", "true")
+    _git(work, "push", "--quiet", str(lib), "main", f"{pinned}:refs/hidden/pinned")
+    clone = Path(mac["clone"])
+    (clone / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = https://github.com/Acme/lib.git\n')
+    _git(clone, "add", ".gitmodules")
+    _git(clone, "update-index", "--add", "--cacheinfo", f"160000,{pinned},lib")
+    _git(clone, "commit", "--quiet", "-m", "submodule")
+    commit = _git(clone, "rev-parse", "HEAD")
+    # Stand in for github.com over ssh: like GitHub, it runs only a plain git-upload-pack.
+    ssh = tmp_path / "fake-ssh"
+    ssh.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        'case "$last" in "git-upload-pack \'"*) ;; *) echo "refused: $last" >&2; exit 1;; esac\n'
+        f'path=$(printf %s "$last" | sed "s/^git-upload-pack \'//; s/\'$//"); exec git-upload-pack "{tmp_path}/github/$path"\n'
+    )
+    ssh.chmod(0o755)
+    remote, environment = git_access.remote_and_env("ssh", "Acme/App")
+    environment["GIT_SSH_COMMAND"] = str(ssh)
+    workdir = tmp_path / "stage"
+    workdir.mkdir()
+
+    snapshot = clone_snapshot(
+        commit,
+        workdir,
+        remote,
+        environment,
+        lfs_url=None,
+        allow_local_submodules=True,
+        github_submodules_only=True,
+        github_repository="Acme/App",
+    )
+
+    with tarfile.open(snapshot.archive) as archive:
+        member = next(name for name in archive.getnames() if name.endswith("lib/lib.py"))
+        extracted = archive.extractfile(member)
+        assert extracted is not None
+        assert extracted.read() == b"LIB = 2\n"
+
+
 def test_a_commit_the_clone_does_not_have_fails_with_the_advice(mac: dict[str, Path | str], tmp_path: Path) -> None:
     """A pin that is in neither the clone nor its history fails; nothing reaches github.com."""
     remote, environment = git_access.remote_and_env("credential_helper", "acme/app")

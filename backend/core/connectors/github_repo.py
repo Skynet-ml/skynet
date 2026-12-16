@@ -477,7 +477,10 @@ def clone_snapshot(
             _git(["remote", "set-url", "origin", f"{GITHUB_HOST}/{github_repository}.git"], checkout, environment)
         repository = github_repository or _host_submodule(remote, None)
         owner = None if repository is None else repository.split("/")[0]
-        _update_github_submodules(checkout, repository, owner, environment, file_protocol)
+        # Each submodule's remote is also "origin", and the Mac clone's upload-pack override would reach
+        # github.com over ssh, which refuses it (SKY-875). It belongs only to the reads from the clone.
+        submodules = _without_config(environment, {"remote.origin.uploadpack", "remote.origin.receivepack"})
+        _update_github_submodules(checkout, repository, owner, submodules, file_protocol)
     elif token_owner is not None:
         anonymous = _anonymous_env(workdir / "no-credentials")
         repository = _host_submodule(remote, None, provider)
@@ -738,6 +741,31 @@ def _update_owner_submodules(
         resolved[path] = current or submodule
     for path, submodule in resolved.items():
         _update_owner_submodules(root / path, submodule, owner, token, environment, anonymous, file_protocol, provider)
+
+
+def _without_config(environment: dict[str, str], keys: set[str]) -> dict[str, str]:
+    """Return the git environment without the ``GIT_CONFIG_*`` entries for these keys.
+
+    Args:
+        environment: Git environment with ``GIT_CONFIG_COUNT`` entries, or none.
+        keys: The config keys to drop.
+
+    Returns:
+        A new environment with the other entries renumbered.
+    """
+    count = int(environment.get("GIT_CONFIG_COUNT", "0"))
+    pairs = [
+        (environment[f"GIT_CONFIG_KEY_{index}"], environment[f"GIT_CONFIG_VALUE_{index}"]) for index in range(count)
+    ]
+    kept = [(key, value) for key, value in pairs if key not in keys]
+    numbered = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+    result = {name: value for name, value in environment.items() if not name.startswith(numbered)}
+    if kept:
+        result["GIT_CONFIG_COUNT"] = str(len(kept))
+    for index, (key, value) in enumerate(kept):
+        result[f"GIT_CONFIG_KEY_{index}"] = key
+        result[f"GIT_CONFIG_VALUE_{index}"] = value
+    return result
 
 
 def _update_github_submodules(
