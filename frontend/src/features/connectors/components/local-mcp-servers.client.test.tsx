@@ -1,0 +1,497 @@
+/*
+ * node --test cannot load .tsx, so run this file through jiti. From frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { after, afterEach, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { LocalMcpServer } from "@/shared/lib/api";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  Window: dom.window.Window,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Text: dom.window.Text,
+  NodeFilter: dom.window.NodeFilter,
+  DocumentFragment: dom.window.DocumentFragment,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  localStorage: dom.window.localStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
+const testWindow = dom.window as unknown as TestWindow;
+testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
+
+function server(over: Partial<LocalMcpServer> = {}): LocalMcpServer {
+  return {
+    name: "files",
+    type: "stdio",
+    command: "npx",
+    args: ["-y", "@acme/files-mcp"],
+    env: ["FILES_TOKEN"],
+    url: null,
+    enabled: true,
+    tool_approvals: {},
+    status: "connected",
+    error: null,
+    tools: ["read_file", "write_file"],
+    authorization_url: null,
+    ...over,
+  };
+}
+
+interface Call {
+  method: string;
+  path: string;
+  body: unknown;
+}
+
+// Each test sets the server answers; every request is kept in `calls`.
+let calls: Call[] = [];
+let servers: LocalMcpServer[] = [];
+let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
+
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input), "https://api.example.test");
+  const call: Call = {
+    method: init?.method ?? "GET",
+    path: url.pathname,
+    body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+  };
+  calls.push(call);
+  const reply = (body: unknown, status = 200) =>
+    new Response(status === 204 ? null : JSON.stringify(body), {
+      status,
+      headers: { "Content-Type": "application/json" },
+    });
+  const custom = extra(call);
+  if (custom) return reply(custom.body, custom.status);
+  if (call.method === "GET" && call.path === "/local/mcp/servers") return reply({ servers });
+  throw new Error(`unexpected request ${call.method} ${call.path}`);
+}) as typeof fetch;
+
+let toastErrors: string[] = [];
+const { toast } = await import("react-toastify");
+toast.error = ((content: unknown) => {
+  toastErrors.push(String(content));
+  return "";
+}) as typeof toast.error;
+
+const { createRoot } = await import("react-dom/client");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { LocalMcpServers, RETRY_DELAYS_MS } = await import("./LocalMcpServers");
+
+after(() => dom.window.close());
+
+let unmount: (() => void) | null = null;
+afterEach(() => {
+  unmount?.();
+  unmount = null;
+  document.body.innerHTML = "";
+  calls = [];
+  servers = [];
+  toastErrors = [];
+  extra = () => undefined;
+  delete testWindow.__APP_ENV__;
+});
+
+const flush = () => new Promise((done) => setTimeout(done, 0));
+
+async function mount({ local = true } = {}) {
+  if (local) testWindow.__APP_ENV__ = { localMode: true };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => {
+    root.render(
+      <TooltipProvider>
+        <LocalMcpServers />
+      </TooltipProvider>,
+    );
+  });
+  await React.act(flush);
+  unmount = () => React.act(() => root.unmount());
+  return container;
+}
+
+function byLabel(label: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[aria-label="${label}"]`);
+  assert.ok(el, `no element labelled ${label}`);
+  return el;
+}
+
+function buttonByText(text: string, scope: ParentNode = document): HTMLElement {
+  const el = [...scope.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === text,
+  );
+  assert.ok(el, `no button ${text}`);
+  return el;
+}
+
+function radio(group: HTMLElement, text: string): HTMLElement {
+  const el = [...group.querySelectorAll<HTMLElement>('[role="radio"]')].find(
+    (b) => b.textContent?.trim() === text,
+  );
+  assert.ok(el, `no option ${text}`);
+  return el;
+}
+
+async function click(el: HTMLElement) {
+  await React.act(async () => {
+    el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+  await React.act(flush);
+}
+
+async function type(el: HTMLElement, value: string) {
+  const proto =
+    el instanceof dom.window.HTMLTextAreaElement
+      ? dom.window.HTMLTextAreaElement.prototype
+      : dom.window.HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, "value")!.set!;
+  await React.act(async () => {
+    setter.call(el, value);
+    el.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+}
+
+function field(id: string): HTMLElement {
+  const el = document.getElementById(id);
+  assert.ok(el, `no field ${id}`);
+  return el;
+}
+
+function row(name: string): HTMLElement {
+  const el = document.querySelector<HTMLElement>(`[data-local-mcp-server="${name}"]`);
+  assert.ok(el, `no row ${name}`);
+  return el;
+}
+
+void test("the web app shows no group and asks for no local server", async () => {
+  const container = await mount({ local: false });
+  assert.equal(container.textContent, "");
+  assert.equal(calls.length, 0);
+});
+
+void test("the list shows each server with its status, command or URL, and error", async () => {
+  servers = [
+    server(),
+    server({
+      name: "notes",
+      type: "http",
+      command: null,
+      args: [],
+      env: [],
+      url: "https://notes.example.com/mcp",
+      status: "needs_auth",
+      tools: null,
+    }),
+    server({ name: "broken", status: "failed", error: "mcp_connection.exchange_failed" }),
+    server({ name: "off", enabled: false, status: "disabled" }),
+  ];
+  await mount();
+  assert.match(document.body.textContent ?? "", /On this Mac/);
+  assert.match(row("files").textContent ?? "", /Connected/);
+  assert.match(row("files").textContent ?? "", /npx -y @acme\/files-mcp/);
+  assert.match(row("notes").textContent ?? "", /Needs sign-in/);
+  assert.match(row("notes").textContent ?? "", /notes\.example\.com/);
+  assert.match(row("broken").textContent ?? "", /Failed/);
+  assert.match(row("broken").textContent ?? "", /did not complete the sign-in/);
+  assert.match(row("off").textContent ?? "", /Off/);
+  // Reconnect is offered only to rows that are on and not connected; sign out only to URL servers.
+  assert.ok(!row("files").querySelector('[aria-label="Reconnect files"]'));
+  assert.ok(row("notes").querySelector('[aria-label="Reconnect notes"]'));
+  assert.ok(row("broken").querySelector('[aria-label="Reconnect broken"]'));
+  assert.ok(!row("off").querySelector('[aria-label="Reconnect off"]'));
+  assert.ok(row("notes").querySelector('[aria-label="Sign out of notes"]'));
+  assert.ok(!row("files").querySelector('[aria-label="Sign out of files"]'));
+});
+
+void test("add a stdio server sends the command, arguments and variable names, then connects", async () => {
+  const added = server({ status: null, tools: null });
+  extra = (call) => {
+    if (call.method === "POST" && call.path === "/local/mcp/servers")
+      return { status: 201, body: added };
+    if (call.method === "POST" && call.path === "/local/mcp/servers/files/connect")
+      return { body: server() };
+    return undefined;
+  };
+  await mount();
+  await click(buttonByText("Add a local server"));
+  await type(field("local-mcp-name"), "files");
+  await type(field("local-mcp-command"), "npx");
+  await type(field("local-mcp-args"), "-y\n@acme/files-mcp\n");
+  await type(field("local-mcp-env"), "FILES_TOKEN\n");
+  await click(buttonByText("Add"));
+  assert.deepEqual(
+    calls.filter((c) => c.method === "POST").map((c) => [c.path, c.body]),
+    [
+      [
+        "/local/mcp/servers",
+        {
+          name: "files",
+          type: "stdio",
+          command: "npx",
+          args: ["-y", "@acme/files-mcp"],
+          env: ["FILES_TOKEN"],
+        },
+      ],
+      ["/local/mcp/servers/files/connect", null],
+    ],
+  );
+  assert.match(row("files").textContent ?? "", /Connected/);
+  assert.ok(!document.getElementById("local-mcp-name"));
+});
+
+void test("the add form takes only variable names, never a value", async () => {
+  await mount();
+  await click(buttonByText("Add a local server"));
+  await type(field("local-mcp-name"), "files");
+  await type(field("local-mcp-command"), "npx");
+  await type(field("local-mcp-env"), "FILES_TOKEN=secret-value");
+  await click(buttonByText("Add"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  assert.match(document.body.textContent ?? "", /Use names only/);
+  assert.ok(!document.querySelector('input[type="password"]'));
+});
+
+void test("add a URL server sends only the name and the URL", async () => {
+  const added = server({
+    name: "notes",
+    type: "http",
+    command: null,
+    args: [],
+    env: [],
+    url: "http://localhost:3000/mcp",
+    status: null,
+    tools: null,
+  });
+  extra = (call) => {
+    if (call.method === "POST" && call.path === "/local/mcp/servers")
+      return { status: 201, body: added };
+    if (call.method === "POST" && call.path === "/local/mcp/servers/notes/connect")
+      return { body: { ...added, status: "connected", tools: [] } };
+    return undefined;
+  };
+  await mount();
+  await click(buttonByText("Add a local server"));
+  await click(radio(byLabel("Server type"), "URL"));
+  await type(field("local-mcp-name"), "notes");
+  await type(field("local-mcp-url"), "ftp://notes");
+  await click(buttonByText("Add"));
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  await type(field("local-mcp-url"), "http://localhost:3000/mcp");
+  await click(buttonByText("Add"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    name: "notes",
+    type: "http",
+    url: "http://localhost:3000/mcp",
+  });
+  assert.match(row("notes").textContent ?? "", /Connected/);
+});
+
+void test("connect starts the sign-in, then reads the list until the sign-in ends", async () => {
+  const signIn = server({
+    name: "notes",
+    type: "http",
+    command: null,
+    args: [],
+    env: [],
+    url: "https://notes.example.com/mcp",
+    status: "needs_auth",
+    tools: null,
+  });
+  servers = [signIn];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/mcp/servers/notes/connect"
+      ? { body: { ...signIn, authorization_url: "https://auth.example.com/authorize" } }
+      : undefined;
+  const delays: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  // Run each retry timer at once, and keep its delay.
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms) delays.push(ms);
+    return realSetTimeout(fn, 0);
+  }) as typeof setTimeout;
+  try {
+    await mount();
+    servers = [{ ...signIn, status: "connected", tools: ["search"] }];
+    await click(byLabel("Reconnect notes"));
+    await React.act(flush);
+    await React.act(flush);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.equal(calls.filter((c) => c.path === "/local/mcp/servers/notes/connect").length, 1);
+  assert.equal(delays[0], RETRY_DELAYS_MS[0]);
+  assert.match(row("notes").textContent ?? "", /Connected/);
+});
+
+void test("a failed reconnect retries with backoff, then stops", async () => {
+  servers = [server({ status: "failed", error: "mcp_connection.exchange_failed" })];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/mcp/servers/files/connect"
+      ? { body: server({ status: "failed", error: "mcp_connection.exchange_failed" }) }
+      : undefined;
+  const delays: number[] = [];
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    if (ms) delays.push(ms);
+    return realSetTimeout(fn, 0);
+  }) as typeof setTimeout;
+  try {
+    await mount();
+    await click(byLabel("Reconnect files"));
+    for (let i = 0; i < 20; i++) await React.act(flush);
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+  }
+  assert.deepEqual(delays, [...RETRY_DELAYS_MS]);
+  assert.equal(
+    calls.filter((c) => c.path === "/local/mcp/servers/files/connect").length,
+    1 + RETRY_DELAYS_MS.length,
+  );
+});
+
+void test("the switch turns the server off with PATCH", async () => {
+  servers = [server()];
+  extra = (call) =>
+    call.method === "PATCH" ? { body: server({ enabled: false, status: "disabled" }) } : undefined;
+  await mount();
+  const toggle = byLabel("Use files in runs");
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  await click(toggle);
+  const patch = calls.find((c) => c.method === "PATCH");
+  assert.equal(patch?.path, "/local/mcp/servers/files");
+  assert.deepEqual(patch?.body, { enabled: false });
+  assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "false");
+  assert.match(row("files").textContent ?? "", /Off/);
+});
+
+void test("a tool mode change sends the whole approval map and keeps the tools", async () => {
+  servers = [server({ tool_approvals: { read_file: "auto" } })];
+  extra = (call) => {
+    if (call.method !== "PATCH") return undefined;
+    // The backend forgets the probe after an edit.
+    return {
+      body: server({
+        tool_approvals: { read_file: "auto", write_file: "approve" },
+        status: null,
+        tools: null,
+      }),
+    };
+  };
+  await mount();
+  await click(byLabel("Tools of files"));
+  assert.equal(
+    radio(byLabel("How runs call read_file"), "Auto").getAttribute("aria-checked"),
+    "true",
+  );
+  assert.equal(
+    radio(byLabel("How runs call write_file"), "Ask").getAttribute("aria-checked"),
+    "true",
+  );
+  await click(radio(byLabel("How runs call write_file"), "Approve"));
+  assert.deepEqual(calls.find((c) => c.method === "PATCH")?.body, {
+    tool_approvals: { read_file: "auto", write_file: "approve" },
+  });
+  assert.equal(
+    radio(byLabel("How runs call write_file"), "Approve").getAttribute("aria-checked"),
+    "true",
+  );
+  assert.match(row("files").textContent ?? "", /Connected/);
+});
+
+void test("sign out deletes the tokens with POST logout", async () => {
+  const notes = server({
+    name: "notes",
+    type: "http",
+    command: null,
+    args: [],
+    env: [],
+    url: "https://notes.example.com/mcp",
+  });
+  servers = [notes];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/mcp/servers/notes/logout"
+      ? { body: { ...notes, status: "needs_auth", tools: null } }
+      : undefined;
+  await mount();
+  await click(byLabel("Sign out of notes"));
+  assert.ok(calls.some((c) => c.method === "POST" && c.path === "/local/mcp/servers/notes/logout"));
+  assert.match(row("notes").textContent ?? "", /Needs sign-in/);
+});
+
+void test("remove asks first, then deletes the row", async () => {
+  servers = [server()];
+  extra = (call) => (call.method === "DELETE" ? { status: 204, body: null } : undefined);
+  await mount();
+  await click(byLabel("Remove files"));
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  assert.match(dialog.textContent ?? "", /Remove files\?/);
+  await click(buttonByText("Remove", dialog));
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ["/local/mcp/servers/files"],
+  );
+  assert.ok(!document.querySelector('[data-local-mcp-server="files"]'));
+});
+
+void test("a failed action shows its error", async () => {
+  servers = [server()];
+  extra = (call) =>
+    call.method === "PATCH"
+      ? { status: 500, body: { detail: { code: "internal_error", message: "x" } } }
+      : undefined;
+  await mount();
+  await click(byLabel("Use files in runs"));
+  assert.equal(toastErrors.length, 1);
+  assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
+});

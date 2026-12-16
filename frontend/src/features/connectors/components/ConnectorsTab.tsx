@@ -46,6 +46,7 @@ import {
   type ProviderCategory,
   type ProviderMeta,
 } from "./providers";
+import { LocalMcpServers } from "./LocalMcpServers";
 import { McpConnectionsList } from "./McpConnectionsList";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
@@ -623,6 +624,7 @@ export function ConnectorsTab() {
       <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
 
       <McpConnectionsList />
+      <LocalMcpServers />
 
       {/* A reload after a link change keeps the cards, also when it fails, so the list does not flash. */}
       {(loading && connectors.length === 0) || finishing ? (
