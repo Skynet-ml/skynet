@@ -751,3 +751,80 @@ def test_a_replayed_pull_request_returns_the_stored_change_without_github(
         == first
         == PublishedChange(branch="skynet/x", url="https://github.com/acme/app/pull/7", number=7, draft=True)
     )
+
+
+def _recording_git(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """Record the environment of every git call of the publish module, then run git.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The environments, in call order.
+    """
+    git = github_publish._git
+    environments: list[dict[str, str]] = []
+
+    def recording_git(arguments: list[str], cwd: Path, environment: dict[str, str]) -> str:
+        """Record the environment, then run git.
+
+        Args:
+            arguments: The git arguments.
+            cwd: The working folder.
+            environment: The git environment.
+
+        Returns:
+            The git output.
+        """
+        environments.append(environment)
+        return git(arguments, cwd, environment)
+
+    monkeypatch.setattr(github_publish, "_git", recording_git)
+    return environments
+
+
+_MAC_GIT_ENV = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "skynet.method", "GIT_CONFIG_VALUE_0": "ssh"}
+
+
+def test_push_with_the_macs_git_environment_uses_it_for_every_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A push with the Mac's own git method runs every git call with that environment and no token header."""
+    origin = tmp_path / "origin"
+    pinned = _repository(origin)
+    patch = _patch(origin, pinned)
+    environments = _recording_git(monkeypatch)
+
+    push_version(
+        "acme/app",
+        pinned,
+        patch,
+        "skynet/optimize-1",
+        "Apply it",
+        None,
+        remote=f"file://{origin}",
+        git_env=_MAC_GIT_ENV,
+    )
+
+    assert _git(origin, "rev-parse", "skynet/optimize-1^") == pinned
+    assert environments
+    assert all(environment.items() >= _MAC_GIT_ENV.items() for environment in environments)
+    assert not any("extraheader" in value for environment in environments for value in environment.values())
+
+
+def test_candidates_with_the_macs_git_environment_use_it_for_every_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Candidate pushes with the Mac's own git method run every git call with that environment."""
+    origin = tmp_path / "origin"
+    pinned = _repository(origin)
+    patch = _patch(origin, pinned)
+    environments = _recording_git(monkeypatch)
+
+    pushed = push_candidates(
+        "acme/app", pinned, [("v1", patch)], "v1", None, remote=f"file://{origin}", git_env=_MAC_GIT_ENV
+    )
+
+    assert _git(origin, "rev-parse", BEST_BRANCH) == pushed[BEST_BRANCH]
+    assert environments
+    assert all(environment.items() >= _MAC_GIT_ENV.items() for environment in environments)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import contextlib
 import copy
+import functools
 import hashlib
 import io
 import json
@@ -49,6 +50,7 @@ from ..connectors import repo_hosts
 from ..connectors.github_publish import (
     BEST_BRANCH,
     HardeningSummary,
+    PublishedChange,
     RepoPublishError,
     open_pull_request,
     push_candidates,
@@ -358,7 +360,7 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         return None
 
 
-def _mac_git_method(provider: str) -> git_access.GitMethod | None:
+def mac_git_method(provider: str) -> git_access.GitMethod | None:
     """Return the Mac's own git access method for a run's repository host (SKY-1249).
 
     Args:
@@ -371,6 +373,20 @@ def _mac_git_method(provider: str) -> git_access.GitMethod | None:
     if not settings.local_mode or provider != repo_hosts.DEFAULT_PROVIDER:
         return None
     return git_access.saved_method(settings.local_state_dir)
+
+
+def _mac_push_kwargs(mac_git: git_access.GitMethod, repository: str) -> dict[str, Any]:
+    """Return the push options that use the Mac's own git access instead of a token (SKY-1259).
+
+    Args:
+        mac_git: The saved Mac method from :func:`mac_git_method`.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        ``{"remote": ..., "git_env": ...}``.
+    """
+    remote, git_env = git_access.remote_and_env(mac_git, repository)
+    return {"remote": remote, "git_env": git_env}
 
 
 def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
@@ -463,7 +479,7 @@ def stage_repository(
         ensure_runs_here(result.get("sandbox_provider"))
     else:
         provider = repo_hosts.provider_of(repo)
-        mac_git = _mac_git_method(provider)
+        mac_git = mac_git_method(provider)
         if mac_git is not None:
             commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
         else:
@@ -4395,29 +4411,42 @@ def publish_improvement(
         try:
             provider = repo_hosts.provider_of(repo)
             github_host = provider == repo_hosts.DEFAULT_PROVIDER
-            token = github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
-            push_version(
+            push = functools.partial(
+                push_version,
                 repo["repository"],
                 repo["commit"],
                 _joined(patch, suite),
                 branch,
                 f"Apply the best version from {APP_NAME} run {optimization_id[:12]}",
-                token,
-                **repo_hosts.git_kwargs(provider),
-                **_drafts_kwargs(staged),
             )
-            change_fields = {
+            change_fields: dict[str, Any] = {
                 "head": branch,
                 "base_branch": repo.get("branch"),
                 "title": f"{APP_NAME}: optimized version from run {optimization_id[:12]}",
                 "body": _description(result, patch, run_url),
                 "hardening": hardening,
             }
-            if github_host:
-                change = open_pull_request(token, repo["repository"], **change_fields)
+            change: PublishedChange | None
+            mac_git = mac_git_method(provider)
+            if mac_git is not None:
+                push(None, **_mac_push_kwargs(mac_git, repo["repository"]), **_drafts_kwargs(staged))
+                # Plain git cannot open a pull request; only the gh login can.
+                change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
             else:
-                change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
-            outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
+                token = (
+                    github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
+                )
+                hosted: dict[str, Any] = {**repo_hosts.git_kwargs(provider), **_drafts_kwargs(staged)}
+                push(token, **hosted)
+                if github_host:
+                    change = open_pull_request(token, repo["repository"], **change_fields)
+                else:
+                    change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
+            if change is None:
+                # The owner gets GitHub's page that opens a pull request for the branch.
+                outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
+            else:
+                outcome = {"url": change.url, "number": change.number, "branch": change.branch, "draft": change.draft}
         except (RepoFetchError, RepoPublishError) as error:
             outcome = {"error": str(error)}
         except Exception:  # isolation boundary: a finished run must keep its result
@@ -4704,12 +4733,14 @@ def publish_candidates(
         versions.append((best_id, ""))
     outcome: dict[str, Any]
     try:
+        mac_git = mac_git_method(repo_hosts.DEFAULT_PROVIDER)
         pushed = push_candidates(
             repo["repository"],
             repo["commit"],
             versions,
             best_id,
-            github_token(engine, username),
+            None if mac_git else github_token(engine, username),
+            **(_mac_push_kwargs(mac_git, repo["repository"]) if mac_git else {}),
             **_drafts_kwargs(staged),
         )
         outcome = {

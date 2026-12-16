@@ -9,6 +9,7 @@ import pytest
 
 from core.connectors.github_publish import BEST_BRANCH, RepoPublishError
 from core.connectors.github_repo import RepoSnapshot
+from core.local import git_access
 from core.models.blackbox import BlackboxRepoSource
 from core.worker import repo_staging
 
@@ -291,3 +292,44 @@ def test_created_repository_keeps_only_the_top_scoring_versions(
     assert outcome is not None
     assert outcome["best_version"] == "0123456789ab-4"
     assert outcome["left_out"] == len(patches) - repo_staging.MAX_CANDIDATE_BRANCHES
+
+
+def test_created_repository_on_the_mac_pushes_with_the_macs_own_git(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With a saved method in local mode, candidate branches use the Mac's git and no Skynet token (SKY-1259)."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: pytest.fail("used a Skynet token"))
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_push(*args: Any, **kwargs: Any) -> dict[str, str]:
+        """Record the push.
+
+        Args:
+            *args: The push arguments.
+            **kwargs: The push options.
+
+        Returns:
+            The best branch at a fake commit.
+        """
+        calls.append((args, kwargs))
+        return {BEST_BRANCH: "sha"}
+
+    monkeypatch.setattr(repo_staging, "push_candidates", fake_push)
+
+    outcome = repo_staging.publish_candidates(
+        _result(_EDIT, 0.8, [{"candidate": _EDIT, "score": 0.8}]),
+        _payload(True),
+        _staged(tmp_path),
+        username="ada",
+        engine=None,
+        optimization_id="0123456789abcdef",
+    )
+
+    remote, environment = git_access.remote_and_env("ssh", "ada/starter")
+    [(arguments, options)] = calls
+    assert arguments[4] is None
+    assert (options["remote"], options["git_env"]) == (remote, environment)
+    assert outcome["branches"] == {BEST_BRANCH: "sha"}

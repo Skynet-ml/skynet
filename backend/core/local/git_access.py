@@ -33,6 +33,7 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 from ..connectors.github import BRANCH_LIMIT, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
+from ..connectors.github_publish import HardeningSummary, PublishedChange, hardening_line
 from ..connectors.github_repo import RepoFetchError
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
@@ -469,3 +470,62 @@ def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
         # ls-remote cannot tell whether the repository is private, so the picker shows that as unknown.
         repos.insert(0, {**_repo_summary({"full_name": needle, "default_branch": default}), "private": None})
     return repos
+
+
+def open_pull_request(
+    repository: str,
+    *,
+    head: str,
+    base_branch: str | None,
+    title: str,
+    body: str,
+    hardening: HardeningSummary | None = None,
+) -> PublishedChange:
+    """Open a draft pull request with the Mac's ``gh`` login, or a regular one where drafts are refused (SKY-1259).
+
+    The same rules as the hosted :func:`~..connectors.github_publish.open_pull_request`:
+    an open pull request for ``head`` (into ``base_branch`` when it is set) is
+    returned, and none is opened. ``gh`` reads its own login, so no token
+    passes through Skynet.
+
+    Args:
+        repository: ``owner/name`` on github.com.
+        head: The pushed branch.
+        base_branch: Branch to merge into; ``None`` lets GitHub pick the default branch.
+        title: Pull request title.
+        body: Pull request description.
+        hardening: The run's finished hardening job; ``None`` keeps the body as given.
+
+    Returns:
+        The opened or found pull request.
+
+    Raises:
+        RepoFetchError: When ``gh`` is missing, signed out, or GitHub refuses the request.
+    """
+    gh = _require_gh()
+    target = ["--repo", f"github.com/{repository}", "--head", head, *(["--base", base_branch] if base_branch else [])]
+    listed = _lookup([gh, "pr", "list", *target, "--state", "open", "--json", "url,number,isDraft"], "gh")
+    try:
+        open_ones = json.loads(listed)
+    except ValueError as error:
+        raise access_error(RepoFetchError("gh pr list returned no pull request list."), "gh") from error
+    if open_ones:
+        found = open_ones[0]
+        return PublishedChange(branch=head, url=found["url"], number=int(found["number"]), draft=bool(found["isDraft"]))
+    if hardening is not None:
+        body = f"{body}\n\n{hardening_line(hardening)}" if body else hardening_line(hardening)
+    create = [gh, "pr", "create", *target, "--title", title, "--body", body]
+    draft = True
+    try:
+        created = _lookup([*create, "--draft"], "gh")
+    except RepoFetchError as error:
+        # Private repositories on free plans refuse drafts.
+        if "draft" not in str(error).lower():
+            raise
+        draft = False
+        created = _lookup(create, "gh")
+    url = created.strip().splitlines()[-1].strip() if created.strip() else ""
+    number = url.rstrip("/").rsplit("/", 1)[-1]
+    if not number.isdigit():
+        raise access_error(RepoFetchError("gh pr create did not report the pull request."), "gh")
+    return PublishedChange(branch=head, url=url, number=int(number), draft=draft)

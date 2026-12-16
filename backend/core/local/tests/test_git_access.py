@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from ...connectors.github_publish import HardeningSummary
 from ...connectors.github_repo import RepoFetchError
 from .. import git_access
 
@@ -616,3 +617,127 @@ def test_list_repositories_without_gh_offers_only_a_typed_repository(monkeypatch
 
     fake.answers["git"] = _done(128, stderr="ERROR: Repository not found.")
     assert git_access.list_repositories("ssh", "acme/gone") == []
+
+
+class _FakeGh:
+    """Stand in for ``subprocess.run`` and answer ``gh pr list`` and ``gh pr create`` in turn."""
+
+    def __init__(self, listed: list[dict[str, Any]], creates: list[subprocess.CompletedProcess[str]]) -> None:
+        """Hold the open pull requests and the answers to each create.
+
+        Args:
+            listed: What ``gh pr list`` prints, as JSON.
+            creates: The answer to each ``gh pr create``, in order.
+        """
+        self.listed = listed
+        self.creates = creates
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Record one call and answer it.
+
+        Args:
+            argv: The command line.
+            **kwargs: The ``subprocess.run`` options.
+
+        Returns:
+            The answer.
+        """
+        assert kwargs["stdin"] == subprocess.DEVNULL
+        assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+        self.calls.append(argv)
+        if argv[1:3] == ["pr", "list"]:
+            return _done(0, stdout=json.dumps(self.listed))
+        assert argv[1:3] == ["pr", "create"]
+        return self.creates.pop(0)
+
+
+def _open_pull(monkeypatch: pytest.MonkeyPatch, fake: _FakeGh, **fields: Any) -> Any:
+    """Open a pull request with the gh method and a fake ``gh``.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        fake: The fake ``gh``.
+        **fields: Fields that replace the defaults.
+
+    Returns:
+        The change.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    monkeypatch.setattr(git_access.subprocess, "run", fake)
+    arguments: dict[str, Any] = {"head": "skynet/x", "base_branch": "main", "title": "T", "body": "B"}
+    return git_access.open_pull_request("acme/app", **{**arguments, **fields})
+
+
+def test_open_pull_request_with_gh_opens_a_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no open pull request for the branch, ``gh pr create --draft`` opens one on github.com.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeGh([], [_done(0, stdout="https://github.com/acme/app/pull/7\n")])
+
+    change = _open_pull(monkeypatch, fake)
+
+    assert (change.url, change.number, change.branch, change.draft) == (
+        "https://github.com/acme/app/pull/7",
+        7,
+        "skynet/x",
+        True,
+    )
+    listing, create = fake.calls
+    assert listing[listing.index("--repo") + 1] == "github.com/acme/app"
+    assert listing[listing.index("--head") + 1] == "skynet/x"
+    assert listing[listing.index("--base") + 1] == "main"
+    assert create[create.index("--repo") + 1] == "github.com/acme/app"
+    assert create[create.index("--base") + 1] == "main"
+    assert create[create.index("--body") + 1] == "B"
+    assert "--draft" in create
+
+
+def test_open_pull_request_with_gh_returns_the_open_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An open pull request for the same branch is returned, and none is opened.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeGh([{"url": "https://github.com/acme/app/pull/3", "number": 3, "isDraft": False}], [])
+
+    change = _open_pull(monkeypatch, fake, base_branch=None)
+
+    assert (change.number, change.draft) == (3, False)
+    assert len(fake.calls) == 1
+    assert "--base" not in fake.calls[0]
+
+
+def test_open_pull_request_with_gh_retries_without_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repository that refuses drafts gets a regular pull request, with the hardening line in the body.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    refused = _done(1, stderr="pull request create failed: Draft pull requests are not supported in this repository.")
+    fake = _FakeGh([], [refused, _done(0, stdout="https://github.com/acme/app/pull/8\n")])
+
+    change = _open_pull(monkeypatch, fake, hardening=HardeningSummary(attacks=2, exploits_fixed=1))
+
+    assert (change.number, change.draft) == (8, False)
+    first, second = fake.calls[1:]
+    assert "--draft" in first
+    assert "--draft" not in second
+    assert second[second.index("--body") + 1] == "B\n\nMetric survived 2 attacks, 1 exploit fixed"
+
+
+def test_open_pull_request_with_gh_failure_gives_the_login_advice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another refusal is not retried and names the gh login.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+    fake = _FakeGh([], [_done(1, stderr="HTTP 403: Resource not accessible")])
+
+    with pytest.raises(RepoFetchError) as refused:
+        _open_pull(monkeypatch, fake)
+
+    assert len(fake.calls) == 2
+    assert "gh auth login" in str(refused.value)

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
+from ...local import git_access
 from ...worker import local_folder
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -586,6 +587,45 @@ def test_archive_reports_a_failed_clone(store: FakeJobStore) -> None:
 
     assert response.status_code == 502
     assert response.json()["code"] == "optimization.repo_archive_failed"
+
+
+def test_archive_on_the_mac_uses_the_saved_git_method(
+    store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With a saved method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
+    calls: list[tuple[Any, dict[str, Any]]] = []
+
+    def fake_zip(repository, commit, patch_text, token, workdir, **kwargs):
+        """Record the call and write a stand-in zip.
+
+        Args:
+            repository: Repository name.
+            commit: Pinned commit.
+            patch_text: The version's patch.
+            token: GitHub token.
+            workdir: Folder for the zip.
+            **kwargs: Clone options.
+
+        Returns:
+            The zip path.
+        """
+        calls.append((token, kwargs))
+        out = workdir / "app.zip"
+        out.write_bytes(b"PK")
+        return out
+
+    with patch.object(repository_module, "patched_repo_zip", side_effect=fake_zip):
+        response = _client(store).post("/optimizations/repo-run/repository/archive", json={"patch": ""})
+
+    assert response.status_code == 200, response.text
+    remote, environment = git_access.remote_and_env("ssh", "acme/app")
+    [(token, options)] = calls
+    assert token is None
+    assert (options["remote"], options["git_env"]) == (remote, environment)
 
 
 def test_a_local_run_reads_its_kept_folder_copy(

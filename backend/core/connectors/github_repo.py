@@ -633,6 +633,7 @@ def patched_repo_zip(
     provider: str = "github",
     drafts: Mapping[str, str] | None = None,
     readonly_paths: Iterable[str] = (),
+    git_env: Mapping[str, str] | None = None,
 ) -> Path:
     """Clone ``repository`` at ``commit``, write the draft files, apply ``patch`` and zip the resulting tree.
 
@@ -649,6 +650,8 @@ def patched_repo_zip(
         provider: Repository host, see :data:`GIT_HOSTS`.
         drafts: The run's ``draft_files``, which the patch was made against; ``None`` for none.
         readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token`` (SKY-1259); ``None`` uses ``token``.
 
     Returns:
         The zip, its entries under one ``<name>/`` folder.
@@ -658,7 +661,7 @@ def patched_repo_zip(
             the patch does not apply, or the zip is larger than the limit.
     """
     origin, user = git_host(provider)
-    environment = git_auth_env(token, origin, user)
+    environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
     checkout = workdir / "checkout"
     checkout.mkdir(parents=True)
     _git(["init", "--quiet"], checkout, environment)

@@ -34,6 +34,7 @@ from starlette.background import BackgroundTask
 from ....config import settings
 from ....connectors import repo_hosts
 from ....connectors.github_repo import RepoFetchError, github_token, patched_repo_zip
+from ....local import git_access
 from ....models import (
     BlackboxRepoArchiveRequest,
     BlackboxRepoFileResponse,
@@ -65,7 +66,7 @@ from ....worker.local_folder import (
     snapshot_zip,
     undo_version,
 )
-from ....worker.repo_staging import hidden_repo_paths
+from ....worker.repo_staging import hidden_repo_paths, mac_git_method
 from ...auth import AuthenticatedUser, get_authenticated_user
 from ...converters import job_owner
 from ...errors import DomainError
@@ -728,14 +729,22 @@ def register_repository_routes(router: APIRouter, *, job_store) -> None:
                     deleted=_run_deleted(job_data),
                 )
             else:
-                token = _owner_token(getattr(job_store, "engine", None), job_owner(job_data) or "", provider)
+                mac_git = mac_git_method(provider)
+                token: str | None = None
+                clone_kwargs: dict[str, Any] = repo_hosts.git_kwargs(provider)
+                if mac_git is None:
+                    token = _owner_token(getattr(job_store, "engine", None), job_owner(job_data) or "", provider)
+                else:
+                    # The Mac app clones with the Mac's own git access, never a Skynet token (SKY-1259).
+                    remote, git_env = git_access.remote_and_env(mac_git, repository)
+                    clone_kwargs = {"remote": remote, "git_env": git_env}
                 archive = patched_repo_zip(
                     repository,
                     commit,
                     body.patch,
                     token,
                     workdir,
-                    **repo_hosts.git_kwargs(provider),
+                    **clone_kwargs,
                     drafts=_run_drafts(job_data),
                     readonly_paths=_run_readonly_paths(job_data),
                 )
