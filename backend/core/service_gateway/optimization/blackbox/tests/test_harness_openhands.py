@@ -64,10 +64,13 @@ def _run_entry(spec: HarnessSpec, tmp_path: Path, effort: str | None) -> tuple[s
     script = harness_entry(spec, "m", _GATEWAY, effort)
     install = f"{{ {launch.install_command}; }} || exit $?\n"
     assert install in script
-    assert script.endswith(f" || exit $?\n{launch.run_command}\n")
+    # A harness whose output says why the model stopped runs inside the cut-reply check (SKY-1222).
+    assert f" || exit $?\n{launch.run_command}\n" in script
     dump = tmp_path / "env.json"
-    dry = script.replace(install, "").removesuffix(f"{launch.run_command}\n") + (
-        f"python3 -c 'import json,os; print(json.dumps(dict(os.environ)))' > {shlex.quote(str(dump))}\n"
+    dry = script.replace(install, "").replace(
+        f"{launch.run_command}\n",
+        f"python3 -c 'import json,os; print(json.dumps(dict(os.environ)))' > {shlex.quote(str(dump))}\n",
+        1,
     )
     bin_dir = tmp_path / "entry-bin"
     bin_dir.mkdir()
