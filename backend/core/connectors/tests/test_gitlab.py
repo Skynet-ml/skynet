@@ -476,6 +476,8 @@ def test_snapshot_clones_a_nested_group_path_from_gitlab(monkeypatch: pytest.Mon
         ("https://gitlab.com/lib.git", None),
         ("https://gitlab.com.evil.com/group/lib.git", None),
         ("https://github.com/group/lib.git", None),
+        ("https://user@gitlab.com/group/lib.git", None),
+        ("https://evil.example?@gitlab.com/group/lib.git", None),
     ],
 )
 def test_submodule_path_stays_on_gitlab(url: str, expected: str | None) -> None:

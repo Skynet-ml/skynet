@@ -522,9 +522,11 @@ def _host_submodule(url: str, parent: str | None, provider: str = "github") -> s
         path = "/".join([*segments[: len(segments) - climb], *parts])
     else:
         host = re.escape(_SUBMODULE_HOSTS[provider])
-        # Bitbucket's clone URL names a user before the host; no ``@`` or ``/`` in it keeps
-        # a look-alike like ``https://bitbucket.org@evil.example/`` out.
-        prefix = re.match(rf"https://(?:[^@/]+@)?{host}/|git@{host}:|ssh://git@{host}/", url)
+        # Bitbucket's clone URL names a user before the host. Only user name characters may
+        # come before the ``@``: git reads ``?``, ``#``, ``\`` or ``%`` there as the end of
+        # another host, as in ``https://evil.example?@bitbucket.org/``.
+        user = r"(?:[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]*)?@)?" if provider == "bitbucket" else ""
+        prefix = re.match(rf"https://{user}{host}/|git@{host}:|ssh://git@{host}/", url)
         if prefix is None:
             return None
         # git drops one trailing slash from a URL, not more.

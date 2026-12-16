@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import tarfile
@@ -186,16 +187,30 @@ def test_a_github_only_clone_accepts_a_github_submodule(tmp_path: Path, url: str
         assert library_file.read() == b"LIB = 1\n"
 
 
-def test_a_github_only_clone_refuses_a_submodule_on_another_host(tmp_path: Path) -> None:
-    """Refuse a submodule on another host before git fetches anything for it.
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://gitlab.com/acme/lib.git",
+        "https://acme-user@github.com/acme/lib.git",
+        "https://evil.example?@github.com/acme/lib.git",
+    ],
+)
+def test_a_github_only_clone_refuses_a_submodule_on_another_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    """Refuse a submodule on another host, or with a user name, before git fetches anything for it.
 
     Args:
         tmp_path: Scratch folder.
+        monkeypatch: Sets a dead proxy, so a clone that the check misses reaches no real host.
+        url: The submodule URL.
     """
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+        monkeypatch.setenv(name, "http://127.0.0.1:9")
     library, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
-    pinned = _app_with_submodule(tmp_path / "app", "https://gitlab.com/acme/lib.git", library_commit)
+    pinned = _app_with_submodule(tmp_path / "app", url, library_commit)
 
-    with pytest.raises(RepoSubmoduleError, match=r"'lib' points at https://gitlab\.com/acme/lib\.git.*github\.com"):
+    with pytest.raises(RepoSubmoduleError, match=rf"'lib' points at {re.escape(url)}.*github\.com"):
         clone_snapshot(
             pinned,
             tmp_path / "work",
@@ -261,6 +276,10 @@ def test_a_github_only_clone_refuses_a_nested_submodule_on_another_host(tmp_path
         ("https://gitlab.com/acme/lib.git", None),
         ("https://github.com.example.com/acme/lib.git", None),
         ("https://github.com@example.com/acme/lib.git", None),
+        ("https://acme-user@github.com/acme/lib.git", None),
+        ("https://evil.example?@github.com/acme/lib.git", None),
+        ("https://evil.example#@github.com/acme/lib.git", None),
+        ("https://evil.example\\@github.com/acme/lib.git", None),
         ("ssh://git@github.com/acme/lib.git", "acme/lib"),
         ("ssh://git@github.com/acme/lib/", "acme/lib"),
         ("ssh://git@github.com:2222/acme/lib.git", None),
@@ -838,6 +857,13 @@ def test_a_signed_in_submodule_clone_follows_no_redirect(
         ("https://acme-user@bitbucket.org.evil.example/acme/lib.git", None),
         ("https://a@b@bitbucket.org/acme/lib.git", None),
         ("https://acme-user@evil.example/bitbucket.org/acme/lib.git", None),
+        ("https://evil.example?@bitbucket.org/acme/lib.git", None),
+        ("https://evil.example#@bitbucket.org/acme/lib.git", None),
+        ("https://evil.example\\@bitbucket.org/acme/lib.git", None),
+        ("https://evil.example%3F@bitbucket.org/acme/lib.git", None),
+        ("https://evil.example%2F@bitbucket.org/acme/lib.git", None),
+        ("https://user:pa?ss@bitbucket.org/acme/lib.git", None),
+        ("https://user%40evil.example@bitbucket.org/acme/lib.git", None),
     ],
 )
 def test_bitbucket_submodule_accepts_the_user_name_bitbucket_puts_in_its_clone_url(
