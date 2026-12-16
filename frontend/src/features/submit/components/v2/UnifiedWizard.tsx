@@ -44,6 +44,7 @@ import { stepPages } from "../../lib/wizard-pages";
 import { WIZARD_V2_STEPS, objectiveIssue, type WizardStepId } from "../../lib/wizard-v2";
 import { closedSetupScreen, setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
+import { watchToastClearance } from "../../lib/toast-clearance";
 import { SubmitNav } from "../SubmitNav";
 import { SubmitSplash } from "../SubmitSplash";
 import { SubmitStepper } from "../SubmitStepper";
@@ -73,8 +74,6 @@ const OBJECTIVE_TOAST_ID = "submit-objective-empty";
 const SETUP_CHECK_TIMEOUT_MS = 15_000;
 const SETUP_CHECK_TOAST_ID = "submit-setup-check";
 const SETUP_WARNINGS_TOAST_ID = "submit-setup-warnings";
-// The 5.5rem that globals.css lifts a corner toast by under `data-toast-clearance`.
-const TOAST_CLEARANCE_PX = 88;
 const ASCENT_TOML = "ascent.toml";
 
 // A second press shows its own text in place of the first one's, not a second toast.
@@ -583,28 +582,11 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [forward, back, submitting, lastScreen]);
 
-  // The pane's footer moves with its card. A corner toast is lifted only while the
-  // footer is low enough for the toast to cover its buttons; otherwise it would float.
-  const stageRef = useRef<HTMLDivElement>(null);
+  // A pane's footer moves with its card, so a corner toast is lifted only while it would cover the buttons.
   const footerRef = useRef<HTMLDivElement>(null);
-  const [footerLow, setFooterLow] = useState(false);
   useLayoutEffect(() => {
-    const footer = footerRef.current;
-    const frame = footer?.parentElement;
-    const stage = stageRef.current;
-    if (!pane || !footer || !frame || !stage) return;
-    const measure = () => {
-      const rect = footer.getBoundingClientRect();
-      setFooterLow(rect.height > 0 && window.innerHeight - rect.bottom < TOAST_CLEARANCE_PX);
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
-    for (const element of [frame, stage, footer]) observer.observe(element);
-    window.addEventListener("resize", measure);
-    return () => {
-      observer.disconnect();
-      window.removeEventListener("resize", measure);
-    };
+    if (!pane || !footerRef.current) return;
+    return watchToastClearance(footerRef.current);
   }, [pane]);
 
   const reachable = (step: WizardStepId) =>
@@ -642,7 +624,6 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       {/* Every screen sizes to its card, so Back and Continue sit right under it;
           a tall card shrinks to the space left and scrolls inside. */}
       <div
-        ref={stageRef}
         className="relative min-h-0 flex-initial overflow-hidden pt-[10px]"
         data-tutorial="submit-wizard"
         inert={readOnly}
@@ -670,7 +651,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       <div
         ref={footerRef}
         className={pane ? "sticky bottom-0 shrink-0 bg-background" : "shrink-0"}
-        data-toast-clearance={!pane || footerLow ? "" : undefined}
+        data-toast-clearance={pane ? undefined : ""}
         inert={readOnly}
       >
         <SubmitNav
