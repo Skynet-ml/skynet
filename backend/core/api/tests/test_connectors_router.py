@@ -1001,7 +1001,8 @@ class _ProxyBroker:
     hosted_engine: Any = None
     refusal: Exception | None = None
     made: list[_ProxyBroker] = []
-    # A hosted server before whole reads answers only pages.
+    # A hosted server before whole reads answers only pages, and hosted gives
+    # a whole read only to a request with the import header.
     whole = True
 
     def __init__(self, url: str, **kwargs: Any) -> None:
@@ -1013,6 +1014,7 @@ class _ProxyBroker:
         """
         self.url = url
         self.token_source = kwargs["token_source"]
+        self.headers = kwargs.get("headers")
         self.calls: list[dict[str, Any]] = []
         self._tool_names: set[str] | None = None
         _ProxyBroker.made.append(self)
@@ -1035,7 +1037,8 @@ class _ProxyBroker:
             "kaggle",
             check_admission=lambda: None,
             reconnect_errors=True,
-            whole_reads=self.whole,
+            whole_reads=self.whole
+            and (self.headers or {}).get(dataset_mcp.WHOLE_READ_HEADER) == dataset_mcp.WHOLE_READ_VALUE,
         )
         return hosted.dispatch(body)
 
@@ -1098,6 +1101,9 @@ def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
     assert brokers[0].token_source() == "desktop-token"
     assert [broker.calls[0]["name"] for broker in brokers] == ["dataset_browse", "dataset_preview", "dataset_read"]
     assert brokers[2].calls[0]["arguments"] == {"ref": "owner/data.csv", "offset": 0, "all": True}
+    # Only the import sends the header that lets hosted answer a whole read.
+    marker = {dataset_mcp.WHOLE_READ_HEADER: dataset_mcp.WHOLE_READ_VALUE}
+    assert [broker.headers for broker in brokers] == [None, None, marker]
     # 250 rows are three read pages, but one import is one provider read.
     assert fake.reads == 1
     assert set(fake.tokens) == {"kaggle-key"}
@@ -1115,6 +1121,7 @@ def test_a_mac_import_pages_when_hosted_has_no_whole_reads(mac: Any, monkeypatch
     assert saved.status_code == 200, saved.text
     assert saved.json()["dataset"]["row_count"] == 250
     assert [broker.calls[0]["arguments"]["offset"] for broker in _ProxyBroker.made] == [0, 100, 200]
+    assert [broker.headers is None for broker in _ProxyBroker.made] == [False, True, True]
 
 
 def test_a_mac_browse_through_hosted_keeps_the_location_link(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:

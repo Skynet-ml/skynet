@@ -48,6 +48,8 @@ from ...connectors.dataset_mcp import (
     READ_MAX_CHARS,
     READ_TOOL,
     TOO_LARGE_KEY,
+    WHOLE_READ_HEADER,
+    WHOLE_READ_VALUE,
     dataset_provider,
     is_linked,
     link_connection,
@@ -441,7 +443,14 @@ def hosted_connection(engine: Any, username: str, provider: str) -> dict[str, An
 
 
 def hosted_dataset_tool(
-    engine: Any, username: str, connection: dict[str, Any], provider: str, name: str, arguments: dict[str, Any]
+    engine: Any,
+    username: str,
+    connection: dict[str, Any],
+    provider: str,
+    name: str,
+    arguments: dict[str, Any],
+    *,
+    whole: bool = False,
 ) -> dict[str, Any]:
     """Run one dataset tool of the account's hosted connection through the hosted MCP proxy.
 
@@ -455,6 +464,8 @@ def hosted_dataset_tool(
         provider: The connector provider slug.
         name: The dataset tool name.
         arguments: The tool arguments.
+        whole: Send the import header, so hosted may answer ``"all": true``
+            with every row. Only the import sets it.
 
     Returns:
         The tool's JSON payload.
@@ -470,6 +481,7 @@ def hosted_dataset_tool(
         token_source=lambda: _desktop_token(engine, username),
         allow_private=settings.discover_allow_private,
         deadline_seconds=HOSTED_TOOL_SECONDS,
+        headers={WHOLE_READ_HEADER: WHOLE_READ_VALUE} if whole else None,
     )
     body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}
     try:
@@ -591,7 +603,7 @@ def hosted_dataset_rows(
         arguments: dict[str, Any] = {"ref": ref, "offset": offset}
         if first is None:
             arguments["all"] = True
-        page = hosted_dataset_tool(engine, username, connection, provider, READ_TOOL, arguments)
+        page = hosted_dataset_tool(engine, username, connection, provider, READ_TOOL, arguments, whole=first is None)
         total = page.get("num_rows_total")
         if first is None:
             first = page

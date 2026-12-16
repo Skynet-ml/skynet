@@ -696,24 +696,34 @@ def test_a_dataset_connection_serves_its_tools_in_process(
     assert DATASET_SECRET not in str(called)
 
 
-def test_only_a_mac_link_token_gets_a_whole_read(
+def test_only_a_mac_import_gets_a_whole_read(
     api: TestClient,
     connections: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A read with ``all`` answers every row to the Mac app; a web or model caller gets one page."""
+    """Answer every row only to a Mac token with the import header.
+
+    A model on the Mac calls the proxy with the same desktop token, so ``all``
+    in the tool arguments alone gets one page.
+    """
     _link_provider(connections, monkeypatch, "kaggle")
     connection_id = _dataset_row(connections, "kaggle")
     mac = TestClient(
         _app(AuthenticatedUser(username=TEST_USER.username, role=TEST_USER.role, groups=TEST_USER.groups, desktop=True))
     )
     message = _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a", "limit": 2, "all": True}})
+    marker = {dataset_mcp.WHOLE_READ_HEADER: dataset_mcp.WHOLE_READ_VALUE}
 
-    whole = json.loads(_call(mac, connection_id, message)["result"]["content"][0]["text"])
-    page = json.loads(_call(api, connection_id, message)["result"]["content"][0]["text"])
+    answers = [
+        mac.post(f"/v1/mcp/{connection_id}", json=message, headers=marker),
+        mac.post(f"/v1/mcp/{connection_id}", json=message),
+        mac.post(f"/v1/mcp/{connection_id}", json=message, headers={dataset_mcp.WHOLE_READ_HEADER: "1"}),
+        api.post(f"/v1/mcp/{connection_id}", json=message, headers=marker),
+    ]
 
-    assert (whole["row_count"], "next_offset" in whole) == (whole["num_rows_total"], False)
-    assert (page["row_count"], page["next_offset"]) == (2, 2)
+    texts = [json.loads(answer.json()["result"]["content"][0]["text"]) for answer in answers]
+    assert (texts[0]["row_count"], "next_offset" in texts[0]) == (texts[0]["num_rows_total"], False)
+    assert [(text["row_count"], text["next_offset"]) for text in texts[1:]] == [(2, 2)] * 3
 
 
 def test_a_dataset_connection_keeps_the_connection_policy(

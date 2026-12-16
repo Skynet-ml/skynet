@@ -71,6 +71,16 @@ HF_SEARCH_MAX = 100
 # The Hub search fields that a search row carries, as the connectors hub shows them.
 HUB_DATASET_FIELDS = ("author", "downloads", "likes", "private", "gated", "last_modified")
 READ_MAX_ROWS = 100
+# The Mac app's import sends this header to ask for a whole read. A model's
+# tool call sets only arguments, never proxy headers, so a model cannot ask.
+# The broker redacts header values from results, so the value is distinctive.
+WHOLE_READ_HEADER = "X-Skynet-Dataset-Import"
+WHOLE_READ_VALUE = "skynet-mac-dataset-import-v1"
+# A whole read holds the item in memory, so one user runs one at a time in a
+# process; a second one gets a page and the Mac pages on.
+WHOLE_READS_PER_USER = 1
+_whole_reads: dict[str, int] = {}
+_whole_reads_lock = threading.Lock()
 # A page must fit in the model's context, so a page with wide rows stops early,
 # and a single row wider than this goes out as a short placeholder.
 READ_MAX_CHARS = 200_000
@@ -400,7 +410,9 @@ def _browse(
     result: dict[str, Any] = {"path": path, "row_count": len(rows), "rows": rows}
     if location_url is not None:
         result["location_url"] = location_url
-    if offset + limit < len(entries):
+    # The Hub never returns more than HF_SEARCH_MAX, so a full answer may hide more.
+    hub_full = provider == hf.PROVIDER and bool(search) and len(entries) >= HF_SEARCH_MAX
+    if offset + limit < len(entries) or hub_full:
         result["truncated"] = True
         if not search:
             result["next_offset"] = offset + limit
@@ -487,10 +499,11 @@ def _digest(rows: list[dict[str, Any]]) -> str:
 
 
 def _read_all(vault: ConnectorVault, username: str, provider: str, ref: str) -> dict[str, Any]:
-    """Read every row of one item in one answer, for the Mac app's import.
+    """Read every row of one item in one tool result, for the Mac app's import.
 
     One import is one provider read, and no answer depends on an earlier one,
     so any hosted replica can serve it. Rows go out whole, with no placeholder.
+    The rows are serialized once, for the size check, the hash and the answer.
 
     Args:
         vault: The connector vault.
@@ -499,26 +512,61 @@ def _read_all(vault: ConnectorVault, username: str, provider: str, ref: str) -> 
         ref: A file ref.
 
     Returns:
-        The :func:`_read` payload of all the rows, with no ``next_offset``.
+        The MCP result of the :func:`_read` payload of all the rows, with no
+        ``next_offset``. ``rows_digest`` hashes this answer's row text.
 
     Raises:
         DomainError: The provider's typed failures; 413 ``connectors.import_too_large``
             when the rows' JSON is larger than the library's file cap.
     """
     rows, column_schema, name = _load(vault, username, provider, ref)
+    count = len(rows)
+    rows_text = json.dumps(rows, default=str, ensure_ascii=False)
+    del rows
     max_bytes = settings.dataset_max_file_bytes
-    if len(json.dumps(rows, default=str)) > max_bytes:
+    if len(rows_text) > max_bytes:
         raise DomainError("connectors.import_too_large", status=413, max_mb=round(max_bytes / (1024 * 1024), 1))
-    return {
+    head = {
+        "provider": label(provider),
         "ref": ref,
         "name": name,
         "offset": 0,
-        "row_count": len(rows),
-        "num_rows_total": len(rows),
+        "row_count": count,
+        "num_rows_total": count,
         "column_schema": column_schema,
-        "rows_digest": _digest(rows),
-        "rows": rows,
+        "rows_digest": hashlib.sha256(rows_text.encode()).hexdigest(),
+        "untrusted": UNTRUSTED_NOTE,
     }
+    text = json.dumps(head, default=str, ensure_ascii=False)[:-1] + ', "rows": ' + rows_text + "}"
+    return {"content": [{"type": "text", "text": text}], "isError": False}
+
+
+def _take_whole_read(username: str) -> bool:
+    """Start one whole read for the user, unless the user already runs the most.
+
+    Args:
+        username: The user.
+
+    Returns:
+        Whether the read may run; the caller then calls :func:`_end_whole_read`.
+    """
+    with _whole_reads_lock:
+        if _whole_reads.get(username, 0) >= WHOLE_READS_PER_USER:
+            return False
+        _whole_reads[username] = _whole_reads.get(username, 0) + 1
+        return True
+
+
+def _end_whole_read(username: str) -> None:
+    """End one whole read of the user.
+
+    Args:
+        username: The user.
+    """
+    with _whole_reads_lock:
+        _whole_reads[username] -= 1
+        if not _whole_reads[username]:
+            del _whole_reads[username]
 
 
 def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset: int, limit: int) -> dict[str, Any]:
@@ -675,7 +723,9 @@ def call_tool(
             ``needs_auth`` and raise :class:`DatasetCredentialError` instead of
             returning an error result.
         whole_reads: Answer a read with ``"all": true`` with every row of the
-            item (:func:`_read_all`); without it, ``all`` is ignored.
+            item (:func:`_read_all`); without it, ``all`` is ignored. Only the
+            proxy sets it, for the Mac app's import request, never from tool
+            arguments. A user with a whole read in progress gets a page.
 
     Returns:
         The MCP ``tools/call`` result. A connector failure is a result with
@@ -703,10 +753,12 @@ def call_tool(
             payload = _preview(vault, username, provider, _check_ref(arguments.get("ref")))
         elif name == READ_TOOL:
             ref = _check_ref(arguments.get("ref"))
-            if whole_reads and arguments.get("all") is True:
-                payload = _read_all(vault, username, provider, ref)
-            else:
-                payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
+            if whole_reads and arguments.get("all") is True and _take_whole_read(username):
+                try:
+                    return _read_all(vault, username, provider, ref)
+                finally:
+                    _end_whole_read(username)
+            payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
     except DomainError as error:
         if reconnect_errors and error.code in _RECONNECT_CODES:
             _mark_needs_auth(engine, username, provider)
