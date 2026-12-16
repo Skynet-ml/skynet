@@ -3645,10 +3645,10 @@ export interface McpTool {
   approval: McpToolApproval;
 }
 
-/** The connection and the URL where the browser signs in. */
+/** The connection and the sign-in URL, or null when the server needs no sign-in. */
 export interface McpConnectionStart {
   connection: McpConnection;
-  authorize_url: string;
+  authorize_url: string | null;
 }
 
 /** List the caller's MCP server connections. */

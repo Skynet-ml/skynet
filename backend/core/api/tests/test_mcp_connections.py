@@ -659,6 +659,23 @@ def test_tools_lists_the_server_tools_with_their_modes(
         assert token not in answer.text
 
 
+def test_a_server_without_auth_connects_on_add_and_lists_its_tools(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Connect a no-auth server with no sign-in URL, and list its tools with no bearer."""
+    oauth_server.no_auth = True
+
+    added = _add(api, oauth_server)
+
+    assert added["authorize_url"] is None
+    assert added["connection"]["status"] == "connected"
+    answer = api.get(f"/mcp/connections/{added['connection']['id']}/tools")
+    assert answer.status_code == 200, answer.text
+    assert [tool["name"] for tool in answer.json()["tools"]] == ["add", "whoami"]
+    assert set(oauth_server.mcp_auth) == {""}
+
+
 def test_tools_sends_the_token_to_the_server_that_issued_it(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

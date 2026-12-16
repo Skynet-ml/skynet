@@ -298,6 +298,9 @@ class McpToolsBroker:
         if self.token_source is None:
             return self.headers, self._redactions
         token = self.token_source()
+        # An empty token is a connection that needs no sign-in: send no bearer at all.
+        if not token:
+            return self.headers, self._redactions
         headers = {**(self.headers or {}), "Authorization": f"Bearer {token}"}
         fragments = set(self._redactions) | set(credential_fragments(token))
         return headers, tuple(sorted(fragments, key=len, reverse=True))

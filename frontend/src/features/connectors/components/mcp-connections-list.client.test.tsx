@@ -316,6 +316,30 @@ void test("web: connect from the directory opens the sign-in in a new tab", asyn
   assert.match(row(LINEAR_ID).textContent ?? "", /Not connected/);
 });
 
+void test("web: a server that needs no sign-in connects with no sign-in tab", async () => {
+  connections = [];
+  presets = [];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({ id: SENTRY_ID, name: "wiki", title: "wiki" }),
+            authorize_url: null,
+          },
+        }
+      : undefined;
+  await mount();
+  await click(buttonByText("Add a custom server"));
+  await type(document.getElementById("mcp-custom-name")!, "wiki");
+  await type(document.getElementById("mcp-custom-url")!, "https://mcp.example.com/mcp");
+  await click(buttonByText("Connect"));
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0]!.tab.closed, true);
+  assert.equal(dom.window.localStorage.getItem("skynet.mcp.pending"), null);
+  assert.deepEqual(toastErrors, []);
+  assert.match(row(SENTRY_ID).textContent ?? "", /Connected/);
+});
+
 void test("web: connect forgets a stale return path before it opens the tab", async () => {
   connections = [];
   presets = [

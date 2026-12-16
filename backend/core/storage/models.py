@@ -2470,7 +2470,8 @@ class McpServerConnectionModel(Base):
     false. ``tool_approvals`` maps a tool name to ``auto``, ``prompt`` or
     ``approve``; a tool that is not in it is ``prompt``.
     ``client_registration`` is how Skynet got its OAuth client:
-    ``preregistered``, ``cimd`` or ``dcr``. A pre-registered client secret
+    ``preregistered``, ``cimd`` or ``dcr``, or ``none`` for a server that
+    needs no sign-in (its stored access token is empty). A pre-registered client secret
     stays in the settings and is never stored here. ``last_error`` is the
     i18n key of the last failure.
     """

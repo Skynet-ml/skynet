@@ -111,10 +111,10 @@ class McpConnectionReconnectRequest(BaseModel):
     client: ClientApp = CLIENT_WEB
 
 
-# The connection and the URL where the browser signs in.
+# The connection and the URL where the browser signs in, or no URL when the server needs no sign-in.
 class McpConnectionStartResponse(BaseModel):
     connection: McpConnectionResponse
-    authorize_url: str
+    authorize_url: str | None
 
 
 # The one-time completion handle from the callback redirect.
@@ -243,7 +243,7 @@ def _start(
         client: ``web`` or ``mac``.
 
     Returns:
-        The connection and the authorization URL.
+        The connection and the authorization URL, or no URL when the server needs no sign-in.
 
     Raises:
         DomainError: The sign-in failure, with its key and status.

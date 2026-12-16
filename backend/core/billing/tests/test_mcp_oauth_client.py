@@ -78,6 +78,8 @@ class OAuthServerState:
     mcp_auth: list[str] = field(default_factory=list)
     # A status and ``WWW-Authenticate`` value the MCP endpoint answers instead of serving the call.
     mcp_failure: tuple[int, str] | None = None
+    # The MCP endpoint serves every call without a bearer, as a public no-auth server does.
+    no_auth: bool = False
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -199,7 +201,7 @@ def _app(state: OAuthServerState) -> Starlette:
             status, challenge = state.mcp_failure
             return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
         header = request.headers.get("authorization", "")
-        if not header.startswith("Bearer ") or header[7:] not in state.access:
+        if not state.no_auth and (not header.startswith("Bearer ") or header[7:] not in state.access):
             challenge = f'Bearer resource_metadata="{state.base}/.well-known/oauth-protected-resource/mcp"'
             return JSONResponse({"error": "invalid_token"}, status_code=401, headers={"WWW-Authenticate": challenge})
         body = await request.json()
@@ -299,6 +301,21 @@ def _complete(state: str, code: str, iss: str | None = None, username: str = "al
     return client.finish_connection(username, connection_id, handle)
 
 
+def _start_oauth(*args: Any, **kwargs: Any) -> str:
+    """Start a connection to a server that asks for OAuth, and return its sign-in URL.
+
+    Args:
+        *args: The arguments of ``start_connection``.
+        **kwargs: Its keyword arguments.
+
+    Returns:
+        The authorization URL.
+    """
+    authorize_url = client.start_connection(*args, **kwargs)
+    assert authorize_url is not None
+    return authorize_url
+
+
 def _sign_in(state: OAuthServerState, name: str = "tracker") -> str:
     """Start a connection, approve it on the server and finish it.
 
@@ -309,7 +326,7 @@ def _sign_in(state: OAuthServerState, name: str = "tracker") -> str:
     Returns:
         The access token the server issued.
     """
-    authorize_url = client.start_connection("alice", name, f"{state.base}/mcp", REDIRECT_URI)
+    authorize_url = _start_oauth("alice", name, f"{state.base}/mcp", REDIRECT_URI)
     answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
     assert answer.status_code == 302
     callback = parse_qs(urlsplit(answer.headers["location"]).query)
@@ -396,7 +413,7 @@ def test_sign_in_uses_pkce_resource_and_dynamic_registration(oauth_server: OAuth
 
 def test_state_works_once_and_expires(oauth_server: OAuthServerState, connections: Any) -> None:
     """Refuse a reused or old state before any token request."""
-    authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    authorize_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
     state, code = callback["state"][0], callback["code"][0]
     _complete(state, code)
@@ -404,7 +421,7 @@ def test_state_works_once_and_expires(oauth_server: OAuthServerState, connection
         _complete(state, code)
     assert reused.value.code == "mcp_connection.state_invalid"
 
-    authorize_url = client.start_connection("alice", "late", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    authorize_url = _start_oauth("alice", "late", f"{oauth_server.base}/mcp", REDIRECT_URI)
     late = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(name="late").one()
@@ -431,6 +448,55 @@ def test_server_without_pkce_s256_is_refused(oauth_server: OAuthServerState, con
     with pytest.raises(client.McpOAuthError) as refused:
         client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
     assert refused.value.code == "mcp_connection.pkce_unsupported"
+
+
+def test_a_server_without_auth_connects_with_no_sign_in(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Connect a server that answers ``initialize`` without a 401, and call it with no bearer."""
+    oauth_server.no_auth = True
+    server_url = f"{oauth_server.base}/mcp"
+
+    assert client.start_connection("alice", "wiki", server_url, REDIRECT_URI) is None
+
+    (view,) = client.list_connections("alice")
+    assert (view.status, view.client_registration) == (client.STATUS_CONNECTED, client.REGISTRATION_NONE)
+    row = _stored(connections, "wiki")
+    assert (row.pending_encrypted, row.expires_at) == (None, None)
+    assert client.connected_server_url("alice", "wiki") == server_url
+    broker = McpToolsBroker(
+        server_url,
+        token_source=lambda: client.access_token("alice", "wiki", server_url),
+        allow_private=True,
+        check_admission=lambda: None,
+    )
+    listing = json.loads(broker.dispatch(_rpc("tools/list")).body)
+    added = json.loads(broker.dispatch(_rpc("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}})).body)
+
+    assert [tool["name"] for tool in listing["result"]["tools"]] == ["add", "whoami"]
+    assert added["result"]["content"] == [{"type": "text", "text": "5"}]
+    assert set(oauth_server.mcp_auth) == {""}
+    assert oauth_server.clients == {}
+    assert oauth_server.token_forms == []
+
+
+def test_a_no_auth_connection_asks_for_a_sign_in_after_a_401(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Move a no-auth connection to ``needs_auth`` when the server later refuses the call."""
+    oauth_server.no_auth = True
+    client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI)
+
+    client.mark_needs_auth("alice", _stored(connections, "wiki").id, "")
+
+    assert _stored(connections, "wiki").status == client.STATUS_NEEDS_AUTH
+
+
+def test_a_server_that_neither_serves_nor_asks_for_auth_is_refused(
+    oauth_server: OAuthServerState, connections: Any
+) -> None:
+    """Keep the refusal for a probe answer that is neither a success nor a 401."""
+    oauth_server.mcp_failure = (403, "")
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", "wiki", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.oauth_unsupported", 502)
+    assert _row(connections, "wiki") is None
 
 
 @pytest.mark.parametrize(
@@ -471,7 +537,7 @@ def test_authorize_url_carries_resource_and_the_state_stays_hashed(
     oauth_server: OAuthServerState, connections: Any
 ) -> None:
     """Send the RFC 8707 resource on authorize, and store only a state hash and an encrypted verifier."""
-    authorize_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    authorize_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
     query = {key: values[0] for key, values in parse_qs(urlsplit(authorize_url).query).items()}
 
     assert query["resource"] == f"{oauth_server.base}/mcp"
@@ -514,7 +580,7 @@ def _callback(state: OAuthServerState) -> tuple[str, str]:
     Returns:
         The callback state and code.
     """
-    authorize_url = client.start_connection("alice", "tracker", f"{state.base}/mcp", REDIRECT_URI)
+    authorize_url = _start_oauth("alice", "tracker", f"{state.base}/mcp", REDIRECT_URI)
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
     return callback["state"][0], callback["code"][0]
 
@@ -569,10 +635,8 @@ def test_a_missing_callback_issuer_is_refused_when_the_server_promises_one(
 
 def test_the_state_names_the_client_app(oauth_server: OAuthServerState, connections: Any) -> None:
     """Prefix the state with the client app, so the callback knows where to send the browser."""
-    web_url = client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
-    mac_url = client.start_connection(
-        "alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=client.CLIENT_MAC
-    )
+    web_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI)
+    mac_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=client.CLIENT_MAC)
     web_state = parse_qs(urlsplit(web_url).query)["state"][0]
     mac_state = parse_qs(urlsplit(mac_url).query)["state"][0]
     assert (client.callback_client(web_state), client.callback_client(mac_state)) == ("web", "mac")
@@ -951,9 +1015,7 @@ def test_a_configured_pre_registered_client_comes_first(
     monkeypatch.setattr(settings, "mcp_linear_client_secret", SecretStr(secret))
     _tracker_preset(monkeypatch, oauth_server)
 
-    authorize_url = client.start_connection(
-        "alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="tracker"
-    )
+    authorize_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="tracker")
     assert parse_qs(urlsplit(authorize_url).query)["client_id"] == ["pre-client"]
     assert secret not in _decrypted(_stored(connections))
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
@@ -986,9 +1048,7 @@ def test_a_preset_without_a_configured_client_uses_cimd(
     monkeypatch.setattr(settings, "mcp_linear_client_id", None)
     _tracker_preset(monkeypatch, oauth_server)
 
-    authorize_url = client.start_connection(
-        "alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="tracker"
-    )
+    authorize_url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="tracker")
     assert parse_qs(urlsplit(authorize_url).query)["client_id"] == [oauth_server.cimd_client_id]
     callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
     _complete(callback["state"][0], callback["code"][0])
