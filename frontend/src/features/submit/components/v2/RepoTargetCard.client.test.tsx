@@ -1449,3 +1449,75 @@ void test("the new folder card keeps the picked folder in view", async () => {
     }
   });
 });
+
+// SKY-1258: in the Mac app a saved git method lists GitHub with the Mac's own
+// git, so the pickers show with no GitHub connector link.
+void test("a saved Mac git method shows the GitHub pickers with no connector link", async () => {
+  const plain = globalThis.fetch;
+  const { rememberGitMethod } = await import("@/shared/lib/local-git-picker");
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    if (url.endsWith("/connectors")) return json({ connectors: [] });
+    if (url.endsWith("/local/git-access"))
+      return json({ methods: { gh: true, credential_helper: false, ssh: false }, selected: "gh" });
+    if (url.includes("/local/git-access/branches"))
+      return json({ default_branch: "main", branches: ["main", "dev"] });
+    if (url.includes("/local/git-access/repos")) return json({ repositories: [] });
+    return new Response("{}", { status: 500 });
+  }) as typeof fetch;
+  try {
+    // The hosted web keeps the connector gate: no picker, and no local route call.
+    {
+      const { container, unmount } = await mount(repo);
+      try {
+        assert.equal(container.querySelector("#v2-repo-branch"), null);
+        assert.ok(!calls.some((url) => url.includes("/local/")));
+      } finally {
+        await unmount();
+      }
+    }
+    await asDesktop(undefined, true, async () => {
+      const { container, unmount } = await mount(repo);
+      try {
+        await React.act(async () => {});
+        assert.ok(container.querySelector("#v2-repo-branch"), "no branch picker");
+        assert.ok(calls.some((url) => url.includes("/local/git-access/branches")));
+      } finally {
+        await unmount();
+      }
+      // A GitHub pick under "existing" starts no sign-in.
+      const empty: RepoDraft = { ...repo, provider: undefined, repository: "" };
+      const sent: RepoDraft[] = [];
+      const picked = await mount(empty, (next) => sent.push(next));
+      try {
+        await React.act(async () => {});
+        const cards = [...picked.container.querySelectorAll<HTMLButtonElement>("button[aria-pressed]")];
+        await React.act(async () => cards[0]!.click());
+        const hosts = [...picked.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+        await React.act(async () => hosts[0]!.click());
+        assert.ok(!calls.some((url) => url.includes("/oauth/start") || url.includes("/relay")));
+        assert.equal(settings?.open ?? false, false);
+        assert.equal(sent.at(-1)?.provider, "github");
+        assert.ok(picked.container.querySelector("#bb-repo-name"), "no repository picker");
+        // Create new still needs the GitHub connector.
+        await React.act(async () => cards[1]!.click());
+        await React.act(async () => {
+          picked.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')[0]!.click();
+        });
+        assert.equal(picked.container.querySelector("#v2-repo-new-name"), null);
+      } finally {
+        await picked.unmount();
+      }
+    });
+  } finally {
+    rememberGitMethod(null);
+    globalThis.fetch = plain;
+  }
+});
