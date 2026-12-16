@@ -499,6 +499,21 @@ async def test_wizard_write_keeps_a_value_the_form_may_have_changed(field: str, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("screen", [None, "brief", "budget"])
+async def test_wizard_write_refuses_is_private(screen: str | None) -> None:
+    """The agent never changes the run's privacy; the whole call is refused (SKY-787)."""
+    state = {**_READY, "is_private": False}
+    if screen:
+        state["wizard_screen"] = screen
+    tool, calls, events = _wizard_write(state)
+    result = await cast(Any, tool.func)._async_body(is_private=True, job_description="Geocodes addresses")
+    assert calls == []
+    assert isinstance(result, str)
+    assert "only the user sets is_private" in result
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
+
+
+@pytest.mark.asyncio
 async def test_wizard_write_with_only_unchanged_fields_writes_nothing() -> None:
     """A call that changes nothing, also against this turn's earlier write, is a no-op with no row."""
     tool, calls, events = _wizard_write({**_READY, "is_private": False})
@@ -1241,7 +1256,6 @@ def test_screen_snapshot_lists_the_fields_the_screen_takes() -> None:
     """The snapshot names the writable fields, so the agent need not guess them from refusals."""
     snapshot = screen_snapshot(cast(WizardState, {"wizard_screen": "brief", "job_name": "Tickets"}))
     assert snapshot["editable_fields"] == [
-        "is_private",
         "job_description",
         "job_name",
         "task_background",
@@ -2048,7 +2062,7 @@ def _wizard_tool() -> dspy.Tool:
 def test_scope_wizard_tool_names_only_current_screen_fields() -> None:
     """On the budget screen the tool takes the budget plus the screenless fields."""
     tool = scope_wizard_tool(_wizard_tool(), WizardState(wizard_screen="budget"))
-    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
+    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description"}
     assert "set only spending_limit_usd" in tool.desc
     assert "optimizer_choice" not in tool.desc
 
@@ -2065,7 +2079,7 @@ def test_budget_screen_ignores_the_removed_plan_fields() -> None:
         },
     )
     tool = scope_wizard_tool(_wizard_tool(), state)
-    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
+    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description"}
     snapshot = screen_snapshot(state)
     assert "plan_shares" not in snapshot
     assert "plan_remainders" not in snapshot
