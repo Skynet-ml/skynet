@@ -89,6 +89,8 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
                 ("bob", "kaggle"),
                 ("bob", "unknown"),
                 ("bob", "notion"),
+                ("carol", "notion"),
+                ("carol", "huggingface"),
             ]
         ):
             connection.execute(
@@ -99,18 +101,21 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
                 ),
                 {"id": f"v{index}", "username": username, "provider": provider},
             )
-        for row_id, username, name, preset, approvals in [
-            ("c1", "alice", "notion", "notion", {"search": "auto"}),
-            ("c2", "alice", "postgres", None, {"search": "auto"}),
+        for row_id, username, name, preset, approvals, sealed in [
+            ("c1", "alice", "notion", "notion", {"search": "auto"}, "sealed"),
+            ("c2", "alice", "postgres", None, {"search": "auto"}, "sealed"),
             # The user's own mode for a dataset tool must survive the upgrade.
-            ("c3", "bob", "work-notion", "notion", {"dataset_read": "prompt"}),
+            ("c3", "bob", "work-notion", "notion", {"dataset_read": "prompt"}, "sealed"),
+            # Sign-ins that never finished serve no provider.
+            ("c4", "carol", "work-notion", "notion", {}, None),
+            ("c5", "carol", "huggingface", "huggingface", {}, None),
         ]:
             connection.execute(
                 text(
                     "INSERT INTO mcp_server_connections (id, username, name, title, preset, server_url, status, "
-                    "enabled, tool_approvals, client_registration, created_at, updated_at) VALUES (:id, :username, "
-                    ":name, :name, :preset, 'https://x.example/mcp', 'connected', 1, :approvals, "
-                    "'dcr', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+                    "enabled, tool_approvals, client_registration, credentials_encrypted, created_at, updated_at) "
+                    "VALUES (:id, :username, :name, :name, :preset, 'https://x.example/mcp', :status, 1, "
+                    ":approvals, 'dcr', :sealed, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
                 ),
                 {
                     "id": row_id,
@@ -118,6 +123,8 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
                     "name": name,
                     "preset": preset,
                     "approvals": json.dumps(approvals),
+                    "status": "connected" if sealed else "pending",
+                    "sealed": sealed,
                 },
             )
 
@@ -138,7 +145,20 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
         ("alice", "postgres"),
         ("bob", "kaggle"),
         ("bob", "work-notion"),
+        ("carol", "work-notion"),
+        ("carol", "notion"),
+        ("carol", "huggingface"),
     }
+    assert upgraded[("carol", "work-notion")]["kind"] == "remote"
+    for name in ("notion", "huggingface"):
+        carol = upgraded[("carol", name)]
+        assert (carol["kind"], carol["server_url"], carol["status"], carol["client_registration"]) == (
+            "dataset",
+            "",
+            "connected",
+            "none",
+        )
+        assert _json(carol["tool_approvals"]) == {}
     kaggle = upgraded[("alice", "kaggle")]
     assert (kaggle["kind"], kaggle["preset"], kaggle["server_url"], kaggle["status"], kaggle["enabled"]) == (
         "dataset",
@@ -155,7 +175,13 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
     assert upgraded[("alice", "notion")]["kind"] == "remote"
     assert _json(upgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
     assert _json(upgraded[("alice", "postgres")]["tool_approvals"]) == {"search": "auto"}
-    assert set(downgraded) == {("alice", "notion"), ("alice", "postgres"), ("bob", "work-notion")}
+    # The downgrade deletes the dataset row that an unfinished sign-in became.
+    assert set(downgraded) == {
+        ("alice", "notion"),
+        ("alice", "postgres"),
+        ("bob", "work-notion"),
+        ("carol", "work-notion"),
+    }
     assert _json(downgraded[("bob", "work-notion")]["tool_approvals"]) == {}
     assert _json(downgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
     assert "kind" not in columns

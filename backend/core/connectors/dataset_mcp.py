@@ -114,9 +114,10 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
 
     A remote connection with the provider's preset already serves the provider
     (decision D1), so it gets the dataset approvals instead. A new credential
-    makes a ``needs_auth`` dataset connection ``connected`` again. A connection of
-    another server that holds the provider's name keeps it, and the provider
-    gets no connection.
+    makes a ``needs_auth`` dataset connection ``connected`` again. A sign-in
+    that never finished serves nothing: under the provider's name, its row
+    becomes the dataset connection. A connection of another server that holds
+    the provider's name keeps it, and the provider gets no connection.
 
     Args:
         engine: The app database engine.
@@ -140,7 +141,12 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
             )
             .all()
         )
-        own = [row for row in rows if row.preset == provider]
+        # A sign-in that never finished has no credentials and serves nothing.
+        own = [
+            row
+            for row in rows
+            if row.preset == provider and (row.kind == KIND_DATASET or row.credentials_encrypted is not None)
+        ]
         for row in own:
             # Only a link that the user makes runs the read-only tools
             # unattended; a migrated link keeps its prompt modes until then.
@@ -149,9 +155,22 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
             if row.kind == KIND_DATASET:
                 # A new credential ends a ``needs_auth`` that a dead one caused.
                 row.status, row.last_error = STATUS_CONNECTED, None
-        if not own and rows:
+        named = next((row for row in rows if row.name == provider), None)
+        modes = (
+            dict(DATASET_AUTO_APPROVALS)
+            if approvals is None
+            else {tool: mode for tool, mode in approvals.items() if tool in TOOL_NAMES}
+        )
+        if not own and named is not None and named.preset == provider:
+            # An unfinished sign-in of the provider's own preset holds the
+            # name, so it becomes the dataset row. Its pending state stays:
+            # when that sign-in finishes, it turns this row remote (decision D1).
+            named.kind, named.server_url, named.title = KIND_DATASET, "", label(provider)
+            named.status, named.last_error, named.tool_approvals = STATUS_CONNECTED, None, modes
+            named.client_registration, named.updated_at = REGISTRATION_NONE, now
+        elif not own and named is not None:
             logger.warning("A connection named %s serves another server, so the provider gets none.", provider)
-        if not rows:
+        elif not own:
             session.add(
                 McpServerConnectionModel(
                     username=username,
@@ -162,9 +181,7 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
                     kind=KIND_DATASET,
                     status=STATUS_CONNECTED,
                     enabled=True,
-                    tool_approvals=dict(DATASET_AUTO_APPROVALS)
-                    if approvals is None
-                    else {tool: mode for tool, mode in approvals.items() if tool in TOOL_NAMES},
+                    tool_approvals=modes,
                     client_registration=REGISTRATION_NONE,
                     created_at=now,
                     updated_at=now,

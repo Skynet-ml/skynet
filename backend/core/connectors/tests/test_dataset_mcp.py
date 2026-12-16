@@ -418,7 +418,9 @@ def _connection_rows(engine: Any, username: str) -> dict[str, Any]:
     return {row.name: row for row in rows}
 
 
-def _remote_row(engine: Any, name: str, preset: str | None, approvals: dict[str, str]) -> None:
+def _remote_row(
+    engine: Any, name: str, preset: str | None, approvals: dict[str, str], *, finished: bool = True
+) -> None:
     """Store a remote connection for alice.
 
     Args:
@@ -426,6 +428,7 @@ def _remote_row(engine: Any, name: str, preset: str | None, approvals: dict[str,
         name: The connection name.
         preset: The preset slug, or ``None``.
         approvals: The tool approvals.
+        finished: Whether its sign-in finished; an unfinished one has no credentials.
     """
     with Session(engine) as session:
         session.add(
@@ -435,8 +438,10 @@ def _remote_row(engine: Any, name: str, preset: str | None, approvals: dict[str,
                 title=name,
                 preset=preset,
                 server_url="https://x.example/mcp",
-                status="connected",
+                status="connected" if finished else "pending",
                 tool_approvals=approvals,
+                credentials_encrypted="sealed" if finished else None,
+                pending_state_hash=None if finished else "state-hash",
             )
         )
         session.commit()
@@ -496,3 +501,34 @@ def test_unlink_connection_deletes_only_the_dataset_row(connections: Any) -> Non
     dataset_mcp.unlink_connection(connections, "alice", "notion")
 
     assert set(_connection_rows(connections, "alice")) == {"notion"}
+
+
+def test_link_connection_does_not_count_an_unfinished_preset_sign_in(connections: Any) -> None:  # noqa: F811
+    """Add the dataset row when the only Notion row under another name is a sign-in that never finished."""
+    _remote_row(connections, "work-notion", "notion", {}, finished=False)
+
+    dataset_mcp.link_connection(connections, "alice", "notion")
+
+    rows = _connection_rows(connections, "alice")
+    assert set(rows) == {"work-notion", "notion"}
+    assert (rows["work-notion"].kind, rows["work-notion"].tool_approvals) == ("remote", {})
+    assert (rows["notion"].kind, rows["notion"].tool_approvals) == (KIND_DATASET, DATASET_AUTO_APPROVALS)
+
+
+def test_link_connection_turns_an_unfinished_sign_in_on_the_provider_name_into_its_dataset_row(
+    connections: Any,  # noqa: F811
+) -> None:
+    """Make the provider's dataset row from its unfinished preset sign-in, and keep the pending state."""
+    _remote_row(connections, "notion", "notion", {}, finished=False)
+
+    dataset_mcp.link_connection(connections, "alice", "notion")
+
+    row = _connection_rows(connections, "alice")["notion"]
+    assert (row.kind, row.server_url, row.status, row.client_registration, row.tool_approvals) == (
+        KIND_DATASET,
+        "",
+        "connected",
+        REGISTRATION_NONE,
+        DATASET_AUTO_APPROVALS,
+    )
+    assert row.pending_state_hash == "state-hash"

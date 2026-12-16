@@ -14,8 +14,11 @@ the read-only dataset tools as ``auto``.
 
 A Notion or Hugging Face remote connection with the provider's preset, under
 any name, already serves that provider (one connection for each provider), so
-it gets no second row, and its approvals stay as they are. Another row with the provider's name
-keeps its name, and the provider gets no row; the log names the skipped pairs.
+it gets no second row, and its approvals stay as they are. A preset row with
+no credentials is a sign-in that never finished, so it serves nothing: under
+the provider's name it becomes the dataset row, and under another name the
+provider gets a new row. Another row with the provider's name keeps its name,
+and the provider gets no row; the log names the skipped pairs.
 A dataset row has no OAuth client, so its ``client_registration`` is ``none``.
 
 The provider list, titles and tool names are copies, not imports, so this
@@ -85,6 +88,7 @@ def _tables() -> tuple[sa.TableClause, sa.TableClause]:
         sa.column("enabled", sa.Boolean),
         sa.column("tool_approvals", json_type),
         sa.column("client_registration", sa.String),
+        sa.column("credentials_encrypted", sa.Text),
         sa.column("created_at", sa.DateTime(timezone=True)),
         sa.column("updated_at", sa.DateTime(timezone=True)),
     )
@@ -103,13 +107,34 @@ def upgrade() -> None:
     now = datetime.now(UTC)
     for username, provider in linked:
         own = bind.execute(
-            sa.select(connections.c.id).where(connections.c.username == username, connections.c.preset == provider)
+            sa.select(connections.c.id).where(
+                connections.c.username == username,
+                connections.c.preset == provider,
+                connections.c.credentials_encrypted.isnot(None),
+            )
         ).first()
         if own is not None:
             continue
         clash = bind.execute(
-            sa.select(connections.c.id).where(connections.c.username == username, connections.c.name == provider)
+            sa.select(connections.c.id, connections.c.preset).where(
+                connections.c.username == username, connections.c.name == provider
+            )
         ).first()
+        if clash is not None and clash.preset == provider:
+            bind.execute(
+                connections.update()
+                .where(connections.c.id == clash.id)
+                .values(
+                    title=_TITLES[provider],
+                    server_url="",
+                    kind="dataset",
+                    status="connected",
+                    tool_approvals={},
+                    client_registration="none",
+                    updated_at=now,
+                )
+            )
+            continue
         if clash is not None:
             logger.warning("Connection %s holds the name %s, so the provider gets no dataset row.", clash.id, provider)
             continue
@@ -134,6 +159,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     """Delete the dataset rows, remove the dataset approvals and drop the column.
+
+    A dataset row that an unfinished sign-in became goes too, with its
+    pending state, so that sign-in cannot finish.
 
     A remote row loses the dataset tool approvals, also ones that the user
     set after the upgrade: the old code has no dataset tools. A later upgrade

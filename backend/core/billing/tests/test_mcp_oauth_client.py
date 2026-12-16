@@ -42,10 +42,11 @@ from starlette.routing import Route
 from core.billing import mcp_oauth_client as client
 from core.billing.budgets import BudgetService
 from core.billing.mcp_broker import McpToolsBroker
-from core.billing.mcp_server_presets import McpServerPreset
+from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS, McpServerPreset
 from core.billing.model_gateway import ModelGateway
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
+from core.connectors import dataset_mcp
 from core.storage.models import Base, BillingCustomerModel, McpServerConnectionModel
 
 REDIRECT_URI = "https://app.example/api/mcp/connections/callback"
@@ -1521,6 +1522,7 @@ def test_a_second_connection_cannot_serve_the_dataset_tools_of_a_provider(
                 status="connected",
                 tool_approvals={},
                 client_registration=client.REGISTRATION_NONE,
+                credentials_encrypted=None if kind == client.KIND_DATASET else "sealed",
             )
         )
         session.commit()
@@ -1567,3 +1569,48 @@ def test_a_sign_in_cannot_finish_when_another_connection_took_the_provider(
 
     assert (refused.value.code, refused.value.status) == ("mcp_connection.provider_taken", 409)
     assert _stored(connections, "work-notion").credentials_encrypted is None
+
+
+def _notion_preset(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
+    """Point the Notion preset at the test server, with no pre-registered client.
+
+    Args:
+        monkeypatch: The patcher.
+        url: The test server's MCP URL.
+    """
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        "notion",
+        McpServerPreset("notion", "Notion", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
+
+
+def test_an_unfinished_sign_in_does_not_take_the_provider(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Let a Notion sign-in under a new name start when the other Notion row never finished its sign-in."""
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    client.start_connection("alice", "notion", url, REDIRECT_URI, preset="notion")
+
+    assert client.start_connection("alice", "work-notion", url, REDIRECT_URI, preset="notion")
+
+
+def test_an_unfinished_sign_in_on_the_provider_name_finishes_into_the_dataset_row(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Turn the dataset row that a link made from an open Notion sign-in remote when that sign-in finishes."""
+    url = f"{oauth_server.base}/mcp"
+    _notion_preset(monkeypatch, url)
+    authorize_url = client.start_connection("alice", "notion", url, REDIRECT_URI, preset="notion")
+    answer = httpx.get(authorize_url, follow_redirects=False, trust_env=False)
+    callback = parse_qs(urlsplit(answer.headers["location"]).query)
+    dataset_mcp.link_connection(connections, "alice", "notion")
+    assert _stored(connections, "notion").kind == client.KIND_DATASET
+
+    _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, "notion")
+    assert (stored.kind, stored.server_url, stored.status) == (client.KIND_REMOTE, url, "connected")
+    assert stored.tool_approvals == DATASET_AUTO_APPROVALS

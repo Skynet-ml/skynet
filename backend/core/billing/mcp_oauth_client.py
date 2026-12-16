@@ -48,7 +48,7 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthMetadata, OAuthToke
 from mcp.shared.auth_utils import check_resource_allowed, resource_url_from_server_url
 from mcp.types import LATEST_PROTOCOL_VERSION
 from pydantic import ValidationError
-from sqlalchemy import Engine
+from sqlalchemy import Engine, or_
 from sqlalchemy.orm import Session
 
 from ..config import settings
@@ -708,7 +708,7 @@ def _check_provider_free(session: Session, username: str, name: str, preset: str
         preset: The preset of the sign-in.
 
     Raises:
-        McpOAuthError: 409 ``provider_taken`` when another connection has the preset.
+        McpOAuthError: 409 ``provider_taken`` when another connection serves the provider.
     """
     if preset is None or preset not in DATASET_PRESETS:
         return
@@ -718,6 +718,11 @@ def _check_provider_free(session: Session, username: str, name: str, preset: str
             McpServerConnectionModel.username == username,
             McpServerConnectionModel.preset == preset,
             McpServerConnectionModel.name != name,
+            # A sign-in that never finished has no credentials and serves nothing.
+            or_(
+                McpServerConnectionModel.kind == KIND_DATASET,
+                McpServerConnectionModel.credentials_encrypted.isnot(None),
+            ),
         )
         .first()
     )
