@@ -1419,6 +1419,9 @@ class _ApprovalGatedTool:
                 known[key] = previous[key]
             elif key in patch:
                 known[key] = patch[key]
+        current = {**self._wizard_state, **patch}
+        if "repo_branch" in known and kwargs.get("repository") not in (None, current.get("repository")):
+            known["repo_branch"] = None
         return known
 
     def _keep_existing_job_name(self, serialized: Any) -> Any:
@@ -1456,9 +1459,10 @@ class _ApprovalGatedTool:
         current = {**self._wizard_state, **self._authoring_flag.wizard_patch}
         if repository is not None and repository != current.get("repository"):
             self._authoring_flag.source_changed = True
-            if branch is None:
-                # The form's withRepository() clears the branch, so an earlier write's branch goes too.
-                self._authoring_flag.wizard_patch.pop("repo_branch", None)
+            if branch is None and current.get("repo_branch"):
+                # The form's withRepository() clears the branch. An absent key would fall back to the
+                # snapshot, which holds the old repository's branch.
+                self._authoring_flag.wizard_patch["repo_branch"] = ""
         # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
         if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True

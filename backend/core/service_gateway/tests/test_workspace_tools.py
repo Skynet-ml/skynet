@@ -620,6 +620,35 @@ async def test_a_new_branch_is_not_read_at_the_old_drafts_base(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("split", [False, True])
+async def test_a_new_repository_keeps_a_named_branch_the_old_one_also_held(
+    monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None], split: bool
+) -> None:
+    """The old repository's branch is not the new one's, so naming it again is a change.
+
+    Args:
+        monkeypatch: Replaces the repository reads.
+        pinned_head: Records the branch each read pins.
+        split: Whether the branch comes in a second write.
+    """
+    _two_repos(monkeypatch, {})
+    turn = _TurnAuthoringFlag()
+    state = {**_REPO_SCREEN, "repository": "me/old", "repo_branch": "dev"}
+    tools = _tools(state, turn, lambda: "gh-token")
+    write = _repository_write(state, turn)
+
+    if split:
+        await write.func._async_body(repository="me/new")
+        await write.func._async_body(repo_branch="dev")
+    else:
+        await write.func._async_body(repository="me/new", repo_branch="dev")
+    assert "readme of me/new" in await tools[LIST_REPO_TOOL].acall()
+
+    assert turn.wizard_patch.get("repo_branch") == "dev"
+    assert pinned_head == ["dev"]
+
+
+@pytest.mark.asyncio
 async def test_a_later_repository_write_drops_the_branch_written_before_it(
     monkeypatch: pytest.MonkeyPatch, pinned_head: list[str | None]
 ) -> None:
