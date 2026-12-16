@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { runningView, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
+import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -88,6 +88,7 @@ const ICONS = {
     "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
   ],
   check: ["M20 6 9 17l-5-5"],
+  recheck: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
   folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
 };
 
@@ -115,10 +116,11 @@ function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonEleme
 }
 
 /**
- * The error text with two icon buttons on its side: copy the error and the log
- * tails as one report to paste into a coding agent, and open the logs folder.
+ * The error text with icon buttons on its side: check again where the screen
+ * has no other retry, copy the error and the log tails as one report to paste
+ * into a coding agent, and open the logs folder.
  */
-function errorBox(error: string, bridge: Bridge): HTMLElement {
+function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
   const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
     void bridge.copyLogs().then(() => {
       b.replaceChildren(icon(ICONS.check));
@@ -130,32 +132,47 @@ function errorBox(error: string, bridge: Bridge): HTMLElement {
     });
   });
   const open = iconButton(t("action.logs"), ICONS.folder, () => void bridge.openLogs());
+  const again = iconButton(t("action.recheck"), ICONS.recheck, () => recheckStartup(bridge));
   // The error text is English, so the box keeps the left-to-right layout in Hebrew too.
   return el("div", { className: "error-box", dir: "ltr" }, [
     el("pre", { className: "error-text", text: error }),
-    el("div", { className: "error-tools" }, [copy, open]),
+    el("div", { className: "error-tools" }, recheck ? [again, copy, open] : [copy, open]),
   ]);
 }
 
-type RowStatus = "ok" | "fail" | "active" | "pending";
+// A retry can fail again within milliseconds. The retry look stays this long, so the screen does not flash.
+const RETRY_MIN_MS = 1100;
+let retrying = false;
+let retried = false;
+/** Ends the retry look, once it showed long enough and the main process answered. */
+let endRetry: (() => void) | null = null;
 
-const CHECK_ORDER: Kind[][] = [
-  ["macos_too_old", "runtime_stopped"],
-  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask", "copy_failed"],
-];
-
-function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.runtime", "check.stack"];
-  // The checklist covers only the build; the account has its own sign-in screen.
-  const built = state.kind === "sign_in" || state.kind === "ready";
-  const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
-  return keys.map((key, i) => {
-    if (state.kind === "checking") return { key, status: i === 0 ? "active" : "pending" };
-    if (built || i < at) return { key, status: "ok" };
-    if (i === at) return { key, status: state.kind === "starting" ? "active" : "fail" };
-    return { key, status: "pending" };
-  });
+function recheckStartup(bridge: Bridge): void {
+  if (retrying) return;
+  const row = document.querySelector<HTMLElement>(".tl-fail");
+  if (row) {
+    retrying = true;
+    row.closest(".timeline")?.classList.add("tl-retrying");
+    row.querySelector(".tl-icon")?.replaceChildren(el("span", { className: "spinner" }));
+    const before = lastState;
+    let held = false;
+    endRetry = () => {
+      if (!held || lastState === before) return;
+      endRetry = null;
+      retrying = false;
+      retried = true;
+      if (lastState) show(lastState);
+      retried = false;
+    };
+    setTimeout(() => {
+      held = true;
+      endRetry?.();
+    }, RETRY_MIN_MS);
+  }
+  void bridge.recheck();
 }
+
+type RowStatus = "ok" | "fail" | "active" | "pending";
 
 const STEP_ICONS: Record<RowStatus, string[]> = {
   ok: ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"],
@@ -164,25 +181,55 @@ const STEP_ICONS: Record<RowStatus, string[]> = {
   fail: ["M10 4.9Q12 1.5 14 4.9L21.3 17.5Q22.9 20.5 19.4 20.5H4.6Q1.1 20.5 2.7 17.5Z", "M12 9v4.4M12 16.9v.1"],
 };
 
-function stepIcon(status: RowStatus | "done", className: "dot" | "tl-icon"): SVGSVGElement {
-  const mark = icon(STEP_ICONS[status === "done" ? "ok" : status]);
-  mark.classList.add(className);
-  return mark;
-}
+// What each step works on; the mark turns into the check when the step is done.
+const STEP_GLYPHS: Record<string, string[]> = {
+  secrets: ["M13 8a5 5 0 1 1-10 0a5 5 0 1 1 10 0Z", "M11.6 11.6 21 21M17 17l3-3"],
+  runtime: ["M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"],
+  postgres: ["M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3s-3.6 3-8 3s-8-1.3-8-3Z", "M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],
+  sandbox: ["M12 2.8 20.5 7.4v9.2L12 21.2 3.5 16.6V7.4Z", "M3.8 7.6 12 12l8.2-4.4M12 12v9"],
+  python: ["M9 4H7.5A2.5 2.5 0 0 0 5 6.5V10l-2 2 2 2v3.5A2.5 2.5 0 0 0 7.5 20H9", "M15 4h1.5A2.5 2.5 0 0 1 19 6.5V10l2 2-2 2v3.5a2.5 2.5 0 0 1-2.5 2.5H15"],
+  migrations: ["M12 3 21 8l-9 5-9-5Z", "M3 12.5l9 5 9-5M3 17l9 5 9-5"],
+  api: ["M5 3.5h14a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2ZM5 13h14a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V15a2 2 0 0 1 2-2Z", "M7 7.25h.01M7 16.75h.01"],
+  frontend: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M3 9h18M7 6.6h.01"],
+};
 
-function renderChecklist(state: State): void {
-  const list = document.getElementById("checklist") as HTMLOListElement;
-  list.replaceChildren(
-    ...rowStatuses(state).map(({ key, status }) => {
-      const row = el("li", { className: `check check-${status}` }, [
-        stepIcon(status, "dot"),
-        el("span", { className: "check-label", text: t(key) }),
-      ]);
-      if (status === "active" || status === "fail") row.setAttribute("aria-current", "step");
-      if (status === "fail") row.setAttribute("aria-describedby", "intro");
-      return row;
-    }),
-  );
+const MORPH_MS = 560;
+// When each step's check started to replace its glyph; a rebuild continues the morph.
+const morphStart = new Map<string, number>();
+
+function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLElement {
+  const layer = (paths: string[], className: string) => {
+    const svg = icon(paths);
+    svg.classList.add(className);
+    for (const path of svg.querySelectorAll("path")) path.setAttribute("pathLength", "1");
+    return svg;
+  };
+  const mark = el("span", { className: "tl-icon" });
+  if (phase === "fail") {
+    mark.append(layer(STEP_ICONS.fail, "tl-glyph"));
+    return mark;
+  }
+  const glyph = layer(STEP_GLYPHS[name] ?? STEP_ICONS.pending, "tl-glyph");
+  if (phase !== "done") {
+    morphStart.delete(name);
+    mark.append(glyph);
+    return mark;
+  }
+  const check = layer(STEP_ICONS.ok, "tl-check");
+  mark.append(glyph, check);
+  // Under the boot intro the rows are hidden, so the morph waits for them to arrive.
+  if (bootPhase !== "intro" && !morphStart.has(name)) {
+    const arrived = revealAt + 560 + index * 50;
+    morphStart.set(name, Math.max(Date.now(), arrived));
+  }
+  const start = morphStart.get(name);
+  if (start === undefined || Date.now() - start < MORPH_MS) {
+    mark.classList.add("tl-morph");
+    mark.style.setProperty("--morph-delay", `${(start ?? Date.now()) - Date.now()}ms`);
+  } else {
+    glyph.remove();
+  }
+  return mark;
 }
 
 // The running step's clock and bar update from here; render() replaces it.
@@ -211,17 +258,25 @@ function bootIntro(): HTMLElement {
   return intro;
 }
 
-function timelinePanel(timeline: Timeline): HTMLElement {
+/** A startup that stopped: the step it stopped on, and what the screen says about it. */
+interface Failure {
+  step: string | null;
+  detail: HTMLElement;
+}
+
+const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "error", "copy_failed"];
+
+function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement {
   const updates: ((now: number) => void)[] = [];
 
   // Every step has a bar, like a stack of tqdm lines: full when done, empty
   // while it waits, and filling with the clock while it runs.
   const rows = timeline.steps.map((step, index) => {
-    const phase = stepPhase(step);
+    const phase = step.name === failure?.step ? "fail" : stepPhase(step);
     const time = el("span", { className: "tl-time", dir: "ltr" });
     const fill = el("div", { className: "tl-fill" });
     const row = el("li", { className: `tl-step tl-${phase}` }, [
-      stepIcon(phase, "tl-icon"),
+      stepIcon(step.name, phase, index),
       el("span", { className: "tl-label", text: t(`step.${step.name}`) }),
       el("div", { className: "tl-bar" }, [fill]),
       time,
@@ -230,10 +285,12 @@ function timelinePanel(timeline: Timeline): HTMLElement {
     const estimate = step.estimateMs;
     if (phase === "done") {
       time.textContent = stepTime(step.durationMs as number);
-      fill.style.inlineSize = "100%";
+      fill.style.setProperty("--p", "1");
     }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
-    if (phase !== "active") return row;
+    if (phase === "fail") row.setAttribute("aria-current", "step");
+    // A stopped startup has no running clock.
+    if (phase !== "active" || failure) return row;
 
     row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
@@ -241,7 +298,7 @@ function timelinePanel(timeline: Timeline): HTMLElement {
     // estimate the bar turns to a broken line (onboarding.css).
     if (estimate !== undefined && runningView(0, estimate, seconds).fill) {
       updates.push((now) => {
-        fill.style.inlineSize = `${Math.min(100, Math.max(0, ((now - startedAt) / estimate) * 100))}%`;
+        fill.style.setProperty("--p", String(Math.min(1, Math.max(0, (now - startedAt) / estimate))));
       });
     }
     updates.push((now) => {
@@ -259,9 +316,22 @@ function timelinePanel(timeline: Timeline): HTMLElement {
   tick();
 
   const card = el("div", { className: "timeline" });
-  // The clock changes every second; screen readers hear the checklist, not every tick.
+  const list = el("ol", { className: "tl-steps" }, rows);
+  card.append(list);
+  if (failure) {
+    if (retried) {
+      card.classList.add("tl-refailed");
+      // The class clips the error while its row opens; afterwards the buttons' tooltips must show.
+      setTimeout(() => card.classList.remove("tl-refailed"), 500);
+    }
+    const detail = el("li", { className: "tl-error" }, [failure.detail]);
+    const failed = timeline.steps.findIndex((step) => step.name === failure.step);
+    if (failed < 0) list.append(detail);
+    else rows[failed].after(detail);
+    return card;
+  }
+  // The clock changes every second; screen readers must not hear every tick.
   card.setAttribute("aria-live", "off");
-  card.append(el("ol", { className: "tl-steps" }, rows));
   if (bootPhase === "intro") {
     card.classList.add("tl-booting");
     card.append(bootIntro());
@@ -285,7 +355,6 @@ function timelinePanel(timeline: Timeline): HTMLElement {
 
 function panelBody(state: State): Node[] {
   const bridge = window.skynetDesktop;
-  const recheck = button(t("action.recheck"), "primary", () => void bridge.recheck());
   const nodes: Node[] = [];
   const actions = (...buttons: HTMLButtonElement[]) => el("div", { className: "actions" }, buttons);
 
@@ -293,16 +362,13 @@ function panelBody(state: State): Node[] {
     case "checking":
       break;
     case "macos_too_old":
-      if (state.runtime?.macos) nodes.push(el("pre", { className: "detail", text: `macOS ${state.runtime.macos}`, dir: "ltr" }));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.runtime?.macos ? `macOS ${state.runtime.macos}` : "macOS", bridge, true));
       break;
     case "runtime_stopped":
-      if (state.runtime?.error) nodes.push(el("pre", { className: "detail", text: state.runtime.error, dir: "ltr" }));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.runtime?.error || t("runtime_stopped.missing"), bridge, true));
       break;
     case "image_missing":
-      nodes.push(errorBox(state.error ?? "", bridge));
-      nodes.push(actions(recheck));
+      nodes.push(errorBox(state.error ?? "", bridge, true));
       break;
     case "copy_docker_stopped":
     case "copy_docker_missing":
@@ -327,20 +393,12 @@ function panelBody(state: State): Node[] {
       );
       break;
     case "starting":
-      if (state.timeline) nodes.push(timelinePanel(state.timeline));
-      break;
-    // The first hosted check shows the finished checklist; every other
-    // sign-in step has its own screen (signInCard).
+    // Every sign-in step except the first hosted check has its own screen (signInCard).
     case "sign_in":
     case "ready":
       break;
     case "error":
-      nodes.push(errorBox(state.error ?? "", bridge));
-      nodes.push(
-        el("div", { className: "actions actions-full" }, [
-          button(t("action.retry"), "primary", () => void bridge.recheck()),
-        ]),
-      );
+      nodes.push(errorBox(state.error ?? "", bridge, true));
       break;
   }
   return nodes;
@@ -628,7 +686,7 @@ function showsWelcome(state: State): boolean {
 /**
  * The first hosted check ("waiting") follows the startup timeline at once, so
  * the timeline stays up through it: the move to the welcome step then starts
- * from the timeline, not from a checklist that shows for one frame.
+ * from the timeline as it finished.
  */
 function holdsTimeline(prev: State | null, next: State): boolean {
   return prev?.kind === "starting" && prev.timeline !== undefined && next.kind === "sign_in" && next.signIn === "waiting";
@@ -639,21 +697,34 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
   return prev !== null && !wasOnSignInScreen && showsWelcome(next);
 }
 
-// The main process sizes the window for the sign-in screen just before it
-// sends the welcome state. A view transition skips itself when the window
-// size changes, so the move waits for the resize, or this long when none comes.
+// The heights of the two signed-out pages (SIGN_IN_SIZE in the main process).
+const WELCOME_HEIGHT = 420;
+const SIGN_IN_HEIGHT = 590;
+
+// A view transition skips itself when the window size changes, so a page change
+// waits until the window stops resizing for this long.
 const RESIZE_WAIT_MS = 120;
+
+function afterResize(then: () => void): void {
+  const done = () => {
+    window.removeEventListener("resize", wait);
+    then();
+  };
+  let timer = setTimeout(done, RESIZE_WAIT_MS);
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(done, RESIZE_WAIT_MS);
+  };
+  window.addEventListener("resize", wait);
+}
 // While the move waits, render() only keeps the latest state.
 let moving = false;
 
 /** Move from the setup view to the welcome step with a view transition (onboarding.css). */
 function moveToWelcome(): void {
   moving = true;
-  let started = false;
-  const start = () => {
-    if (started) return;
-    started = true;
-    window.removeEventListener("resize", start);
+  void window.skynetDesktop.fit(WELCOME_HEIGHT);
+  afterResize(() => {
     const update = () => {
       moving = false;
       show(lastState as State);
@@ -661,18 +732,20 @@ function moveToWelcome(): void {
     // A state that came in while the move waited, such as an error, cuts as before.
     if (showsWelcome(lastState as State)) document.startViewTransition(update);
     else update();
-  };
-  window.addEventListener("resize", start);
-  setTimeout(start, RESIZE_WAIT_MS);
+  });
 }
 
 function render(state: State): void {
   const prev = lastState;
   lastState = state;
-  if (moving || holdsTimeline(prev, state)) return;
+  if (endRetry) return endRetry();
+  if (moving || retrying || holdsTimeline(prev, state)) return;
   if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
   show(state);
 }
+
+// These failures show only their error line: the failed step already names the problem.
+const BARE_FAILURES: State["kind"][] = ["image_missing", "error"];
 
 function show(state: State): void {
   tick = null;
@@ -683,6 +756,7 @@ function show(state: State): void {
   setup.hidden = onSignInScreen;
   if (onSignInScreen) {
     const welcome = state.signIn === "signed_out" && !welcomeDone;
+    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : SIGN_IN_HEIGHT);
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
     (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
     const key = `${state.signIn}:${state.error ?? ""}`;
@@ -693,29 +767,39 @@ function show(state: State): void {
     return;
   }
   signInCardKey = "";
-  if (bootPhase === "pending" && state.kind === "starting" && state.timeline) {
+  if (bootPhase === "pending" && (state.kind === "checking" || state.kind === "starting")) {
     bootPhase = "intro";
     setTimeout(() => {
       bootPhase = "done";
       revealAt = Date.now();
-      if (lastState?.kind === "starting") render(lastState);
+      if (lastState?.kind === "checking" || lastState?.kind === "starting") render(lastState);
     }, BOOT_HOLD_MS);
   }
   document.body.toggleAttribute("data-progress", isProgress(state));
+  const failed = FAILURES.includes(state.kind);
+  document.body.toggleAttribute("data-failed", failed);
+  const timeline: Timeline | null =
+    isProgress(state) || failed
+      ? (state.timeline ?? { steps: STARTUP_STEPS.map((name) => ({ name })), firstLaunch: false })
+      : null;
   // The startup timeline fills the whole window, edge to edge.
-  document.body.toggleAttribute("data-starting", state.kind === "starting" && state.timeline !== undefined);
-  renderChecklist(state);
-  // The startup timeline already lists every step, so the checklist would repeat it.
-  (document.getElementById("checklist") as HTMLOListElement).hidden = state.kind === "starting";
+  document.body.toggleAttribute("data-starting", timeline !== null);
   const lead = `${state.kind}.body`;
-  const intro = document.getElementById("intro") as HTMLDivElement;
-  // Progress screens show only the brand and the timeline; the timeline says what is happening.
-  intro.hidden = isProgress(state);
-  intro.replaceChildren(
+  const message = [
     el("h1", { text: t(`${state.kind}.title`) }),
     ...(lead in en ? [el("p", { className: "lead", text: t(lead) })] : []),
-  );
-  const body = panelBody(state);
+  ];
+  const intro = document.getElementById("intro") as HTMLDivElement;
+  // The timeline says what is happening, and a failure shows under its step.
+  intro.hidden = timeline !== null;
+  intro.replaceChildren(...(timeline ? [] : message));
+  let body = panelBody(state);
+  if (timeline) {
+    const step = failed ? failedStep(state.kind, timeline) : null;
+    const bare = step !== null && BARE_FAILURES.includes(state.kind);
+    const failure = failed ? { step, detail: el("div", { className: "tl-error-body" }, bare ? body : [...message, ...body]) } : null;
+    body = [timelinePanel(timeline, failure)];
+  }
   const panel = document.getElementById("panel") as HTMLDivElement;
   panel.hidden = body.length === 0;
   panel.replaceChildren(...body);
@@ -728,7 +812,8 @@ for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
 // The window takes the height of the content, so no screen shows empty space.
 // The sign-in screen has a fixed size instead (SIGN_IN_SIZE in the main process).
 new ResizeObserver(() => {
-  if (setup.hidden) return;
+  // During a move the window animates to the next page's height; a setup fit would restart that.
+  if (setup.hidden || moving) return;
   const style = getComputedStyle(shell);
   void window.skynetDesktop.fit(setup.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
 }).observe(setup);
@@ -737,11 +822,16 @@ mountWordmark(document.getElementById("welcome-wordmark") as HTMLElement);
 mountWordmarkPhrase(document.getElementById("signin-wordmark") as HTMLElement, "SIGN IN TO SKYNET");
 document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
-  if (!lastState) return;
-  const state = lastState;
-  // The sign-in page slides in from the right (onboarding.css).
-  if (document.startViewTransition) document.startViewTransition(() => render(state));
-  else render(state);
+  if (!lastState || moving) return;
+  moving = true;
+  void window.skynetDesktop.fit(SIGN_IN_HEIGHT);
+  // The window grows first, then the sign-in page slides in from the right (onboarding.css).
+  afterResize(() => {
+    moving = false;
+    const update = () => show(lastState as State);
+    if (document.startViewTransition) document.startViewTransition(update);
+    else update();
+  });
 });
 
 window.skynetDesktop.onState(render);
