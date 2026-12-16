@@ -101,11 +101,10 @@ void describe("BestVersionTab publish outcome", () => {
     assert.doesNotMatch(markup, /optimization\.blackbox\.repo\.pr_open|Draft pull request/);
   });
 
-  void it("names the pushed branch with no link when the backend has none", () => {
+  void it("shows no row for a pushed branch with no link, which the backend never writes", () => {
     const markup = render(PATCH, false, { pull_request: { branch } }, false);
-    assert.match(markup, BRANCH_PUSHED);
-    assert.ok(markup.includes(branch));
-    assert.doesNotMatch(markup, /<a /);
+    assert.doesNotMatch(markup, BRANCH_PUSHED);
+    assert.ok(!markup.includes(branch));
   });
 
   void it("still shows an opened pull request by its number", () => {

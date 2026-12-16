@@ -339,6 +339,22 @@ export function unlinkedRepoHost(
   return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
 }
 
+/**
+ * The host the Continue toast names. For GitHub, `readMacGit` (the Mac app's
+ * saved git method read; null on the web) runs first, because that method
+ * lists GitHub with no link (SKY-1258).
+ */
+export async function continueRepoHost(
+  issue: string | null,
+  repo: RepoDraft,
+  accounts: Parameters<typeof unlinkedRepoHost>[2],
+  readMacGit: (() => Promise<boolean>) | null,
+): Promise<RepoHost | null> {
+  const host = unlinkedRepoHost(issue, repo, accounts);
+  if (host !== "github" || !readMacGit) return host;
+  return unlinkedRepoHost(issue, repo, accounts, await readMacGit());
+}
+
 /** A commit row: its short SHA, then its title. */
 function CommitLabel({ commit }: { commit: RepoCommit }) {
   return (

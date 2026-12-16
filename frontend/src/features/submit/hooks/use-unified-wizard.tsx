@@ -76,7 +76,7 @@ import {
 } from "../lib/budget-limit";
 import { cloneToSlices, withoutRemovedProposerFields } from "../lib/clone-payload";
 import { shortfallToast } from "../components/v2/shortfall-toast";
-import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
+import { continueRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
@@ -884,17 +884,13 @@ export function WizardV2Provider({
         loading: connectors.loading,
         error: connectors.error,
       };
-      const explain = (macGit: boolean) => {
-        const host = unlinkedRepoHost(issue, state.task.repo, accounts, macGit);
+      const readMacGit = isLocalMode()
+        ? async () => (await savedGitMethod(async () => (await getLocalGitAccess()).selected)) !== null
+        : null;
+      void continueRepoHost(issue, state.task.repo, accounts, readMacGit).then((host) => {
         if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
         else if (issue) toast.error(v2Text(issue, guided));
-      };
-      // In the Mac app a saved git method lists GitHub with no link (SKY-1258).
-      if (isLocalMode() && unlinkedRepoHost(issue, state.task.repo, accounts) === "github") {
-        void savedGitMethod(async () => (await getLocalGitAccess()).selected).then((method) =>
-          explain(method !== null),
-        );
-      } else explain(false);
+      });
       return;
     }
     goTo(next);
