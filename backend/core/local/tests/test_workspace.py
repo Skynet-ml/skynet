@@ -298,6 +298,16 @@ def test_a_clone_downloads_the_git_lfs_content(tmp_path: Path, lfs_origin: bytes
     assert (folder / "model.bin").read_bytes() == lfs_origin
 
 
+def test_an_lfs_clone_is_clean_without_a_global_lfs_filter(
+    tmp_path: Path, lfs_origin: bytes, mac_git: list[str]
+) -> None:
+    """With no LFS filter in the user's git config (the autouse fixture), no LFS file shows as changed."""
+    folder, _ = workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
+
+    assert _git(folder, "status", "--porcelain") == ""
+    assert (folder / ".git" / "hooks" / "pre-push").is_file()
+
+
 def test_an_lfs_clone_without_git_lfs_leaves_no_folder(
     tmp_path: Path, lfs_origin: bytes, mac_git: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
