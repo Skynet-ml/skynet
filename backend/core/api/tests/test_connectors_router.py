@@ -947,6 +947,7 @@ class _HostedKaggle:
     def __init__(self) -> None:
         """Start with no calls."""
         self.tokens: list[str] = []
+        self.reads = 0
 
     def browse(self, secret: Any, location: str, search: str) -> list[Entry]:
         """List one file.
@@ -986,6 +987,7 @@ class _HostedKaggle:
             The rows, the column schema and the default name.
         """
         self.tokens.append(secret.access_token)
+        self.reads += 1
         return [{"a": i} for i in range(self.ROWS)], {"column_order": ["a"]}, "data"
 
 
@@ -999,6 +1001,8 @@ class _ProxyBroker:
     hosted_engine: Any = None
     refusal: Exception | None = None
     made: list[_ProxyBroker] = []
+    # A hosted server before whole reads answers only pages.
+    whole = True
 
     def __init__(self, url: str, **kwargs: Any) -> None:
         """Keep the URL and the token source that the route gives.
@@ -1026,7 +1030,12 @@ class _ProxyBroker:
         if self.refusal is not None:
             raise self.refusal
         hosted = dataset_mcp.DatasetToolsBroker(
-            self.hosted_engine, "alice", "kaggle", check_admission=lambda: None, reconnect_errors=True
+            self.hosted_engine,
+            "alice",
+            "kaggle",
+            check_admission=lambda: None,
+            reconnect_errors=True,
+            whole_reads=self.whole,
         )
         return hosted.dispatch(body)
 
@@ -1061,6 +1070,7 @@ def mac(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(_ProxyBroker, "hosted_engine", hosted.engine)
     monkeypatch.setattr(_ProxyBroker, "refusal", None)
     monkeypatch.setattr(_ProxyBroker, "made", [])
+    monkeypatch.setattr(_ProxyBroker, "whole", True)
     client, store = _make_client()
     return client, store, fake
 
@@ -1086,17 +1096,47 @@ def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
     brokers = _ProxyBroker.made
     assert {broker.url for broker in brokers} == {"https://hosted.test/v1/mcp/c-kaggle"}
     assert brokers[0].token_source() == "desktop-token"
-    assert [broker.calls[0]["name"] for broker in brokers] == [
-        "dataset_browse",
-        "dataset_preview",
-        "dataset_read",
-        "dataset_read",
-        "dataset_read",
-    ]
-    assert [broker.calls[0]["arguments"].get("offset") for broker in brokers[2:]] == [0, 100, 200]
+    assert [broker.calls[0]["name"] for broker in brokers] == ["dataset_browse", "dataset_preview", "dataset_read"]
+    assert brokers[2].calls[0]["arguments"] == {"ref": "owner/data.csv", "offset": 0, "all": True}
+    # 250 rows are three read pages, but one import is one provider read.
+    assert fake.reads == 1
     assert set(fake.tokens) == {"kaggle-key"}
     assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
     assert "kaggle-key" not in browse.text + preview.text + saved.text
+
+
+def test_a_mac_import_pages_when_hosted_has_no_whole_reads(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hosted server that ignores ``all`` answers one page; the import reads the next pages and saves every row."""
+    client, _, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", False)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
+    assert [broker.calls[0]["arguments"]["offset"] for broker in _ProxyBroker.made] == [0, 100, 200]
+
+
+def test_a_mac_browse_through_hosted_keeps_the_location_link(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted browse keeps the provider's web link to the level, as the in-process browse does."""
+    client, _, fake = mac
+    monkeypatch.setattr(fake, "web_url", lambda _secret, location: f"https://kaggle.test/{location}", raising=False)
+
+    response = client.get("/connectors/kaggle/browse", params={"location": "owner/"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["location_url"] == "https://kaggle.test/owner/"
+
+
+def test_a_mac_file_import_has_no_row_limit(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file provider keeps only the byte limit through hosted, as in process: more rows than the record cap import."""
+    client, _, _ = mac
+    monkeypatch.setattr(settings, "connector_import_max_rows", 100)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == 250
 
 
 def test_the_mac_raises_the_hosted_tool_error_as_its_own(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1154,6 +1194,7 @@ def test_the_mac_needs_a_hosted_connection_for_the_provider(mac: Any, monkeypatc
 def test_a_mac_import_refuses_a_row_too_wide_for_a_tool_answer(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """The read tool sends a placeholder for a very wide row, so the import stops and names the real limit."""
     client, store, _ = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", False)
     monkeypatch.setattr(dataset_mcp, "READ_MAX_CHARS", 5)
     response = client.post("/connectors/kaggle/import", json={"ref": "data.csv"})
     assert (response.status_code, response.json()["code"]) == (413, "connectors.row_too_wide")
@@ -1179,14 +1220,15 @@ def test_a_mac_hub_split_list_uses_the_hosted_connection(mac: Any, monkeypatch: 
     client, _, _ = mac
     rows = [{"id": "c-hf", "name": "huggingface", "kind": "dataset", "preset": "huggingface", "status": "connected"}]
     monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
-    page = {"path": "owner/set", "rows": [{"ref": "owner/set/default/train", "name": "default / train"}]}
+    split = {"ref": "owner/set/default/train", "name": "default / train", "num_rows": 7, "num_bytes": 90}
+    page = {"path": "owner/set", "rows": [split]}
     result = {"content": [{"type": "text", "text": json.dumps(page)}], "isError": False}
     answer = ModelHTTPResult(
         200, "application/json", json.dumps({"jsonrpc": "2.0", "id": 1, "result": result}).encode()
     )
     monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: self.calls.append(body["params"]) or answer)
     response = client.get("/connectors/huggingface/datasets/owner/set/splits")
-    assert response.json() == {"splits": [{"config": "default", "split": "train", "num_rows": None, "num_bytes": None}]}
+    assert response.json() == {"splits": [{"config": "default", "split": "train", "num_rows": 7, "num_bytes": 90}]}
     assert _ProxyBroker.made[0].url == "https://hosted.test/v1/mcp/c-hf"
     assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"path": "owner/set"}}]
 
@@ -1360,12 +1402,11 @@ def test_a_mac_reads_the_public_hub_without_a_hosted_dataset_link(
 def test_a_public_hub_split_too_big_for_the_proxy_imports_anonymously(
     mac: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A Hub split over a paged-import limit still imports in process with no token, as before."""
+    """A Hub split over a hosted import limit still imports in process with no token, as before."""
     client, _, _ = mac
     tokens = _public_hub(monkeypatch)
     monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
-    page = {"rows": [], "num_rows_total": settings.connector_import_max_rows + 1, "rows_digest": "d"}
-    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(page))
+    monkeypatch.setattr(connectors_router, "HOSTED_IMPORT_SECONDS", -1.0)
     split = {"repo_id": "owner/set", "config": "default", "split": "train"}
 
     response = client.post("/connectors/huggingface/import", json=split)
@@ -1390,11 +1431,15 @@ def test_a_mac_paged_import_keeps_the_library_limits(
     client, store, fake = mac
     if limit == "rows":
         monkeypatch.setattr(settings, "connector_import_max_rows", 100)
+        monkeypatch.setattr(connectors_router, "RECORD_PROVIDERS", frozenset({"kaggle"}))
     elif limit == "bytes":
+        # Hosted refuses a whole read over the cap itself (test_dataset_mcp); here the Mac checks the pages.
+        monkeypatch.setattr(_ProxyBroker, "whole", False)
         monkeypatch.setattr(settings, "dataset_max_file_bytes", 100)
     elif limit == "time":
         monkeypatch.setattr(connectors_router, "HOSTED_IMPORT_SECONDS", -1.0)
     else:
+        monkeypatch.setattr(_ProxyBroker, "whole", False)
         reads = iter(range(10))
         rows = [{"a": i} for i in range(_HostedKaggle.ROWS)]
         monkeypatch.setattr(
@@ -1439,9 +1484,9 @@ def test_a_mac_refuses_a_tool_answer_that_is_not_a_json_object(
     assert (response.status_code, response.json()["code"]) == (502, "connectors.provider_error")
 
 
-@pytest.mark.parametrize(("limit", "sent"), [(5, 5), (100, 30)])
+@pytest.mark.parametrize(("limit", "sent"), [(5, 5), (100, 100)])
 def test_a_mac_hub_search_sends_the_limit(mac: Any, monkeypatch: pytest.MonkeyPatch, limit: int, sent: int) -> None:
-    """The Mac passes the search limit to the hosted browse tool, up to the tool's own search cap."""
+    """The Mac passes the route's search limit to the hosted browse tool, as the in-process search uses it."""
     client, _, _ = mac
     monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
     page = {"rows": [{"ref": f"o/s{index}"} for index in range(sent)]}
@@ -1451,6 +1496,77 @@ def test_a_mac_hub_search_sends_the_limit(mac: Any, monkeypatch: pytest.MonkeyPa
     response = client.get("/connectors/huggingface/datasets", params={"search": "s", "limit": limit})
     assert len(response.json()["datasets"]) == sent
     assert _ProxyBroker.made[0].calls == [{"name": "dataset_browse", "arguments": {"query": "s", "limit": sent}}]
+
+
+def test_a_mac_hub_search_keeps_the_dataset_details(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted Hub search keeps the author, downloads and likes that the in-process search returns."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    row = {"ref": "o/s", "name": "o/s", "kind": "folder", "author": "o", "downloads": 12, "likes": 3, "gated": False}
+    monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer({"rows": [row]}))
+
+    response = client.get("/connectors/huggingface/datasets", params={"search": "s"})
+
+    dataset = response.json()["datasets"][0]
+    assert (dataset["id"], dataset["author"], dataset["downloads"], dataset["likes"]) == ("o/s", "o", 12, 3)
+    assert dataset["gated"] is False
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        McpToolRefusalError("approval_required", {}),
+        McpToolRefusalError("disabled", {}),
+        McpEndpointAuthError(insufficient_scope=True),
+        "provider_error",
+    ],
+)
+def test_a_mac_reads_the_public_hub_when_hosted_refuses(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, refusal: Exception | str
+) -> None:
+    """Public Hub search, splits, preview and import fall back to an anonymous read when hosted refuses them."""
+    client, _, _ = mac
+    tokens = _public_hub(monkeypatch)
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    if isinstance(refusal, Exception):
+        monkeypatch.setattr(_ProxyBroker, "refusal", refusal)
+    else:
+        monkeypatch.setattr(_ProxyBroker, "dispatch", lambda self, body: _tool_answer(None, text="not json"))
+
+    assert _read_public_hub(client) == [200, 200, 200, 200]
+    assert tokens == [("search", None), ("splits", None), ("preview", None), ("import", None)]
+
+
+def test_a_private_hub_split_keeps_the_hosted_refusal(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When the anonymous read fails too, as for a private split, the Mac gets the hosted refusal."""
+    client, _, _ = mac
+    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: [_HF_ROW])
+    monkeypatch.setattr(_ProxyBroker, "refusal", McpToolRefusalError("approval_required", {}))
+
+    def private(_token: str | None, *_args: Any) -> Any:
+        """Refuse an anonymous read as the Hub does for a private dataset.
+
+        Args:
+            _token: The Hub token.
+            *_args: The read arguments.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.not_found", status=404, provider="Hugging Face")
+
+    for name in ("search_datasets", "list_splits", "preview_rows", "import_split"):
+        monkeypatch.setattr(hf, name, private)
+    base = "/connectors/huggingface/datasets"
+    split = {"config": "default", "split": "train"}
+
+    responses = [
+        client.get(f"{base}/owner/set/splits"),
+        client.get(f"{base}/owner/set/preview", params=split),
+        client.post("/connectors/huggingface/import", json={"repo_id": "owner/set", **split}),
+    ]
+
+    assert [(r.status_code, r.json()["code"]) for r in responses] == [(409, "connectors.tool_not_auto")] * 3
 
 
 def test_a_name_conflict_stores_no_pasted_credential(bound_store: Any, monkeypatch: pytest.MonkeyPatch) -> None:

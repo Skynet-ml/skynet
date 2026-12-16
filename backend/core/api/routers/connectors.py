@@ -26,7 +26,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, TypeVar
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -43,7 +43,7 @@ from ...connectors import oauth as generic_oauth
 from ...connectors.credentials import connector_secret
 from ...connectors.dataset_mcp import (
     BROWSE_TOOL,
-    HF_SEARCH_LIMIT,
+    HUB_DATASET_FIELDS,
     PREVIEW_TOOL,
     READ_MAX_CHARS,
     READ_TOOL,
@@ -88,7 +88,8 @@ RELAY_PROVIDERS = registry.OAUTH_PROVIDERS | {hf.PROVIDER}
 HOSTED_AUTH_REASONS = frozenset({"reauthentication_required", "missing_link", "oauth_upgrade_required"})
 # One hosted tool call reads a whole item from the provider, so a call may take long.
 HOSTED_TOOL_SECONDS = 120.0
-# Each hosted read page reads the whole item again, so a paged import has a total time limit.
+# A hosted server without whole reads reads the whole item again for each page,
+# so a paged import has a total time limit.
 HOSTED_IMPORT_SECONDS = 300.0
 # A page has at least one row unless the provider misbehaves; this stops a loop that makes no progress.
 HOSTED_IMPORT_MAX_PAGES = 1000
@@ -106,7 +107,28 @@ _HOSTED_IMPORT_LIMIT_CODES = frozenset(
         "connectors.import_too_large",
     }
 )
+# Hosted refusals that a public Hub read avoids: it runs anonymously in process.
+_HUB_ANONYMOUS_CODES = frozenset(
+    {"connectors.tool_not_auto", "mcp_connection.disabled", "desktop.scope_missing", "connectors.provider_error"}
+)
+# The record connectors read at most ``connector_import_max_rows`` rows
+# (``records.row_cap``); a file provider has only the byte cap.
+RECORD_PROVIDERS = frozenset(
+    {
+        "postgres",
+        "mysql",
+        "supabase",
+        "bigquery",
+        "snowflake",
+        "foundry",
+        "langfuse",
+        "langsmith",
+        "braintrust",
+        "notion",
+    }
+)
 OtherRepoHost = Literal["gitlab", "bitbucket"]
+HubAnswer = TypeVar("HubAnswer")
 
 
 class ConnectorStatus(BaseModel):
@@ -487,7 +509,7 @@ def hosted_dataset_tool(
 
 def hosted_browse(
     engine: Any, username: str, connection: dict[str, Any], provider: str, arguments: dict[str, Any]
-) -> tuple[list[dict[str, Any]], bool]:
+) -> tuple[list[dict[str, Any]], bool, str | None]:
     """List one level through the hosted browse tool, page by page.
 
     Args:
@@ -498,34 +520,41 @@ def hosted_browse(
         arguments: The browse arguments without ``offset``.
 
     Returns:
-        The entries, and whether the level has more entries than
-        :data:`HOSTED_BROWSE_MAX_PAGES` pages, or than a Hub search returns.
+        The entries; whether the level has more entries than
+        :data:`HOSTED_BROWSE_MAX_PAGES` pages, or than a Hub search returns;
+        and the provider's web link to the level, or ``None``.
 
     Raises:
         DomainError: The errors of :func:`hosted_dataset_tool`.
     """
     rows: list[dict[str, Any]] = []
     offset = 0
+    location_url: str | None = None
     for _ in range(HOSTED_BROWSE_MAX_PAGES):
         page = hosted_dataset_tool(engine, username, connection, provider, BROWSE_TOOL, {**arguments, "offset": offset})
+        if offset == 0 and isinstance(page.get("location_url"), str):
+            location_url = page["location_url"]
         rows.extend(page.get("rows") or [])
         next_offset = page.get("next_offset")
         if not isinstance(next_offset, int) or next_offset <= offset:
-            return rows, page.get("truncated") is True
+            return rows, page.get("truncated") is True, location_url
         offset = next_offset
-    return rows, True
+    return rows, True, location_url
 
 
 def hosted_dataset_rows(
     engine: Any, username: str, connection: dict[str, Any], provider: str, ref: str
 ) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
-    """Read every row of one item through the hosted read tool, page by page.
+    """Read every row of one item through the hosted read tool.
 
-    The import keeps the library's limits: at most
-    ``connector_import_max_rows`` rows, refused early from the reported total,
-    and at most ``dataset_max_file_bytes`` of row JSON. The pages must report
-    the same total and row hash, so the rows cannot change or move between
-    pages, as an SQL table without an order can.
+    The first call asks for all the rows (``"all": true``), so hosted reads
+    the provider once. A hosted server without whole reads answers one page,
+    and the import then reads the next pages. The import keeps the library's
+    limits: at most ``dataset_max_file_bytes`` of row JSON and, for a record
+    connector, at most ``connector_import_max_rows`` rows, refused early from
+    the reported total. The pages must report the same total and row hash, so
+    the rows cannot change or move between pages, as an SQL table without an
+    order can.
 
     Args:
         engine: The local database engine.
@@ -543,7 +572,8 @@ def hosted_dataset_rows(
             409 ``import_changed``; 504 ``import_too_slow``; 502 ``provider_error``
             for a read that makes no progress.
     """
-    max_rows, max_bytes = settings.connector_import_max_rows, settings.dataset_max_file_bytes
+    max_bytes = settings.dataset_max_file_bytes
+    max_rows = settings.connector_import_max_rows if provider in RECORD_PROVIDERS else None
     deadline = time.monotonic() + HOSTED_IMPORT_SECONDS
     rows: list[dict[str, Any]] = []
     size = 0
@@ -558,11 +588,14 @@ def hosted_dataset_rows(
                 provider=label(provider),
                 max_seconds=int(HOSTED_IMPORT_SECONDS),
             )
-        page = hosted_dataset_tool(engine, username, connection, provider, READ_TOOL, {"ref": ref, "offset": offset})
+        arguments: dict[str, Any] = {"ref": ref, "offset": offset}
+        if first is None:
+            arguments["all"] = True
+        page = hosted_dataset_tool(engine, username, connection, provider, READ_TOOL, arguments)
         total = page.get("num_rows_total")
         if first is None:
             first = page
-            if isinstance(total, int) and total > max_rows:
+            if max_rows is not None and isinstance(total, int) and total > max_rows:
                 raise DomainError("connectors.import_too_many_rows", status=413, max_rows=max_rows)
         elif not isinstance(first.get("rows_digest"), str) or (total, page.get("rows_digest")) != (
             first.get("num_rows_total"),
@@ -577,7 +610,7 @@ def hosted_dataset_rows(
         if size > max_bytes:
             raise DomainError("connectors.import_too_large", status=413, max_mb=round(max_bytes / (1024 * 1024), 1))
         rows.extend(page_rows)
-        if len(rows) > max_rows:
+        if max_rows is not None and len(rows) > max_rows:
             raise DomainError("connectors.import_too_many_rows", status=413, max_rows=max_rows)
         next_offset = page.get("next_offset")
         if not isinstance(next_offset, int) or next_offset <= offset:
@@ -875,31 +908,48 @@ def create_connectors_router(*, job_store) -> APIRouter:
         link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
         return _status(user.username)
 
-    def _hosted_hf(username: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any] | None:
-        """Run one Hugging Face dataset tool on the hosted connection, when the Mac should.
+    def _hub_read(
+        username: str,
+        tool: str,
+        arguments: dict[str, Any],
+        hosted: Callable[[dict[str, Any]], HubAnswer],
+        local: Callable[[str | None], HubAnswer],
+    ) -> HubAnswer:
+        """Run one Hugging Face read on the hosted connection, or in process when the Mac should.
 
         Args:
             username: The caller.
             tool: The dataset tool name.
             arguments: The tool arguments.
+            hosted: Builds the answer from the hosted tool's payload.
+            local: Reads in process with the given Hub token, or anonymously with ``None``.
 
         Returns:
-            The tool's payload, or ``None`` to read in process: with a token
-            on the Mac, outside ``local_mode``, or when hosted cannot serve the
-            Hub, which answers public reads without a token.
+            The answer. The read runs in process with a token on the Mac,
+            outside ``local_mode``, or when hosted cannot serve the Hub. When
+            hosted refuses the call, an anonymous read with no stored
+            credential still answers public data.
 
         Raises:
-            DomainError: The other errors of :func:`hosted_dataset_tool`.
+            DomainError: The other errors of :func:`hosted_dataset_tool`, and a
+                refusal of hosted when the anonymous read fails too, as for a
+                private dataset.
         """
         connection = hosted_connection(job_store.engine, username, hf.PROVIDER)
         if connection is None:
-            return None
+            return local(hf.current_token(vault, username))
         try:
-            return hosted_dataset_tool(job_store.engine, username, connection, hf.PROVIDER, tool, arguments)
+            payload = hosted_dataset_tool(job_store.engine, username, connection, hf.PROVIDER, tool, arguments)
         except DomainError as error:
             if error.code in _IN_PROCESS_CODES or error.code.startswith("hosted_link."):
-                return None
-            raise
+                return local(hf.current_token(vault, username))
+            if error.code not in _HUB_ANONYMOUS_CODES:
+                raise
+            try:
+                return local(None)
+            except DomainError:
+                raise error from None
+        return hosted(payload)
 
     def _import_hf(username: str, body: ImportRequest) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Read every row of one Hub split, on the hosted connection or in process.
@@ -922,8 +972,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 rows, column_schema, _ = hosted_dataset_rows(job_store.engine, username, connection, hf.PROVIDER, ref)
                 return rows, column_schema
             except DomainError as error:
-                if error.code in _HOSTED_IMPORT_LIMIT_CODES:
-                    # A public split that is too big for paged tool answers still imports anonymously, as before.
+                if error.code in _HOSTED_IMPORT_LIMIT_CODES or error.code in _HUB_ANONYMOUS_CODES:
+                    # A public split that hosted refuses or that is over a hosted
+                    # import limit still imports anonymously, as before.
                     try:
                         return hf.import_split(None, body.repo_id, body.config, body.split)
                     except DomainError:
@@ -953,12 +1004,22 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The matching datasets, most downloaded first.
         """
-        arguments = {"query": search, "limit": min(limit, HF_SEARCH_LIMIT)}
-        payload = _hosted_hf(user.username, BROWSE_TOOL, arguments)
-        if payload is not None:
-            return HubSearchResponse(datasets=[HubDataset(id=row["ref"]) for row in payload["rows"][:limit]])
-        token = hf.current_token(vault, user.username)
-        return HubSearchResponse(datasets=[HubDataset(**d) for d in hf.search_datasets(token, search, limit)])
+        return _hub_read(
+            user.username,
+            BROWSE_TOOL,
+            {"query": search, "limit": limit},
+            lambda payload: HubSearchResponse(
+                datasets=[
+                    HubDataset(
+                        id=row["ref"], **{key: row[key] for key in HUB_DATASET_FIELDS if row.get(key) is not None}
+                    )
+                    for row in payload["rows"][:limit]
+                ]
+            ),
+            lambda token: HubSearchResponse(
+                datasets=[HubDataset(**d) for d in hf.search_datasets(token, search, limit)]
+            ),
+        )
 
     @router.get(
         "/connectors/huggingface/datasets/{repo_id:path}/splits",
@@ -978,12 +1039,21 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The splits with row and byte counts when known.
         """
-        payload = _hosted_hf(user.username, BROWSE_TOOL, {"path": repo_id})
-        if payload is not None:
-            parts = [row["ref"].rsplit("/", 2) for row in payload["rows"]]
-            return HubSplitsResponse(splits=[HubSplit(config=part[1], split=part[2]) for part in parts])
-        token = hf.current_token(vault, user.username)
-        return HubSplitsResponse(splits=[HubSplit(**s) for s in hf.list_splits(token, repo_id)])
+        return _hub_read(
+            user.username,
+            BROWSE_TOOL,
+            {"path": repo_id},
+            lambda payload: HubSplitsResponse(
+                splits=[
+                    HubSplit(
+                        config=part[1], split=part[2], num_rows=row.get("num_rows"), num_bytes=row.get("num_bytes")
+                    )
+                    for row in payload["rows"]
+                    for part in [row["ref"].rsplit("/", 2)]
+                ]
+            ),
+            lambda token: HubSplitsResponse(splits=[HubSplit(**s) for s in hf.list_splits(token, repo_id)]),
+        )
 
     @router.get(
         "/connectors/huggingface/datasets/{repo_id:path}/preview",
@@ -1007,11 +1077,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             Columns, the first rows and the split's total row count.
         """
-        payload = _hosted_hf(user.username, PREVIEW_TOOL, {"ref": f"{repo_id}/{config}/{split}"})
-        if payload is not None:
-            return _preview_response(payload)
-        token = hf.current_token(vault, user.username)
-        return HubPreviewResponse(**hf.preview_rows(token, repo_id, config, split))
+        return _hub_read(
+            user.username,
+            PREVIEW_TOOL,
+            {"ref": f"{repo_id}/{config}/{split}"},
+            _preview_response,
+            lambda token: HubPreviewResponse(**hf.preview_rows(token, repo_id, config, split)),
+        )
 
     @router.post(
         "/connectors/huggingface/import",
@@ -1747,8 +1819,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
         connection = hosted_connection(job_store.engine, user.username, provider)
         if connection is not None:
             arguments = {"path": location, "query": search}
-            rows, truncated = hosted_browse(job_store.engine, user.username, connection, provider, arguments)
-            return BrowseResponse(entries=[BrowseEntry(**row) for row in rows], truncated=truncated)
+            rows, truncated, location_url = hosted_browse(
+                job_store.engine, user.username, connection, provider, arguments
+            )
+            return BrowseResponse(
+                entries=[BrowseEntry(**row) for row in rows], truncated=truncated, location_url=location_url
+            )
         secret = _secret(user.username, provider)
         entries = browse_importable(module, secret, location, search)
         location_url = module.web_url(secret, location) if hasattr(module, "web_url") else None

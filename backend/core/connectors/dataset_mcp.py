@@ -40,6 +40,7 @@ from ..billing.mcp_oauth_client import (
     lock_user_connections,
 )
 from ..billing.mcp_server_presets import DATASET_AUTO_APPROVALS, DATASET_PRESETS, DATASET_TOOL_NAMES
+from ..config import settings
 from ..i18n import t_locale
 from ..storage.models import McpServerConnectionModel
 from . import huggingface as hf
@@ -65,6 +66,10 @@ REF_MAX_CHARS = 2048
 HF_PART_MAX_CHARS = 255
 BROWSE_MAX_ROWS = 100
 HF_SEARCH_LIMIT = 30
+# The Hub's own cap on one search.
+HF_SEARCH_MAX = 100
+# The Hub search fields that a search row carries, as the connectors hub shows them.
+HUB_DATASET_FIELDS = ("author", "downloads", "likes", "private", "gated", "last_modified")
 READ_MAX_ROWS = 100
 # A page must fit in the model's context, so a page with wide rows stops early,
 # and a single row wider than this goes out as a short placeholder.
@@ -343,13 +348,15 @@ def _browse(
         query: The name filter.
         path: Empty for the top level, else a folder ref.
         offset: The first entry of the page.
-        limit: The most entries to return; a Hugging Face search returns at most
-            :data:`HF_SEARCH_LIMIT`.
+        limit: The most entries to return.
 
     Returns:
         ``{"path", "rows", "row_count"}``, with ``truncated`` when the level has
-        more rows, and ``next_offset`` when the next page can list them. A
+        more rows, ``next_offset`` when the next page can list them, and
+        ``location_url`` when the provider links the level on its website. A
         Hugging Face search has no next page: the Hub search API has no offset.
+        Its rows carry the :data:`HUB_DATASET_FIELDS`, and a split row its
+        ``num_rows`` and ``num_bytes``.
 
     Raises:
         DomainError: The provider's typed failures; 422 ``connectors.invalid_ref``
@@ -360,27 +367,43 @@ def _browse(
     search = provider == hf.PROVIDER and not path
     if search and offset:
         raise DomainError("connectors.invalid_ref", status=422)
-    cap = min(limit, HF_SEARCH_LIMIT) if search else limit
+    location_url: str | None = None
     if provider == hf.PROVIDER:
         token = _hf_token(vault, username)
         if search:
             entries = [
-                Entry(ref=d["id"], name=d["id"], kind="folder") for d in hf.search_datasets(token, query, cap + 1)
+                {
+                    **vars(Entry(ref=d["id"], name=d["id"], kind="folder")),
+                    **{key: d[key] for key in HUB_DATASET_FIELDS if key in d},
+                }
+                for d in hf.search_datasets(token, query, min(limit + 1, HF_SEARCH_MAX))
             ]
         else:
             entries = [
-                Entry(ref=f"{path}/{s['config']}/{s['split']}", name=f"{s['config']} / {s['split']}", kind="file")
+                {
+                    **vars(
+                        Entry(
+                            ref=f"{path}/{s['config']}/{s['split']}", name=f"{s['config']} / {s['split']}", kind="file"
+                        )
+                    ),
+                    "num_rows": s.get("num_rows"),
+                    "num_bytes": s.get("num_bytes"),
+                }
                 for s in hf.list_splits(token, path)
             ]
     else:
         module = registry.get_provider(provider)
-        entries = browse_importable(module, connector_secret(vault, username, provider), path, query)
-    rows = [vars(entry) for entry in entries[offset : offset + cap]]
+        secret = connector_secret(vault, username, provider)
+        entries = [vars(entry) for entry in browse_importable(module, secret, path, query)]
+        location_url = module.web_url(secret, path) if hasattr(module, "web_url") else None
+    rows = entries[offset : offset + limit]
     result: dict[str, Any] = {"path": path, "row_count": len(rows), "rows": rows}
-    if offset + cap < len(entries):
+    if location_url is not None:
+        result["location_url"] = location_url
+    if offset + limit < len(entries):
         result["truncated"] = True
         if not search:
-            result["next_offset"] = offset + cap
+            result["next_offset"] = offset + limit
     return result
 
 
@@ -406,12 +429,13 @@ def _preview(vault: ConnectorVault, username: str, provider: str, ref: str) -> d
     return {"ref": ref, **table}
 
 
-def _page(arguments: Mapping[str, Any], max_rows: int) -> tuple[int, int]:
+def _page(arguments: Mapping[str, Any], max_rows: int, default: int | None = None) -> tuple[int, int]:
     """Read the page bounds of a browse or read call.
 
     Args:
         arguments: The tool arguments.
-        max_rows: The largest page, and the default limit.
+        max_rows: The largest page.
+        default: The limit when the call gives none; ``max_rows`` when ``None``.
 
     Returns:
         ``(offset, limit)``.
@@ -419,10 +443,82 @@ def _page(arguments: Mapping[str, Any], max_rows: int) -> tuple[int, int]:
     Raises:
         DomainError: 422 ``connectors.invalid_ref`` for a bound that is not a whole number in range.
     """
-    offset, limit = arguments.get("offset", 0), arguments.get("limit", max_rows)
+    offset, limit = arguments.get("offset", 0), arguments.get("limit", max_rows if default is None else default)
     if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= max_rows:
         raise DomainError("connectors.invalid_ref", status=422)
     return offset, limit
+
+
+def _load(
+    vault: ConnectorVault, username: str, provider: str, ref: str
+) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
+    """Read every row of one item from the provider.
+
+    Args:
+        vault: The connector vault.
+        username: The user.
+        provider: The provider slug.
+        ref: A file ref.
+
+    Returns:
+        ``(rows, column_schema, name)``; ``name`` is the item's default dataset
+        name, or ``None`` for Hugging Face.
+
+    Raises:
+        DomainError: The provider's typed failures.
+    """
+    if provider == hf.PROVIDER:
+        rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
+        return rows, column_schema, None
+    module = registry.get_provider(provider)
+    return module.import_ref(connector_secret(vault, username, provider), ref)
+
+
+def _digest(rows: list[dict[str, Any]]) -> str:
+    """Hash all the rows of an item in order.
+
+    Args:
+        rows: The rows.
+
+    Returns:
+        The hex SHA-256 of the rows' JSON.
+    """
+    return hashlib.sha256(json.dumps(rows, default=str, sort_keys=True).encode()).hexdigest()
+
+
+def _read_all(vault: ConnectorVault, username: str, provider: str, ref: str) -> dict[str, Any]:
+    """Read every row of one item in one answer, for the Mac app's import.
+
+    One import is one provider read, and no answer depends on an earlier one,
+    so any hosted replica can serve it. Rows go out whole, with no placeholder.
+
+    Args:
+        vault: The connector vault.
+        username: The user.
+        provider: The provider slug.
+        ref: A file ref.
+
+    Returns:
+        The :func:`_read` payload of all the rows, with no ``next_offset``.
+
+    Raises:
+        DomainError: The provider's typed failures; 413 ``connectors.import_too_large``
+            when the rows' JSON is larger than the library's file cap.
+    """
+    rows, column_schema, name = _load(vault, username, provider, ref)
+    max_bytes = settings.dataset_max_file_bytes
+    if len(json.dumps(rows, default=str)) > max_bytes:
+        raise DomainError("connectors.import_too_large", status=413, max_mb=round(max_bytes / (1024 * 1024), 1))
+    return {
+        "ref": ref,
+        "name": name,
+        "offset": 0,
+        "row_count": len(rows),
+        "num_rows_total": len(rows),
+        "column_schema": column_schema,
+        "rows_digest": _digest(rows),
+        "rows": rows,
+    }
 
 
 def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset: int, limit: int) -> dict[str, Any]:
@@ -448,12 +544,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
     Raises:
         DomainError: The provider's typed failures.
     """
-    name: str | None = None
-    if provider == hf.PROVIDER:
-        rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
-    else:
-        module = registry.get_provider(provider)
-        rows, column_schema, name = module.import_ref(connector_secret(vault, username, provider), ref)
+    rows, column_schema, name = _load(vault, username, provider, ref)
     page: list[dict[str, Any]] = []
     size = 0
     for row in rows[offset : offset + limit]:
@@ -472,7 +563,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         "row_count": len(page),
         "num_rows_total": len(rows),
         "column_schema": column_schema,
-        "rows_digest": hashlib.sha256(json.dumps(rows, default=str, sort_keys=True).encode()).hexdigest(),
+        "rows_digest": _digest(rows),
         "rows": page,
     }
     if offset + len(page) < len(rows):
@@ -570,6 +661,7 @@ def call_tool(
     arguments: Mapping[str, Any],
     *,
     reconnect_errors: bool = False,
+    whole_reads: bool = False,
 ) -> dict[str, Any]:
     """Run one dataset tool with the user's stored credential.
 
@@ -582,6 +674,8 @@ def call_tool(
         reconnect_errors: For a dead credential, mark the dataset connection
             ``needs_auth`` and raise :class:`DatasetCredentialError` instead of
             returning an error result.
+        whole_reads: Answer a read with ``"all": true`` with every row of the
+            item (:func:`_read_all`); without it, ``all`` is ignored.
 
     Returns:
         The MCP ``tools/call`` result. A connector failure is a result with
@@ -600,14 +694,19 @@ def call_tool(
             query, path = arguments.get("query") or "", arguments.get("path") or ""
             if not isinstance(query, str) or not isinstance(path, str):
                 raise DomainError("connectors.invalid_ref", status=422)
+            # A Hub search keeps its own default size; a caller may ask for more.
+            default = HF_SEARCH_LIMIT if provider == hf.PROVIDER and not path else BROWSE_MAX_ROWS
             payload = _browse(
-                vault, username, provider, query[:SEARCH_MAX_CHARS], path, *_page(arguments, BROWSE_MAX_ROWS)
+                vault, username, provider, query[:SEARCH_MAX_CHARS], path, *_page(arguments, BROWSE_MAX_ROWS, default)
             )
         elif name == PREVIEW_TOOL:
             payload = _preview(vault, username, provider, _check_ref(arguments.get("ref")))
         elif name == READ_TOOL:
             ref = _check_ref(arguments.get("ref"))
-            payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
+            if whole_reads and arguments.get("all") is True:
+                payload = _read_all(vault, username, provider, ref)
+            else:
+                payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
     except DomainError as error:
         if reconnect_errors and error.code in _RECONNECT_CODES:
             _mark_needs_auth(engine, username, provider)
@@ -642,6 +741,7 @@ class DatasetToolsBroker(McpToolsBroker):
         authorize_tool: Callable[[str, str, dict[str, Any]], bool] | None = None,
         deadline_seconds: float | None = None,
         reconnect_errors: bool = False,
+        whole_reads: bool = False,
     ) -> None:
         """Bind the owner, the provider and the optional remote server.
 
@@ -655,6 +755,7 @@ class DatasetToolsBroker(McpToolsBroker):
             deadline_seconds: Optional total deadline for one ``dispatch``.
             reconnect_errors: Raise :class:`DatasetCredentialError` for a dead
                 credential, so the hosted MCP proxy can answer its reconnect error.
+            whole_reads: Let a read ask for every row in one answer; see :func:`call_tool`.
         """
         # It skips the base ``__init__`` on purpose: there is no endpoint to
         # resolve and pin when no remote server exists, and the remote broker
@@ -664,6 +765,7 @@ class DatasetToolsBroker(McpToolsBroker):
         self.provider = provider
         self.remote = remote
         self.reconnect_errors = reconnect_errors
+        self.whole_reads = whole_reads
         self.url = remote.url if remote is not None else f"skynet-dataset://{provider}"
         self.address = remote.address if remote is not None else ""
         self.headers = remote.headers if remote is not None else None
@@ -716,7 +818,13 @@ class DatasetToolsBroker(McpToolsBroker):
                 raise ValueError("The selected MCP endpoint could not complete the tool request.")
             arguments = dict(params.get("arguments") or {})
             return call_tool(
-                self.engine, self.username, self.provider, name, arguments, reconnect_errors=self.reconnect_errors
+                self.engine,
+                self.username,
+                self.provider,
+                name,
+                arguments,
+                reconnect_errors=self.reconnect_errors,
+                whole_reads=self.whole_reads,
             )
         if self.remote is None:
             raise ValueError("The requested MCP tool is outside the selected roster.")

@@ -256,6 +256,8 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     if refusal is not None:
         return refusal
     provider = dataset_provider(view.kind, view.preset)
+    # Only the Mac app's import asks for a whole read: one provider read for
+    # each import. A model and the web app keep the paged answers.
     if view.kind == KIND_DATASET:
         if provider is None:
             return _reply(identity, error=_error(_INTERNAL_ERROR, "The dataset connection names no known provider."))
@@ -266,6 +268,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             check_admission=lambda: None,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             reconnect_errors=True,
+            whole_reads=user.desktop,
         )
         # A remote connection stamps it when it reads its token.
         touch_connection(user.username, view.id)
@@ -312,6 +315,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             remote=remote,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
             reconnect_errors=True,
+            whole_reads=user.desktop,
         )
     return _dispatch(message, view, broker, user.username, token)
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from datetime import datetime
@@ -693,6 +694,26 @@ def test_a_dataset_connection_serves_its_tools_in_process(
     assert [tool["name"] for tool in listed["result"]["tools"]] == sorted(dataset_mcp.TOOL_NAMES)
     assert called["result"]["isError"] is False
     assert DATASET_SECRET not in str(called)
+
+
+def test_only_a_mac_link_token_gets_a_whole_read(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read with ``all`` answers every row to the Mac app; a web or model caller gets one page."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    mac = TestClient(
+        _app(AuthenticatedUser(username=TEST_USER.username, role=TEST_USER.role, groups=TEST_USER.groups, desktop=True))
+    )
+    message = _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a", "limit": 2, "all": True}})
+
+    whole = json.loads(_call(mac, connection_id, message)["result"]["content"][0]["text"])
+    page = json.loads(_call(api, connection_id, message)["result"]["content"][0]["text"])
+
+    assert (whole["row_count"], "next_offset" in whole) == (whole["num_rows_total"], False)
+    assert (page["row_count"], page["next_offset"]) == (2, 2)
 
 
 def test_a_dataset_connection_keeps_the_connection_policy(

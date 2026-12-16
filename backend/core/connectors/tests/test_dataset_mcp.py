@@ -587,3 +587,100 @@ def test_link_connection_turns_an_unfinished_sign_in_on_the_provider_name_into_i
         DATASET_AUTO_APPROVALS,
     )
     assert row.pending_state_hash == "state-hash"
+
+
+def test_a_whole_read_answers_every_row_with_one_provider_read(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read with ``all`` reads the provider once and answers every row, even past one page."""
+    engine, calls = linked
+    monkeypatch.setattr(dataset_mcp, "READ_MAX_ROWS", 2)
+
+    result = dataset_mcp.call_tool(
+        engine, "alice", "kaggle", "dataset_read", {"ref": "a", "all": True}, whole_reads=True
+    )
+
+    payload = _payload(result)
+    assert (payload["rows"], payload["num_rows_total"], payload["name"]) == (ROWS, len(ROWS), "a")
+    assert "next_offset" not in payload
+    assert payload["rows_digest"] == dataset_mcp._digest(ROWS)
+    assert calls == [("import", "a")]
+
+
+def test_all_is_ignored_without_whole_reads(linked: Any) -> None:
+    """A model or web caller that sends ``all`` still gets one page."""
+    engine, _ = linked
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", {"ref": "a", "limit": 2, "all": True})
+
+    assert (_payload(result)["rows"], _payload(result)["next_offset"]) == (ROWS[:2], 2)
+
+
+def test_a_whole_read_over_the_file_cap_is_refused(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a whole read larger than the library's file cap, and send no row."""
+    engine, _ = linked
+    monkeypatch.setattr(dataset_mcp.settings, "dataset_max_file_bytes", 10)
+
+    result = dataset_mcp.call_tool(
+        engine, "alice", "kaggle", "dataset_read", {"ref": "a", "all": True}, whole_reads=True
+    )
+
+    assert result["isError"] is True
+    assert _payload(result)["code"] == "connectors.import_too_large"
+    assert "row 0" not in json.dumps(result)
+
+
+def test_browse_keeps_the_location_link(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A provider with a web link to the level gives it in the browse answer."""
+    engine, _ = linked
+    module = registry.PROVIDERS["kaggle"]
+    monkeypatch.setattr(module, "web_url", lambda _secret, location: f"https://kaggle.test/{location}", raising=False)
+
+    result = dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_browse", {"path": "owner/"})
+
+    assert _payload(result)["location_url"] == "https://kaggle.test/owner/"
+
+
+def test_a_hub_search_and_split_list_keep_the_hub_details(connections: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """A Hub search keeps the asked limit and the dataset details; a split row keeps its counts."""
+    ConnectorVault(connections).save(
+        "alice", "huggingface", access_token="hf-t", auth_method="token", account_label="a"
+    )
+    sizes: list[int] = []
+
+    def search(_token: str, _query: str, limit: int) -> list[dict[str, Any]]:
+        """Answer a Hub search.
+
+        Args:
+            _token: The Hub token.
+            _query: The search text.
+            limit: The most results.
+
+        Returns:
+            The datasets.
+        """
+        sizes.append(limit)
+        return [{"id": f"o/s{index}", "downloads": index, "likes": 1, "author": "o"} for index in range(limit)]
+
+    monkeypatch.setattr(dataset_mcp.hf, "search_datasets", search)
+    split = {"config": "default", "split": "train", "num_rows": 7, "num_bytes": 90}
+    monkeypatch.setattr(dataset_mcp.hf, "list_splits", lambda _token, _path: [split])
+
+    found = _payload(
+        dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"query": "s", "limit": 100})
+    )
+    default = _payload(dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"query": "s"}))
+    splits = _payload(dataset_mcp.call_tool(connections, "alice", "huggingface", "dataset_browse", {"path": "o/s"}))
+
+    assert (found["row_count"], default["row_count"]) == (100, dataset_mcp.HF_SEARCH_LIMIT)
+    assert sizes == [100, dataset_mcp.HF_SEARCH_LIMIT + 1]
+    assert found["rows"][3] == {
+        "ref": "o/s3",
+        "name": "o/s3",
+        "kind": "folder",
+        "size": None,
+        "modified": None,
+        "author": "o",
+        "downloads": 3,
+        "likes": 1,
+    }
+    assert splits["rows"][0]["ref"] == "o/s/default/train"
+    assert (splits["rows"][0]["num_rows"], splits["rows"][0]["num_bytes"]) == (7, 90)

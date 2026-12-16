@@ -922,7 +922,9 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
             # A Mac without its own credential for the provider (SKY-1240): hosted runs the tool.
             if isinstance(args, BridgeBrowseArgs):
                 arguments = {"path": args.location, "query": args.search}
-                rows, truncated = hosted_browse(job_store.engine, user.username, connection, body.connector, arguments)
+                rows, truncated, _ = hosted_browse(
+                    job_store.engine, user.username, connection, body.connector, arguments
+                )
                 return BridgeConnectorCallResponse(result={"entries": rows, "truncated": truncated})
             payload = hosted_dataset_tool(
                 job_store.engine, user.username, connection, body.connector, PREVIEW_TOOL, {"ref": args.ref}
