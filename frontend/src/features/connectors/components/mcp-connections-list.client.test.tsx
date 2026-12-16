@@ -1255,3 +1255,37 @@ void test("when the links fail to load, the list shows the error and a retry", a
   await click(byLabel("Retry"));
   assert.doesNotMatch(document.body.textContent ?? "", /Couldn't load your connectors/);
 });
+
+void test("a failed credential delete after the row delete shows the error and the link row, which retries", async () => {
+  connections = [dataset("github", "GitHub")];
+  const linked = link("github", { oauth_available: true, connected: true, status: "connected" });
+  links = [linked];
+  let credentialFails = true;
+  extra = (call) => {
+    if (call.method !== "DELETE") return undefined;
+    if (call.path === "/mcp/connections/ds-github") {
+      connections = [];
+      return { status: 204, body: null };
+    }
+    if (credentialFails) return { status: 500, body: { detail: "vault down" } };
+    links = [link("github", { oauth_available: true })];
+    return { body: { connectors: links } };
+  };
+  await mount();
+  await click(byLabel("Disconnect GitHub"));
+  await confirmDialog();
+  await React.act(flush);
+  assert.equal(toastErrors.length, 1);
+  // The row is gone and the token is still stored: the link row shows it and retries.
+  assert.ok(!document.querySelector('[data-mcp-connection="ds-github"]'));
+  assert.ok(!document.querySelector('[role="dialog"]'));
+  assert.match(linkRow("github").textContent ?? "", /Connected/);
+  credentialFails = false;
+  await click(byLabel("Disconnect GitHub"));
+  await confirmDialog();
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ["/mcp/connections/ds-github", "/connectors/github", "/connectors/github"],
+  );
+  assert.ok(!document.querySelector('[data-dataset-link="github"]'));
+});

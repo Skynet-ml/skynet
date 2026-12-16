@@ -403,6 +403,12 @@ function McpConnectionRow({
     setRemoving(true);
     try {
       await deleteMcpConnection(connection.id);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      setRemoving(false);
+      return;
+    }
+    try {
       if (dataset) {
         await removeLink(dataset.id);
         toast.success(
@@ -410,12 +416,14 @@ function McpConnectionRow({
           TOAST_OPTIONS,
         );
       }
-      setConfirmOpen(false);
-      onDeleted();
     } catch (err) {
+      // The row is gone but the credential stays; the reloaded links show it as a link row,
+      // whose Disconnect tries the credential delete again.
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
       setRemoving(false);
+      setConfirmOpen(false);
+      onDeleted();
     }
   };
 
