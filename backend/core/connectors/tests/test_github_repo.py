@@ -487,19 +487,11 @@ class _RecordAuth(BaseHTTPRequestHandler):
     """Ask for a sign-in like GitHub, refuse every signed-in request, and record each credential."""
 
     seen: list[tuple[str, str | None]] = []
-    # Path prefix to the prefix it redirects to, like a host serves a moved repository.
-    moved: dict[str, str] = {}
 
     def do_GET(self) -> None:
-        """Record the path and the credential, then redirect, ask for a sign-in or refuse the request."""
+        """Record the path and the credential, then ask for a sign-in or refuse the request."""
         header = self.headers.get("Authorization")
         self.seen.append((self.path, base64.b64decode(header.split(" ")[-1]).decode() if header else None))
-        old = next((old for old in self.moved if self.path.startswith(old)), None)
-        if old is not None:
-            self.send_response(301)
-            self.send_header("Location", self.moved[old] + self.path.removeprefix(old))
-            self.end_headers()
-            return
         self.send_response(404 if header else 401)
         if not header:
             self.send_header("WWW-Authenticate", 'Basic realm="GitHub"')
@@ -509,16 +501,13 @@ class _RecordAuth(BaseHTTPRequestHandler):
         """Keep the test output clean."""
 
 
-def _serve_git(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, moved: dict[str, str]
-) -> ThreadingHTTPServer:
+def _serve_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str) -> ThreadingHTTPServer:
     """Point ``provider``'s clone origin at a :class:`_RecordAuth` server, with a user credential helper set.
 
     Args:
         tmp_path: Scratch folder for the user's home.
         monkeypatch: Sets the home, the git config and the host.
         provider: The repository host to point at the server.
-        moved: Path prefixes the server redirects, see :attr:`_RecordAuth.moved`.
 
     Returns:
         The running server; the caller shuts it down.
@@ -529,7 +518,6 @@ def _serve_git(
     monkeypatch.setenv("no_proxy", "127.0.0.1")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     _RecordAuth.seen = []
-    _RecordAuth.moved = moved
     server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     local = f"http://127.0.0.1:{server.server_address[1]}"
@@ -582,7 +570,7 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules(
         fetched: ``owner/name`` git must fetch.
         credential: The only ``user:password`` git may send, or ``None``.
     """
-    server = _serve_git(tmp_path, monkeypatch, "github", {})
+    server = _serve_git(tmp_path, monkeypatch, "github")
     asked: list[str] = []
 
     def lookup(url: str, **_kwargs: Any) -> dict[str, str]:
@@ -666,14 +654,16 @@ def test_fetch_never_signs_in_to_another_owners_submodule_through_a_checked_entr
 
     Args:
         tmp_path: Scratch folder.
-        monkeypatch: Points the host at a local server and fakes the GitHub API.
+        monkeypatch: Points the host at a local server and fakes the host API.
         provider: The repository host.
         gitmodules: The ``.gitmodules`` text, with ``{origin}`` for the host.
         gitlinks: The gitlink paths.
     """
     origin = github_repo.GIT_HOSTS[provider][0]
-    server = _serve_git(tmp_path, monkeypatch, provider, {})
-    monkeypatch.setattr(github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib"})
+    server = _serve_git(tmp_path, monkeypatch, provider)
+    monkeypatch.setattr(
+        github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib", "path_with_namespace": "acme/lib"}
+    )
     _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
     pinned = _app_with_submodules(tmp_path / "app", gitmodules.format(origin=origin), gitlinks, library_commit)
 
@@ -690,16 +680,42 @@ def test_fetch_never_signs_in_to_another_owners_submodule_through_a_checked_entr
 
 
 @pytest.mark.parametrize(
-    ("provider", "repository", "written", "credential"),
+    ("provider", "repository", "written", "canonical", "fetched", "lookup", "credential"),
     [
-        ("gitlab", "group/sub/app", "group/other/lib", "oauth2:tok"),
-        ("gitlab", "group/sub/app", "Group/lib", "oauth2:tok"),
-        ("gitlab", "group/sub/app", "group/moved", "oauth2:tok"),
-        ("gitlab", "group/sub/app", "victim/lib", None),
-        ("gitlab", "group/sub/app", "groupie/lib", None),
-        ("bitbucket", "acme/app", "acme/lib", "x-token-auth:tok"),
-        ("bitbucket", "acme/app", "acme/moved", "x-token-auth:tok"),
-        ("bitbucket", "acme/app", "victim/lib", None),
+        (
+            "gitlab",
+            "group/sub/app",
+            "group/other/lib",
+            "group/other/lib",
+            "group/other/lib",
+            "https://gitlab.com/api/v4/projects/group%2Fother%2Flib",
+            "oauth2:tok",
+        ),
+        (
+            "gitlab",
+            "group/sub/app",
+            "Group/lib",
+            "group/lib",
+            "group/lib",
+            "https://gitlab.com/api/v4/projects/Group%2Flib",
+            "oauth2:tok",
+        ),
+        ("gitlab", "group/sub/app", "group/lib", "victim/lib", "group/lib", None, None),
+        ("gitlab", "group/sub/app", "group/lib", None, "group/lib", None, None),
+        ("gitlab", "group/sub/app", "victim/lib", "victim/lib", "victim/lib", None, None),
+        ("gitlab", "group/sub/app", "groupie/lib", "groupie/lib", "groupie/lib", None, None),
+        (
+            "bitbucket",
+            "acme/app",
+            "acme/lib",
+            "acme/lib",
+            "acme/lib",
+            "https://api.bitbucket.org/2.0/repositories/acme/lib",
+            "x-token-auth:tok",
+        ),
+        ("bitbucket", "acme/app", "acme/lib", "victim/lib", "acme/lib", None, None),
+        ("bitbucket", "acme/app", "acme/lib", None, "acme/lib", None, None),
+        ("bitbucket", "acme/app", "victim/lib", "victim/lib", "victim/lib", None, None),
     ],
 )
 def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
@@ -708,23 +724,46 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
     provider: str,
     repository: str,
     written: str,
+    canonical: str | None,
+    fetched: str,
+    lookup: str | None,
     credential: str | None,
 ) -> None:
-    """GitLab and Bitbucket send the token only under the run's top-level group or workspace (SKY-1256).
+    """GitLab and Bitbucket send the token only to a repository the host API places under the run's owner (SKY-1256).
 
-    A path under the owner that redirects away (``*/moved``) must not carry the token along.
+    GitLab serves a moved project at its old path with no redirect, so the server here
+    answers every path, and only the API names the owner (``canonical``).
 
     Args:
         tmp_path: Scratch folder.
-        monkeypatch: Points the host at a local server and sets a credential helper.
+        monkeypatch: Points the host at a local server, fakes the API, and sets a credential helper.
         provider: The repository host.
         repository: The run's repository path.
         written: Repository path in the submodule's URL.
+        canonical: The path the host API reports, or ``None`` when it does not show the repository.
+        fetched: Repository path git must fetch.
+        lookup: The API URL of the signed-in lookup, or ``None`` when git must clone anonymously.
         credential: The only ``user:password`` git may send, or ``None``.
     """
-    origin = {"gitlab": "https://gitlab.com", "bitbucket": "https://bitbucket.org"}[provider]
-    owner = repository.split("/")[0]
-    server = _serve_git(tmp_path, monkeypatch, provider, {f"/{owner}/moved.git/": "/victim/moved.git/"})
+    origin = github_repo.GIT_HOSTS[provider][0]
+    server = _serve_git(tmp_path, monkeypatch, provider)
+    asked: list[str] = []
+    field = "path_with_namespace" if provider == "gitlab" else "full_name"
+
+    def answer(url: str, **_kwargs: Any) -> dict[str, str]:
+        """Answer the repository lookup with ``canonical``.
+
+        Args:
+            url: The API URL.
+            **_kwargs: Provider and headers.
+
+        Returns:
+            The repository, or an empty body when the API does not show it.
+        """
+        asked.append(url)
+        return {field: canonical} if canonical else {}
+
+    monkeypatch.setattr(github_repo, "get_json", answer)
     _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
     pinned = _app_with_submodule(tmp_path / "app", f"{origin}/{written}.git", library_commit)
 
@@ -738,11 +777,13 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
         server.server_close()
 
     assert _RecordAuth.seen
-    assert all(path.startswith(f"/{written}.git/") for path, _ in _RecordAuth.seen)
+    assert all(path.startswith(f"/{fetched}.git/") for path, _ in _RecordAuth.seen)
     assert {sent for _, sent in _RecordAuth.seen} - {None} == ({credential} if credential else set())
     if credential is None:
         assert isinstance(raised.value, RepoSubmoduleError)
         assert "without your sign-in" in str(raised.value)
+    else:
+        assert asked == [lookup]
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:

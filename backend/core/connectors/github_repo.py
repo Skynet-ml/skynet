@@ -43,6 +43,11 @@ _GIT_TIMEOUT_SECONDS = 900.0
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
 # GitLab nests subgroups up to 20 levels deep; GitHub and Bitbucket paths are only owner/name.
 _MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 21, "bitbucket": 2}
+# The API URL that names a repository's current path, and the field that holds the path.
+_REPOSITORY_APIS = {
+    "gitlab": ("https://gitlab.com/api/v4/projects/{}", "path_with_namespace"),
+    "bitbucket": ("https://api.bitbucket.org/2.0/repositories/{}", "full_name"),
+}
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
 
@@ -418,7 +423,7 @@ def clone_snapshot(
             whose repositories alone may use the credentials of ``environment``.
             Every other submodule clones with no credential at all. ``None``
             clones every submodule with ``environment``.
-        api_token: GitHub token for the repository lookup of ``token_owner``'s submodules.
+        api_token: Host token for the repository lookup of ``token_owner``'s submodules.
         provider: The host of ``remote`` and of ``token_owner``.
 
     Returns:
@@ -580,26 +585,35 @@ def _anonymous_env(home: Path) -> dict[str, str]:
     }
 
 
-def _owner_repository(token: str | None, repository: str, owner: str) -> str | None:
-    """Return the repository's current ``owner/name`` when GitHub says ``owner`` holds it.
+def _owner_repository(token: str | None, repository: str, owner: str, provider: str) -> str | None:
+    """Return the repository's current path when the host API says ``owner`` holds it.
 
-    GitHub serves a moved repository at its old path, and git sends the auth header on
-    that redirect, so the path as written does not prove the owner.
+    A host serves a moved repository at its old path: GitHub with a redirect that git
+    follows with the auth header, GitLab with no redirect at all. So the path as written
+    does not prove the owner.
 
     Args:
-        token: GitHub token, or ``None`` for an anonymous lookup.
-        repository: ``owner/name`` as the submodule URL writes it.
-        owner: The run's github.com owner.
+        token: Host token, or ``None`` for an anonymous lookup.
+        repository: The path as the submodule URL writes it.
+        owner: The run's owner, top-level group or workspace on the host.
+        provider: The repository host.
 
     Returns:
-        The current ``owner/name``, or ``None`` when the lookup fails or another owner holds it.
+        The current path, or ``None`` when the lookup fails or another owner holds it.
     """
+    if provider == "github":
+        url, field, headers = _repo_url(*repository.split("/")), "full_name", _headers(token)
+    else:
+        template, field = _REPOSITORY_APIS[provider]
+        url = template.format(quote(repository, safe="" if provider == "gitlab" else "/"))
+        headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
     try:
-        body = get_json(_repo_url(*repository.split("/")), provider=PROVIDER, headers=_headers(token))
+        body = get_json(url, provider=provider, headers=headers)
     except DomainError:
         return None
-    name = body.get("full_name") if isinstance(body, dict) else None
-    current = _host_submodule(f"{GITHUB_HOST}/{name}", None) if isinstance(name, str) else None
+    name = body.get(field) if isinstance(body, dict) else None
+    host = _SUBMODULE_HOSTS[provider]
+    current = _host_submodule(f"https://{host}/{name}", None, provider) if isinstance(name, str) else None
     if current is None or current.split("/")[0].lower() != owner.lower():
         return None
     return current
@@ -619,13 +633,14 @@ def _update_owner_submodules(
 
     A submodule on the host clones from its HTTPS URL there, so an SSH form of the URL
     cannot carry the credentials elsewhere (SKY-1252, SKY-1256). A host serves a moved
-    repository at its old path, so a signed-in clone follows no redirect.
+    repository at its old path, so a signed-in clone uses the current path that the host
+    API names, see :func:`_owner_repository`, and follows no redirect.
 
     Args:
         root: The checkout that holds the submodules.
         repository: Path of that checkout on the host, or ``None``.
         owner: The run's owner, top-level group or workspace on the host.
-        token: GitHub token for the repository lookup.
+        token: Host token for the repository lookup.
         environment: Git environment with the run's credentials.
         anonymous: Git environment with no credential, see :func:`_anonymous_env`.
         file_protocol: The ``protocol.file.allow`` value.
@@ -659,8 +674,7 @@ def _update_owner_submodules(
         submodule = _host_submodule(url, repository, provider)
         current = None
         if submodule is not None and submodule.split("/")[0].lower() == owner.lower():
-            # Only GitHub's lookup is wired here; on the other hosts the no-redirect rule alone keeps the owner.
-            current = _owner_repository(token, submodule, owner) if provider == "github" else submodule
+            current = _owner_repository(token, submodule, owner, provider)
         signed_in = current is not None
         # A path like ``l*`` is a pathspec that also matches other submodules unless read literally.
         _git(["--literal-pathspecs", "submodule", "init", "--", path], root, environment)
