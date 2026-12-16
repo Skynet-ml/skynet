@@ -478,6 +478,12 @@ def test_snapshot_clones_a_nested_group_path_from_gitlab(monkeypatch: pytest.Mon
         ("https://github.com/group/lib.git", None),
         ("https://user@gitlab.com/group/lib.git", None),
         ("https://evil.example?@gitlab.com/group/lib.git", None),
+        # 21 group levels and the project are the deepest path GitLab allows.
+        (
+            "https://gitlab.com/" + "/".join(f"g{n}" for n in range(21)) + "/lib.git",
+            "/".join(f"g{n}" for n in range(21)) + "/lib",
+        ),
+        ("https://gitlab.com/" + "/".join(f"g{n}" for n in range(22)) + "/lib.git", None),
     ],
 )
 def test_submodule_path_stays_on_gitlab(url: str, expected: str | None) -> None:

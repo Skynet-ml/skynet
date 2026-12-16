@@ -41,8 +41,9 @@ COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
 _SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
-# GitLab nests subgroups up to 20 levels deep; GitHub and Bitbucket paths are only owner/name.
-_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 21, "bitbucket": 2}
+# A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub and
+# Bitbucket paths are only owner/name.
+_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 22, "bitbucket": 2}
 # The API URL that names a repository's current path, and the field that holds the path.
 _REPOSITORY_APIS = {
     "gitlab": ("https://gitlab.com/api/v4/projects/{}", "path_with_namespace"),
