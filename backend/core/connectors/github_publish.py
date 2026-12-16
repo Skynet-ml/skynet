@@ -123,6 +123,7 @@ def push_version(
     provider: str = "github",
     drafts: Mapping[str, str] | None = None,
     readonly_paths: Iterable[str] = (),
+    git_env: Mapping[str, str] | None = None,
     effects: StepEffects | None = None,
 ) -> str:
     """Commit ``patch`` on top of ``commit`` and push it as a new branch.
@@ -142,6 +143,8 @@ def push_version(
         provider: Repository host, see :data:`~.github_repo.GIT_HOSTS`.
         drafts: The run's ``draft_files``; ``None`` for none.
         readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token`` (SKY-1259); ``None`` uses ``token``.
         effects: The effect log of the step that publishes; ``None`` pushes with no log.
 
     Returns:
@@ -166,13 +169,14 @@ def push_version(
                     provider=provider,
                     drafts=drafts,
                     readonly_paths=readonly_paths,
+                    git_env=git_env,
                 )
             },
         )["commit"]
     workdir = Path(tempfile.mkdtemp(prefix="app-publish-"))
     try:
         origin, user = git_host(provider)
-        environment = git_auth_env(token, origin, user)
+        environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
         _git(["init", "--quiet"], workdir, environment)
         _git(["remote", "add", "origin", remote or f"{origin}/{repository}.git"], workdir, environment)
         _git(["fetch", "--quiet", "--depth", "1", "origin", commit], workdir, environment)
@@ -293,6 +297,7 @@ def push_candidates(
     provider: str = "github",
     drafts: Mapping[str, str] | None = None,
     readonly_paths: Iterable[str] = (),
+    git_env: Mapping[str, str] | None = None,
     effects: StepEffects | None = None,
 ) -> dict[str, str]:
     """Push each version to its own branch and move the best branch to one of them.
@@ -313,6 +318,8 @@ def push_candidates(
         provider: Repository host, see :data:`~.github_repo.GIT_HOSTS`.
         drafts: The run's ``draft_files``, committed with every version; ``None`` for none.
         readonly_paths: The run's submodule and Git LFS paths, which a draft cannot change.
+        git_env: The git environment of the Mac's own git access, used instead
+            of ``token`` (SKY-1259); ``None`` uses ``token``.
         effects: The effect log of the step that publishes; ``None`` pushes with no log.
 
     Returns:
@@ -336,6 +343,7 @@ def push_candidates(
                 provider=provider,
                 drafts=drafts,
                 readonly_paths=readonly_paths,
+                git_env=git_env,
             ),
         )
     branches = [candidate_branch(version_id) for version_id, _ in versions]
@@ -346,7 +354,7 @@ def push_candidates(
     workdir = Path(tempfile.mkdtemp(prefix="app-candidates-"))
     try:
         origin, user = git_host(provider)
-        environment = git_auth_env(token, origin, user)
+        environment = dict(git_env) if git_env is not None else git_auth_env(token, origin, user)
         _git(["init", "--quiet"], workdir, environment)
         _git(["remote", "add", "origin", remote or f"{origin}/{repository}.git"], workdir, environment)
         _git(["fetch", "--quiet", "--depth", "1", "origin", commit], workdir, environment)
