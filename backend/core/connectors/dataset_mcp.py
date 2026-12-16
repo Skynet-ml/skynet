@@ -696,7 +696,6 @@ def failure_message(provider: str, error: DomainError) -> tuple[str, bool]:
         ``(message, reconnect)``; a reconnect message tells the model where the user reconnects.
     """
     reconnect = error.code in _RECONNECT_CODES
-    # The backend English table lacks most connector keys; the shared English catalog has them all.
     message = t_locale("en", error.code, **error.params)
     if reconnect:
         message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
