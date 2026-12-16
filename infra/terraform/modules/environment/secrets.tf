@@ -46,7 +46,6 @@ locals {
   shared_app_secret_keys = [
     "ALERT_EMAIL",
     "ALERT_ENVIRONMENT",
-    "ALERT_WEBHOOK_URL",
     "BACKEND_AUTH_SECRET",
     "BITBUCKET_OAUTH_CLIENT_ID",
     "BITBUCKET_OAUTH_CLIENT_SECRET",

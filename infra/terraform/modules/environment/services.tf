@@ -103,6 +103,8 @@ locals {
       WORKER_ENABLED = "false"
       # Resource URL of the remote MCP server (SKY-229); empty turns it off.
       MCP_RESOURCE_URL = var.mcp_domain == "" ? "" : "https://${var.mcp_domain}/mcp"
+      # Explicit: behind the ALB, a callback URL derived from the request can differ from the one registered on the Slack app.
+      SLACK_REDIRECT_URL = "${local.api_url}/notifications/slack/oauth/callback"
       # Account deletion purges the account's tree packs (SKY-733).
       SKYNET_TREE_BUCKET = aws_s3_bucket.trees.id
       # Account deletion deletes the account's user image repository (SKY-894).
