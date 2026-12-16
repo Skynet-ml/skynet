@@ -1,30 +1,46 @@
-"""Save the rows of a chat's dataset import in the user's library (SKY-1242).
+"""Read and save a chat's dataset import in the user's library (SKY-1242).
 
-The account's dataset connections give the chat their ``dataset_browse``,
-``dataset_preview`` and ``dataset_read`` tools through MCP
-(:mod:`.mcp_connector_tools`). Each also gives one ``<provider>_import`` tool:
-it reads the item's rows with ``dataset_read`` and saves them here, through
-the same size and storage quota gate as the import dialogs. Its result
-carries a Data tab request, and the chat opens that dataset's Data tab as a
-preview.
+Each connector provider that this process holds a credential for gives the
+chat its ``dataset_browse``, ``dataset_preview`` and ``dataset_read`` tools and
+one ``<provider>_import`` tool (:mod:`.mcp_connector_tools`). The import reads
+the whole item once, with the reader of ``dataset_read``, and saves the rows
+here, through the same size and storage quota gate as the import dialogs. Its
+result carries a Data tab request, and the chat opens that dataset's Data tab
+as a preview.
 """
 
 from __future__ import annotations
 
+import logging
 import threading
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from ...api.errors import DomainError
 from ...api.routers.dataset_library import save_rows_gated
-from ...connectors.dataset_mcp import PROVIDERS, UNTRUSTED_NOTE
+from ...connectors import huggingface as hf
+from ...connectors import registry
+from ...connectors.credentials import connector_secret
+from ...connectors.dataset_mcp import (
+    _RECONNECT_CODES,
+    PROVIDERS,
+    UNTRUSTED_NOTE,
+    _check_ref,
+    _hf_split,
+    _hf_token,
+)
 from ...connectors.transport import label
+from ...connectors.vault import ConnectorVault
 from ...i18n import t_locale
 from ...storage import JobStore, RemoteDBJobStore
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
+from ...storage.models import UserConnectorModel
 from ...storage.shard_map import ShardMap
+
+logger = logging.getLogger(__name__)
 
 IMPORT_SUFFIX = "_import"
 # Import saves a dataset, so it asks in Ask mode, like a safe mutation. The
@@ -143,3 +159,81 @@ def save_import(
         "deduplicated": deduped,
         "untrusted": UNTRUSTED_NOTE,
     }
+
+
+def linked_providers(engine: Engine, username: str) -> frozenset[str]:
+    """List the connector providers whose credential this process holds for a user.
+
+    On hosted that is the account's vault; on the Mac it is the local
+    ``user_connectors`` table, which holds a pasted key or a localhost database
+    that hosted never sees.
+
+    Args:
+        engine: The database engine that holds ``user_connectors``.
+        username: The user.
+
+    Returns:
+        The provider slugs that have dataset tools.
+    """
+    with Session(engine) as session:
+        rows = session.scalars(select(UserConnectorModel.provider).where(UserConnectorModel.username == username))
+        return frozenset(provider for provider in rows if provider in PROVIDERS)
+
+
+def _read_item(engine: Engine, username: str, provider: str, ref: str) -> tuple[list[dict[str, Any]], dict, str]:
+    """Read every row of one item once, with the provider reader of ``dataset_read``.
+
+    Args:
+        engine: The database engine that holds ``user_connectors``.
+        username: The user.
+        provider: The provider slug.
+        ref: A file ref from ``dataset_browse``.
+
+    Returns:
+        The rows, the column schema and the provider's default dataset name.
+
+    Raises:
+        DomainError: The provider's typed failures, and 422 ``connectors.invalid_ref`` for a bad ref.
+    """
+    vault = ConnectorVault(engine)
+    ref = _check_ref(ref)
+    if provider == hf.PROVIDER:
+        repo_id, config, split = _hf_split(ref)
+        rows, column_schema = hf.import_split(_hf_token(vault, username), repo_id, config, split)
+        return rows, column_schema, f"{repo_id} · {split}"
+    return registry.get_provider(provider).import_ref(connector_secret(vault, username, provider), ref)
+
+
+def import_item(engine: Engine, username: str, provider: str, ref: str, name: str) -> dict[str, Any]:
+    """Read one item in process, in one unpaged read, and save it as a library dataset.
+
+    One read keeps the rows of one version of the item, in one order, and
+    keeps a row of any width, as the import dialogs do.
+
+    Args:
+        engine: The database engine that holds ``user_connectors`` and the dataset library.
+        username: The user.
+        provider: The provider slug.
+        ref: A file ref from ``dataset_browse``.
+        name: The dataset name; empty for the provider's default name.
+
+    Returns:
+        The queued result of :func:`save_import`, or a typed error.
+    """
+    try:
+        rows, column_schema, default_name = _read_item(engine, username, provider, ref)
+    except DomainError as error:
+        reconnect = error.code in _RECONNECT_CODES
+        # The backend English table lacks most connector keys; the shared English catalog has them all.
+        message = t_locale("en", error.code, **error.params)
+        if reconnect:
+            message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
+        return import_error(provider, error.code, message, reconnect=reconnect)
+    except Exception as error:
+        # A provider refuses a bad ref with a DomainError, so any other error is
+        # a provider fault. Its text can quote the credential, so only its type
+        # goes to the log and the model gets the generic error.
+        logger.warning("The %s chat import failed: %s", provider, type(error).__name__)
+        fault = DomainError("connectors.unreachable", status=502, provider=label(provider))
+        return import_error(provider, fault.code, t_locale("en", fault.code, **fault.params))
+    return save_import(engine, username, provider, name or default_name, rows, column_schema)

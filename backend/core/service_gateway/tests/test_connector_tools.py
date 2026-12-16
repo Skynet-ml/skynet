@@ -10,15 +10,22 @@ from typing import Any, cast
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from core.api.errors import DomainError
 from core.config import settings
-from core.connectors.dataset_mcp import PROVIDERS, UNTRUSTED_NOTE
+from core.connectors.dataset_mcp import PROVIDERS, READ_MAX_CHARS, READ_MAX_ROWS, UNTRUSTED_NOTE
 from core.service_gateway.agents import connector_tools as tools_module
-from core.service_gateway.agents.connector_tools import DATASET_IMPORT_TOOLS, NAME_MAX_CHARS, save_import
+from core.service_gateway.agents.connector_tools import (
+    DATASET_IMPORT_TOOLS,
+    NAME_MAX_CHARS,
+    import_item,
+    linked_providers,
+    save_import,
+)
 from core.storage import JobStore
-from core.storage.models import Base
+from core.storage.models import Base, UserConnectorModel
 
 # The chat opens the Data tab only for the import tools that this frontend map names (SKY-1151).
 _FRONTEND_REGISTRY = Path(__file__).resolve().parents[4] / "frontend/src/features/artifacts/tabs/registry.ts"
@@ -151,3 +158,106 @@ def test_frontend_opens_the_data_tab_for_every_backend_import_tool() -> None:
     assert frontend, f"CONNECTOR_IMPORT_PROVIDERS in {_FRONTEND_REGISTRY} names no provider"
     assert {f"{provider}_import" for provider in frontend} == DATASET_IMPORT_TOOLS
     assert frontend == set(PROVIDERS)
+
+
+def test_linked_providers_lists_only_the_user_dataset_providers() -> None:
+    """The local credential table decides which providers this process serves, per user."""
+    engine = _engine()
+    with Session(engine) as session:
+        for username, provider in [("bob", "kaggle"), ("bob", "not-a-provider"), ("ann", "notion")]:
+            session.add(
+                UserConnectorModel(username=username, provider=provider, auth_method="key", secret_ciphertext=b"x")
+            )
+        session.commit()
+
+    assert linked_providers(engine, "bob") == frozenset({"kaggle"})
+
+
+@pytest.fixture
+def reader(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Fake the Hugging Face reader and record each save.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The reader script and the recorded saves and reads.
+    """
+    record: dict[str, Any] = {"reads": [], "saves": [], "answer": ([{"q": 1}], {"q": {}})}
+
+    def import_split(token: str, repo_id: str, config: str, split: str) -> tuple[list, dict]:
+        """Answer one read from the script.
+
+        Args:
+            token: The token.
+            repo_id: The dataset.
+            config: The config.
+            split: The split.
+
+        Returns:
+            The rows and the column schema.
+
+        Raises:
+            Exception: When the script holds one.
+        """
+        record["reads"].append((token, repo_id, config, split))
+        if isinstance(record["answer"], Exception):
+            raise record["answer"]
+        return record["answer"]
+
+    def save(engine: Any, username: str, provider: str, name: str, rows: list, column_schema: dict) -> dict:
+        """Record one save.
+
+        Args:
+            engine: The chat's database.
+            username: The account.
+            provider: The provider slug.
+            name: The dataset name.
+            rows: The rows.
+            column_schema: The column schema.
+
+        Returns:
+            A queued result.
+        """
+        record["saves"].append((provider, name, rows))
+        return {"status": "queued"}
+
+    monkeypatch.setattr(tools_module.hf, "import_split", import_split)
+    monkeypatch.setattr(tools_module, "_hf_token", lambda vault, username: "hf-token")
+    monkeypatch.setattr(tools_module, "save_import", save)
+    return record
+
+
+def test_import_item_reads_once_and_keeps_a_row_too_wide_for_one_read_page(reader: dict[str, Any]) -> None:
+    """One unpaged read saves every row, a row over the read page bound included, under the reader's name."""
+    wide = {"q": "x" * (READ_MAX_CHARS + 1)}
+    reader["answer"] = ([wide, *({"q": index} for index in range(READ_MAX_ROWS + 5))], {"q": {}})
+
+    result = import_item(_engine(), "bob", "huggingface", "owner/set/default/train", "")
+
+    assert result == {"status": "queued"}
+    assert reader["reads"] == [("hf-token", "owner/set", "default", "train")]
+    provider, name, rows = reader["saves"][0]
+    assert (provider, name, len(rows), rows[0]) == ("huggingface", "owner/set · train", READ_MAX_ROWS + 6, wide)
+
+
+def test_import_item_gives_a_reconnect_error_for_a_dead_credential(reader: dict[str, Any]) -> None:
+    """A reconnect code tells the model to send the user to the connectors settings, and saves nothing."""
+    reader["answer"] = DomainError("connectors.expired", status=401, provider="Hugging Face")
+
+    result = import_item(_engine(), "bob", "huggingface", "owner/set/default/train", "x")
+
+    assert (result["status"], result["code"], result["reconnect"]) == ("error", "connectors.expired", True)
+    assert "Settings, Connectors" in result["message"]
+    assert reader["saves"] == []
+
+
+def test_import_item_hides_a_provider_fault(reader: dict[str, Any]) -> None:
+    """An unexpected provider error gives the generic error, never its text, which can quote a credential."""
+    reader["answer"] = ValueError("secret-token in the text")
+
+    result = import_item(_engine(), "bob", "huggingface", "owner/set/default/train", "x")
+
+    assert (result["code"], result["reconnect"]) == ("connectors.unreachable", False)
+    assert "secret-token" not in result["message"]
+    assert reader["saves"] == []
