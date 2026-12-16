@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "फ़ाइलें चुनने के लिए Google साइन-इन से जुड़ा {provider} खाता ज़रूरी है।",
     "connectors.unknown_provider": "अज्ञात कनेक्टर: {provider}।",
     "connectors.unreachable": "{provider} तक नहीं पहुंचा जा सका। कुछ देर बाद दोबारा कोशिश करें।",
+    "connectors.tool_not_auto": "यह Mac {provider} को तभी पढ़ता है जब कनेक्शन डेटासेट टूल अपने आप चलाता है। कनेक्टर में टूल की सेटिंग बदलें।",
     "connectors.hf_dataset_not_found": "डेटासेट {repo_id} Hugging Face पर नहीं मिला, या आपके अकाउंट को इसकी पहुँच नहीं है।",
     "connectors.hf_dataset_unsupported": "Hugging Face अभी {repo_id} उपलब्ध नहीं करा सकता (व्यूअर डेटा या parquet रूपांतरण मौजूद नहीं है)।",
     "connectors.hf_expired": "आपका Hugging Face सत्र समाप्त हो गया। सेटिंग्स से फिर से कनेक्ट करें।",

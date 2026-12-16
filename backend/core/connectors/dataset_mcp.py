@@ -422,17 +422,19 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         limit: The most rows to return.
 
     Returns:
-        ``{"ref", "offset", "rows", "row_count", "num_rows_total", "column_schema"}``, with
-        ``next_offset`` when more rows follow.
+        ``{"ref", "name", "offset", "rows", "row_count", "num_rows_total", "column_schema"}``,
+        with ``next_offset`` when more rows follow. ``name`` is the item's default
+        dataset name, or ``None`` for Hugging Face.
 
     Raises:
         DomainError: The provider's typed failures.
     """
+    name: str | None = None
     if provider == hf.PROVIDER:
         rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
     else:
         module = registry.get_provider(provider)
-        rows, column_schema, _ = module.import_ref(connector_secret(vault, username, provider), ref)
+        rows, column_schema, name = module.import_ref(connector_secret(vault, username, provider), ref)
     page: list[dict[str, Any]] = []
     size = 0
     for row in rows[offset : offset + limit]:
@@ -446,6 +448,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         page.append(row)
     result: dict[str, Any] = {
         "ref": ref,
+        "name": name,
         "offset": offset,
         "row_count": len(page),
         "num_rows_total": len(rows),
@@ -520,13 +523,22 @@ def _failure(provider: str, error: DomainError) -> dict[str, Any]:
 
     Returns:
         The MCP error result, with ``reconnect`` true when the credential no longer works.
+        ``status`` and ``params`` let the Mac's dataset routes raise the same
+        error (SKY-1240); the params fill user messages, so they hold no credential.
     """
     reconnect = error.code in _RECONNECT_CODES
     # The backend English table lacks most connector keys; the shared English catalog has them all.
     message = t_locale("en", error.code, **error.params)
     if reconnect:
         message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
-    payload = {"code": error.code, "provider": label(provider), "message": message, "reconnect": reconnect}
+    payload = {
+        "code": error.code,
+        "status": error.status_code,
+        "params": {key: str(value) for key, value in error.params.items()},
+        "provider": label(provider),
+        "message": message,
+        "reconnect": reconnect,
+    }
     return _text_result(payload, error=True)
 
 

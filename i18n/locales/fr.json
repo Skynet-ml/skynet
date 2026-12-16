@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "Pour choisir des fichiers, il faut un compte {provider} associé via la connexion Google.",
     "connectors.unknown_provider": "Connecteur inconnu : {provider}.",
     "connectors.unreachable": "Impossible de contacter {provider}. Réessayez dans un instant.",
+    "connectors.tool_not_auto": "Ce Mac ne lit {provider} que si la connexion exécute automatiquement les outils de jeux de données. Modifiez les réglages des outils dans Connecteurs.",
     "connectors.hf_dataset_not_found": "Le jeu de données {repo_id} est introuvable sur Hugging Face, ou votre compte n'y a pas accès.",
     "connectors.hf_dataset_unsupported": "Hugging Face ne peut pas encore servir {repo_id} (aucune donnée du visualiseur ni conversion Parquet).",
     "connectors.hf_expired": "Votre session Hugging Face a expiré. Reconnectez-vous depuis les Paramètres.",

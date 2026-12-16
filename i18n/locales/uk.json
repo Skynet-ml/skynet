@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "Для вибору файлів потрібен обліковий запис {provider}, прив'язаний через вхід Google.",
     "connectors.unknown_provider": "Невідомий конектор: {provider}.",
     "connectors.unreachable": "Не вдалося зв’язатися з {provider}. Спробуйте ще раз за хвилину.",
+    "connectors.tool_not_auto": "Цей Mac читає {provider}, лише коли підключення запускає інструменти наборів даних автоматично. Змініть налаштування інструментів у розділі «Конектори».",
     "connectors.hf_dataset_not_found": "Датасет {repo_id} не знайдено на Hugging Face, або ваш обліковий запис не має до нього доступу.",
     "connectors.hf_dataset_unsupported": "Hugging Face поки що не може надати {repo_id} (немає даних для перегляду або конвертації в parquet).",
     "connectors.hf_expired": "Термін дії вашої сесії Hugging Face минув. Підключіться знову в налаштуваннях.",

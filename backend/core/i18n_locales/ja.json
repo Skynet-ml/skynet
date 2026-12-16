@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "ファイルを選択するには、Google ログインで連携した {provider} アカウントが必要です。",
     "connectors.unknown_provider": "不明なコネクタです:{provider}",
     "connectors.unreachable": "{provider}に接続できませんでした。しばらくしてからもう一度お試しください。",
+    "connectors.tool_not_auto": "この Mac は、接続がデータセットツールを自動で実行する場合にのみ {provider} を読み取ります。コネクタでツールの設定を変更してください。",
     "connectors.hf_dataset_not_found": "データセット {repo_id} が Hugging Face に見つからないか、お使いのアカウントではアクセスできません。",
     "connectors.hf_dataset_unsupported": "Hugging Face はまだ {repo_id} を提供できません(ビューアデータまたは parquet 変換がありません)。",
     "connectors.hf_expired": "Hugging Face のセッションが期限切れです。設定から再度連携してください。",

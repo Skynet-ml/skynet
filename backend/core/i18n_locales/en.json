@@ -306,6 +306,7 @@
     "connectors.oauth_failed": "{provider} sign-in didn't complete. Try again.",
     "connectors.oauth_state_invalid": "The sign-in link is invalid or expired. Start again.",
     "connectors.unreachable": "{provider} could not be reached. Try again in a moment.",
+    "connectors.tool_not_auto": "This Mac reads {provider} only when its connection runs the dataset tools automatically. Change the tool settings in Connectors.",
     "connectors.expired": "Your {provider} session expired. Connect again from Settings.",
     "connectors.not_connected": "Connect your {provider} account first.",
     "connectors.invalid_credentials": "Those credentials were rejected. Check them and try again.",

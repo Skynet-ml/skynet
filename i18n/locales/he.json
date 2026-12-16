@@ -306,6 +306,7 @@
     "connectors.oauth_failed": "ההתחברות ל-{provider} לא הושלמה. נסו שוב.",
     "connectors.oauth_state_invalid": "קישור ההתחברות אינו תקין או שפג תוקפו. התחילו מחדש.",
     "connectors.unreachable": "לא ניתן להגיע ל-{provider}. נסו שוב בעוד רגע.",
+    "connectors.tool_not_auto": "המק הזה קורא מ-{provider} רק כשהחיבור מריץ את כלי מערכי הנתונים באופן אוטומטי. שנו את הגדרות הכלים בעמוד החיבורים.",
     "connectors.expired": "פג תוקף ההתחברות ל-{provider}. חברו מחדש מההגדרות.",
     "connectors.not_connected": "חברו קודם את חשבון ה-{provider} שלכם.",
     "connectors.invalid_credentials": "פרטי הגישה נדחו. בדקו אותם ונסו שוב.",

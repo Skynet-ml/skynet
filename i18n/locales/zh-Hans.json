@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "选择文件需要通过 Google 登录关联的 {provider} 账号。",
     "connectors.unknown_provider": "未知的连接器：{provider}。",
     "connectors.unreachable": "无法连接到 {provider}，请稍后重试。",
+    "connectors.tool_not_auto": "只有当连接自动运行数据集工具时，这台 Mac 才会读取 {provider}。请在连接器中更改工具设置。",
     "connectors.hf_dataset_not_found": "在 Hugging Face 上找不到数据集 {repo_id},或您的账号无权访问。",
     "connectors.hf_dataset_unsupported": "Hugging Face 暂时无法提供 {repo_id}(没有查看器数据或 parquet 转换)。",
     "connectors.hf_expired": "您的 Hugging Face 会话已过期。请在设置中重新连接。",

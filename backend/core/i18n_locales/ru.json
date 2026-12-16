@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "Для выбора файлов нужен аккаунт {provider}, привязанный через вход Google.",
     "connectors.unknown_provider": "Неизвестный коннектор: {provider}.",
     "connectors.unreachable": "Не удалось связаться с {provider}. Попробуйте ещё раз через некоторое время.",
+    "connectors.tool_not_auto": "Этот Mac читает {provider}, только когда подключение запускает инструменты наборов данных автоматически. Измените настройки инструментов в разделе «Коннекторы».",
     "connectors.hf_dataset_not_found": "Датасет {repo_id} не найден на Hugging Face, либо у вашего аккаунта нет к нему доступа.",
     "connectors.hf_dataset_unsupported": "Hugging Face пока не может отдать {repo_id} (нет данных для просмотра или конвертации в parquet).",
     "connectors.hf_expired": "Срок действия вашей сессии Hugging Face истёк. Подключитесь снова в настройках.",

@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "파일을 선택하려면 Google 로그인으로 연결된 {provider} 계정이 필요합니다.",
     "connectors.unknown_provider": "알 수 없는 커넥터입니다: {provider}",
     "connectors.unreachable": "{provider}에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "connectors.tool_not_auto": "이 Mac은 연결이 데이터셋 도구를 자동으로 실행할 때만 {provider}을(를) 읽습니다. 커넥터에서 도구 설정을 바꾸세요.",
     "connectors.hf_dataset_not_found": "데이터셋 {repo_id}을(를) Hugging Face에서 찾을 수 없거나 계정에 접근 권한이 없습니다.",
     "connectors.hf_dataset_unsupported": "Hugging Face에서 아직 {repo_id}을(를) 제공할 수 없습니다(뷰어 데이터 또는 parquet 변환 없음).",
     "connectors.hf_expired": "Hugging Face 세션이 만료되었습니다. 설정에서 다시 연결하세요.",

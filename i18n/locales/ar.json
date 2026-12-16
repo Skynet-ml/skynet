@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "يتطلب اختيار الملفات حساب {provider} مربوطًا عبر تسجيل الدخول بـ Google.",
     "connectors.unknown_provider": "موصل غير معروف: {provider}.",
     "connectors.unreachable": "تعذّر الوصول إلى {provider}. حاول مرة أخرى بعد لحظات.",
+    "connectors.tool_not_auto": "يقرأ هذا الـMac من {provider} فقط عندما يشغّل الاتصال أدوات مجموعات البيانات تلقائيًا. غيّر إعدادات الأدوات في الموصّلات.",
     "connectors.hf_dataset_not_found": "لم يُعثر على مجموعة البيانات {repo_id} في Hugging Face، أو أن حسابك لا يملك صلاحية الوصول إليها.",
     "connectors.hf_dataset_unsupported": "لا يستطيع Hugging Face تقديم {repo_id} بعد (لا تتوفر بيانات للعارض أو تحويل إلى parquet).",
     "connectors.hf_expired": "انتهت صلاحية جلسة Hugging Face الخاصة بك. أعد الاتصال من الإعدادات.",

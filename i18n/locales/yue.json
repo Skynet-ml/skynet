@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "揀檔案需要用 Google 登入連結嘅 {provider} 帳戶。",
     "connectors.unknown_provider": "未知嘅連接器：{provider}。",
     "connectors.unreachable": "連接唔到 {provider}，請過一陣再試。",
+    "connectors.tool_not_auto": "呢部 Mac 只會喺連線自動執行資料集工具嗰陣先讀取 {provider}。請喺連接器入面更改工具設定。",
     "connectors.hf_dataset_not_found": "喺 Hugging Face 搵唔到數據集 {repo_id},或者你嘅帳戶冇權限存取。",
     "connectors.hf_dataset_unsupported": "Hugging Face 暫時未能提供 {repo_id}(冇檢視器數據或者 parquet 轉換)。",
     "connectors.hf_expired": "你嘅 Hugging Face 工作階段已過期。去「設定」重新連結。",

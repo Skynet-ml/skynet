@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "Dosya seçmek için Google ile oturum açılarak bağlanmış bir {provider} hesabı gerekir.",
     "connectors.unknown_provider": "Bilinmeyen bağlayıcı: {provider}.",
     "connectors.unreachable": "{provider} ile bağlantı kurulamadı. Biraz sonra tekrar deneyin.",
+    "connectors.tool_not_auto": "Bu Mac, {provider} verilerini yalnızca bağlantı veri kümesi araçlarını otomatik çalıştırdığında okur. Araç ayarlarını Bağlayıcılar bölümünden değiştirin.",
     "connectors.hf_dataset_not_found": "{repo_id} veri kümesi Hugging Face'te bulunamadı veya hesabınızın buna erişimi yok.",
     "connectors.hf_dataset_unsupported": "Hugging Face, {repo_id} veri kümesini henüz sunamıyor (görüntüleyici verisi veya Parquet dönüşümü yok).",
     "connectors.hf_expired": "Hugging Face oturumunuzun süresi doldu. Ayarlar'dan yeniden bağlanın.",

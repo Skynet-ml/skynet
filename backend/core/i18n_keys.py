@@ -152,6 +152,7 @@ class I18nKey(StrEnum):
     CONNECTORS_RATE_LIMITED = 'connectors.rate_limited'
     CONNECTORS_RECONNECT_REQUIRED = 'connectors.reconnect_required'
     CONNECTORS_REJECTED = 'connectors.rejected'
+    CONNECTORS_TOOL_NOT_AUTO = 'connectors.tool_not_auto'
     CONNECTORS_UNKNOWN_PROVIDER = 'connectors.unknown_provider'
     CONNECTORS_UNREACHABLE = 'connectors.unreachable'
     CONNECTORS_VAULT_NOT_CONFIGURED = 'connectors.vault_not_configured'

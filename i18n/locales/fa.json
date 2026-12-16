@@ -129,6 +129,7 @@
     "connectors.picker_needs_oauth": "برای انتخاب فایل، باید حساب {provider} با ورود از طریق Google متصل باشد.",
     "connectors.unknown_provider": "کانکتور ناشناخته: {provider}.",
     "connectors.unreachable": "امکان برقراری ارتباط با {provider} نبود. کمی بعد دوباره امتحان کنید.",
+    "connectors.tool_not_auto": "این Mac فقط وقتی از {provider} می‌خواند که اتصال، ابزارهای مجموعه‌داده را خودکار اجرا کند. تنظیمات ابزارها را در اتصال‌دهنده‌ها تغییر دهید.",
     "connectors.hf_dataset_not_found": "مجموعه‌دادهٔ {repo_id} در Hugging Face پیدا نشد یا حساب شما به آن دسترسی ندارد.",
     "connectors.hf_dataset_unsupported": "Hugging Face هنوز نمی‌تواند {repo_id} را ارائه دهد (دادهٔ نمایشگر یا تبدیل parquet در دسترس نیست).",
     "connectors.hf_expired": "نشست Hugging Face شما منقضی شده است. از تنظیمات دوباره متصل شوید.",
