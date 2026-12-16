@@ -721,7 +721,8 @@ def start_connection(
     Raises:
         McpOAuthError: When the name, URL, client or preset is invalid, the URL
             resolves to a private or loopback address, or discovery or
-            registration fails.
+            registration fails. 409 ``name_reserved`` when a dataset
+            connection holds the name and the preset is not its own.
     """
     validate_name(name)
     _validate_server_url(server_url)
@@ -734,6 +735,13 @@ def start_connection(
             raise McpOAuthError("mcp_connection.invalid_preset", 422)
         title = title or entry.title
     title = (title or name)[:200]
+    with Session(_db()) as session:
+        held = _row(session, username, name)
+        # Only the provider's own preset may turn a dataset row into a remote
+        # one (decision D1). Another server would take the row, and the linked
+        # connector would have no connection for its tools.
+        if held is not None and held.kind == KIND_DATASET and held.preset != preset:
+            raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
     # Discovery would refuse this address too, but as a 502; the user typed it, so it is bad input.
     try:
         _pinned_address(server_url, settings.discover_allow_private, label="MCP server")

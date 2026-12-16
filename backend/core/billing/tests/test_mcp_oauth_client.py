@@ -42,7 +42,7 @@ from starlette.routing import Route
 from core.billing import mcp_oauth_client as client
 from core.billing.budgets import BudgetService
 from core.billing.mcp_broker import McpToolsBroker
-from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS, McpServerPreset
+from core.billing.mcp_server_presets import McpServerPreset
 from core.billing.model_gateway import ModelGateway
 from core.billing.runtime import BudgetRuntime
 from core.config import settings
@@ -1437,27 +1437,36 @@ def test_a_preset_sign_in_without_a_linked_connector_gets_no_dataset_approvals(
     assert (stored.kind, stored.status, stored.tool_approvals) == ("remote", "connected", {})
 
 
-def test_a_custom_server_under_a_dataset_name_resets_the_approvals(
-    oauth_server: OAuthServerState, connections: Any
+@pytest.mark.parametrize(("name", "preset"), [("kaggle", None), ("notion", "linear")])
+def test_a_sign_in_cannot_take_the_name_of_a_dataset_connection(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, name: str, preset: str | None
 ) -> None:
-    """Drop the dataset approvals when a server that is not the provider's preset takes the row."""
+    """Refuse a custom server or another preset under a dataset connection's name, and keep the row."""
+    url = f"{oauth_server.base}/mcp"
+    monkeypatch.setitem(
+        client.PRESETS,
+        "linear",
+        McpServerPreset("linear", "Linear", url, "mcp_linear_client_id", "mcp_linear_client_secret"),
+    )
     with Session(connections) as session:
         session.add(
             McpServerConnectionModel(
                 username="alice",
-                name="tracker",
-                title="tracker",
-                preset="kaggle",
+                name=name,
+                title=name,
+                preset=name,
                 server_url="",
                 kind=client.KIND_DATASET,
                 status="connected",
-                tool_approvals=dict(DATASET_AUTO_APPROVALS),
+                tool_approvals={},
                 client_registration=client.REGISTRATION_NONE,
             )
         )
         session.commit()
 
-    _sign_in(oauth_server)
+    with pytest.raises(client.McpOAuthError) as refused:
+        client.start_connection("alice", name, url, REDIRECT_URI, preset=preset)
 
-    stored = _stored(connections)
-    assert (stored.kind, stored.tool_approvals) == ("remote", {})
+    assert (refused.value.code, refused.value.status) == ("mcp_connection.name_reserved", 409)
+    stored = _stored(connections, name)
+    assert (stored.kind, stored.server_url, stored.pending_state_hash) == (client.KIND_DATASET, "", None)

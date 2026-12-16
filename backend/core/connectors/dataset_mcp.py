@@ -119,9 +119,11 @@ def link_connection(engine: Engine, username: str, provider: str, approvals: dic
         engine: The app database engine.
         username: The user.
         provider: The provider slug.
-        approvals: The dataset tool modes to keep when the user deletes the
-            remote connection that served the provider. ``None`` for a new
-            link, which approves the read-only dataset tools as ``auto``.
+        approvals: The dataset tool modes to keep: ``None`` only for a new
+            link, which approves the read-only dataset tools as ``auto``. A
+            new credential for a linked provider passes ``{}``, so the modes
+            that the user set stay. A delete of the remote connection that
+            served the provider passes that connection's modes.
     """
     if provider not in PROVIDERS:
         return

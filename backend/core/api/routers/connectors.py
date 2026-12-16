@@ -31,7 +31,7 @@ from ...connectors import github, github_repo, registry, repo_hosts
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.credentials import connector_secret
-from ...connectors.dataset_mcp import link_connection, unlink_connection
+from ...connectors.dataset_mcp import is_linked, link_connection, unlink_connection
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.pruning import browse_importable
 from ...connectors.transport import label
@@ -355,6 +355,21 @@ def create_connectors_router(*, job_store) -> APIRouter:
             )
         return ConnectorListResponse(connectors=entries)
 
+    def _modes_to_keep(username: str, provider: str) -> dict[str, str] | None:
+        """Tell the dataset connection whether a credential save is a new link.
+
+        Call it before the save. A new credential for a linked provider must
+        not turn a dataset tool that the user set to ``prompt`` back to ``auto``.
+
+        Args:
+            username: The caller.
+            provider: The provider slug.
+
+        Returns:
+            ``None`` for a new link, or ``{}`` to keep the current modes.
+        """
+        return {} if is_linked(vault.engine, username, provider) else None
+
     def _redirect_uri(request: Request) -> str:
         """Resolve the OAuth callback URL for this deployment.
 
@@ -437,8 +452,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         token = body.token.strip()
         account = hf.verify_token(token)
+        known = _modes_to_keep(user.username, hf.PROVIDER)
         vault.save(user.username, hf.PROVIDER, access_token=token, auth_method="token", account_label=account)
-        link_connection(vault.engine, user.username, hf.PROVIDER)
+        link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
         return _status(user.username)
 
     @router.delete(
@@ -542,6 +558,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             raise DomainError("connectors.hf_oauth_state_invalid", status=403)
         tokens = hf.exchange_code(body.code, payload["v"], payload["r"])
         label = hf.fetch_userinfo(tokens.access_token)
+        known = _modes_to_keep(user.username, hf.PROVIDER)
         vault.save(
             user.username,
             hf.PROVIDER,
@@ -552,7 +569,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             expires_at=tokens.expires_at,
             scopes=tokens.scope,
         )
-        link_connection(vault.engine, user.username, hf.PROVIDER)
+        link_connection(vault.engine, user.username, hf.PROVIDER, approvals=known)
         return _status(user.username)
 
     @router.get(
@@ -1182,6 +1199,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """
         module = registry.get_provider(provider)
         credential = module.verify_credentials(body.fields)
+        known = _modes_to_keep(user.username, provider)
         vault.save(
             user.username,
             provider,
@@ -1189,7 +1207,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             auth_method=credential.auth_method,
             account_label=credential.account_label,
         )
-        link_connection(vault.engine, user.username, provider)
+        link_connection(vault.engine, user.username, provider, approvals=known)
         return _status(user.username)
 
     @router.delete(
@@ -1322,6 +1340,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         if payload["u"] != user.username:
             raise DomainError("connectors.oauth_state_invalid", status=403)
         tokens = generic_oauth.exchange_code(app, body.code, payload["v"], payload["r"])
+        known = _modes_to_keep(user.username, provider)
         vault.save(
             user.username,
             provider,
@@ -1332,7 +1351,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             expires_at=tokens.expires_at,
             scopes=tokens.scope,
         )
-        link_connection(vault.engine, user.username, provider)
+        link_connection(vault.engine, user.username, provider, approvals=known)
         return _status(user.username)
 
     @router.get(
