@@ -169,3 +169,62 @@ def test_result_branches_go_into_the_clone_and_github_does_not_change(mac: dict[
     config = (clone / ".git" / "config").read_text()
     assert "pushurl" not in config
     assert "hooksPath" not in config
+
+
+def _hook(clone: Path, name: str, marker: Path) -> None:
+    """Put an executable hook into the clone that writes a marker file when it runs.
+
+    Args:
+        clone: The clone folder.
+        name: The hook name.
+        marker: The file the hook writes.
+    """
+    hook = clone / ".git" / "hooks" / name
+    hook.write_text(f"#!/bin/sh\necho {name} >> '{marker}'\n")
+    hook.chmod(0o755)
+
+
+def test_a_push_into_the_clone_starts_none_of_its_hooks(mac: dict[str, Path | str], tmp_path: Path) -> None:
+    """The run's push into the clone runs no hook of the clone on the host, and leaves its files alone."""
+    clone = Path(mac["clone"])
+    marker = tmp_path / "hooks-ran"
+    for name in ("pre-receive", "update", "post-receive", "post-update", "reference-transaction"):
+        _hook(clone, name, marker)
+    _git(clone, "config", "receive.denyCurrentBranch", "updateInstead")
+    remote, environment = git_access.host_remote_and_env("credential_helper", "acme/app")
+    patch = "diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+v1\n"
+
+    push_candidates("acme/app", str(mac["local"]), [("v1", patch)], "v1", None, remote=remote, git_env=environment)
+
+    assert not marker.exists()
+    assert _git(clone, "rev-parse", "--verify", "skynet/best")
+    assert not (clone / "new.txt").exists()
+
+
+def test_reads_from_the_clone_start_none_of_its_hooks(mac: dict[str, Path | str], tmp_path: Path) -> None:
+    """The picker, the reads and the checkout archive run no hook of the clone."""
+    clone = Path(mac["clone"])
+    marker = tmp_path / "hooks-ran"
+    for name in ("reference-transaction", "post-checkout", "pre-auto-gc"):
+        _hook(clone, name, marker)
+
+    git_access.list_branches("credential_helper", "acme/app")
+    git_access.file_at("credential_helper", "acme/app", str(mac["local"]), "app.py", 1000)
+    git_access.checkout_archive("credential_helper", "acme/app", str(mac["local"]), 10**7)
+
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("link", ["objects/info/alternates", "commondir"])
+def test_a_clone_that_reads_another_repository_is_refused(
+    mac: dict[str, Path | str], tmp_path: Path, link: str
+) -> None:
+    """A clone with an alternates file or a common-dir link could serve objects from any repository on disk."""
+    other = tmp_path / "other.git"
+    _git(tmp_path, "init", "--quiet", "--bare", str(other))
+    (Path(mac["clone"]) / ".git" / link).write_text(f"{other / 'objects'}\n")
+
+    with pytest.raises(RepoFetchError, match="another folder"):
+        git_access.list_branches("credential_helper", "acme/app")
+    with pytest.raises(RepoFetchError, match="another folder"):
+        git_access.host_remote_and_env("credential_helper", "acme/app")

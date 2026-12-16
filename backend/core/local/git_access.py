@@ -69,6 +69,9 @@ _LOOKUP_TIMEOUT_SECONDS = 120.0
 _SSH_COMMAND = "ssh -o BatchMode=yes -o ConnectTimeout=15"
 # GIT_TERMINAL_PROMPT=0 does not stop an askpass program or the Git Credential Manager window.
 _NO_ASKPASS = {"GIT_ASKPASS": "", "SSH_ASKPASS": "", "GCM_INTERACTIVE": "never"}
+_CLONE_GIT = f"git -c core.hooksPath={os.devnull} -c core.fsmonitor=false"
+_CLONE_UPLOAD_PACK = f"{_CLONE_GIT} upload-pack"
+_CLONE_RECEIVE_PACK = f"{_CLONE_GIT} -c receive.denyCurrentBranch=refuse -c receive.autogc=false receive-pack"
 _NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_COMMAND": _SSH_COMMAND, **_NO_ASKPASS}
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # A symlink's blob is its target path; the GitHub contents API does not serve it as a file either.
@@ -341,17 +344,47 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
             (f"url.{GITHUB_HTTPS}/.insteadOf", f"{GITHUB_SSH}:"),
             (f"url.{GITHUB_HTTPS}/.insteadOf", f"ssh://{GITHUB_SSH}/"),
         ]
+    # Once the Mac app cloned the repository (SKY-873), the disk is the truth: branch lists, pins,
+    # reads, run checkouts and result branches all use the clone, also its commits that are not pushed (SKY-875).
+    clone = local_clone(repository)
+    if clone is not None:
+        _check_clone(clone)
+        # Git's local transport runs upload-pack and receive-pack inside the clone with the clone's own
+        # config, and clears this environment for them. The run's push must not start the clone's
+        # hooks or fsmonitor on the host, write its checked-out files, or start a gc there. A remote
+        # named by its path reads the settings under its path; a workdir's remote is "origin".
+        for name in ("origin", str(clone)):
+            config += [
+                (f"remote.{name}.uploadpack", _CLONE_UPLOAD_PACK),
+                (f"remote.{name}.receivepack", _CLONE_RECEIVE_PACK),
+            ]
     environment["GIT_CONFIG_COUNT"] = str(len(config))
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key
         environment[f"GIT_CONFIG_VALUE_{index}"] = value
-    # Once the Mac app cloned the repository (SKY-873), the disk is the truth: branch lists, pins,
-    # reads, run checkouts and result branches all use the clone, also its commits that are not pushed (SKY-875).
-    if (clone := local_clone(repository)) is not None:
+    if clone is not None:
         return str(clone), environment
     remote = f"{GITHUB_SSH}:{repository}.git" if method == "ssh" else f"{GITHUB_HTTPS}/{repository}.git"
     _check_transport(method, remote, environment)
     return remote, environment
+
+
+def _check_clone(clone: Path) -> None:
+    """Refuse a clone whose git folder reads objects or refs from another repository on disk.
+
+    Args:
+        clone: The Mac app's clone folder.
+
+    Raises:
+        RepoFetchError: When the clone has an alternates file or a common-dir link.
+    """
+    git_dir = clone / ".git"
+    for link in ("objects/info/alternates", "commondir"):
+        if (git_dir / link).exists() or (git_dir / link).is_symlink():
+            raise RepoFetchError(
+                f"The local clone at {clone} reads git objects from another folder (.git/{link}). "
+                "Skynet does not run from it. Remove that file, or clone the repository again."
+            )
 
 
 def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]) -> None:
