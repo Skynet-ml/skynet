@@ -6078,7 +6078,7 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "mcp_connection.not_found": "Esta ligação a servidor MCP não existe.",
   "mcp_connection.oauth_unsupported": "Este servidor MCP não pede um início de sessão OAuth.",
   "mcp_connection.pkce_unsupported": "Este servidor MCP não suporta PKCE com S256.",
-  "mcp_connection.provider_taken": "Outra conexão já atende {provider}. Use essa conexão ou exclua-a primeiro.",
+  "mcp_connection.provider_taken": "Outra ligação já serve {provider}. Use essa ligação ou elimine-a primeiro.",
   "mcp_connection.reauth_required": "Inicie sessão novamente no servidor MCP {name}.",
   "mcp_connection.registration_required": "Este servidor exige que o {term.appName} se registe primeiro. O proprietário tem de permitir o registo dinâmico de clientes.",
   "mcp_connection.state_expired": "A ligação de início de sessão é demasiado antiga. Comece de novo.",
