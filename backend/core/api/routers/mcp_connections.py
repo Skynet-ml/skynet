@@ -32,6 +32,7 @@ from ...billing.mcp_oauth_client import (
     CLIENT_WEB,
     DEFAULT_TOOL_APPROVAL,
     KIND_DATASET,
+    KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_FAILED,
     ConnectionView,
@@ -52,8 +53,15 @@ from ...billing.mcp_oauth_client import (
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
-from ...connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked, tool_definitions
+from ...connectors.dataset_mcp import (
+    DatasetToolsBroker,
+    dataset_provider,
+    is_linked,
+    link_connection,
+    tool_definitions,
+)
 from ...connectors.transport import label
+from ...connectors.vault import ConnectorVault
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
@@ -366,7 +374,11 @@ def create_mcp_connections_router() -> APIRouter:
         Returns:
             The directory.
         """
-        connected = {view.preset for view in list_connections(user.username) if view.status == STATUS_CONNECTED}
+        connected = {
+            view.preset
+            for view in list_connections(user.username)
+            if view.status == STATUS_CONNECTED and view.kind == KIND_REMOTE
+        }
         return McpDirectoryResponse(
             presets=[
                 McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
@@ -605,6 +617,11 @@ def create_mcp_connections_router() -> APIRouter:
     def delete_mcp_connection(connection_id: str, user: UserDep) -> Response:
         """Revoke the tokens when the server allows it, then delete the connection.
 
+        A linked dataset connector always has the connection that serves its
+        tools. So deleting a dataset connection unlinks the connector, and
+        deleting the remote connection that served it makes its dataset
+        connection again, with the same dataset tool modes.
+
         Args:
             connection_id: Connection id.
             user: The caller.
@@ -618,6 +635,13 @@ def create_mcp_connections_router() -> APIRouter:
         view = _owned(user, connection_id)
         if not disconnect(user.username, view.name):
             raise DomainError("mcp_connection.not_found", status=404)
+        provider = dataset_provider(view.kind, view.preset)
+        if provider is not None:
+            engine = connections_engine()
+            if view.kind == KIND_DATASET:
+                ConnectorVault(engine).remove(user.username, provider)
+            elif is_linked(engine, user.username, provider):
+                link_connection(engine, user.username, provider, approvals=view.tool_approvals)
         return Response(status_code=204)
 
     return router

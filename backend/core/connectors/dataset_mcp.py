@@ -106,7 +106,7 @@ def is_linked(engine: Engine, username: str, provider: str) -> bool:
     return ConnectorVault(engine).get(username, provider) is not None
 
 
-def link_connection(engine: Engine, username: str, provider: str) -> None:
+def link_connection(engine: Engine, username: str, provider: str, approvals: dict[str, str] | None = None) -> None:
     """Give a provider that the user linked its dataset connection; a no-op when it has one.
 
     A remote connection with the provider's preset already serves the provider
@@ -119,6 +119,9 @@ def link_connection(engine: Engine, username: str, provider: str) -> None:
         engine: The app database engine.
         username: The user.
         provider: The provider slug.
+        approvals: The dataset tool modes to keep when the user deletes the
+            remote connection that served the provider. ``None`` for a new
+            link, which approves the read-only dataset tools as ``auto``.
     """
     if provider not in PROVIDERS:
         return
@@ -134,7 +137,10 @@ def link_connection(engine: Engine, username: str, provider: str) -> None:
         )
         own = [row for row in rows if row.preset == provider]
         for row in own:
-            row.tool_approvals = {**DATASET_AUTO_APPROVALS, **(row.tool_approvals or {})}
+            # Only a link that the user makes runs the read-only tools
+            # unattended; a migrated link keeps its prompt modes until then.
+            if approvals is None:
+                row.tool_approvals = {**DATASET_AUTO_APPROVALS, **(row.tool_approvals or {})}
             if row.kind == KIND_DATASET:
                 # A new credential ends a ``needs_auth`` that a dead one caused.
                 row.status, row.last_error = STATUS_CONNECTED, None
@@ -151,7 +157,9 @@ def link_connection(engine: Engine, username: str, provider: str) -> None:
                     kind=KIND_DATASET,
                     status=STATUS_CONNECTED,
                     enabled=True,
-                    tool_approvals=dict(DATASET_AUTO_APPROVALS),
+                    tool_approvals=dict(DATASET_AUTO_APPROVALS)
+                    if approvals is None
+                    else {tool: mode for tool, mode in approvals.items() if tool in TOOL_NAMES},
                     client_registration=REGISTRATION_NONE,
                     created_at=now,
                     updated_at=now,
@@ -270,6 +278,26 @@ def _hf_split(ref: str) -> tuple[str, str, str]:
     return parts[0], parts[1], parts[2]
 
 
+def _hf_token(vault: ConnectorVault, username: str) -> str:
+    """Return the user's Hugging Face token.
+
+    Args:
+        vault: The connector vault.
+        username: The user.
+
+    Returns:
+        The bearer token.
+
+    Raises:
+        DomainError: 409 ``connectors.not_connected`` when the account is no
+            longer linked, so a tool never calls the Hub anonymously.
+    """
+    token = hf.current_token(vault, username)
+    if token is None:
+        raise DomainError("connectors.not_connected", status=409, provider=label(hf.PROVIDER))
+    return token
+
+
 def _browse(vault: ConnectorVault, username: str, provider: str, query: str, path: str) -> dict[str, Any]:
     """List or search one level of the provider.
 
@@ -289,7 +317,7 @@ def _browse(vault: ConnectorVault, username: str, provider: str, query: str, pat
     if len(path) > REF_MAX_CHARS:
         raise DomainError("connectors.invalid_ref", status=422)
     if provider == hf.PROVIDER:
-        token = hf.current_token(vault, username)
+        token = _hf_token(vault, username)
         if not path:
             entries = [
                 Entry(ref=d["id"], name=d["id"], kind="folder")
@@ -327,7 +355,7 @@ def _preview(vault: ConnectorVault, username: str, provider: str, ref: str) -> d
         DomainError: The provider's typed failures.
     """
     if provider == hf.PROVIDER:
-        table = hf.preview_rows(hf.current_token(vault, username), *_hf_split(ref))
+        table = hf.preview_rows(_hf_token(vault, username), *_hf_split(ref))
     else:
         table = registry.get_provider(provider).preview(connector_secret(vault, username, provider), ref)
     return {"ref": ref, **table}
@@ -372,7 +400,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         DomainError: The provider's typed failures.
     """
     if provider == hf.PROVIDER:
-        rows, column_schema = hf.import_split(hf.current_token(vault, username), *_hf_split(ref))
+        rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
     else:
         module = registry.get_provider(provider)
         rows, column_schema, _ = module.import_ref(connector_secret(vault, username, provider), ref)
@@ -527,7 +555,7 @@ def call_tool(
         # a provider fault. Its text can quote the credential, so only its type
         # goes to the log and the model gets the generic error.
         logger.warning("The %s tool %s failed: %s", provider, name, type(error).__name__)
-        fault = DomainError("connectors.provider_error", status=502, provider=label(provider), status_code=200)
+        fault = DomainError("connectors.unreachable", status=502, provider=label(provider))
         return _failure(provider, fault)
     return _text_result({"provider": label(provider), **payload, "untrusted": UNTRUSTED_NOTE}, error=False)
 

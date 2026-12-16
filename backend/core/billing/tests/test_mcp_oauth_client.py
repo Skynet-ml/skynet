@@ -1410,7 +1410,31 @@ def test_a_preset_sign_in_turns_a_dataset_row_remote_and_keeps_its_approvals(
     stored = _stored(connections, provider)
     assert connection_id == row_id == stored.id
     assert (stored.kind, stored.server_url, stored.status) == ("remote", f"{oauth_server.base}/mcp", "connected")
-    assert stored.tool_approvals == {**DATASET_AUTO_APPROVALS, "dataset_read": "prompt"}
+    assert stored.tool_approvals == {"dataset_read": "prompt"}
+
+
+@pytest.mark.parametrize("provider", ["notion", "huggingface"])
+def test_a_preset_sign_in_without_a_linked_connector_gets_no_dataset_approvals(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    """Give a new Notion or Hugging Face sign-in no dataset tool modes: only a connector link gives them."""
+    monkeypatch.setattr(settings, "mcp_linear_client_id", None)
+    monkeypatch.setitem(
+        client.PRESETS,
+        provider,
+        McpServerPreset(
+            provider, provider, f"{oauth_server.base}/mcp", "mcp_linear_client_id", "mcp_linear_client_secret"
+        ),
+    )
+
+    authorize_url = client.start_connection(
+        "alice", provider, f"{oauth_server.base}/mcp", REDIRECT_URI, preset=provider
+    )
+    callback = parse_qs(urlsplit(httpx.get(authorize_url, trust_env=False).headers["location"]).query)
+    _complete(callback["state"][0], callback["code"][0])
+
+    stored = _stored(connections, provider)
+    assert (stored.kind, stored.status, stored.tool_approvals) == ("remote", "connected", {})
 
 
 def test_a_custom_server_under_a_dataset_name_resets_the_approvals(

@@ -75,7 +75,7 @@ def test_the_copied_providers_match_the_code() -> None:
 
 
 def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Add one dataset row for each linked provider, merge a shared preset, skip a clash, and undo it all."""
+    """Add one dataset row with prompt modes for each linked provider, skip a shared preset and a clash, and undo it."""
     caplog.set_level(logging.WARNING)
     engine = create_engine(f"sqlite:///{tmp_path / 'app.db'}")
     Base.metadata.create_all(engine)
@@ -132,7 +132,6 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
         _run(connection, "upgrade")
         again = _rows(connection)
 
-    approvals = dict.fromkeys(sorted(dataset_mcp.TOOL_NAMES), "auto")
     assert set(upgraded) == {
         ("alice", "kaggle"),
         ("alice", "notion"),
@@ -148,19 +147,20 @@ def test_upgrade_downgrade_upgrade(tmp_path: Path, caplog: pytest.LogCaptureFixt
         "connected",
         1,
     )
-    assert _json(kaggle["tool_approvals"]) == approvals
+    # A link made before this change gains no unattended access: every dataset tool asks.
+    assert _json(kaggle["tool_approvals"]) == {}
     assert kaggle["client_registration"] == "none"
-    assert _json(upgraded[("bob", "work-notion")]["tool_approvals"]) == {**approvals, "dataset_read": "prompt"}
+    assert _json(upgraded[("bob", "work-notion")]["tool_approvals"]) == {"dataset_read": "prompt"}
     assert "c2 holds the name postgres" in caplog.text
     assert upgraded[("alice", "notion")]["kind"] == "remote"
-    assert _json(upgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto", **approvals}
+    assert _json(upgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
     assert _json(upgraded[("alice", "postgres")]["tool_approvals"]) == {"search": "auto"}
     assert set(downgraded) == {("alice", "notion"), ("alice", "postgres"), ("bob", "work-notion")}
     assert _json(downgraded[("bob", "work-notion")]["tool_approvals"]) == {}
     assert _json(downgraded[("alice", "notion")]["tool_approvals"]) == {"search": "auto"}
     assert "kind" not in columns
     # The downgrade drops the user's own dataset tool mode, as its docstring says.
-    assert _json(again.pop(("bob", "work-notion"))["tool_approvals"]) == approvals
+    assert _json(again.pop(("bob", "work-notion"))["tool_approvals"]) == {}
     upgraded.pop(("bob", "work-notion"))
     assert again == upgraded
 

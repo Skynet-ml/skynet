@@ -63,9 +63,10 @@ PRESETS: dict[str, McpServerPreset] = {
 DATASET_PRESETS: frozenset[str] = frozenset({"notion", "huggingface"})
 
 # The in-process dataset tools (core.connectors.dataset_mcp). They live here,
-# in a leaf module, so the OAuth client can apply their approvals too.
+# in a leaf module, next to the presets that share them.
 DATASET_TOOL_NAMES: tuple[str, str, str] = ("dataset_browse", "dataset_preview", "dataset_read")
-# The tools only read the user's own data, so a dataset connection runs them
-# without a question, as the chat's browse tool does. A user can still change
-# each mode in Settings, and a mode the user set always wins.
+# The tools only read the user's own data, so a link that the user makes runs
+# them without a question, as Codex does for a readOnlyHint tool. A link made
+# before SKY-1240 keeps the prompt mode, so no run gains unattended access
+# silently. A mode the user set in Settings always wins.
 DATASET_AUTO_APPROVALS: dict[str, str] = dict.fromkeys(DATASET_TOOL_NAMES, "auto")

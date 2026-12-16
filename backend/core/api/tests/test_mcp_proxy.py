@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from datetime import datetime
@@ -762,7 +761,7 @@ def test_a_dead_dataset_credential_needs_reauthentication(
     connections: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Answer the reconnect error of a remote row for a credential that no longer decrypts, and mark the row."""
+    """Send the user to the connectors page for a credential that no longer decrypts, and mark the row."""
     _link_provider(connections, monkeypatch, "kaggle")
     connection_id = _dataset_row(connections, "kaggle")
     with Session(connections) as session:
@@ -775,7 +774,10 @@ def test_a_dead_dataset_credential_needs_reauthentication(
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
 
     assert answer["error"]["code"] == -32001
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == {
+        "reason": "reauthentication_required",
+        "reconnect_url": f"{APP_URL}/?settings=connectors",
+    }
     assert "Kaggle" in answer["error"]["message"]
     assert _last_used(connection_id) is not None
     view = get_connection(TEST_USER.username, connection_id)
@@ -789,7 +791,7 @@ def test_a_dead_connector_credential_keeps_a_shared_preset_row_connected(
     oauth_server: OAuthServerState,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Answer a reconnect tool result, not the row's auth error, when only the Notion connector credential died."""
+    """Answer the reconnect error with the connectors page, and keep the row's working sign-in connected."""
     connection_id = _connect(api, oauth_server)
     with Session(connections) as session:
         session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
@@ -804,8 +806,12 @@ def test_a_dead_connector_credential_keeps_a_shared_preset_row_connected(
 
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}}))
 
-    assert answer["result"]["isError"] is True
-    assert json.loads(answer["result"]["content"][0]["text"])["reconnect"] is True
+    assert answer["error"]["code"] == -32001
+    assert answer["error"]["data"] == {
+        "reason": "reauthentication_required",
+        "reconnect_url": f"{APP_URL}/?settings=connectors",
+    }
+    assert "Notion" in answer["error"]["message"]
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "connected"
@@ -840,3 +846,88 @@ def test_the_settings_tool_list_of_a_shared_preset_merges_the_dataset_tools(
 
     assert listed.status_code == 200, listed.text
     assert [tool["name"] for tool in listed.json()["tools"]] == ["add", "whoami", *sorted(dataset_mcp.TOOL_NAMES)]
+
+
+def _rows(engine: Any) -> list[tuple[str, str, str | None]]:
+    """Read the test user's connections.
+
+    Args:
+        engine: The test database engine.
+
+    Returns:
+        Each row's kind, name and preset, sorted.
+    """
+    with Session(engine) as session:
+        rows = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).all()
+        return sorted((row.kind, row.name, row.preset) for row in rows)
+
+
+def test_the_directory_marks_a_preset_connected_only_for_a_remote_row(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+) -> None:
+    """Keep the Notion and Hugging Face presets unconnected when only their dataset rows exist."""
+    _dataset_row(connections, "notion")
+    _dataset_row(connections, "huggingface")
+
+    presets = {item["name"]: item["connected"] for item in api.get("/mcp/connections/directory").json()["presets"]}
+
+    assert presets["notion"] is False
+    assert presets["huggingface"] is False
+
+
+def test_deleting_a_dataset_row_unlinks_its_connector(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Remove the connector credential with its dataset row, so no linked connector is left without tools."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+
+    answer = api.delete(f"/mcp/connections/{connection_id}")
+
+    assert answer.status_code == 204
+    assert ConnectorVault(connections).get(TEST_USER.username, "kaggle") is None
+    assert _rows(connections) == []
+
+
+def test_deleting_a_shared_preset_row_keeps_the_dataset_tools_of_a_linked_connector(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Make the dataset row again, with the row's dataset modes, when the deleted Notion row served the tools."""
+    connection_id = _connect(api, oauth_server)
+    approvals = {"add": "auto", "dataset_read": "auto", "dataset_browse": "approve"}
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update(
+            {"preset": "notion", "tool_approvals": approvals}
+        )
+        session.commit()
+    _link_provider(connections, monkeypatch, "notion")
+
+    answer = api.delete(f"/mcp/connections/{connection_id}")
+
+    assert answer.status_code == 204
+    assert ConnectorVault(connections).get(TEST_USER.username, "notion") is not None
+    assert _rows(connections) == [(KIND_DATASET, "notion", "notion")]
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).one()
+        assert (row.status, row.tool_approvals) == ("connected", {"dataset_read": "auto", "dataset_browse": "approve"})
+
+
+def test_deleting_a_shared_preset_row_of_an_unlinked_connector_leaves_no_row(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Make no dataset row when the user did not link the provider."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
+        session.commit()
+
+    assert api.delete(f"/mcp/connections/{connection_id}").status_code == 204
+    assert _rows(connections) == []

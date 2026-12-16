@@ -21,7 +21,9 @@ and ``data.reconnect_url``, the web connectors page for the connection.
 A dataset connection (SKY-1240) has no token and no server: the route serves
 its tools in process with :class:`DatasetToolsBroker`, under the same policy.
 A Notion or Hugging Face connection also serves the dataset tools of its
-provider when the user linked that provider.
+provider when the user linked that provider. A dead connector credential
+answers ``reauthentication_required`` with the connectors page alone as
+``data.reconnect_url``, because only that page renews the credential.
 
 ``guest_model_proxy.MCP_PATH`` is also ``/v1/mcp/``, but that path lives on the
 in-sandbox guest proxy, not on this API.
@@ -64,7 +66,7 @@ from ...billing.mcp_oauth_client import (
     touch_connection,
 )
 from ...config import settings
-from ...connectors.dataset_mcp import DatasetToolsBroker, dataset_provider, is_linked
+from ...connectors.dataset_mcp import DatasetCredentialError, DatasetToolsBroker, dataset_provider, is_linked
 from ...i18n_en import t_en
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
@@ -145,7 +147,7 @@ def reconnect_url(connection_id: str, app_url: str | None = None) -> str:
     return f"{(app_url or settings.app_public_url).rstrip('/')}/?{query}"
 
 
-def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str) -> Response:
+def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str, url: str | None = None) -> Response:
     """Answer an auth failure with its reason and the page where the user signs in again.
 
     Args:
@@ -153,11 +155,13 @@ def _auth_error(identity: Any, view: ConnectionView, reason: str, message: str) 
         view: The connection.
         reason: ``missing_link``, ``oauth_upgrade_required`` or ``reauthentication_required``.
         message: A token-free English message.
+        url: The page where the user signs in again. The default is the
+            connection's own page.
 
     Returns:
         The JSON-RPC error answer.
     """
-    data = {"reason": reason, "reconnect_url": reconnect_url(view.id)}
+    data = {"reason": reason, "reconnect_url": url or reconnect_url(view.id)}
     return _reply(identity, error=_error(_AUTH_REQUIRED, message, data))
 
 
@@ -300,8 +304,6 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
     engine = connections_engine()
     broker = remote
     if provider is not None and is_linked(engine, user.username, provider):
-        # A dead connector credential stays a tool error here: this row's own
-        # token still works, and its sign-in cannot renew the connector's.
         broker = DatasetToolsBroker(
             engine,
             user.username,
@@ -309,6 +311,7 @@ def _serve(user: AuthenticatedUser, connection_id: str, raw: bytes) -> Response:
             check_admission=lambda: None,
             remote=remote,
             deadline_seconds=DEFAULT_TIMEOUT_SECONDS,
+            reconnect_errors=True,
         )
     return _dispatch(message, view, broker, user.username, token)
 
@@ -354,6 +357,11 @@ def _dispatch(
     identity = message.get("id")
     try:
         answer = broker.dispatch(message)
+    except DatasetCredentialError as error:
+        # The connector credential died, not this row's sign-in: the row's own
+        # token still works, so it stays connected, and only the connectors
+        # page can renew the credential.
+        return _auth_error(identity, view, REAUTHENTICATION_REQUIRED, str(error), reconnect_url(""))
     except McpEndpointAuthError as error:
         if error.insufficient_scope:
             return _auth_error(identity, view, OAUTH_UPGRADE_REQUIRED, str(error))

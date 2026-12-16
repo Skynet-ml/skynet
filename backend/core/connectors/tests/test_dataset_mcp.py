@@ -156,6 +156,35 @@ def test_an_unlinked_provider_asks_for_a_reconnect(connections: Any, monkeypatch
     assert dataset_mcp.is_linked(connections, "alice", "kaggle") is False
 
 
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("dataset_browse", {}),
+        ("dataset_browse", {"path": "user/data"}),
+        ("dataset_preview", {"ref": "user/data/default/train"}),
+        ("dataset_read", {"ref": "user/data/default/train"}),
+    ],
+)
+def test_an_unlinked_hugging_face_account_is_not_connected(
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tool: str,
+    arguments: dict[str, Any],
+) -> None:
+    """Ask for a reconnect, and make no anonymous Hub call, when the Hugging Face link is gone."""
+    calls: list[str] = []
+    for name in ("search_datasets", "list_splits", "preview_rows", "import_split"):
+        monkeypatch.setattr(dataset_mcp.hf, name, lambda *args, name=name: calls.append(name))
+
+    result = dataset_mcp.call_tool(connections, "alice", "huggingface", tool, arguments)
+
+    assert (_payload(result)["code"], _payload(result)["reconnect"]) == ("connectors.not_connected", True)
+    assert "Hugging Face" in _payload(result)["message"]
+    assert calls == []
+    with pytest.raises(dataset_mcp.DatasetCredentialError):
+        dataset_mcp.call_tool(connections, "alice", "huggingface", tool, arguments, reconnect_errors=True)
+
+
 def test_a_tool_outside_the_roster_is_refused(linked: Any) -> None:
     """Refuse a tool name that the dataset roster does not have."""
     engine, _ = linked
@@ -260,7 +289,8 @@ def test_a_provider_fault_is_a_generic_error_without_the_secret(
         result = _rpc(broker, "tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}})
 
     assert result["isError"] is True
-    assert (_payload(result)["code"], _payload(result)["reconnect"]) == ("connectors.provider_error", False)
+    assert (_payload(result)["code"], _payload(result)["reconnect"]) == ("connectors.unreachable", False)
+    assert "HTTP" not in _payload(result)["message"]
     assert SECRET not in json.dumps(result)
     assert SECRET not in caplog.text
     assert "RuntimeError" in caplog.text

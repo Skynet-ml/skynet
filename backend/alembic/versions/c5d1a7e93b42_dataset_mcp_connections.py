@@ -7,13 +7,14 @@ Create Date: 2026-12-15 12:00:00.000000
 ``mcp_server_connections`` gets a ``kind`` column: ``remote`` or ``dataset``.
 Each linked dataset connector in ``user_connectors`` gets one ``dataset`` row,
 named after its provider, with no server URL and no tokens: the credential
-stays in the connector vault. The built-in dataset tools run unattended, so
-the row approves them as ``auto``.
+stays in the connector vault. The user linked these connectors before the
+dataset tools existed, so the row gives no approvals: each dataset tool asks
+first, and no run gains unattended access silently. Only a new link approves
+the read-only dataset tools as ``auto``.
 
 A Notion or Hugging Face remote connection with the provider's preset, under
 any name, already serves that provider (one connection for each provider), so
-it gets the ``auto`` approvals of the dataset tools instead of a second row. A
-mode that the row already has stays. Another row with the provider's name
+it gets no second row, and its approvals stay as they are. Another row with the provider's name
 keeps its name, and the provider gets no row; the log names the skipped pairs.
 A dataset row has no OAuth client, so its ``client_registration`` is ``none``.
 
@@ -92,7 +93,7 @@ def _tables() -> tuple[sa.TableClause, sa.TableClause]:
 
 
 def upgrade() -> None:
-    """Add the column, then one dataset row or the dataset approvals for each linked provider."""
+    """Add the column, then one dataset row for each linked provider that no preset row serves."""
     op.add_column(_TABLE, sa.Column("kind", sa.String(16), nullable=False, server_default="remote"))
     connections, vault = _tables()
     bind = op.get_bind()
@@ -100,20 +101,11 @@ def upgrade() -> None:
         sa.select(vault.c.username, vault.c.provider).where(vault.c.provider.in_(_TITLES)).distinct()
     ).all()
     now = datetime.now(UTC)
-    approvals = dict.fromkeys(_TOOLS, "auto")
     for username, provider in linked:
         own = bind.execute(
-            sa.select(connections.c.id, connections.c.tool_approvals).where(
-                connections.c.username == username, connections.c.preset == provider
-            )
-        ).all()
-        for row in own:
-            bind.execute(
-                connections.update()
-                .where(connections.c.id == row.id)
-                .values(tool_approvals={**approvals, **(row.tool_approvals or {})})
-            )
-        if own:
+            sa.select(connections.c.id).where(connections.c.username == username, connections.c.preset == provider)
+        ).first()
+        if own is not None:
             continue
         clash = bind.execute(
             sa.select(connections.c.id).where(connections.c.username == username, connections.c.name == provider)
@@ -132,7 +124,7 @@ def upgrade() -> None:
                 kind="dataset",
                 status="connected",
                 enabled=True,
-                tool_approvals=approvals,
+                tool_approvals={},
                 client_registration="none",
                 created_at=now,
                 updated_at=now,
@@ -145,8 +137,8 @@ def downgrade() -> None:
 
     A remote row loses the dataset tool approvals, also ones that the user
     set after the upgrade: the old code has no dataset tools. A later upgrade
-    makes the dataset rows again, enabled and with ``auto`` approvals, so it
-    turns on again a dataset connection that the user turned off.
+    makes the dataset rows again, enabled and with no approvals, so it turns
+    on again a dataset connection that the user turned off.
     """
     connections, _vault = _tables()
     bind = op.get_bind()

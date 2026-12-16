@@ -1765,8 +1765,12 @@ class ModelGateway:
                         check_admission=self.runtime.check_admission,
                         authorize_tool=gate,
                     )
-                broker = remote
+                broker: McpToolsBroker
                 if provider is not None and (remote is None or is_linked(connections_engine(), username, provider)):
+                    # Only a dataset connection raises on a dead credential, so
+                    # the run log asks the user to reconnect it. A shared row
+                    # keeps its working remote sign-in, so there it stays a
+                    # tool error.
                     broker = DatasetToolsBroker(
                         connections_engine(),
                         username,
@@ -1774,8 +1778,12 @@ class ModelGateway:
                         check_admission=self.runtime.check_admission,
                         remote=remote,
                         authorize_tool=gate,
+                        reconnect_errors=remote is None,
                     )
-                assert broker is not None
+                elif remote is not None:
+                    broker = remote
+                else:
+                    raise McpOAuthError("mcp_connection.unknown_connector", 404, name=name)
                 self._connectors[token] = broker
                 self._connector_tokens[name] = token
             routes[name] = {"url": self.url, "token": token}

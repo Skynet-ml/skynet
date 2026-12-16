@@ -56,7 +56,7 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
-from .mcp_server_presets import DATASET_AUTO_APPROVALS, DATASET_PRESETS, PRESETS
+from .mcp_server_presets import PRESETS
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
@@ -996,8 +996,6 @@ def finish_connection(username: str, connection_id: str, handle: str) -> str:
         # under the same name to another URL must not let a tool run unasked.
         if row.server_url != credentials["server_url"] and not upgrade:
             row.tool_approvals = {}
-        if credentials.get("preset") in DATASET_PRESETS:
-            row.tool_approvals = {**DATASET_AUTO_APPROVALS, **(row.tool_approvals or {})}
         row.kind = KIND_REMOTE
         row.server_url = credentials["server_url"]
         row.credentials_encrypted = _encrypt(credentials)
