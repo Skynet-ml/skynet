@@ -558,6 +558,8 @@ body[data-starting] .timeline {
 /* The error's row closes as the error fades, so no gap is left behind. */
 .tl-error {
   display: grid;
+  /* Without the zero minimum the column grows to fit the one-line error and pushes its buttons out. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   transition: grid-template-rows 360ms cubic-bezier(0.32, 0.72, 0, 1),
     padding-block 360ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease;
