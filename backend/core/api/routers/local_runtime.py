@@ -1,7 +1,7 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills`` and ``GET``/``PUT /local/git-access``
-exist only in local mode. Hosted deployments answer 404 and leave them out of
+``GET /local/status``, ``GET /local/skills``, ``GET``/``PUT /local/git-access`` and
+the git-access repository and branch lists exist only in local mode. Hosted deployments answer 404 and leave them out of
 the OpenAPI schema, so the public API contract is the same with or without
 local mode.
 """
@@ -11,10 +11,12 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from ...config import settings
+from ...connectors.github import REPO_NAME
+from ...connectors.github_repo import RepoFetchError
 from ...local import git_access
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
@@ -41,12 +43,28 @@ def require_local_mode() -> None:
         raise DomainError("local.not_available", status=404)
 
 
+def _picked_method() -> git_access.GitMethod:
+    """Read the git access method that the picker lists use.
+
+    Returns:
+        The saved method.
+
+    Raises:
+        HTTPException: 409 when no method is saved for this Mac.
+    """
+    method = git_access.saved_method(settings.local_state_dir)
+    if method is None:
+        raise HTTPException(status_code=409, detail="Pick how this Mac signs in to GitHub first.")
+    return method
+
+
 def create_local_runtime_router() -> APIRouter:
     """Build the local-mode status router.
 
     Returns:
-        A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``
-        and ``GET``/``PUT /local/git-access``.
+        A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
+        ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
+        ``GET /local/git-access/branches``.
     """
     router = APIRouter()
 
@@ -126,5 +144,50 @@ def create_local_runtime_router() -> APIRouter:
             raise DomainError("local.not_available", status=404)
         await asyncio.to_thread(git_access.save_method, settings.local_state_dir, choice.method)
         return {"selected": choice.method}
+
+    @router.get("/local/git-access/repos", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def local_git_repositories(
+        user: AuthenticatedUserDep, search: Annotated[str, Query(max_length=200)] = ""
+    ) -> dict[str, Any]:
+        """List the repositories the picker offers, with the Mac's own git (SKY-1249).
+
+        Args:
+            user: The signed-in local user.
+            search: Search words, or ``owner/name``.
+
+        Returns:
+            ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``.
+
+        Raises:
+            HTTPException: 409 when no method is saved, 502 when the Mac's git or ``gh`` fails.
+        """
+        method = _picked_method()
+        try:
+            repositories = await asyncio.to_thread(git_access.list_repositories, method, search)
+        except RepoFetchError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        return {"repositories": repositories}
+
+    @router.get("/local/git-access/branches", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def local_git_branches(
+        user: AuthenticatedUserDep, repo: Annotated[str, Query(pattern=REPO_NAME.pattern)]
+    ) -> dict[str, Any]:
+        """List a repository's branches with the Mac's own git (SKY-1249).
+
+        Args:
+            user: The signed-in local user.
+            repo: The repository as ``owner/name``.
+
+        Returns:
+            ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``.
+
+        Raises:
+            HTTPException: 409 when no method is saved, 502 when the Mac's git cannot read the repository.
+        """
+        method = _picked_method()
+        try:
+            return await asyncio.to_thread(git_access.list_branches, method, repo)
+        except RepoFetchError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
 
     return router

@@ -23,14 +23,16 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Literal, get_args
+from typing import Any, Literal, get_args
 
+from ..connectors.github import BRANCH_LIMIT, REPO_LIMIT, REPO_NAME, _matches, _repo_summary
 from ..connectors.github_repo import RepoFetchError
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
@@ -59,6 +61,21 @@ def _gh_path() -> str | None:
         Its path, or ``None`` when the GitHub CLI is not installed.
     """
     return shutil.which("gh", path=os.pathsep.join([os.environ.get("PATH", ""), *_EXTRA_PATH]))
+
+
+def _require_gh() -> str:
+    """Find the ``gh`` program, or stop with the sign-in advice.
+
+    Returns:
+        Its path.
+
+    Raises:
+        RepoFetchError: When the GitHub CLI is not installed.
+    """
+    gh = _gh_path()
+    if gh is None:
+        raise RepoFetchError(f"The GitHub CLI (gh) is not installed on this Mac. {NO_ACCESS_ADVICE}")
+    return gh
 
 
 def _run(
@@ -210,9 +227,7 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     }
     config: list[tuple[str, str]] = []
     if method == "gh":
-        gh = _gh_path()
-        if gh is None:
-            raise RepoFetchError(f"The GitHub CLI (gh) is not installed on this Mac. {NO_ACCESS_ADVICE}")
+        gh = _require_gh()
         key = f"credential.{GITHUB_HTTPS}.helper"
         # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
         config += [(key, ""), (key, f"!{shlex.quote(gh)} auth git-credential")]
@@ -301,6 +316,68 @@ def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
     return RepoFetchError(f"{error} This Mac's git used {_LABELS[method]}. {NO_ACCESS_ADVICE}")
 
 
+def _lookup(argv: list[str], method: GitMethod, environment: dict[str, str] | None = None) -> str:
+    """Run one read command against GitHub and return its output.
+
+    Args:
+        argv: The command line; its first two words name the command in errors.
+        method: The method the command uses, for the sign-in advice.
+        environment: The method's git environment, if any.
+
+    Returns:
+        The command's standard output.
+
+    Raises:
+        RepoFetchError: When the program is missing, runs out of time, or fails.
+    """
+    program = Path(argv[0]).name
+    command = f"{program} {argv[1]}"
+    try:
+        result = _run(argv, _LOOKUP_TIMEOUT_SECONDS, environment)
+    except subprocess.TimeoutExpired as error:
+        raise access_error(RepoFetchError(f"{command} ran out of time."), method) from error
+    except OSError as error:
+        raise RepoFetchError(f"{program} is not installed on this Mac.") from error
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout).strip().splitlines()
+        raise access_error(RepoFetchError(f"{command} failed: {detail[-1] if detail else 'no output'}"), method)
+    return result.stdout
+
+
+def _ls_remote(method: GitMethod, repository: str, *patterns: str, symref: bool = False) -> list[tuple[str, str]]:
+    """List a repository's refs with ``git ls-remote`` and the method's remote.
+
+    Args:
+        method: The picked method.
+        repository: ``owner/name`` on github.com.
+        *patterns: The refs to list.
+        symref: Also report the branch that ``HEAD`` points to.
+
+    Returns:
+        ``(value, ref)`` pairs; a symref line gives ``("ref: refs/heads/<name>", "HEAD")``.
+
+    Raises:
+        RepoFetchError: When git cannot read the repository.
+    """
+    remote, environment = remote_and_env(method, repository)
+    argv = ["git", "ls-remote", *(["--symref"] if symref else []), remote, *patterns]
+    lines = _lookup(argv, method, environment).splitlines()
+    return [(parts[0], parts[1].strip()) for line in lines if len(parts := line.split("\t")) == 2]
+
+
+def _default_branch(refs: list[tuple[str, str]]) -> str | None:
+    """Read the default branch from a ``--symref`` listing.
+
+    Args:
+        refs: The listing from :func:`_ls_remote`.
+
+    Returns:
+        The branch ``HEAD`` points to, or ``None`` for an empty repository.
+    """
+    prefix = "ref: refs/heads/"
+    return next((value.removeprefix(prefix) for value, ref in refs if ref == "HEAD" and value.startswith(prefix)), None)
+
+
 def resolve_commit(method: GitMethod, repository: str, branch: str | None) -> str:
     """Pin a branch, or the default branch, to its current commit with ``git ls-remote``.
 
@@ -315,28 +392,79 @@ def resolve_commit(method: GitMethod, repository: str, branch: str | None) -> st
     Raises:
         RepoFetchError: When git cannot read the repository, or the branch does not exist.
     """
-    remote, environment = remote_and_env(method, repository)
     ref = f"refs/heads/{branch}" if branch else "HEAD"
-    try:
-        result = _run(["git", "ls-remote", remote, ref], _LOOKUP_TIMEOUT_SECONDS, environment)
-    except subprocess.TimeoutExpired as error:
-        raise access_error(RepoFetchError("git ls-remote ran out of time."), method) from error
-    except OSError as error:
-        raise RepoFetchError("git is not installed on this Mac.") from error
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip().splitlines()
-        raise access_error(RepoFetchError(f"git ls-remote failed: {detail[-1] if detail else 'no output'}"), method)
     # ls-remote also lists refs that only end with the pattern, such as refs/remotes/origin/HEAD.
-    commit = next(
-        (
-            parts[0]
-            for line in result.stdout.splitlines()
-            if len(parts := line.split("\t")) == 2 and parts[1].strip() == ref
-        ),
-        "",
-    )
+    commit = next((value for value, name in _ls_remote(method, repository, ref) if name == ref), "")
     if len(commit) != 40:
         if branch is None:
             raise RepoFetchError(f"{repository} has no default branch (the repository may be empty).")
         raise RepoFetchError(f"{repository} has no branch '{branch}'.")
     return commit
+
+
+def list_branches(method: GitMethod, repository: str) -> dict[str, Any]:
+    """List a repository's branches for the picker with one ``git ls-remote``, as Claude Code does.
+
+    Args:
+        method: The picked method.
+        repository: ``owner/name`` on github.com.
+
+    Returns:
+        ``{"default_branch": str | None, "branches": [name, ...]}``: up to
+        ``BRANCH_LIMIT`` names, plus the default branch when the cap cut it,
+        the same as the hosted picker.
+
+    Raises:
+        RepoFetchError: When git cannot read the repository.
+    """
+    refs = _ls_remote(method, repository, "HEAD", "refs/heads/*", symref=True)
+    default = _default_branch(refs)
+    branches = [ref.removeprefix("refs/heads/") for value, ref in refs if ref.startswith("refs/heads/")][:BRANCH_LIMIT]
+    if default and default not in branches:
+        branches.insert(0, default)
+    return {"default_branch": default, "branches": branches}
+
+
+def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
+    """List the repositories the picker offers, with the hosted picker's search rules.
+
+    Only ``gh`` can list an account's repositories; git and ssh read one
+    repository at a time. So every method offers a typed ``owner/name`` that
+    the Mac's git can read, and ``gh`` adds the account's list from ``gh api``.
+
+    Args:
+        method: The picked method.
+        search: Case-insensitive words, or ``owner/name``.
+
+    Returns:
+        Repository summaries, most recently pushed first.
+
+    Raises:
+        RepoFetchError: When ``gh`` is missing, signed out, or fails.
+    """
+    needle = search.strip()
+    repos: list[dict[str, Any]] = []
+    if method == "gh":
+        argv = [_require_gh(), "api", "--hostname", "github.com", "--method", "GET", "user/repos"]
+        fields = {"per_page": REPO_LIMIT, "sort": "pushed", "affiliation": "owner,collaborator,organization_member"}
+        for key, value in fields.items():
+            argv += ["-f", f"{key}={value}"]
+        try:
+            body = json.loads(_lookup(argv, "gh"))
+        except ValueError as error:
+            raise access_error(RepoFetchError("gh api returned no repository list."), "gh") from error
+        # A search of only punctuation has no words; it must match nothing, not everything.
+        words = [word for word in re.split(r"[\W_]+", needle.lower()) if word] or ([needle.lower()] if needle else [])
+        repos = [
+            _repo_summary(repo)
+            for repo in (body if isinstance(body, list) else [])
+            if isinstance(repo, dict) and isinstance(repo.get("full_name"), str) and _matches(repo, words)
+        ]
+    if REPO_NAME.match(needle) and not any(repo["full_name"].lower() == needle.lower() for repo in repos):
+        try:
+            default = _default_branch(_ls_remote(method, needle, "HEAD", symref=True))
+        except RepoFetchError:
+            # git words a missing and a refused repository the same, so the picker leaves both out, as the hosted one does.
+            return repos
+        repos.insert(0, _repo_summary({"full_name": needle, "default_branch": default}))
+    return repos
