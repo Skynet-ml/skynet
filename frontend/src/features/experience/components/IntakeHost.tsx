@@ -211,15 +211,12 @@ export function IntakeHost() {
  * The tour's subscriptions stop: the first-start question for a new user. Seeing it counts as the
  * answer "remote" until the user picks a CLI, so the question never comes again after the tour.
  */
-function SubscriptionsStop({ onDone }: { onDone: () => void }) {
+function SubscriptionsStop() {
   React.useEffect(() => {
     if (readCliConnectAnswer() === null) writeCliConnectAnswer("remote");
   }, []);
   return (
-    <CliTerminal
-      onPick={() => writeCliConnectAnswer("connect")}
-      onDone={onDone}
-    />
+    <CliTerminal onPick={() => writeCliConnectAnswer("connect")} />
   );
 }
 
@@ -559,7 +556,7 @@ function IntakeSurface() {
         );
       }
       default:
-        return stop.id === "subscriptions" ? <SubscriptionsStop onDone={goNext} /> : null;
+        return stop.id === "subscriptions" ? <SubscriptionsStop /> : null;
     }
   };
 

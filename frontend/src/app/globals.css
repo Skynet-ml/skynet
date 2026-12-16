@@ -1972,7 +1972,7 @@ table {
 /* A stable search viewport keeps the field and slider still as results change. */
 .model-search-list {
   height: min(
-    18rem,
+    26rem,
     max(
       0px,
       calc(

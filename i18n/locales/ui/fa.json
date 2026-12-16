@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "در حال ارسال کد…",
   "localUsage.terminal.signedIn": "وارد {cli} شدید.",
   "localUsage.terminal.reading": "در حال خواندن مصرف اشتراک {cli}…",
+  "localUsage.terminal.foundNotConnected": "{cli} را دارید. یک بار وارد شوید تا به Skynet وصل شود.",
+  "localUsage.terminal.foundOnMac": "روی این Mac پیدا شد",
+  "localUsage.terminal.pageOpened": "صفحهٔ ورود در مرورگر شما باز شد.",
   "localUsage.terminal.notInstalled": "{cli} هنوز روی این Mac نیست. اتصال آن را نصب می‌کند.",
   "localUsage.terminal.connect": "اتصال {cli}",
-  "localUsage.terminal.copyLink": "کپی پیوند ورود",
   "localUsage.terminal.copyCode": "کپی کد",
   "localUsage.terminal.copied": "کپی شد",
-  "localUsage.terminal.done": "تمام",
   "localUsage.connect.title": "از CLI‌ای استفاده کنید که برایش پول می‌دهید؟"
 }

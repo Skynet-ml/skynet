@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "कोड भेजा जा रहा है…",
   "localUsage.terminal.signedIn": "{cli} में साइन इन हो गया।",
   "localUsage.terminal.reading": "आपके {cli} प्लान का उपयोग पढ़ा जा रहा है…",
+  "localUsage.terminal.foundNotConnected": "आपके पास {cli} है। इसे Skynet से जोड़ने के लिए एक बार साइन इन करें।",
+  "localUsage.terminal.foundOnMac": "इस Mac पर मिला",
+  "localUsage.terminal.pageOpened": "साइन-इन पेज आपके ब्राउज़र में खुल गया।",
   "localUsage.terminal.notInstalled": "{cli} अभी इस Mac पर नहीं है। जोड़ने पर यह इंस्टॉल होगा।",
   "localUsage.terminal.connect": "{cli} जोड़ें",
-  "localUsage.terminal.copyLink": "साइन-इन लिंक कॉपी करें",
   "localUsage.terminal.copyCode": "कोड कॉपी करें",
   "localUsage.terminal.copied": "कॉपी हो गया",
-  "localUsage.terminal.done": "हो गया",
   "localUsage.connect.title": "जिस CLI के लिए आप पहले से भुगतान करते हैं, उसका उपयोग करें?"
 }

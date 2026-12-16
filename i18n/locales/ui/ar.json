@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "جارٍ إرسال الرمز…",
   "localUsage.terminal.signedIn": "تم تسجيل الدخول إلى {cli}.",
   "localUsage.terminal.reading": "جارٍ قراءة استخدام خطة {cli}…",
+  "localUsage.terminal.foundNotConnected": "لديك {cli}. سجّل الدخول مرة واحدة لربطه بـ Skynet.",
+  "localUsage.terminal.foundOnMac": "موجود على هذا الـ Mac",
+  "localUsage.terminal.pageOpened": "فُتحت صفحة تسجيل الدخول في متصفحك.",
   "localUsage.terminal.notInstalled": "{cli} غير مثبت على هذا الـ Mac بعد. الربط يثبّته.",
   "localUsage.terminal.connect": "ربط {cli}",
-  "localUsage.terminal.copyLink": "نسخ رابط تسجيل الدخول",
   "localUsage.terminal.copyCode": "نسخ الرمز",
   "localUsage.terminal.copied": "تم النسخ",
-  "localUsage.terminal.done": "تم",
   "localUsage.connect.title": "هل تستخدم CLI تدفع مقابله بالفعل؟"
 }

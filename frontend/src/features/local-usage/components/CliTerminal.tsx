@@ -9,7 +9,8 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ArrowClockwise, ArrowRight, ArrowSquareOut, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
+import { AccountInfo } from "./AccountInfo";
+import { ArrowClockwise, ArrowRight, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -21,6 +22,7 @@ import {
   loadLoginFolders,
   postCliLoginCode,
   readSetups,
+  useLocalCliUsage,
   setUpClis,
   subscribeSetups,
   type CliSetup,
@@ -59,6 +61,23 @@ export function setupStatusKey(setup: CliSetup): MessageKey {
 /** Whether the CLI is signed in, by its setup or its last folder read. */
 export function setupSignedIn(setup: CliSetup): boolean {
   return setup.step === "done" || (setup.step === "idle" && setup.folder === "signed_in");
+}
+
+// A sign-in page opens one time: the terminal can remount while its sign-in runs.
+const openedPages = new Set<string>();
+
+/** Forget the opened sign-in pages, so a test starts as a new app. */
+export function resetOpenedPagesForTests(): void {
+  openedPages.clear();
+}
+
+/** The coding CLIs whose binary is on this Mac, as the Mac app reports them; none in a browser. */
+function useClisOnHost(): readonly string[] {
+  const [found, setFound] = useState<readonly string[]>([]);
+  useEffect(() => {
+    void window.skynetDesktop?.clisOnHost?.().then(setFound, () => {});
+  }, []);
+  return found;
 }
 
 type Tone = "run" | "ok" | "err" | "dim";
@@ -198,6 +217,14 @@ function CodePrompt({ cli }: { cli: CliProvider }) {
 function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; reading: boolean }) {
   const name = cliLabel(cli);
   const { step } = setup;
+  // Codex has one fixed page URL, so its device code is what tells one attempt from the next.
+  const page = step === "signing_in" && (cli !== "codex" || setup.userCode) ? setup.url : null;
+  const attempt = page && `${page} ${setup.userCode ?? ""}`;
+  useEffect(() => {
+    if (!page || !attempt || openedPages.has(attempt)) return;
+    openedPages.add(attempt);
+    window.open(page, "_blank", "noopener,noreferrer");
+  }, [page, attempt]);
   return (
     <div data-cli={cli} className="flex flex-col gap-0.5">
       {step === "waiting" && <Line tone="dim">{msg("localUsage.terminal.waiting")}</Line>}
@@ -210,30 +237,7 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "signing_in" && !setup.url && <Line tone="run">{msg("localUsage.terminal.starting")}</Line>}
       {step === "signing_in" && setup.url && (
         <>
-          <Line
-            tone="dim"
-            title={setup.url}
-            actions={
-              <>
-                <CopyButton
-                  text={setup.url}
-                  ariaLabel={msg("localUsage.terminal.copyLink")}
-                  copiedAriaLabel={msg("localUsage.terminal.copied")}
-                  size="icon-xs"
-                  className={ACTION_CLASS}
-                  data-terminal-action
-                  autoTooltip
-                />
-                <Button asChild size="icon-xs" variant="ghost" className={ACTION_CLASS} data-terminal-action aria-label={msg("localUsage.signInLink")}>
-                  <a href={setup.url} target="_blank" rel="noreferrer">
-                    <ArrowSquareOut className="size-3.5" aria-hidden="true" />
-                  </a>
-                </Button>
-              </>
-            }
-          >
-            {setup.url}
-          </Line>
+          <Line tone="dim">{msg("localUsage.terminal.pageOpened")}</Line>
           {setup.userCode && (
             <Line
               tone="dim"
@@ -303,21 +307,26 @@ function typingElsewhere(): boolean {
 function CliMenu({
   clis,
   setups,
+  onHost,
   onPick,
 }: {
   clis: readonly CliProvider[];
+  onHost: readonly string[];
   setups: Readonly<Record<CliProvider, CliSetup>>;
   onPick: (cli: CliProvider) => void;
 }) {
   // Until the user moves, the first CLI that is not signed in leads, also once the folder reads arrive.
   const [moved, setActive] = useState<number | null>(null);
-  const active = moved !== null ? Math.min(moved, clis.length - 1) : Math.max(0, clis.findIndex((cli) => !setupSignedIn(setups[cli])));
+  const report = useLocalCliUsage();
+  const open = clis.flatMap((cli, index) => (setupSignedIn(setups[cli]) ? [] : [index]));
+  const active = moved !== null && open.includes(moved) ? moved : (open[0] ?? 0);
   const pickable = (cli: CliProvider) => !setupSignedIn(setups[cli]) && !RUNNING_STEPS.has(setups[cli].step);
   const onKeyDown = (event: KeyboardEvent<HTMLUListElement>) => {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const delta = event.key === "ArrowDown" ? 1 : -1;
-      setActive((active + delta + clis.length) % clis.length);
+      // The arrows stop only on a CLI that can still connect.
+      setActive(open[(open.indexOf(active) + delta + open.length) % open.length] ?? active);
     } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       const cli = clis[active];
@@ -384,7 +393,14 @@ function CliMenu({
               >
                 {RUNNING_STEPS.has(setup.step) && setup.step !== "waiting" && <Spinner size="xs" />}
                 {signedIn && <Check className="size-3.5" aria-hidden="true" />}
-                {msg(setupStatusKey(setup))}
+                {msg(
+                  setup.step === "idle" && setup.folder === "not_installed" && onHost.includes(cli)
+                    ? "localUsage.terminal.foundOnMac"
+                    : setupStatusKey(setup),
+                )}
+                {signedIn && (
+                  <AccountInfo cli={cli} account={report.report?.clis.find((entry) => entry.cli === cli)?.quota.account ?? null} />
+                )}
               </span>
             </li>
           );
@@ -405,7 +421,6 @@ export function CliTerminal({
   clis = SETUP_CLIS,
   reading = false,
   onPick,
-  onDone,
   locked = false,
   autoConnect = false,
   className,
@@ -415,8 +430,6 @@ export function CliTerminal({
   reading?: boolean;
   /** The user picked a CLI to connect. */
   onPick?: (cli: CliProvider) => void;
-  /** Leave after a CLI signed in; absent hides the button. */
-  onDone?: () => void;
   /** A sign-out of the CLI still runs, so no connect may start. */
   locked?: boolean;
   /** Start the sign-in of the first installed, signed-out CLI at once, one time per app session. */
@@ -431,14 +444,13 @@ export function CliTerminal({
     if (unread) void loadLoginFolders();
   }, []);
   const single = clis.length === 1 ? (clis[0] ?? null) : null;
-  const busy = clis.some((cli) => RUNNING_STEPS.has(setups[cli].step));
-  const anyDone = clis.some((cli) => setups[cli].step === "done");
+  const onHost = useClisOnHost();
   const pick = (cli: CliProvider) => {
     onPick?.(cli);
     void setUpClis([cli]);
   };
   const logs = clis.filter((cli) => setups[cli].step !== "idle");
-  // A connected CLI has nothing left to do here, so the menu and its output drop it. The last one stays to say so.
+  // A connected CLI keeps its menu row; only its output drops. With none left to connect, the output says so.
   const open = clis.filter((cli) => !setupSignedIn(setups[cli]));
   const shownLogs = logs.filter((cli) => single !== null || open.length === 0 || setups[cli].step !== "done");
   // While one CLI sets up, only that CLI shows; Escape leaves its sign-in and brings the menu back.
@@ -502,7 +514,7 @@ export function CliTerminal({
           dir="ltr"
           className="flex flex-col gap-3 px-3.5 py-3 text-start font-mono text-[12.5px] leading-5"
         >
-          {single === null && chosen === null && open.length > 0 && <CliMenu clis={open} setups={setups} onPick={pick} />}
+          {single === null && chosen === null && open.length > 0 && <CliMenu clis={clis} setups={setups} onHost={onHost} onPick={pick} />}
           {chosen !== null && (
             <div className="flex items-center gap-2 text-foreground">
               <CliLogo cli={chosen} size={14} />
@@ -512,7 +524,7 @@ export function CliTerminal({
               )}
             </div>
           )}
-          {single !== null && setups[single].step === "idle" && <ConnectLine cli={single} setup={setups[single]} locked={locked} onPick={pick} />}
+          {single !== null && setups[single].step === "idle" && <ConnectLine cli={single} setup={setups[single]} onHost={onHost.includes(single)} locked={locked} onPick={pick} />}
           {shownLogs
             .filter((cli) => chosen === null || cli === chosen)
             .map((cli) => (
@@ -520,21 +532,6 @@ export function CliTerminal({
               <SetupLog cli={cli} setup={setups[cli]} reading={reading} />
             </div>
           ))}
-          {onDone && anyDone && (
-            <div className="flex justify-end">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className={ACTION_CLASS}
-                data-terminal-action
-                aria-label={msg("localUsage.terminal.done")}
-                disabled={busy}
-                onClick={onDone}
-              >
-                <Check className="size-4" aria-hidden="true" />
-              </Button>
-            </div>
-          )}
         </motion.div>
       </section>
     </div>
@@ -545,11 +542,13 @@ export function CliTerminal({
 function ConnectLine({
   cli,
   setup,
+  onHost,
   locked,
   onPick,
 }: {
   cli: CliProvider;
   setup: CliSetup;
+  onHost: boolean;
   locked: boolean;
   onPick: (cli: CliProvider) => void;
 }) {
@@ -557,7 +556,7 @@ function ConnectLine({
   if (setup.folder === null) return <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>;
   const text =
     setup.folder === "not_installed"
-      ? msg("localUsage.terminal.notInstalled", { cli: name })
+      ? msg(onHost ? "localUsage.terminal.foundNotConnected" : "localUsage.terminal.notInstalled", { cli: name })
       : setup.folder === "error"
         ? msg("localUsage.setup.error.check", { cli: name })
         : msg("localUsage.signedOut", { cli: name });

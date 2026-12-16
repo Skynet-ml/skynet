@@ -11,8 +11,7 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowCounterClockwise, Check, Coins, Crown, Envelope, Gift, Info, SignOut, Warning } from "@/shared/ui/icons";
-import { InfoRows } from "@/shared/ui/info-rows";
+import { ArrowCounterClockwise, Check, Coins, Gift, SignOut, Warning } from "@/shared/ui/icons";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -44,7 +43,6 @@ import {
   signInFrom,
   signInPollActive,
   SIGN_IN_POLL_MS,
-  type CliAccount,
   type CliCredits,
   type CliLogoutStatus,
   type CliModelLimit,
@@ -64,6 +62,7 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
+import { AccountInfo } from "./AccountInfo";
 import { CliTerminal, setupStatusKey } from "./CliTerminal";
 
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
@@ -119,39 +118,6 @@ function AccessButton({
       </TooltipTrigger>
       <TooltipContent side="top" dir={getActiveDir()}>
         {label}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-/** An info icon whose tooltip names the account and plan the CLI is signed in as, or says the CLI does not report them. */
-function AccountInfo({ cli, account }: { cli: CliProvider; account: CliAccount | null }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={msg("localUsage.accountInfo")}
-          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-        >
-          <Info className="size-4" aria-hidden="true" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent
-        side="top"
-        dir={getActiveDir()}
-        className="max-w-(--radix-tooltip-content-available-width) text-start"
-      >
-        {account ? (
-          <InfoRows
-            rows={[
-              { icon: Envelope, label: msg("localUsage.account"), value: account.email, dir: "ltr" },
-              ...(account.plan ? [{ icon: Crown, label: msg("localUsage.plan"), value: account.plan, dir: "auto" as const }] : []),
-            ]}
-          />
-        ) : (
-          msg("localUsage.accountUnknown", { cli: cliLabel(cli) })
-        )}
       </TooltipContent>
     </Tooltip>
   );

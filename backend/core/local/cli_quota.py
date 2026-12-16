@@ -57,8 +57,20 @@ _ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 # agy prints the Unix epoch when a window has no reset time, for example an unused window.
 _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
 _TIMEOUT_SECONDS = 10.0
-# Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``.
-_CLAUDE_USAGE_TIMEOUT_SECONDS = 45.0
+# Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``, and
+# the limits probe after it starts Claude Code a second time.
+_CLAUDE_USAGE_TIMEOUT_SECONDS = 75.0
+_CLAUDE_FLAGS = "--no-session-persistence --setting-sources project --strict-mcp-config"
+# A setup-token cannot read the account's plan, so ``/usage`` prints only this
+# session's cost. Claude Code still reports the plan windows in the
+# ``rate_limit_event`` of a model call, so the smallest possible call follows.
+_CLAUDE_READ = (
+    f'out=$(claude -p /usage {_CLAUDE_FLAGS} </dev/null 2>&1); printf \'%s\\n\' "$out"; '
+    'case "$out" in *"Total duration (API)"*) '
+    f'claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}'
+    ' --tools "" --system-prompt "Reply ok" </dev/null ;; esac'
+)
+_CLAUDE_WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 # Each read boots a helper VM, so the polled usage tab must not boot one
 # every 30 s. A weekly bar moves slowly.
 _CACHE_SECONDS = 180.0
@@ -258,6 +270,48 @@ def _claude_reset_at(text: str, now: datetime) -> str | None:
         return None
 
 
+def _parse_claude_rate_limits(text: str) -> dict[str, Any] | None:
+    """Read the plan windows from the ``rate_limit_event`` of a ``stream-json`` run.
+
+    Args:
+        text: Claude Code's output.
+
+    Returns:
+        ``{status, windows, models}``, or ``None`` when no event names a window.
+    """
+    found: dict[str, Any] = {}
+    for line in text.splitlines():
+        if not line.startswith("{") or "rate_limit_event" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        info = event.get("rate_limit_info") if event.get("type") == "rate_limit_event" else None
+        unified = info.get("unifiedWindows") if isinstance(info, dict) else None
+        if isinstance(unified, dict):
+            found.update(unified)
+    windows: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    for key, value in found.items():
+        used = _number(value.get("utilization")) if isinstance(value, dict) else None
+        if used is None:
+            continue
+        percent = max(0.0, min(100.0, round(used * 100, 1)))
+        resets_at = _iso(value.get("resetsAt"))
+        if key in _CLAUDE_WINDOWS:
+            entry = _window(_CLAUDE_WINDOWS[key], percent, resets_at)
+            if entry is not None:
+                windows.append(entry)
+        elif key.startswith("seven_day_"):
+            name = key.removeprefix("seven_day_").replace("_", " ").title()
+            models.append({"name": name, "used_percent": percent, "resets_at": resets_at})
+    if not windows and not models:
+        return None
+    windows.sort(key=lambda item: item["window"] != "5h")
+    return {"status": "ok", "windows": windows, "models": models}
+
+
 def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Read the used percent of each window from ``claude -p /usage`` output.
 
@@ -275,6 +329,9 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
         line matched, ``reconnect`` when Claude Code asks for a sign-in, and
         ``unknown`` for any other output. It never raises.
     """
+    limits = _parse_claude_rate_limits(text)
+    if limits is not None:
+        return limits
     current = now or datetime.now(UTC)
     windows: list[dict[str, Any]] = []
     models: list[dict[str, Any]] = []
@@ -304,8 +361,9 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
 def read_claude_quota(settings: Settings) -> dict[str, Any]:
     """Read Claude Code's used percent for each window with ``claude -p /usage``.
 
-    ``/usage`` is a local command, so it starts no model turn and uses no
-    subscription.
+    ``/usage`` is a local command and starts no model turn. With a setup-token
+    it has no plan numbers, so a one-word Haiku call reads them from its
+    rate-limit event.
 
     Args:
         settings: Settings with the image and state folder.
@@ -315,10 +373,7 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
         signed out, ``unavailable`` when it cannot run, and ``unknown`` when it
         prints output this module cannot read.
     """
-    command = (
-        f"{_IN_TEMP_DIR}claude -p /usage --no-session-persistence --setting-sources project --strict-mcp-config"
-        " </dev/null"
-    )
+    command = f"{_IN_TEMP_DIR}{_CLAUDE_READ}"
     try:
         result = read_with_login("claude", settings, command, seconds=_CLAUDE_USAGE_TIMEOUT_SECONDS)
     except LoginFolderError:

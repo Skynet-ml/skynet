@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "코드를 보내는 중…",
   "localUsage.terminal.signedIn": "{cli}에 로그인했습니다.",
   "localUsage.terminal.reading": "{cli} 요금제 사용량을 읽는 중…",
+  "localUsage.terminal.foundNotConnected": "{cli}이(가) 있습니다. 한 번 로그인하면 Skynet에 연결됩니다.",
+  "localUsage.terminal.foundOnMac": "이 Mac에서 발견됨",
+  "localUsage.terminal.pageOpened": "로그인 페이지가 브라우저에서 열렸습니다.",
   "localUsage.terminal.notInstalled": "{cli}가 아직 이 Mac에 없습니다. 연결하면 설치됩니다.",
   "localUsage.terminal.connect": "{cli} 연결",
-  "localUsage.terminal.copyLink": "로그인 링크 복사",
   "localUsage.terminal.copyCode": "코드 복사",
   "localUsage.terminal.copied": "복사됨",
-  "localUsage.terminal.done": "완료",
   "localUsage.connect.title": "이미 비용을 내는 CLI를 사용할까요?"
 }

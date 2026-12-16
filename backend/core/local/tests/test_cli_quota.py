@@ -594,6 +594,26 @@ def _fake_claude(monkeypatch: pytest.MonkeyPatch, output: str, exit_code: int = 
     return fake
 
 
+def test_claude_setup_token_output_gives_windows_from_the_rate_limit_event() -> None:
+    """A setup-token ``/usage`` prints a cost summary; the plan windows come from the call after it."""
+    event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "rejected",
+            "unifiedWindows": {
+                "seven_day": {"utilization": 1, "resetsAt": 1797519600},
+                "five_hour": {"utilization": 0.18, "resetsAt": 1797519600},
+                "seven_day_opus": {"utilization": 0.4, "resetsAt": 1797519600},
+            },
+        },
+    }
+    text = "Estimated cost: $0.0000\nTotal duration (API):  0s\n" + json.dumps(event) + "\n"
+    parsed = cli_quota.parse_claude_usage(text)
+    assert parsed["status"] == "ok"
+    assert [(w["window"], w["used_percent"]) for w in parsed["windows"]] == [("5h", 18.0), ("7d", 100.0)]
+    assert [(m["name"], m["used_percent"]) for m in parsed["models"]] == [("Opus", 40.0)]
+
+
 def test_claude_usage_gives_windows_and_a_model_limit() -> None:
     """The session and all-models week lines are the windows; another week line is a model limit."""
     parsed = cli_quota.parse_claude_usage(CLAUDE_USAGE_OUTPUT, now=CLAUDE_NOW)

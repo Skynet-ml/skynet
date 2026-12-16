@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "正在发送验证码…",
   "localUsage.terminal.signedIn": "已登录 {cli}。",
   "localUsage.terminal.reading": "正在读取你的 {cli} 套餐用量…",
+  "localUsage.terminal.foundNotConnected": "你已有 {cli}。登录一次即可连接到 Skynet。",
+  "localUsage.terminal.foundOnMac": "在这台 Mac 上找到",
+  "localUsage.terminal.pageOpened": "登录页面已在浏览器中打开。",
   "localUsage.terminal.notInstalled": "此 Mac 上还没有 {cli}。连接时会安装它。",
   "localUsage.terminal.connect": "连接 {cli}",
-  "localUsage.terminal.copyLink": "复制登录链接",
   "localUsage.terminal.copyCode": "复制验证码",
   "localUsage.terminal.copied": "已复制",
-  "localUsage.terminal.done": "完成",
   "localUsage.connect.title": "使用你已付费的 CLI？"
 }

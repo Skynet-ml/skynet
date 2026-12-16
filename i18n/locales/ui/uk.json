@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "Надсилаємо код…",
   "localUsage.terminal.signedIn": "Вхід у {cli} виконано.",
   "localUsage.terminal.reading": "Читаємо використання тарифу {cli}…",
+  "localUsage.terminal.foundNotConnected": "У вас є {cli}. Увійдіть один раз, щоб підключити його до Skynet.",
+  "localUsage.terminal.foundOnMac": "Знайдено на цьому Mac",
+  "localUsage.terminal.pageOpened": "Сторінка входу відкрилася у вашому браузері.",
   "localUsage.terminal.notInstalled": "{cli} ще немає на цьому Mac. Підключення його встановить.",
   "localUsage.terminal.connect": "Підключити {cli}",
-  "localUsage.terminal.copyLink": "Копіювати посилання для входу",
   "localUsage.terminal.copyCode": "Копіювати код",
   "localUsage.terminal.copied": "Скопійовано",
-  "localUsage.terminal.done": "Готово",
   "localUsage.connect.title": "Використати CLI, за який ви вже платите?"
 }

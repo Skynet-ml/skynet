@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "Code wird gesendet…",
   "localUsage.terminal.signedIn": "Bei {cli} angemeldet.",
   "localUsage.terminal.reading": "Nutzung deines {cli}-Abos wird gelesen…",
+  "localUsage.terminal.foundNotConnected": "Du hast {cli}. Melde dich einmal an, um es mit Skynet zu verbinden.",
+  "localUsage.terminal.foundOnMac": "Auf diesem Mac gefunden",
+  "localUsage.terminal.pageOpened": "Die Anmeldeseite wurde in deinem Browser geöffnet.",
   "localUsage.terminal.notInstalled": "{cli} ist noch nicht auf diesem Mac. Beim Verbinden wird es installiert.",
   "localUsage.terminal.connect": "{cli} verbinden",
-  "localUsage.terminal.copyLink": "Anmeldelink kopieren",
   "localUsage.terminal.copyCode": "Code kopieren",
   "localUsage.terminal.copied": "Kopiert",
-  "localUsage.terminal.done": "Fertig",
   "localUsage.connect.title": "Eine CLI nutzen, für die du schon zahlst?"
 }

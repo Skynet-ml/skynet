@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "Enviando el código…",
   "localUsage.terminal.signedIn": "Sesión iniciada en {cli}.",
   "localUsage.terminal.reading": "Leyendo el uso de tu plan de {cli}…",
+  "localUsage.terminal.foundNotConnected": "Tienes {cli}. Inicia sesión una vez para conectarlo a Skynet.",
+  "localUsage.terminal.foundOnMac": "Encontrado en este Mac",
+  "localUsage.terminal.pageOpened": "La página de inicio de sesión se abrió en tu navegador.",
   "localUsage.terminal.notInstalled": "{cli} aún no está en este Mac. Al conectar se instala.",
   "localUsage.terminal.connect": "Conectar {cli}",
-  "localUsage.terminal.copyLink": "Copiar el enlace de inicio de sesión",
   "localUsage.terminal.copyCode": "Copiar el código",
   "localUsage.terminal.copied": "Copiado",
-  "localUsage.terminal.done": "Listo",
   "localUsage.connect.title": "¿Usar una CLI que ya pagas?"
 }

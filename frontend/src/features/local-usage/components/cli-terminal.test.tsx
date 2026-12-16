@@ -26,6 +26,8 @@ interface Backend {
   loginSeconds: number;
   calls: string[];
   codes: string[];
+  /** The pages the terminal opened in the browser, in order. */
+  opened: string[];
   /** How many times the usage panel read `/local/cli-usage`. */
   usageReads: number;
   /** While set, login-folder reads wait here, each answering with the state at its start. */
@@ -76,6 +78,7 @@ async function withSetup(
     loginSeconds: 600,
     calls: [],
     codes: [],
+    opened: [],
     usageReads: 0,
     heldFolders: null,
     folderReads: [],
@@ -88,6 +91,11 @@ async function withSetup(
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
   // React picks its old-IE input polyfill when it loads without a DOM, and that polyfill calls these on focus.
   Object.assign(dom.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+  dom.window.open = (url) => {
+    backend.opened.push(String(url));
+    return null;
+  };
+  resetOpenedPagesForTests();
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
   const globals = {
     window: dom.window,
@@ -250,7 +258,7 @@ async function withSetup(
   }
 }
 
-const { CliTerminal, setupStatusKey } = await import("./CliTerminal");
+const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
 const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
 const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
 
@@ -270,7 +278,7 @@ void describe("CliTerminal menu", () => {
     );
   });
 
-  void it("lists only the CLIs that are not connected, and picks with the arrow keys and Enter", async () => {
+  void it("keeps a connected CLI as a done row with its account info, and the arrows skip it", async () => {
     const picked: CliProvider[] = [];
     await withSetup(
       <CliTerminal onPick={(cli) => picked.push(cli)} />,
@@ -278,8 +286,12 @@ void describe("CliTerminal menu", () => {
       async ({ backend, key, container }) => {
         // The menu opens on the first CLI that is not signed in.
         assert.equal(container.querySelector("[role=listbox]")?.getAttribute("aria-activedescendant"), "cli-terminal-codex");
-        assert.equal(container.querySelector("#cli-terminal-claude"), null, "a connected CLI is not listed");
-        await key("ArrowDown");
+        assert.ok(container.querySelector('#cli-terminal-claude [aria-label="localUsage.accountInfo"]'));
+        assert.equal(container.querySelector('#cli-terminal-codex [aria-label="localUsage.accountInfo"]'), null);
+        for (const expected of ["antigravity", "codex", "antigravity"]) {
+          await key("ArrowDown");
+          assert.equal(container.querySelector("[role=listbox]")?.getAttribute("aria-activedescendant"), `cli-terminal-${expected}`);
+        }
         await key("Enter");
         assert.deepEqual(picked, ["antigravity"]);
         assert.deepEqual(backend.calls, ["login antigravity"]);
@@ -360,8 +372,9 @@ void describe("CliTerminal menu", () => {
         const claude = container.querySelector('[data-cli="claude"]');
         assert.match(claude?.textContent ?? "", /localUsage\.terminal\.installed/);
         assert.match(claude?.textContent ?? "", /localUsage\.terminal\.browserWait/);
-        assert.ok(container.querySelector('a[href="https://example.test/claude"][target="_blank"]'));
-        assert.ok(container.querySelector('[aria-label="localUsage.terminal.copyLink"]'));
+        assert.deepEqual(backend.opened, ["https://example.test/claude"], "the sign-in page opens on its own, once");
+        assert.ok(!claude?.textContent?.includes("https://example.test"), "the link text does not render");
+        assert.equal(container.querySelector("a[href]"), null, "no link to the sign-in page renders");
         assert.ok(container.querySelector("input"), "Claude asks for the page's code");
         backend.folders.claude = "signed_in";
         await poll();
@@ -385,14 +398,12 @@ void describe("CliTerminal menu", () => {
     );
   });
 
-  void it("offers Done once a CLI signed in", async () => {
-    let done = 0;
-    await withSetup(<CliTerminal onDone={() => done++} />, {}, async ({ backend, pick, poll, click }) => {
+  void it("shows no Done button after a CLI signed in", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
       await pick("codex");
       backend.folders.codex = "signed_in";
       await poll();
-      await click("localUsage.terminal.done");
-      assert.equal(done, 1);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.done/);
     });
   });
 
@@ -527,10 +538,10 @@ void describe("CliTerminal edge cases", () => {
     await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
       backend.lateUrls = 1;
       await pick("claude");
-      assert.equal(container.querySelector("a[href]"), null);
+      assert.deepEqual(backend.opened, []);
       assert.match(container.innerHTML, /localUsage\.terminal\.starting/);
       await poll();
-      assert.equal(container.querySelector("a[href]")?.getAttribute("href"), "https://example.test/claude");
+      assert.deepEqual(backend.opened, ["https://example.test/claude"]);
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
       await poll();
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);

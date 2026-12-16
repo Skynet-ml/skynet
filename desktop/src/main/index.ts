@@ -993,6 +993,15 @@ ipcMain.handle("account:signed-out", async (event) => {
   const linked = await hostedLink.linked().catch(() => true);
   if (!linked) await linkLost("signed_out");
 });
+// Only whether each binary exists, so the sign-in can say the user has the CLI. Nothing runs and no login is read.
+ipcMain.handle("clis:on-host", (event) => {
+  if (!fromAppPage(event)) return [];
+  const dirs = [path.join(app.getPath("home"), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const binaries = { claude: "claude", codex: "codex", antigravity: "agy" };
+  return Object.entries(binaries)
+    .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
+    .map(([cli]) => cli);
+});
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });

@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "Kod gönderiliyor…",
   "localUsage.terminal.signedIn": "{cli} oturumu açıldı.",
   "localUsage.terminal.reading": "{cli} planı kullanımınız okunuyor…",
+  "localUsage.terminal.foundNotConnected": "{cli} sizde var. Skynet'e bağlamak için bir kez giriş yapın.",
+  "localUsage.terminal.foundOnMac": "Bu Mac'te bulundu",
+  "localUsage.terminal.pageOpened": "Giriş sayfası tarayıcınızda açıldı.",
   "localUsage.terminal.notInstalled": "{cli} henüz bu Mac'te yok. Bağlamak onu yükler.",
   "localUsage.terminal.connect": "{cli} bağla",
-  "localUsage.terminal.copyLink": "Oturum açma bağlantısını kopyala",
   "localUsage.terminal.copyCode": "Kodu kopyala",
   "localUsage.terminal.copied": "Kopyalandı",
-  "localUsage.terminal.done": "Bitti",
   "localUsage.connect.title": "Zaten ödediğiniz bir CLI kullanılsın mı?"
 }

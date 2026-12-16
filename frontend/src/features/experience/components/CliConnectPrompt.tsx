@@ -67,7 +67,6 @@ export function CliConnectPrompt() {
         </DialogHeader>
         <CliTerminal
           onPick={() => writeCliConnectAnswer("connect")}
-          onDone={close}
         />
       </DialogContent>
     </Dialog>

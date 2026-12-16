@@ -4817,11 +4817,12 @@
   "localUsage.terminal.sendingCode": "コードを送信しています…",
   "localUsage.terminal.signedIn": "{cli} にサインインしました。",
   "localUsage.terminal.reading": "{cli} プランの使用量を読み込んでいます…",
+  "localUsage.terminal.foundNotConnected": "{cli} があります。一度サインインすると Skynet に接続できます。",
+  "localUsage.terminal.foundOnMac": "この Mac で検出",
+  "localUsage.terminal.pageOpened": "サインインページをブラウザで開きました。",
   "localUsage.terminal.notInstalled": "{cli} はまだこの Mac にありません。接続するとインストールされます。",
   "localUsage.terminal.connect": "{cli} を接続",
-  "localUsage.terminal.copyLink": "サインイン リンクをコピー",
   "localUsage.terminal.copyCode": "コードをコピー",
   "localUsage.terminal.copied": "コピーしました",
-  "localUsage.terminal.done": "完了",
   "localUsage.connect.title": "すでに支払っている CLI を使いますか？"
 }
