@@ -8,7 +8,12 @@ import { after, afterEach, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { McpConnection, McpToolApproval, finishMcpConnection } from "@/shared/lib/api";
+import type {
+  ConnectorStatus,
+  McpConnection,
+  McpToolApproval,
+  finishMcpConnection,
+} from "@/shared/lib/api";
 import type { McpDesktopCallback } from "@/shared/lib/mcp-desktop-finish";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -62,7 +67,15 @@ dom.window.matchMedia = (query: string) => ({
   removeEventListener() {},
   dispatchEvent: () => true,
 });
-Object.assign(globalThis, { matchMedia: dom.window.matchMedia });
+// The provider-logo styles read matchMedia from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  ShadowRoot: dom.window.ShadowRoot,
+  // The spotlight mask animates an SVG cut-out.
+  SVGElement: dom.window.SVGElement,
+});
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = {
   __APP_MESSAGES__: unknown;
@@ -101,6 +114,8 @@ interface Call {
 let calls: Call[] = [];
 let connections: McpConnection[] = [];
 let presets: Array<{ name: string; title: string; url: string; connected: boolean }> = [];
+// The dataset links of `GET /connectors`; none is linked unless a test says so.
+let links: ConnectorStatus[] = [];
 let extra: (call: Call) => { status?: number; body: unknown } | undefined = () => undefined;
 
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -122,6 +137,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (custom) return reply(custom.body, custom.status);
   if (method === "GET" && call.path === "/mcp/connections") return reply({ connections });
   if (method === "GET" && call.path === "/mcp/connections/directory") return reply({ presets });
+  if (method === "GET" && call.path === "/connectors") return reply({ connectors: links });
   throw new Error(`unexpected request ${method} ${call.path}`);
 }) as typeof fetch;
 
@@ -195,6 +211,7 @@ afterEach(() => {
   toastErrors = [];
   extra = () => undefined;
   presets = [];
+  links = [];
   delete testWindow.__APP_ENV__;
   delete testWindow.skynetDesktop;
   dom.window.localStorage.clear();
@@ -204,14 +221,14 @@ afterEach(() => {
 
 const flush = () => new Promise((done) => setTimeout(done, 0));
 
-async function mount() {
+async function mount(focusProvider: string | null = null) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   await React.act(async () => {
     root.render(
       <TooltipProvider>
-        <McpConnectionsList />
+        <McpConnectionsList focusProvider={focusProvider} />
       </TooltipProvider>,
     );
   });
@@ -948,4 +965,171 @@ void test("mac: a finish slower than the focus wait shows no 'not finished' mess
   await React.act(flush);
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
   assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+});
+
+/** One dataset link of `GET /connectors`, with its OAuth or relay path open or shut. */
+function link(provider: string, over: Partial<ConnectorStatus> = {}): ConnectorStatus {
+  return {
+    provider,
+    connected: false,
+    status: null,
+    account_label: null,
+    auth_method: null,
+    oauth_available: false,
+    relay_available: false,
+    picker_available: false,
+    connected_at: null,
+    ...over,
+  } as ConnectorStatus;
+}
+
+/** A dataset row: the backend names it by provider and gives it no server URL. */
+function dataset(provider: string, title: string, over: Partial<McpConnection> = {}) {
+  return connection({ id: `ds-${provider}`, name: provider, title, server_url: "", ...over });
+}
+
+void test("dataset rows show each status, 'Built in by Skynet' and no host", async () => {
+  connections = [
+    dataset("github", "GitHub"),
+    dataset("notion", "Notion", { status: "needs_auth" }),
+    dataset("postgres", "PostgreSQL", { enabled: false }),
+  ];
+  await mount();
+  assert.match(row("ds-github").textContent ?? "", /Connected/);
+  assert.match(row("ds-notion").textContent ?? "", /Needs sign-in/);
+  assert.match(row("ds-postgres").textContent ?? "", /Off/);
+  for (const id of ["ds-github", "ds-notion", "ds-postgres"]) {
+    assert.match(row(id).textContent ?? "", /Built in by Skynet/);
+    assert.ok(!row(id).querySelector('[dir="ltr"]'));
+  }
+  // The same switch, reconnect and disconnect controls as a remote row.
+  assert.ok(byLabel("Disconnect GitHub"));
+  assert.ok(byLabel("Reconnect Notion"));
+});
+
+void test("web: an OAuth dataset preset opens its sign-in in a new tab", async () => {
+  connections = [];
+  links = [link("notion", { oauth_available: true })];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/connectors/notion/oauth/start"
+      ? { body: { authorize_url: "https://api.notion.com/v1/oauth/authorize?x=1" } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Notion"));
+  assert.equal(opened.length, 1);
+  assert.deepEqual(opened[0]!.args, ["", "_blank"]);
+  assert.equal(opened[0]!.tab.opener, null);
+  assert.equal(opened[0]!.tab.location.href, "https://api.notion.com/v1/oauth/authorize?x=1");
+  // The tab finishes on its own; this tab reloads both lists when it gets focus again.
+  connections = [dataset("notion", "Notion")];
+  links = [link("notion", { oauth_available: true, connected: true, status: "connected" })];
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(flush);
+  assert.match(row("ds-notion").textContent ?? "", /Connected/);
+  assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
+});
+
+void test("mac: an OAuth dataset preset copies the web link, or sends the user to the web", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  connections = [];
+  links = [link("github", { relay_available: true })];
+  let relayed = false;
+  extra = (call) =>
+    call.method === "POST" && call.path === "/local/hosted-link/connectors/github"
+      ? { body: { connected: relayed } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect GitHub"));
+  // Not connected on the web yet: the Mac opens the web app in the system browser.
+  assert.equal(opened.length, 1);
+  assert.match(String(opened[0]!.args[0]), /settings=connectors/);
+  assert.ok(!calls.some((c) => c.path.endsWith("/oauth/start")));
+  relayed = true;
+  connections = [dataset("github", "GitHub")];
+  await React.act(async () => {
+    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
+  });
+  await React.act(flush);
+  assert.equal(
+    calls.filter((c) => c.path === "/local/hosted-link/connectors/github").length,
+    2,
+  );
+  assert.match(row("ds-github").textContent ?? "", /Connected/);
+});
+
+void test("a credential preset opens an empty form; an error shows a toast, a save reloads", async () => {
+  connections = [];
+  links = [link("postgres")];
+  let fail = true;
+  extra = (call) => {
+    if (call.method !== "PUT" || call.path !== "/connectors/postgres/credentials") return undefined;
+    if (fail) return { status: 400, body: { detail: "bad url" } };
+    connections = [dataset("postgres", "PostgreSQL")];
+    links = [link("postgres", { connected: true, status: "connected" })];
+    return { body: { connectors: links } };
+  };
+  await mount();
+  await click(byLabel("Connect PostgreSQL"));
+  const form = document.querySelector<HTMLElement>('[data-dataset-form="postgres"]');
+  assert.ok(form);
+  const input = form.querySelector<HTMLInputElement>("#connector-postgres-url");
+  assert.ok(input);
+  assert.equal(input.value, "");
+  await type(input, "  postgres://ro@db.example.test/app  ");
+  await click(buttonByText("Save key"));
+  const put = calls.find((c) => c.method === "PUT");
+  assert.deepEqual(put?.body, { fields: { url: "postgres://ro@db.example.test/app" } });
+  assert.equal(toastErrors.length, 1);
+  assert.ok(document.querySelector('[data-dataset-form="postgres"]'));
+  fail = false;
+  await click(buttonByText("Save key"));
+  await React.act(flush);
+  assert.ok(!document.querySelector('[data-dataset-form="postgres"]'));
+  assert.match(row("ds-postgres").textContent ?? "", /Connected/);
+});
+
+void test("a dataset row reconnect with a form opens the form on the row, empty", async () => {
+  connections = [dataset("postgres", "PostgreSQL", { status: "needs_auth" })];
+  links = [link("postgres")];
+  await mount();
+  await click(byLabel("Reconnect PostgreSQL"));
+  const form = row("ds-postgres").querySelector<HTMLElement>('[data-dataset-form="postgres"]');
+  assert.ok(form);
+  assert.equal(form.querySelector<HTMLInputElement>("#connector-postgres-url")?.value, "");
+});
+
+void test("disconnect of a dataset row deletes it with the MCP endpoint", async () => {
+  connections = [dataset("github", "GitHub")];
+  links = [link("github", { oauth_available: true, connected: true, status: "connected" })];
+  extra = (call) => {
+    if (call.method !== "DELETE") return undefined;
+    connections = [];
+    links = [link("github", { oauth_available: true })];
+    return { status: 204, body: null };
+  };
+  await mount();
+  await click(byLabel("Disconnect GitHub"));
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+  assert.ok(dialog);
+  const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
+    (b) => b.textContent?.trim() === "Disconnect",
+  );
+  assert.ok(confirm);
+  await click(confirm);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ["/mcp/connections/ds-github"],
+  );
+  assert.ok(!document.querySelector('[data-mcp-connection="ds-github"]'));
+  // The preset comes back under the directory.
+  assert.ok(byLabel("Connect GitHub"));
+});
+
+void test("a deep link to a credential provider opens its form", async () => {
+  connections = [];
+  links = [link("postgres")];
+  await mount("postgres");
+  assert.ok(document.querySelector('[data-dataset-form="postgres"]'));
 });

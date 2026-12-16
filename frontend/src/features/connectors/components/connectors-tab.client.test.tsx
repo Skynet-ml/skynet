@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { ConnectorStatus } from "@/shared/lib/api";
+import type { ConnectorStatus, McpConnection } from "@/shared/lib/api";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/#oauth_flow=connector%3Agithub&oauth_state=s&oauth_code=c",
@@ -58,12 +58,12 @@ Object.assign(globalThis, {
   // The spotlight mask animates an SVG cut-out.
   SVGElement: dom.window.SVGElement,
 });
-// A focused card scrolls itself into view; jsdom has no layout to scroll.
+// A focused connect button scrolls itself into view; jsdom has no layout to scroll.
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
-/** A connector list where only GitHub can be linked, linked or not. */
+/** A link list where only GitHub can be linked, linked or not. */
 function list(linked: boolean): { connectors: ConnectorStatus[] } {
   return {
     connectors: [
@@ -82,6 +82,18 @@ function list(linked: boolean): { connectors: ConnectorStatus[] } {
   };
 }
 
+/** The dataset row that the backend lists for a linked GitHub. */
+const GITHUB_ROW: McpConnection = {
+  id: "ds-github",
+  name: "github",
+  title: "GitHub",
+  server_url: "",
+  status: "connected",
+  enabled: true,
+  last_error: null,
+  tool_approvals: {},
+};
+
 /** A fetch answer that the test sends by hand, as a success or a server error. */
 function deferred() {
   let resolve: (body: unknown, status?: number) => void = () => {};
@@ -99,17 +111,14 @@ function deferred() {
 
 const gets: Array<ReturnType<typeof deferred>> = [];
 const finishes: Array<ReturnType<typeof deferred>> = [];
-const relays: Array<ReturnType<typeof deferred>> = [];
-const saves: Array<ReturnType<typeof deferred>> = [];
+let connections: McpConnection[] = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const answer = deferred();
   if (path === "/connectors" && (init?.method ?? "GET") === "GET") gets.push(answer);
   else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
-  else if (path === "/local/hosted-link/connectors/github" && init?.method === "POST") relays.push(answer);
-  else if (path === "/connectors/github/credentials" && init?.method === "PUT") saves.push(answer);
-  // The MCP server list renders above the cards; mcp-connections-list.client.test.tsx covers it.
-  else if (path === "/mcp/connections") answer.resolve({ connections: [] });
+  // mcp-connections-list.client.test.tsx covers the list itself.
+  else if (path === "/mcp/connections") answer.resolve({ connections });
   else if (path === "/mcp/connections/directory") answer.resolve({ presets: [] });
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
@@ -122,7 +131,7 @@ const { ConnectorsTab } = await import("./ConnectorsTab");
 
 after(() => dom.window.close());
 
-void test("a mount GET that answers after the finish does not hide the new link", async () => {
+void test("a sign-in finish shows a spinner, then the list loads the new link", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -136,83 +145,32 @@ void test("a mount GET that answers after the finish does not hide the new link"
         </SettingsModalProvider>,
       );
     });
-    assert.equal(gets.length, 1);
+    // The fragment is read after the first render, so one list read starts before
+    // the spinner replaces the list. The spinner shows until the finish answers.
     assert.equal(finishes.length, 1);
+    assert.equal(gets.length, 1);
+    assert.ok(!container.querySelector("#mcp-connections-heading"));
+    assert.equal(dom.window.location.hash, "");
 
-    // The finish answers first with the linked list. The tab loads the list again.
+    connections = [GITHUB_ROW];
     await React.act(async () => finishes[0]!.resolve(list(true)));
+    await React.act(() => new Promise((done) => setTimeout(done, 0)));
+    // The list mounts again and reads the links as they are after the finish.
     assert.equal(gets.length, 2);
-
-    // The mount GET started before the link, so it answers with the old list.
-    // The tab keeps the linked card while it reloads, and the old list never replaces it.
-    await React.act(async () => gets[0]!.resolve(list(false)));
-    assert.match(container.textContent ?? "", /octo-linked/);
     await React.act(async () => gets[1]!.resolve(list(true)));
-    assert.match(container.textContent ?? "", /octo-linked/);
+    // The early read answers last, with the old links; the unmounted list drops it.
+    await React.act(async () => gets[0]!.resolve(list(false)));
+    const row = container.querySelector('[data-mcp-connection="ds-github"]');
+    assert.ok(row, "the GitHub row shows");
+    assert.match(row.textContent ?? "", /Connected/);
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+    connections = [];
   }
 });
 
-/** A Mac app list: GitHub has no local OAuth app, and the hosted account can relay it. */
-function relayList(linked: boolean): { connectors: ConnectorStatus[] } {
-  const [github] = list(linked).connectors;
-  return { connectors: [{ ...github!, oauth_available: false, relay_available: !linked }] };
-}
-
-void test("the Mac app Connect button copies the hosted link, and opens hosted when there is none", async () => {
-  const opened: string[] = [];
-  dom.window.open = ((url: string) => {
-    opened.push(url);
-    return null;
-  }) as typeof dom.window.open;
-  gets.length = 0;
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await React.act(async () => {
-      root.render(
-        <SettingsModalProvider>
-          <TooltipProvider>
-            <ConnectorsTab />
-          </TooltipProvider>
-        </SettingsModalProvider>,
-      );
-    });
-    await React.act(async () => gets[0]!.resolve(relayList(false)));
-    assert.doesNotMatch(container.textContent ?? "", /isn't set up/);
-    const button = container.querySelector<HTMLButtonElement>(
-      `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
-    );
-    assert.ok(button, "the relay Connect button shows");
-
-    // Hosted has no GitHub link yet: the tab opens the hosted connectors page.
-    await React.act(async () => button.click());
-    await React.act(async () => relays[0]!.resolve({ connected: false }));
-    assert.equal(opened.length, 1);
-    assert.match(opened[0]!, /\?settings=connectors$/);
-
-    // Back in the app without connecting: one focus tries one copy, later focuses send none.
-    await React.act(async () => dom.window.dispatchEvent(new dom.window.Event("focus")));
-    await React.act(async () => relays[1]!.resolve({ connected: false }));
-    await React.act(async () => dom.window.dispatchEvent(new dom.window.Event("focus")));
-    assert.equal(relays.length, 2);
-
-    // After connecting on hosted, a click copies the link.
-    await React.act(async () => button.click());
-    await React.act(async () => relays[2]!.resolve({ connected: true }));
-    await React.act(async () => gets[1]!.resolve(relayList(true)));
-    assert.match(container.textContent ?? "", /octo-linked/);
-    assert.equal(opened.length, 1);
-  } finally {
-    await React.act(async () => root.unmount());
-    container.remove();
-  }
-});
-
-void test("a sign-in deep link frames the connector and its sign-in button until the first press or key", async () => {
+void test("a sign-in deep link frames the dataset connect button until the first press or key", async () => {
   for (const end of ["pointerdown", "keydown"] as const) {
     gets.length = 0;
     let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -234,20 +192,15 @@ void test("a sign-in deep link frames the connector and its sign-in button until
       // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
       await React.act(async () => settings!.openTo("connectors", "github"));
       await React.act(async () => root.render(tree(true)));
-      await React.act(async () => gets[0]!.resolve(relayList(false)));
+      await React.act(async () => gets[0]!.resolve(list(false)));
       await React.act(() => new Promise((done) => setTimeout(done, 50)));
-      const button = container.querySelector<HTMLButtonElement>(
-        `button[aria-label="${buildActiveCatalog("en")["connectors.github.oauth_button"]}"]`,
-      );
-      assert.ok(button, "the sign-in button shows, with no credentials form over it");
+      const button = container.querySelector<HTMLButtonElement>('[data-dataset-connect="github"]');
+      assert.ok(button, "the GitHub connect button shows");
       assert.match(button.className, /ring-2/);
       const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
       assert.ok(mask(), "the spotlight dims the page");
-      // Keyboard users start on the marked sign-in button. A boolean check: a failed
-      // equal on two jsdom nodes prints both trees and does not finish.
-      assert.ok(document.activeElement === button, "focus is not on the sign-in button");
-      // That focus opens no tooltip: the mask would dim it. A boolean check, as above.
-      assert.ok(!document.querySelector('[role="tooltip"]'), "a tooltip opens under the mask");
+      // A boolean check: a failed equal on two jsdom nodes prints both trees and does not finish.
+      assert.ok(document.activeElement === button, "focus is not on the connect button");
 
       // The first press, a pointer or a key, ends the spotlight.
       await React.act(async () => {
@@ -263,60 +216,5 @@ void test("a sign-in deep link frames the connector and its sign-in button until
       await React.act(async () => root.unmount());
       container.remove();
     }
-  }
-});
-
-void test("a failed reload after a save keeps the cards, the new link too", async () => {
-  gets.length = 0;
-  const en = buildActiveCatalog("en");
-  const container = document.createElement("div");
-  document.body.append(container);
-  const root = createRoot(container);
-  try {
-    await React.act(async () => {
-      root.render(
-        <SettingsModalProvider>
-          <TooltipProvider>
-            <ConnectorsTab />
-          </TooltipProvider>
-        </SettingsModalProvider>,
-      );
-    });
-    await React.act(async () => gets[0]!.resolve(list(false)));
-    const addKey = [
-      ...container.querySelectorAll<HTMLButtonElement>(
-        `button[aria-label="${en["settings.keys.add"]}"]`,
-      ),
-    ].find((b) => b.closest(".rounded-lg")?.textContent?.includes(en["connectors.github.name"]!));
-    assert.ok(addKey, "the GitHub add-token button shows");
-    await React.act(async () => addKey.click());
-    const input = container.querySelector<HTMLInputElement>("#connector-github-token");
-    assert.ok(input, "the token field shows");
-    await React.act(async () => {
-      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
-        input,
-        "token-value",
-      );
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    });
-    const save = [...container.querySelectorAll<HTMLButtonElement>("button")].find(
-      (b) => b.textContent?.trim() === en["settings.keys.save"],
-    );
-    assert.ok(save, "the save button shows");
-    await React.act(async () => save.click());
-    await React.act(async () => saves[0]!.resolve(list(true)));
-    assert.match(container.textContent ?? "", /octo-linked/);
-
-    // The save tells other views to reload; the tab's own reload fails.
-    assert.equal(gets.length, 2);
-    await React.act(async () => gets[1]!.resolve({ detail: "boom" }, 500));
-    assert.match(container.textContent ?? "", /octo-linked/);
-    assert.ok(
-      !(container.textContent ?? "").includes(en["connectors.error"]!),
-      "the error row replaced the cards",
-    );
-  } finally {
-    await React.act(async () => root.unmount());
-    container.remove();
   }
 });

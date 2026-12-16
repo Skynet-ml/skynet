@@ -1,10 +1,12 @@
 "use client";
 
 import * as React from "react";
+import { createPortal } from "react-dom";
 import { toast } from "react-toastify";
 import {
   ApiError,
   addMcpConnection,
+  connectLocalRelay,
   deleteMcpConnection,
   finishMcpConnection,
   getMcpDirectory,
@@ -14,6 +16,8 @@ import {
   type McpConnection,
   type McpConnectionStart,
   type McpDirectoryEntry,
+  type ConnectorProvider,
+  type ConnectorStatus,
 } from "@/shared/lib/api";
 import {
   onMcpDesktopResult,
@@ -25,6 +29,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { hostedAppUrl } from "@/shared/lib/share-link";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { ArrowsClockwise, CircleNotch, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
@@ -37,8 +42,15 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
-import { CONNECTORS_CHANGED_EVENT, useMcpConnections } from "../hooks/use-connectors";
+import { SpotlightMask } from "@/features/experience/spotlight";
+import {
+  CONNECTORS_CHANGED_EVENT,
+  useConnectors,
+  useMcpConnections,
+} from "../hooks/use-connectors";
+import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import { McpToolApprovals } from "./McpToolApprovals";
+import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -59,6 +71,9 @@ const MAC_EVENT_GRACE_MS = 1500;
 
 const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 
+// Above the Settings modal, like the setup tour's mask.
+const SPOTLIGHT_Z = 60;
+
 /** The callback result that the web redirect carries; the Mac deep link has the same shape. */
 type McpCallback = McpDesktopCallback;
 
@@ -72,7 +87,7 @@ function writePending(id: string) {
 }
 
 /** Tell the other tabs that a web sign-in ended. */
-function announceWebFinish() {
+export function announceWebFinish() {
   try {
     window.localStorage.setItem(CHANGED_KEY, String(Date.now()));
   } catch {}
@@ -136,6 +151,78 @@ function takeWebCallback(): McpCallback | null {
   return { status, connection, handle, error };
 }
 
+/** The provider of a dataset connection: the backend gives it the provider's name and no server URL. */
+function datasetProvider(connection: McpConnection): ConnectorProvider | null {
+  if (connection.server_url) return null;
+  return DATASET_PROVIDERS.find((id) => id === connection.name) ?? null;
+}
+
+/** How a dataset connector links: OAuth on the web, a copy of the web link on the Mac, or pasted credentials. */
+type DatasetMode = "oauth" | "relay" | "form";
+
+function datasetMode(meta: ProviderMeta, status: ConnectorStatus | null): DatasetMode | null {
+  if (meta.oauthButton && status?.oauth_available) return "oauth";
+  // The Mac app has no OAuth apps; it copies the link the user made on the hosted account (SKY-986).
+  if (meta.oauthButton && status?.relay_available) return "relay";
+  return meta.fields.length > 0 ? "form" : null;
+}
+
+/**
+ * Dims everything but one element, in the setup tour's style, until the
+ * user's first click or key press. The dim never takes the click itself.
+ */
+function Spotlight({ target, onDone }: { target: () => HTMLElement | null; onDone: () => void }) {
+  const [rect, setRect] = React.useState<DOMRect | null>(null);
+  React.useEffect(() => {
+    let raf = 0;
+    let last = "";
+    let still = 0;
+    // Polled while the modal opens and scrolls the element into view; it stops once the
+    // element holds still, and a scroll or resize measures it again.
+    const tick = () => {
+      const r = target()?.getBoundingClientRect();
+      const key = r ? `${r.x}|${r.y}|${r.width}|${r.height}` : "";
+      if (r && key !== last) {
+        last = key;
+        still = 0;
+        setRect(r);
+      } else if (++still > 30) {
+        raf = 0;
+        return;
+      }
+      raf = requestAnimationFrame(tick);
+    };
+    const remeasure = () => {
+      still = 0;
+      if (!raf) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    // Capture phase, so the press that ends the spotlight still reaches its target.
+    window.addEventListener("pointerdown", onDone, true);
+    window.addEventListener("keydown", onDone, true);
+    window.addEventListener("scroll", remeasure, true);
+    window.addEventListener("resize", remeasure);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("pointerdown", onDone, true);
+      window.removeEventListener("keydown", onDone, true);
+      window.removeEventListener("scroll", remeasure, true);
+      window.removeEventListener("resize", remeasure);
+    };
+  }, [target, onDone]);
+  if (!rect) return null;
+  return createPortal(
+    <div
+      aria-hidden="true"
+      className="pointer-events-none fixed inset-0 [&_*]:!pointer-events-none"
+      style={{ zIndex: SPOTLIGHT_Z }}
+    >
+      <SpotlightMask targetRect={rect} />
+    </div>,
+    document.body,
+  );
+}
+
 type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
 
 const STATUS_DOT: Record<StatusKind, string> = {
@@ -176,20 +263,33 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
 /** One MCP server: title, host, status, last error and its actions. */
 function McpConnectionRow({
   connection,
+  dataset,
+  focused,
   errorKey,
   busy,
   onReconnect,
   onChange,
   onDeleted,
+  children,
 }: {
   connection: McpConnection;
+  /** The provider of a dataset connection, which has no server to show. */
+  dataset: ProviderMeta | null;
+  /** Deep-linked from an import of this provider: scroll here and frame the row. */
+  focused: boolean;
   /** An error from the last callback, shown before the stored one. */
   errorKey: string | null;
   busy: boolean;
   onReconnect: () => void;
   onChange: (connection: McpConnection) => void;
   onDeleted: () => void;
+  /** The credentials form, when it is open on this row. */
+  children?: React.ReactNode;
 }) {
+  const rowRef = React.useRef<HTMLLIElement>(null);
+  React.useEffect(() => {
+    if (focused) rowRef.current?.scrollIntoView({ block: "center" });
+  }, [focused]);
   const [toolsOpen, setToolsOpen] = React.useState(false);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
@@ -227,12 +327,22 @@ function McpConnectionRow({
 
   return (
     <li
+      ref={rowRef}
       data-mcp-connection={connection.id}
-      className="rounded-lg border border-border/50 px-3 py-2.5"
+      className={cn(
+        "rounded-lg border border-border/50 px-3 py-2.5",
+        focused && "border-primary-fill ring-[3px] ring-primary/25",
+      )}
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          {dataset ? (
+            <span className="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
+              <dataset.Mark size={18} />
+            </span>
+          ) : (
+            <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <span dir="auto" className="text-sm font-medium text-foreground">
@@ -240,9 +350,18 @@ function McpConnectionRow({
               </span>
               <StatusBadge kind={kind} />
             </span>
-            <span dir="ltr" className="min-w-0 break-all text-start text-xs text-muted-foreground">
-              {serverHost(connection.server_url)}
-            </span>
+            {dataset ? (
+              <span className="min-w-0 text-start text-xs text-muted-foreground">
+                {msg("connectors.mcp.built_in")}
+              </span>
+            ) : (
+              <span
+                dir="ltr"
+                className="min-w-0 break-all text-start text-xs text-muted-foreground"
+              >
+                {serverHost(connection.server_url)}
+              </span>
+            )}
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
@@ -303,6 +422,7 @@ function McpConnectionRow({
           {errorText}
         </p>
       )}
+      {children}
       {toolsOpen && connected && connection.enabled && (
         <McpToolApprovals connection={connection} onChange={onChange} />
       )}
@@ -416,10 +536,17 @@ function CustomServerForm({
  * Settings → Connectors: the MCP servers of the user, the same on the web and
  * on the Mac. The web app signs in in a new tab and comes back on
  * ``?settings=connectors&mcp=..``. The Mac app signs in in the system browser
- * and comes back through the ``skynet://`` deep link.
+ * and comes back through the ``skynet://`` deep link. Dataset connectors are
+ * rows of the same list, built in by Skynet, with no server URL.
  */
-export function McpConnectionsList() {
+export function McpConnectionsList({
+  focusProvider = null,
+}: {
+  /** Deep-linked from an import of this provider: show its row or its connect step. */
+  focusProvider?: string | null;
+}) {
   const { connections, loading, error, replace, refetch } = useMcpConnections();
+  const links = useConnectors();
   const local = isLocalMode();
   const client: McpClientApp = local ? "mac" : "web";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
@@ -435,6 +562,20 @@ export function McpConnectionsList() {
   React.useEffect(() => {
     pendingRef.current = pending;
   }, [pending]);
+  // The dataset connector whose credentials form is open.
+  const [formFor, setFormFor] = React.useState<ConnectorProvider | null>(null);
+  // Web: a dataset sign-in runs in its own tab; the next focus reloads the lists.
+  const [datasetPending, setDatasetPending] = React.useState(false);
+  // Mac: the hosted connectors page is open; the next focus tries one copy of its link.
+  const [awaitingHosted, setAwaitingHosted] = React.useState<ProviderMeta | null>(null);
+  const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
+  const endSpotlight = React.useCallback(() => setSpotlight(null), []);
+  const listRef = React.useRef<HTMLElement>(null);
+  const connectButton = React.useCallback(
+    (id: string) =>
+      listRef.current?.querySelector<HTMLElement>(`[data-dataset-connect="${id}"]`) ?? null,
+    [],
+  );
 
   React.useEffect(() => {
     let cancelled = false;
@@ -603,6 +744,97 @@ export function McpConnectionsList() {
     }
   };
 
+  const connectDatasetOAuth = async (meta: ProviderMeta) => {
+    setStarting(meta.id);
+    if (local) {
+      try {
+        window.location.assign((await meta.startOAuth()).authorize_url);
+      } catch (err) {
+        toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+        setStarting(null);
+      }
+      return;
+    }
+    // The new tab finishes the sign-in on its own Connectors tab. A return path
+    // copied into its sessionStorage would send it away first.
+    forgetOAuthReturn();
+    const tab = window.open("", "_blank");
+    if (!tab) {
+      toast.error(msg("connectors.mcp.popup_blocked"), TOAST_OPTIONS);
+      setStarting(null);
+      return;
+    }
+    try {
+      const { authorize_url } = await meta.startOAuth();
+      tab.opener = null;
+      tab.location.href = authorize_url;
+      setDatasetPending(true);
+    } catch (err) {
+      tab.close();
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setStarting(null);
+    }
+  };
+
+  const connectDatasetRelay = React.useCallback(
+    async (meta: ProviderMeta, openHosted: boolean) => {
+      setStarting(meta.id);
+      try {
+        const { connected: copied } = await connectLocalRelay(meta.id);
+        if (copied) {
+          toast.success(meta.toastConnected, TOAST_OPTIONS);
+          notifyConnectorsChanged();
+          return;
+        }
+        if (!openHosted) return;
+        const url = hostedAppUrl("/?settings=connectors");
+        if (!url) {
+          toast.error(msg("connectors.toast.failed"), TOAST_OPTIONS);
+          return;
+        }
+        window.open(url, "_blank", "noopener,noreferrer");
+        setAwaitingHosted(meta);
+        toast.info(
+          formatMsg("connectors.relay.connect_on_web", { provider: meta.name }),
+          TOAST_OPTIONS,
+        );
+      } catch (err) {
+        toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      } finally {
+        setStarting(null);
+      }
+    },
+    [],
+  );
+
+  React.useEffect(() => {
+    if (!awaitingHosted) return;
+    const onFocus = () => {
+      setAwaitingHosted(null);
+      void connectDatasetRelay(awaitingHosted, false);
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [awaitingHosted, connectDatasetRelay]);
+
+  React.useEffect(() => {
+    if (!datasetPending) return;
+    const onFocus = () => {
+      setDatasetPending(false);
+      notifyConnectorsChanged();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [datasetPending]);
+
+  const connectDataset = (meta: ProviderMeta) => {
+    const mode = datasetMode(meta, links.byProvider(meta.id));
+    if (mode === "oauth") void connectDatasetOAuth(meta);
+    else if (mode === "relay") void connectDatasetRelay(meta, true);
+    else if (mode === "form") setFormFor(meta.id);
+  };
+
   const connectPreset = (preset: McpDirectoryEntry) =>
     void begin(preset.name, () => addMcpConnection({ preset: preset.name, client }));
   const connectCustom = (name: string, url: string) =>
@@ -617,10 +849,50 @@ export function McpConnectionsList() {
   const names = new Set(connections.map((c) => c.name));
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
-  const available = listShown ? directory.filter((preset) => !names.has(preset.name)) : [];
+  const linksShown = links.connectors.length > 0 || !links.loading;
+  const datasetIds = new Set<string>(DATASET_PROVIDERS);
+  // A provider that is also a dataset connector (Notion, Hugging Face) links once, as the dataset entry.
+  const available = listShown
+    ? directory.filter((preset) => !names.has(preset.name) && !datasetIds.has(preset.name))
+    : [];
+  const availableDatasets =
+    listShown && linksShown
+      ? DATASET_PROVIDERS.filter((id) => !names.has(id))
+          .map(providerMeta)
+          .filter((meta) => datasetMode(meta, links.byProvider(meta.id)) !== null)
+      : [];
+  const formMeta = formFor ? providerMeta(formFor) : null;
+  const formOnRow = formFor !== null && names.has(formFor);
+  const closeForm = () => setFormFor(null);
+
+  // A deep link from an import shows the provider's row, or marks its connect step.
+  const focusDone = React.useRef(false);
+  const focusReady = focusProvider !== null && listShown && linksShown;
+  React.useEffect(() => {
+    if (!focusReady || focusDone.current) return;
+    focusDone.current = true;
+    const id = DATASET_PROVIDERS.find((p) => p === focusProvider);
+    if (!id || names.has(id)) return;
+    const mode = datasetMode(providerMeta(id), links.byProvider(id));
+    if (mode === "form") setFormFor(id);
+    else if (mode) {
+      connectButton(id)?.scrollIntoView({ block: "center" });
+      setSpotlight(id);
+    }
+    // Runs once, when both lists are loaded.
+  }, [focusReady]);
+  // Keyboard users start on the marked button; Enter signs in, Tab moves on.
+  React.useEffect(() => {
+    if (spotlight) connectButton(spotlight)?.focus({ preventScroll: true });
+  }, [spotlight, connectButton]);
 
   return (
-    <section aria-labelledby="mcp-connections-heading" className="flex flex-col gap-2.5">
+    <section
+      ref={listRef}
+      aria-labelledby="mcp-connections-heading"
+      className="flex flex-col gap-2.5"
+    >
+      {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
       <div className="flex flex-col gap-0.5">
         <h4
           id="mcp-connections-heading"
@@ -649,27 +921,65 @@ export function McpConnectionsList() {
         <p className="text-xs text-muted-foreground">{msg("connectors.mcp.empty")}</p>
       ) : (
         <ul className="flex flex-col gap-2.5">
-          {connections.map((connection) => (
-            <McpConnectionRow
-              key={connection.id}
-              connection={connection}
-              errorKey={callbackErrors[connection.id] ?? null}
-              busy={starting === connection.id}
-              onReconnect={() => reconnect(connection)}
-              onChange={(next) => replace(connection.id, next)}
-              onDeleted={() => {
-                replace(connection.id, null);
-                notifyConnectorsChanged();
-              }}
-            />
-          ))}
+          {connections.map((connection) => {
+            const provider = datasetProvider(connection);
+            const dataset = provider ? providerMeta(provider) : null;
+            return (
+              <McpConnectionRow
+                key={connection.id}
+                connection={connection}
+                dataset={dataset}
+                focused={provider !== null && provider === focusProvider}
+                errorKey={callbackErrors[connection.id] ?? null}
+                busy={starting === connection.id || (provider !== null && starting === provider)}
+                onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
+                onChange={(next) => replace(connection.id, next)}
+                onDeleted={() => {
+                  replace(connection.id, null);
+                  notifyConnectorsChanged();
+                }}
+              >
+                {formMeta && formOnRow && formFor === connection.name && (
+                  <DatasetCredentialForm meta={formMeta} onDone={closeForm} />
+                )}
+              </McpConnectionRow>
+            );
+          })}
         </ul>
       )}
 
-      {available.length > 0 && (
+      {(available.length > 0 || availableDatasets.length > 0) && (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs font-medium text-foreground">{msg("connectors.mcp.directory")}</p>
           <ul className="flex flex-wrap gap-1.5">
+            {availableDatasets.map((meta) => (
+              <li key={meta.id}>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-dataset-connect={meta.id}
+                  onClick={() => connectDataset(meta)}
+                  disabled={starting !== null}
+                  className={cn(
+                    spotlight === meta.id &&
+                      "ring-2 ring-primary motion-safe:animate-pulse",
+                  )}
+                  aria-label={formatMsg("connectors.mcp.connect", { name: meta.name })}
+                >
+                  {starting === meta.id ? (
+                    <CircleNotch
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span className="flex size-4 items-center justify-center" aria-hidden="true">
+                      <meta.Mark size={14} />
+                    </span>
+                  )}
+                  {meta.name}
+                </Button>
+              </li>
+            ))}
             {available.map((preset) => (
               <li key={preset.name}>
                 <Button
@@ -692,6 +1002,14 @@ export function McpConnectionsList() {
               </li>
             ))}
           </ul>
+          {formMeta && !formOnRow && (
+            <div className="rounded-lg border border-border/50 px-3 py-2.5">
+              <p className="text-sm font-medium text-foreground">
+                {formatMsg("connectors.mcp.connect", { name: formMeta.name })}
+              </p>
+              <DatasetCredentialForm key={formMeta.id} meta={formMeta} onDone={closeForm} />
+            </div>
+          )}
         </div>
       )}
 

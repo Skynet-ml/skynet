@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CaretDown, DownloadSimple } from "@/shared/ui/icons";
+import { CaretDown, DownloadSimple, Plug } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -14,7 +14,7 @@ import {
 import type { ConnectorProvider, DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { useSettingsModal } from "@/features/settings";
-import { useConnectors } from "../hooks/use-connectors";
+import { useMcpConnections } from "../hooks/use-connectors";
 import { ConnectorImportDialog } from "./ConnectorImportDialog";
 import { HuggingFaceImportDialog } from "./HuggingFaceImportDialog";
 import { IMPORT_GROUPS, categoryLabel, providerMeta } from "./providers";
@@ -30,9 +30,9 @@ export interface ImportFromMenuProps {
 }
 
 /**
- * "Import from…" button that fans out to every connector. It owns the two
- * dialogs (the Hugging Face picker and the generic browser), so a call site
- * only has to say what to do with the imported dataset.
+ * "Import from…" button that fans out to the connected dataset connectors. It
+ * owns the two dialogs (the Hugging Face picker and the generic browser), so a
+ * call site only has to say what to do with the imported dataset.
  */
 export function ImportFromMenu({
   onImported,
@@ -44,21 +44,24 @@ export function ImportFromMenu({
   const [active, setActive] = React.useState<ConnectorProvider | null>(null);
   // Kept across closes so the generic dialog keeps its provider while it animates out.
   const [browseProvider, setBrowseProvider] = React.useState<ConnectorProvider>("github");
-  // Link state is fetched the first time the menu opens, so picking an unlinked
-  // provider can go straight to its connect form instead of an empty browser.
+  // The connections are fetched the first time the menu opens, and again on every open.
   const [menuOpened, setMenuOpened] = React.useState(false);
-  const { byProvider, loading, refetch } = useConnectors(menuOpened);
+  const { connections, refetch } = useMcpConnections(menuOpened);
   const settingsModal = useSettingsModal();
+  // A dataset connection has the provider's name and no server URL. Only a
+  // connected and enabled one can import.
+  const ready = new Set(
+    connections
+      .filter((c) => !c.server_url && c.enabled && c.status === "connected")
+      .map((c) => c.name),
+  );
+  const groups = IMPORT_GROUPS.map((group) => ({
+    ...group,
+    providers: group.providers.filter((id) => ready.has(id)),
+  })).filter((group) => group.providers.length > 0);
 
   const choose = (provider: ConnectorProvider) => {
-    if (provider !== "huggingface") {
-      // While a refetch is in flight the dialog does its own check instead.
-      if (!loading && byProvider(provider)?.connected === false) {
-        settingsModal.openTo("connectors", provider);
-        return;
-      }
-      setBrowseProvider(provider);
-    }
+    if (provider !== "huggingface") setBrowseProvider(provider);
     setActive(provider);
   };
 
@@ -79,7 +82,10 @@ export function ImportFromMenu({
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[15rem]">
-          {IMPORT_GROUPS.map((group, index) => (
+          {groups.length === 0 && (
+            <DropdownMenuItem disabled>{msg("connector_import.none")}</DropdownMenuItem>
+          )}
+          {groups.map((group, index) => (
             <React.Fragment key={group.category}>
               {index > 0 && <DropdownMenuSeparator />}
               <DropdownMenuLabel>{categoryLabel(group.category)}</DropdownMenuLabel>
@@ -96,6 +102,13 @@ export function ImportFromMenu({
               })}
             </React.Fragment>
           ))}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => settingsModal.openTo("connectors")} className="gap-2.5">
+            <span className="flex size-5 shrink-0 items-center justify-center">
+              <Plug className="size-4" />
+            </span>
+            {msg("connector_import.connect_more")}
+          </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
 
