@@ -1347,12 +1347,13 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
     monkeypatch.setattr(settings, "app_public_url", "https://app.example.test/")
     monkeypatch.setattr(gateway_module, "connections_engine", object)
 
-    def call_tool(*args: Any, reconnect_errors: bool = False) -> dict[str, Any]:
+    def call_tool(*args: Any, reconnect_errors: bool = False, whole_reads: bool = False) -> dict[str, Any]:
         """Act as a dataset tool whose stored credential no longer works.
 
         Args:
             *args: The tool call's arguments.
             reconnect_errors: Whether the caller asks for the auth error.
+            whole_reads: Ignored; the gateway passes it for a whole dataset read.
 
         Returns:
             The tool error result, when the caller does not ask for the auth error.
