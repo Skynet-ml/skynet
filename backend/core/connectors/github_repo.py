@@ -210,7 +210,7 @@ def git_auth_env(token: str | None, host: str = GITHUB_HOST, user: str = "x-acce
 
     Args:
         token: Host token; ``None`` for a public or local remote.
-        host: Origin the header is scoped to, so other remotes never see it.
+        host: Origin, or origin and owner path, the header is scoped to, so other remotes never see it.
         user: Basic-auth user name the host expects with a token.
 
     Returns:
@@ -365,11 +365,15 @@ def fetch_snapshot(
     # A hostile repository can name a local path as a submodule and copy a host
     # repository into the snapshot (CVE-2022-39253, SKY-1250). Only a local test remote may.
     local = remote is not None and remote.startswith("file://")
+    # The token reads every repository the user can, so a submodule of another owner could copy
+    # a private repository into the run (SKY-1252). git and Git LFS send the header only under
+    # the run owner's path; another owner's submodule clones without it, so only a public one works.
+    scope = f"{origin}/{repository.split('/')[0]}" if provider == "github" else origin
     return clone_snapshot(
         commit,
         workdir,
         remote or f"{origin}/{repository}.git",
-        git_auth_env(token, origin, user),
+        git_auth_env(token, scope, user),
         allow_local_submodules=local,
         lfs_url=None if local else f"{origin}/{repository}.git/info/lfs",
     )

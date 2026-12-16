@@ -8,8 +8,10 @@ import os
 import shutil
 import subprocess
 import tarfile
+import threading
 import zipfile
 from datetime import UTC, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -479,6 +481,55 @@ def test_auth_is_a_scoped_header_in_the_environment() -> None:
     assert base64.b64decode(header).decode() == "x-access-token:ghp_supersecret"
     assert environment["GIT_TERMINAL_PROMPT"] == "0"
     assert "GIT_CONFIG_COUNT" not in git_auth_env(None)
+
+
+class _RecordAuth(BaseHTTPRequestHandler):
+    """Answer every request with 404 and record each path with whether it carried a token."""
+
+    seen: list[tuple[str, bool]] = []
+
+    def do_GET(self) -> None:
+        """Record the request and refuse it, as GitHub does for a private repository without a token."""
+        self.seen.append((self.path, "Authorization" in self.headers))
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output clean."""
+
+
+@pytest.mark.parametrize(("owner", "token_sent"), [("acme", True), ("victim", False)])
+def test_fetch_sends_the_token_only_to_the_run_owners_submodules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str, token_sent: bool
+) -> None:
+    """A submodule of another owner gets no token, so it cannot copy that owner's private repository (SKY-1252).
+
+    Args:
+        tmp_path: Scratch folder.
+        monkeypatch: Points the github.com origin at a local server and hides the user's git config.
+        owner: Owner of the submodule's repository.
+        token_sent: Whether git may send the token for that submodule.
+    """
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    _RecordAuth.seen = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _RecordAuth)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    origin = f"http://127.0.0.1:{server.server_address[1]}"
+    monkeypatch.setitem(github_repo.GIT_HOSTS, "github", (origin, "x-access-token"))
+    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
+    pinned = _app_with_submodule(tmp_path / "app", f"{origin}/{owner}/private.git", library_commit)
+
+    try:
+        with pytest.raises(RepoFetchError, match="clone 'lib'"):
+            fetch_snapshot("acme/app", pinned, "ghp_token", tmp_path / "work", remote=f"file://{tmp_path}/app")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert _RecordAuth.seen
+    assert all(path.startswith(f"/{owner}/private.git/") for path, _ in _RecordAuth.seen)
+    assert {sent for _, sent in _RecordAuth.seen} == {token_sent}
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:
