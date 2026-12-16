@@ -437,20 +437,20 @@ def batch_rates(quote: OperationQuote) -> tuple[Decimal, Decimal]:
 
 
 def _fallback_output_limit(request: Mapping[str, Any], catalog: Mapping[str, Any]) -> int:
-    """Return the output limit for a managed route candidate whose call has none.
+    """Return the output limit for a managed chat or Messages call that has none.
 
-    A BYOK guest may send a chat call with no output limit, which a BYOK route
-    accepts. The managed route prices an upper bound and refuses such a call,
-    so its candidate would never answer (SKY-959). A small fixed limit would
-    cut a long or reasoning answer short. The largest limit would pin the call
-    to the endpoints that allow it, and the owner's data policy or routing
-    can refuse those. So the candidate gets the smallest verified maximum of
-    the selected endpoints: every endpoint stays eligible, and the hold
-    covers that limit. Only a catalog with no verified maximum gets the BYOK
-    Messages default.
+    A guest may send a chat call with no output limit: a BYOK route accepts
+    it, and the sandbox ``llm()`` helper never sends one. The managed route
+    prices an upper bound and refuses such a call, so it would never answer
+    (SKY-959). A small fixed limit would cut a long or reasoning answer short.
+    The largest limit would pin the call to the endpoints that allow it, and
+    the owner's data policy or routing can refuse those. So the call gets the
+    smallest verified maximum of the selected endpoints: every endpoint stays
+    eligible, and the hold covers that limit. Only a catalog with no verified
+    maximum gets the BYOK Messages default.
 
     Args:
-        request: The candidate's body, with its provider routing.
+        request: The call's body, with its provider routing.
         catalog: The model's verified endpoint prices and limits.
 
     Returns:
@@ -594,7 +594,6 @@ class ProviderDispatcher:
                     attempt=attempt,
                     protocol_headers=protocol_headers,
                     latch=len(routes) == 1,
-                    default_output=len(routes) > 1,
                     deadline=deadline,
                 )
             except AdmissionPendingError:
@@ -683,7 +682,6 @@ class ProviderDispatcher:
         attempt: int = 0,
         protocol_headers: Mapping[str, str] | None = None,
         latch: bool = True,
-        default_output: bool = False,
         deadline: float | None = None,
     ) -> ModelHTTPResult:
         """Send one request on this route only, after its attempt is fully reserved.
@@ -695,8 +693,6 @@ class ProviderDispatcher:
             attempt: Physical retry number within a stable logical operation.
             protocol_headers: Non-secret Anthropic protocol version or beta headers.
             latch: Let a budget refusal stop the run; see ``BudgetRuntime.reserve``.
-            default_output: Give a managed chat or Messages call with no output
-                limit one, as a route candidate needs (SKY-959).
             deadline: When waiting for covered work stops; see ``BudgetRuntime.reserve``.
 
         Returns:
@@ -737,9 +733,11 @@ class ProviderDispatcher:
                     if error.response.status_code != 404:
                         raise
                     raise UnpricedOperationError("OpenRouter lists no prices for this model.") from error
+                # A managed chat or Messages call with no output limit gets one, so the
+                # pricer can bound its hold. This covers a lone managed route too, such
+                # as the judge behind the sandbox llm() helper, which sends no limit.
                 if (
-                    default_output
-                    and path in {"/chat/completions", "/messages"}
+                    path in {"/chat/completions", "/messages"}
                     and "max_tokens" not in routed
                     and "max_completion_tokens" not in routed
                 ):

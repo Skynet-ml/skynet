@@ -1,6 +1,7 @@
 # Tree and step log packs (SKY-710). The worker writes, reads, lists and
-# compacts them. The backend may only delete objects: account deletion runs
-# in the backend and purges the packs that only the deleted account used
+# compacts them. The backend reads and deletes objects but never writes
+# them: the run replay routes read step bodies and trees (SKY-726, SKY-1283),
+# and account deletion purges the packs that only the deleted account used
 # (SKY-733).
 
 resource "aws_s3_bucket" "trees" {
@@ -96,12 +97,21 @@ resource "aws_iam_role_policy" "trees_worker" {
 }
 
 data "aws_iam_policy_document" "trees_backend" {
+  # Without ListBucket, S3 answers a missing key with 403, not NoSuchKey, and
+  # the replay reader cannot skip a pack that the compactor retired.
   statement {
-    actions   = ["s3:DeleteObject"]
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.trees.arn]
+  }
+
+  statement {
+    actions   = ["s3:GetObject", "s3:DeleteObject"]
     resources = ["${aws_s3_bucket.trees.arn}/*"]
   }
 }
 
+# The old name stays: a new name replaces the policy, and between the delete
+# and the create the backend has no access to the bucket.
 resource "aws_iam_role_policy" "trees_backend" {
   name   = "tree-packs-delete"
   role   = aws_iam_role.task["backend"].id
