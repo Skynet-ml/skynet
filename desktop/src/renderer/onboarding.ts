@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
+import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -266,17 +266,6 @@ interface Failure {
 
 const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "error", "copy_failed"];
 
-// The step a failure belongs to when the main process stopped before it timed any step.
-// The macOS and container runtime checks run before the first step, so they have none.
-const UNTIMED_FAILURE_STEPS: Partial<Record<Kind, string>> = {
-  image_missing: "sandbox",
-};
-
-function failedStep(state: State, timeline: Timeline): string | null {
-  const running = timeline.steps.find((step) => stepPhase(step) === "active");
-  return running?.name ?? UNTIMED_FAILURE_STEPS[state.kind] ?? null;
-}
-
 function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement {
   const updates: ((now: number) => void)[] = [];
 
@@ -376,7 +365,7 @@ function panelBody(state: State): Node[] {
       nodes.push(errorBox(state.runtime?.macos ? `macOS ${state.runtime.macos}` : "macOS", bridge, true));
       break;
     case "runtime_stopped":
-      nodes.push(errorBox(state.runtime?.error || t("runtime_stopped.title"), bridge, true));
+      nodes.push(errorBox(state.runtime?.error || t("runtime_stopped.missing"), bridge, true));
       break;
     case "image_missing":
       nodes.push(errorBox(state.error ?? "", bridge, true));
@@ -734,7 +723,7 @@ let moving = false;
 /** Move from the setup view to the welcome step with a view transition (onboarding.css). */
 function moveToWelcome(): void {
   moving = true;
-  void window.skynetDesktop.fit(welcomeDone ? SIGN_IN_HEIGHT : WELCOME_HEIGHT);
+  void window.skynetDesktop.fit(WELCOME_HEIGHT);
   afterResize(() => {
     const update = () => {
       moving = false;
@@ -806,9 +795,9 @@ function show(state: State): void {
   intro.replaceChildren(...(timeline ? [] : message));
   let body = panelBody(state);
   if (timeline) {
-    const failure = failed
-      ? { step: failedStep(state, timeline), detail: el("div", { className: "tl-error-body" }, BARE_FAILURES.includes(state.kind) ? body : [...message, ...body]) }
-      : null;
+    const step = failed ? failedStep(state.kind, timeline) : null;
+    const bare = step !== null && BARE_FAILURES.includes(state.kind);
+    const failure = failed ? { step, detail: el("div", { className: "tl-error-body" }, bare ? body : [...message, ...body]) } : null;
     body = [timelinePanel(timeline, failure)];
   }
   const panel = document.getElementById("panel") as HTMLDivElement;
@@ -823,7 +812,8 @@ for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
 // The window takes the height of the content, so no screen shows empty space.
 // The sign-in screen has a fixed size instead (SIGN_IN_SIZE in the main process).
 new ResizeObserver(() => {
-  if (setup.hidden) return;
+  // During a move the window animates to the next page's height; a setup fit would restart that.
+  if (setup.hidden || moving) return;
   const style = getComputedStyle(shell);
   void window.skynetDesktop.fit(setup.offsetHeight + parseFloat(style.paddingTop) + parseFloat(style.paddingBottom));
 }).observe(setup);

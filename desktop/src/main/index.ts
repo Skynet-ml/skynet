@@ -25,6 +25,7 @@ import {
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
+import { queuesRecheck, rerunStep } from "../renderer/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
 import {
@@ -735,10 +736,7 @@ function watchForCrash(proc: ManagedProcess, label: string, step: string): void 
     clearInterval(timer);
     frontendUrl = null;
     // The renderer puts the error under the first running step, so the crashed step runs again here.
-    const timeline = stackTimeline && {
-      ...stackTimeline,
-      steps: stackTimeline.steps.map((s) => (s.name === step ? { name: s.name, startedAt: Date.now() } : s)),
-    };
+    const timeline = stackTimeline && rerunStep(stackTimeline, step, Date.now());
     showOnboarding({ ...state, kind: "error", timeline: timeline ?? state.timeline, error: `${label} stopped unexpectedly (exit ${proc.exitCode}). See ${logsDir}.` });
   }, 1_000);
 }
@@ -868,7 +866,7 @@ ipcMain.handle("onboarding:recheck", () => {
   // A failed check stays busy while it stops the stack. The retry runs after that.
   if (!busy) void check();
   // A check that still starts the stack answers this click itself; a queued one would restart it.
-  else if (state.kind !== "checking" && state.kind !== "starting") recheckQueued = true;
+  else if (queuesRecheck(state.kind)) recheckQueued = true;
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
   if (copyChoice.offer(state.kind, busy, choice)) void check();

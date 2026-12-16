@@ -4,6 +4,7 @@
   "macos_too_old.body": "Skynet runs its database and every job sandbox in a lightweight Linux VM. This needs macOS 26 or newer. Update macOS, then check again.",
   "runtime_stopped.title": "Start the container runtime",
   "runtime_stopped.body": "Skynet could not start the Apple container runtime that runs its database and job sandboxes. The first start needs a network connection to download the Linux kernel. Check your network, then check again.",
+  "runtime_stopped.missing": "This build of Skynet does not include the container runtime.",
   "image_missing.title": "The sandbox image is missing",
   "copy_docker_stopped.title": "Copy your earlier data",
   "copy_docker_stopped.body": "Skynet no longer uses Docker, but your earlier database is still in Docker, and Docker is stopped. To copy the data, start Docker Desktop, then click Try again. To start with an empty database for now, click Try again and leave Docker stopped. When you later open Skynet with Docker running, Skynet asks if you want to replace the database you use until then with the earlier data.",

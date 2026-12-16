@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, STARTUP_STEPS } from "../src/main/step-timing";
-import { formatClock, runningView, shortSeconds, stepPhase, type Timeline } from "../src/renderer/timeline";
+import { failedStep, formatClock, queuesRecheck, rerunStep, runningView, shortSeconds, stepPhase, type Timeline } from "../src/renderer/timeline";
 
 let dir: string;
 
@@ -108,5 +108,34 @@ describe("running step view", () => {
 
   it("shows only the clock when there is no estimate", () => {
     expect(runningView(65_000, undefined, seconds)).toEqual({ time: "1:05", fill: false, over: false });
+  });
+});
+
+describe("failed startup", () => {
+  const done = { firstLaunch: false, steps: [{ name: "secrets", durationMs: 5 }, { name: "api", startedAt: 1 }, { name: "frontend" }] };
+  const untimed = { firstLaunch: false, steps: STARTUP_STEPS.map((name) => ({ name })) };
+
+  it("stops on the running step", () => {
+    expect(failedStep("error", done)).toBe("api");
+  });
+
+  it("maps a missing image to the sandbox step", () => {
+    expect(failedStep("image_missing", untimed)).toBe("sandbox");
+  });
+
+  it("marks no step for a failure before the first step", () => {
+    for (const kind of ["error", "runtime_stopped", "macos_too_old"]) expect(failedStep(kind, untimed)).toBeNull();
+  });
+
+  it("runs a crashed step again", () => {
+    const crashed = rerunStep({ firstLaunch: false, steps: [{ name: "api", startedAt: 1, durationMs: 9 }, { name: "frontend", durationMs: 3 }] }, "api", 42);
+    expect(crashed.steps).toEqual([{ name: "api", startedAt: 42 }, { name: "frontend", durationMs: 3 }]);
+    expect(failedStep("error", crashed)).toBe("api");
+  });
+
+  it("queues a retry only when the busy check no longer starts the stack", () => {
+    expect(queuesRecheck("error")).toBe(true);
+    expect(queuesRecheck("checking")).toBe(false);
+    expect(queuesRecheck("starting")).toBe(false);
   });
 });
