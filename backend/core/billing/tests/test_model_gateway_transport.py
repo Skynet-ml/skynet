@@ -1353,6 +1353,7 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
         Args:
             *args: The tool call's arguments.
             reconnect_errors: Whether the caller asks for the auth error.
+            whole_reads: Ignored; the gateway passes it for a whole dataset read.
 
         Returns:
             The tool error result, when the caller does not ask for the auth error.
