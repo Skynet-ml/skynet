@@ -8,7 +8,7 @@ On launch the app:
 
 1. Reads your login shell `PATH` so it finds Homebrew, nvm and `~/.local/bin` tools.
 2. Checks macOS 26 or newer, starts the bundled Apple [`container`](https://github.com/apple/container) runtime, then looks for the coding CLIs. Startup needs no CLI.
-   Each failed check shows an onboarding screen that says what failed, with a Check again button.
+   Each failed check shows an onboarding screen that says what failed, with a Check again icon button.
 3. Stops any API or web server that a crashed earlier session left running (recorded in `stack.pids` by process group and start time),
    removes leftover `skynet.job` VMs, then starts Postgres (`pgvector/pgvector:pg16`, VM `skynet-local-postgres`, volume `skynet-local-pgdata`).
    Postgres and every job sandbox run in their own lightweight Linux VM. Docker is not used.

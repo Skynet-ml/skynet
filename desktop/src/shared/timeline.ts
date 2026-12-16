@@ -1,5 +1,8 @@
 /** Pure timing helpers for the startup timeline (tested in test/step-timing.test.ts). */
 
+/** The startup steps in the order startStack runs them. */
+export const STARTUP_STEPS = ["secrets", "runtime", "postgres", "sandbox", "python", "migrations", "api", "frontend"] as const;
+
 export interface TimelineStep {
   name: string;
   startedAt?: number;
@@ -17,6 +20,26 @@ export type StepPhase = "done" | "active" | "pending";
 export function stepPhase(step: TimelineStep): StepPhase {
   if (step.durationMs !== undefined) return "done";
   return step.startedAt !== undefined ? "active" : "pending";
+}
+
+// The step a failure belongs to when the main process stopped before it timed any step.
+// The macOS and container runtime checks run before the first step, so they have none.
+const UNTIMED_FAILURE_STEPS: Partial<Record<string, string>> = { image_missing: "sandbox" };
+
+/** The step a failed startup stopped on: the first running one, or the one its kind implies. */
+export function failedStep(kind: string, timeline: Timeline): string | null {
+  const running = timeline.steps.find((step) => stepPhase(step) === "active");
+  return running?.name ?? UNTIMED_FAILURE_STEPS[kind] ?? null;
+}
+
+/** The timeline with step `name` running again, so a crash shows under that step. */
+export function rerunStep(timeline: Timeline, name: string, now: number): Timeline {
+  return { ...timeline, steps: timeline.steps.map((s) => (s.name === name ? { name, startedAt: now } : s)) };
+}
+
+/** A retry click during a busy check is queued, unless that check still starts the stack and answers it itself. */
+export function queuesRecheck(kind: string): boolean {
+  return kind !== "checking" && kind !== "starting";
 }
 
 /** Elapsed time as m:ss, or h:mm:ss from one hour. Rounds down, like a stopwatch. */
