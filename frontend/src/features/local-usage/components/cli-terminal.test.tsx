@@ -763,6 +763,26 @@ void describe("CliTerminal in the Usage panel", () => {
     });
   }
 
+  void it("does not queue a tab's sign-in behind another tab's sign-in, and a connect leaves that one", async () => {
+    await withSetup(<LocalCliUsagePanel />, { claude: "signed_in" }, async ({ backend, container, click, poll }) => {
+      const { act } = await import("react");
+      const tab = (cli: CliProvider) =>
+        act(async () => container.querySelector<HTMLElement>(`[role="radio"][aria-label^="subscription.cli.${cli}"]`)?.click());
+      await tab("codex");
+      await poll();
+      assert.deepEqual(backend.calls, ["login codex"]);
+      await tab("antigravity");
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
+      assert.deepEqual(backend.calls, ["login codex"], "the tab does not start its own sign-in behind Codex's");
+      await click("localUsage.terminal.connect");
+      for (let turn = 0; turn < 2; turn += 1) await poll();
+      assert.deepEqual(backend.calls, ["login codex", "logout codex", "login antigravity"]);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
+      assert.equal(readSetups().antigravity.step, "signing_in");
+    });
+  });
+
   void it("shows only a terminal, with no tabs, and starts the first sign-in at once when no CLI is connected", async () => {
     await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, poll }) => {
       for (let turn = 0; turn < 5 && backend.calls.length === 0; turn += 1) await poll();

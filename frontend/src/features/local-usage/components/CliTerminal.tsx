@@ -460,6 +460,8 @@ export function CliTerminal({
   const onHost = useClisOnHost();
   const pick = (cli: CliProvider) => {
     onPick?.(cli);
+    // In one CLI's tab the user left any other CLI's browser sign-in, which would hold this setup for minutes.
+    if (single !== null) SETUP_CLIS.filter((other) => other !== cli).forEach((other) => void cancelSetup(other));
     void setUpClis([cli]);
   };
   const logs = clis.filter((cli) => setups[cli].step !== "idle");
@@ -493,8 +495,9 @@ export function CliTerminal({
   const terminalRef = useRef<HTMLElement>(null);
   // An install changes the user's computer, so a CLI that is not installed waits for Enter. A single CLI
   // that shows here although its folder says signed in has a sign-in its usage read refused.
+  // A setup of any CLI, also one in another tab, would hold this sign-in in the queue.
   const autoTarget =
-    !autoConnect || locked || unread || logs.length > 0
+    !autoConnect || locked || unread || logs.length > 0 || SETUP_CLIS.some((cli) => RUNNING_STEPS.has(setups[cli].step))
       ? null
       : (clis.find(
           (cli) =>
