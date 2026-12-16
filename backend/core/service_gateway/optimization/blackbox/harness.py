@@ -248,6 +248,79 @@ def _with_relay_config(command: str, files: dict[str, str], gateway: GatewayConf
     return f"python3 -I -c {shlex.quote(writer)} {shlex.quote(json.dumps(slotted))} || exit $?\n{command}"
 
 
+# The output formats whose stream says why the model stopped. Pi gives ``stopReason`` on ``message_end`` and
+# OpenCode gives the AI SDK finish ``reason`` on ``step_finish``. Codex has no stop reason; it fails the turn with
+# an "Incomplete response" error that names ``max_output_tokens`` (SKY-1170, SKY-1222).
+_CUT_FORMATS = frozenset({"pi", "opencode", "codex"})
+CUT_REPLY = "The model's reply was cut at its output limit, so it is not a finished answer."
+# Runs in the box on the harness's whole output, because the step result may keep only its end. It reads bytes
+# and skips any line it cannot parse (bad UTF-8, deep nesting), so a harness that exited 0 is never failed by it.
+_CUT_CHECK = f"""import json,sys
+fmt=sys.argv[1]
+cut=False
+for line in sys.stdin.buffer:
+    try:
+        event=json.loads(line)
+    except Exception:
+        continue
+    if not isinstance(event,dict):
+        continue
+    kind=event.get("type")
+    if fmt=="pi" and kind=="message_end":
+        message=event.get("message")
+        if isinstance(message,dict) and message.get("role")=="assistant":
+            cut=message.get("stopReason")=="length"
+    elif fmt=="opencode" and kind=="step_finish":
+        part=event.get("part")
+        cut=isinstance(part,dict) and part.get("reason")=="length"
+    elif fmt=="codex" and kind in ("turn.completed","turn.failed"):
+        error=event.get("error")
+        message=str(error.get("message") if isinstance(error,dict) else error or "")
+        cut=kind=="turn.failed" and "max_output_tokens" in message
+if cut:
+    print({CUT_REPLY!r},file=sys.stderr)
+    sys.exit(1)
+"""
+
+
+def step_limit_line(timeout_seconds: float) -> str:
+    """Name the step's time limit in one prompt line, so the agent can plan to finish inside it (SKY-1222).
+
+    Args:
+        timeout_seconds: The step's time limit in seconds.
+
+    Returns:
+        The line, with a blank line before it.
+    """
+    return (
+        f"\n\nStep limit: {max(0, int(timeout_seconds))} seconds. The step stops at this limit, so finish before it.\n"
+    )
+
+
+def _with_cut_check(command: str, output_format: str) -> str:
+    """Return shell that runs ``command`` and fails when the model's output limit cut its last reply.
+
+    The output still streams to stdout through ``tee``. The command runs in a subshell, so its own ``exit``
+    still reaches the check, and its exit code stays the step's exit code when it fails.
+
+    Args:
+        command: The harness command.
+        output_format: The harness output format.
+
+    Returns:
+        The shell, or ``command`` alone when the format does not say why the model stopped.
+    """
+    if output_format not in _CUT_FORMATS:
+        return command
+    return (
+        "_app_reply=$(mktemp) && _app_status=$(mktemp) || exit 1\n"
+        f'{{ (\n{command}\n); echo $? > "$_app_status"; }} | tee "$_app_reply"\n'
+        '_app_code=$(cat "$_app_status")\n'
+        '[ "$_app_code" = 0 ] || exit "${_app_code:-1}"\n'
+        f'python3 -I -c {shlex.quote(_CUT_CHECK)} {shlex.quote(output_format)} < "$_app_reply"'
+    )
+
+
 def _escape(value: str) -> str:
     """Escape ``value`` for use inside a double-quoted shell word.
 
@@ -287,6 +360,7 @@ def harness_entry(
     effort: str | None,
     subscription_cli: str | None = None,
     mcp_servers: tuple[str, ...] = (),
+    timeout_seconds: float | None = None,
 ) -> str:
     """Turn a registered harness into the shell entry of one proposer step (SKY-1090).
 
@@ -300,7 +374,9 @@ def harness_entry(
     3. Exports the launch env, with the gateway key and URL replaced by ``$ASCENT_MODEL_KEY`` and
        ``$ASCENT_MODEL_URL``. The variables that the step owns are not exported.
     4. Runs the install command and stops on its failure.
-    5. Writes the launch files under ``$APP_HARNESS_DIR`` with the box URL and key, then runs ``run_command``.
+    5. Adds the step's time limit to the task file, when the step has one (SKY-1222).
+    6. Writes the launch files under ``$APP_HARNESS_DIR`` with the box URL and key, then runs ``run_command``.
+    7. Fails when the model's output limit cut the last reply, for the formats that say so (SKY-1222).
 
     The step log keeps the script, so the script never holds ``gateway.api_key``.
 
@@ -311,6 +387,7 @@ def harness_entry(
         effort: The run's reasoning effort, or ``None`` for the harness default.
         subscription_cli: The proposer's CLI subscription, or ``None``; see :func:`build_launch`.
         mcp_servers: MCP server names the box's relay serves; see :func:`build_launch`.
+        timeout_seconds: The step's time limit in seconds, or ``None`` to add no limit line to the task.
 
     Returns:
         The shell script.
@@ -330,7 +407,11 @@ def harness_entry(
     ]
     if launch.install_command:
         lines.append(f"{{ {launch.install_command}; }} || exit $?")
-    lines.append(_with_relay_config(launch.run_command, dict(launch.files), gateway))
+    if timeout_seconds is not None:
+        lines.append(f'printf %s {shlex.quote(step_limit_line(timeout_seconds))} >> "${ENV_PROMPT_FILE}" || exit $?')
+    lines.append(
+        _with_cut_check(_with_relay_config(launch.run_command, dict(launch.files), gateway), spec.output_format)
+    )
     script = "\n".join(lines) + "\n"
     if gateway.api_key and gateway.api_key in script:
         raise ValueError(f"The {spec.id} launch puts the gateway key in its command; it must read ${ENV_API_KEY}.")

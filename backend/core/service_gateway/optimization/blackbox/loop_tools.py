@@ -460,7 +460,13 @@ class FileProposer:
                 )
             try:
                 self._entry = harness_entry(
-                    spec, str(options.model or ""), options.gateway, effort, subscription_cli, connectors
+                    spec,
+                    str(options.model or ""),
+                    options.gateway,
+                    effort,
+                    subscription_cli,
+                    connectors,
+                    timeout_seconds=_COMMAND_TIMEOUT_SECONDS,
                 )
                 if subscription:
                     launch = build_launch(spec, str(options.model or ""), options.gateway, effort, subscription_cli)
