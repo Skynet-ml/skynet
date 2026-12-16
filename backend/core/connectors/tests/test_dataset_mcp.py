@@ -374,6 +374,61 @@ def test_a_page_stops_before_the_character_cap(linked: Any, monkeypatch: pytest.
     assert "y" * 1000 not in json.dumps(single)
 
 
+def test_browse_pages_a_long_level(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Page a level of more than one page with offset and next_offset, so no entry is lost."""
+    engine, _ = linked
+    entries = [Entry(ref=f"f{index}.csv", name=f"f{index}.csv", kind="file") for index in range(250)]
+    monkeypatch.setattr(registry.PROVIDERS["kaggle"], "browse", lambda _secret, _location, _search: entries)
+
+    def browse(arguments: dict[str, Any]) -> dict[str, Any]:
+        """Run the browse tool.
+
+        Args:
+            arguments: The tool arguments.
+
+        Returns:
+            The payload.
+        """
+        return _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_browse", arguments))
+
+    first = browse({})
+    last = browse({"offset": 200})
+    small = browse({"offset": 10, "limit": 5})
+
+    assert (first["row_count"], first["truncated"], first["next_offset"]) == (100, True, 100)
+    assert [row["ref"] for row in last["rows"]] == [f"f{index}.csv" for index in range(200, 250)]
+    assert "next_offset" not in last
+    assert "truncated" not in last
+    assert ([row["ref"] for row in small["rows"]], small["next_offset"]) == ([f"f{i}.csv" for i in range(10, 15)], 15)
+
+
+def test_every_read_page_carries_the_same_row_hash(linked: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give each page a hash of all the rows, so a reader sees a change between pages."""
+    engine, _ = linked
+
+    def read(offset: int) -> dict[str, Any]:
+        """Read one page of two rows.
+
+        Args:
+            offset: The first row.
+
+        Returns:
+            The payload.
+        """
+        arguments = {"ref": "a", "offset": offset, "limit": 2}
+        return _payload(dataset_mcp.call_tool(engine, "alice", "kaggle", "dataset_read", arguments))
+
+    first, second = read(0), read(2)
+    monkeypatch.setattr(
+        registry.PROVIDERS["kaggle"], "import_ref", lambda _secret, _ref: (list(reversed(ROWS)), {"id": "int"}, "a")
+    )
+    moved = read(2)
+
+    assert isinstance(first["rows_digest"], str)
+    assert first["rows_digest"] == second["rows_digest"]
+    assert moved["rows_digest"] != first["rows_digest"]
+
+
 def test_the_broker_sets_every_base_attribute(linked: Any) -> None:
     """Set each attribute that the base broker's ``__init__`` sets, with no remote and with one."""
     engine, _ = linked

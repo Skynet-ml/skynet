@@ -16,6 +16,7 @@ for each provider).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
@@ -237,14 +238,17 @@ def tool_definitions(provider: str) -> list[dict[str, Any]]:
             "name": BROWSE_TOOL,
             "description": (
                 f"List or search the user's {name} data. Open a folder with path. Read a file with "
-                f"{PREVIEW_TOOL} or {READ_TOOL}. It shows at most {BROWSE_MAX_ROWS} rows; narrow a longer "
-                f"list with query. {UNTRUSTED_NOTE}"
+                f"{PREVIEW_TOOL} or {READ_TOOL}. A page has at most {BROWSE_MAX_ROWS} rows. Pass "
+                f"next_offset from the answer as offset to list the next page, or narrow the list with "
+                f"query. {UNTRUSTED_NOTE}"
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Optional name filter."},
                     "path": {"type": "string", "description": "Empty for the top level, else a folder ref."},
+                    "offset": {"type": "integer", "minimum": 0, "description": "The first entry to list."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": BROWSE_MAX_ROWS},
                 },
             },
         },
@@ -327,8 +331,10 @@ def _hf_token(vault: ConnectorVault, username: str) -> str:
     return token
 
 
-def _browse(vault: ConnectorVault, username: str, provider: str, query: str, path: str) -> dict[str, Any]:
-    """List or search one level of the provider.
+def _browse(
+    vault: ConnectorVault, username: str, provider: str, query: str, path: str, offset: int, limit: int
+) -> dict[str, Any]:
+    """List or search one page of one level of the provider.
 
     Args:
         vault: The connector vault.
@@ -336,21 +342,30 @@ def _browse(vault: ConnectorVault, username: str, provider: str, query: str, pat
         provider: The provider slug.
         query: The name filter.
         path: Empty for the top level, else a folder ref.
+        offset: The first entry of the page.
+        limit: The most entries to return; a Hugging Face search returns at most
+            :data:`HF_SEARCH_LIMIT`.
 
     Returns:
-        ``{"path", "rows", "row_count"}``, with ``truncated`` when the level has more rows.
+        ``{"path", "rows", "row_count"}``, with ``truncated`` when the level has
+        more rows, and ``next_offset`` when the next page can list them. A
+        Hugging Face search has no next page: the Hub search API has no offset.
 
     Raises:
-        DomainError: The provider's typed failures.
+        DomainError: The provider's typed failures; 422 ``connectors.invalid_ref``
+            for an offset on a Hugging Face search.
     """
     if len(path) > REF_MAX_CHARS:
         raise DomainError("connectors.invalid_ref", status=422)
+    search = provider == hf.PROVIDER and not path
+    if search and offset:
+        raise DomainError("connectors.invalid_ref", status=422)
+    cap = min(limit, HF_SEARCH_LIMIT) if search else limit
     if provider == hf.PROVIDER:
         token = _hf_token(vault, username)
-        if not path:
+        if search:
             entries = [
-                Entry(ref=d["id"], name=d["id"], kind="folder")
-                for d in hf.search_datasets(token, query, HF_SEARCH_LIMIT + 1)
+                Entry(ref=d["id"], name=d["id"], kind="folder") for d in hf.search_datasets(token, query, cap + 1)
             ]
         else:
             entries = [
@@ -360,11 +375,12 @@ def _browse(vault: ConnectorVault, username: str, provider: str, query: str, pat
     else:
         module = registry.get_provider(provider)
         entries = browse_importable(module, connector_secret(vault, username, provider), path, query)
-    cap = HF_SEARCH_LIMIT if provider == hf.PROVIDER and not path else BROWSE_MAX_ROWS
-    rows = [vars(entry) for entry in entries[:cap]]
+    rows = [vars(entry) for entry in entries[offset : offset + cap]]
     result: dict[str, Any] = {"path": path, "row_count": len(rows), "rows": rows}
-    if len(entries) > cap:
+    if offset + cap < len(entries):
         result["truncated"] = True
+        if not search:
+            result["next_offset"] = offset + cap
     return result
 
 
@@ -390,11 +406,12 @@ def _preview(vault: ConnectorVault, username: str, provider: str, ref: str) -> d
     return {"ref": ref, **table}
 
 
-def _page(arguments: Mapping[str, Any]) -> tuple[int, int]:
-    """Read the page bounds of a read call.
+def _page(arguments: Mapping[str, Any], max_rows: int) -> tuple[int, int]:
+    """Read the page bounds of a browse or read call.
 
     Args:
         arguments: The tool arguments.
+        max_rows: The largest page, and the default limit.
 
     Returns:
         ``(offset, limit)``.
@@ -402,8 +419,8 @@ def _page(arguments: Mapping[str, Any]) -> tuple[int, int]:
     Raises:
         DomainError: 422 ``connectors.invalid_ref`` for a bound that is not a whole number in range.
     """
-    offset, limit = arguments.get("offset", 0), arguments.get("limit", READ_MAX_ROWS)
-    if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= READ_MAX_ROWS:
+    offset, limit = arguments.get("offset", 0), arguments.get("limit", max_rows)
+    if type(offset) is not int or type(limit) is not int or offset < 0 or not 1 <= limit <= max_rows:
         raise DomainError("connectors.invalid_ref", status=422)
     return offset, limit
 
@@ -422,9 +439,11 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         limit: The most rows to return.
 
     Returns:
-        ``{"ref", "name", "offset", "rows", "row_count", "num_rows_total", "column_schema"}``,
-        with ``next_offset`` when more rows follow. ``name`` is the item's default
-        dataset name, or ``None`` for Hugging Face.
+        ``{"ref", "name", "offset", "rows", "row_count", "num_rows_total", "column_schema",
+        "rows_digest"}``, with ``next_offset`` when more rows follow. ``name`` is the
+        item's default dataset name, or ``None`` for Hugging Face. ``rows_digest``
+        is a hash of all the item's rows in order: when each page has the same
+        hash, the pages come from the same rows, so a reader can join them.
 
     Raises:
         DomainError: The provider's typed failures.
@@ -453,6 +472,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
         "row_count": len(page),
         "num_rows_total": len(rows),
         "column_schema": column_schema,
+        "rows_digest": hashlib.sha256(json.dumps(rows, default=str, sort_keys=True).encode()).hexdigest(),
         "rows": page,
     }
     if offset + len(page) < len(rows):
@@ -580,12 +600,14 @@ def call_tool(
             query, path = arguments.get("query") or "", arguments.get("path") or ""
             if not isinstance(query, str) or not isinstance(path, str):
                 raise DomainError("connectors.invalid_ref", status=422)
-            payload = _browse(vault, username, provider, query[:SEARCH_MAX_CHARS], path)
+            payload = _browse(
+                vault, username, provider, query[:SEARCH_MAX_CHARS], path, *_page(arguments, BROWSE_MAX_ROWS)
+            )
         elif name == PREVIEW_TOOL:
             payload = _preview(vault, username, provider, _check_ref(arguments.get("ref")))
         elif name == READ_TOOL:
             ref = _check_ref(arguments.get("ref"))
-            payload = _read(vault, username, provider, ref, *_page(arguments))
+            payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
     except DomainError as error:
         if reconnect_errors and error.code in _RECONNECT_CODES:
             _mark_needs_auth(engine, username, provider)
