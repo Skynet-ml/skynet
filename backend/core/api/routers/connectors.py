@@ -618,7 +618,8 @@ def hosted_dataset_rows(
         if any(isinstance(row, dict) and row.get(TOO_LARGE_KEY) is True for row in page_rows):
             # The tool sends a placeholder for such a row; an import must not save it as data.
             raise DomainError("connectors.row_too_wide", status=413, provider=label(provider), max_chars=READ_MAX_CHARS)
-        size += len(json.dumps(page_rows, default=str))
+        # Hosted's whole read measures the same UTF-8 bytes of unescaped JSON.
+        size += len(json.dumps(page_rows, default=str, ensure_ascii=False).encode())
         if size > max_bytes:
             raise DomainError("connectors.import_too_large", status=413, max_mb=round(max_bytes / (1024 * 1024), 1))
         rows.extend(page_rows)

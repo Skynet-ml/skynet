@@ -524,7 +524,9 @@ def _read_all(vault: ConnectorVault, username: str, provider: str, ref: str) -> 
     rows_text = json.dumps(rows, default=str, ensure_ascii=False)
     del rows
     max_bytes = settings.dataset_max_file_bytes
-    if len(rows_text) > max_bytes:
+    # The Mac's paged import measures the same UTF-8 bytes, so both sides
+    # accept the same data.
+    if len(rows_text.encode()) > max_bytes:
         raise DomainError("connectors.import_too_large", status=413, max_mb=round(max_bytes / (1024 * 1024), 1))
     head = {
         "provider": label(provider),

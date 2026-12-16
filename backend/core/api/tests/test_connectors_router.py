@@ -1422,6 +1422,27 @@ def test_a_public_hub_split_too_big_for_the_proxy_imports_anonymously(
     assert tokens == [("import", None)]
 
 
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_non_ascii_import_has_the_same_size_cap_on_both_sides(
+    mac: Any, monkeypatch: pytest.MonkeyPatch, whole: bool
+) -> None:
+    """Measure the size cap in UTF-8 bytes on hosted and on the Mac, so non-ASCII rows under the cap import."""
+    client, _, fake = mac
+    monkeypatch.setattr(_ProxyBroker, "whole", whole)
+    rows = [{"a": "\u05e9" * 20} for _ in range(_HostedKaggle.ROWS)]
+    monkeypatch.setattr(fake, "import_ref", lambda _secret, _ref: (rows, {"column_order": ["a"]}, "data"))
+    utf8 = len(json.dumps(rows, ensure_ascii=False).encode())
+    # Escaped JSON is about 2.5 times larger, so a cap between the two tells them apart.
+    assert len(json.dumps(rows)) > 2 * utf8
+    monkeypatch.setattr(settings, "dataset_max_file_bytes", utf8 + 100)
+
+    saved = client.post("/connectors/kaggle/import", json={"ref": "owner/data.csv"})
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["dataset"]["row_count"] == _HostedKaggle.ROWS
+    assert len(_ProxyBroker.made) == (1 if whole else 3)
+
+
 @pytest.mark.parametrize(
     ("limit", "status", "code", "params"),
     [
