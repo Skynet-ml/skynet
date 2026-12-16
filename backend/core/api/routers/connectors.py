@@ -45,6 +45,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import ShareRole
 from ..errors import DomainError
 from .dataset_library import SaveDatasetResponse, _summary, save_rows_gated
+from .mcp_connections import end_sign_in
 
 SEARCH_LIMIT_MAX = 100
 GITHUB_FILE_MAX_BYTES = 1024 * 1024
@@ -524,8 +525,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
             error: Hugging Face's error code when the user declined.
 
         Returns:
-            A redirect with an error code, or with the state and code in the fragment.
+            A redirect with an error code, or with the state and code in the
+            fragment. An MCP connection sign-in (SKY-1240) ends like the MCP
+            callback, with a one-time handle.
         """
+        client = generic_oauth.connection_client(state) if state else None
+        if client is not None:
+            return end_sign_in(client, code=code, state=state, iss=None, error=error)
         if error or not code or not state:
             return _settings_redirect("connectors.hf_oauth_failed")
         return _finish_redirect(hf.PROVIDER, state, code)
@@ -554,6 +560,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 app or the vault is not configured.
         """
         payload = hf.parse_state(body.state)
+        # An MCP connection sign-in ends only with its one-time handle.
+        if "m" in payload:
+            raise DomainError("connectors.hf_oauth_state_invalid", status=400)
         if payload["u"] != user.username:
             raise DomainError("connectors.hf_oauth_state_invalid", status=403)
         tokens = hf.exchange_code(body.code, payload["v"], payload["r"])
@@ -687,19 +696,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The absolute callback URL registered on that provider's OAuth app.
         """
-        google = settings.google_oauth_redirect_uri
-        # One Google client serves Sheets and Drive; the derived Drive callback must be registered on it too.
-        if provider == "google_drive":
-            configured = google.replace("google_sheets", provider) if google else None
-        else:
-            configured = {
-                "google_sheets": google,
-                "github": settings.github_oauth_redirect_uri,
-                "notion": settings.notion_oauth_redirect_uri,
-                "supabase": settings.supabase_oauth_redirect_uri,
-                "gitlab": settings.gitlab_oauth_redirect_uri,
-                "bitbucket": settings.bitbucket_oauth_redirect_uri,
-            }.get(provider)
+        configured = generic_oauth.registered_redirect_uri(provider)
         return configured or str(request.url_for("connector_oauth_callback", provider=provider))
 
     def _secret(username: str, provider: str) -> ConnectorSecret:
@@ -1294,10 +1291,15 @@ def create_connectors_router(*, job_store) -> APIRouter:
             setup_action: Set by GitHub with ``installation_id`` (``install`` or ``update``).
 
         Returns:
-            A redirect with an error code, or with the state and code in the fragment.
+            A redirect with an error code, or with the state and code in the
+            fragment. An MCP connection sign-in (SKY-1240) ends like the MCP
+            callback, with a one-time handle.
         """
         if provider not in registry.OAUTH_PROVIDERS:
             return _settings_redirect("connectors.unknown_provider")
+        client = generic_oauth.connection_client(state) if state else None
+        if client is not None:
+            return end_sign_in(client, code=code, state=state, iss=None, error=error)
         # An App install started on github.com returns here with a code but no state or PKCE
         # verifier, so the code is not traded; the existing link keeps working.
         if provider == "github" and not error and not state and (installation_id or setup_action):
@@ -1337,6 +1339,9 @@ def create_connectors_router(*, job_store) -> APIRouter:
             raise DomainError("connectors.unknown_provider", status=404, provider=provider)
         app = module.oauth_app()
         payload = generic_oauth.parse_state(app, body.state)
+        # An MCP connection sign-in ends only with its one-time handle.
+        if "m" in payload:
+            raise DomainError("connectors.oauth_state_invalid", status=400)
         if payload["u"] != user.username:
             raise DomainError("connectors.oauth_state_invalid", status=403)
         tokens = generic_oauth.exchange_code(app, body.code, payload["v"], payload["r"])

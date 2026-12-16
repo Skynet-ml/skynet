@@ -225,7 +225,19 @@ def test_add_callback_list_and_delete(api: TestClient, oauth_server: OAuthServer
     assert (finished.status_code, finished.json()["status"]) == (200, "connected")
     assert len(oauth_server.token_forms) == 1
     [item] = api.get("/mcp/connections").json()["connections"]
-    assert set(item) == {"id", "name", "title", "server_url", "status", "enabled", "last_error", "tool_approvals"}
+    assert set(item) == {
+        "id",
+        "name",
+        "title",
+        "server_url",
+        "status",
+        "enabled",
+        "last_error",
+        "tool_approvals",
+        "kind",
+        "preset",
+    }
+    assert (item["kind"], item["preset"]) == ("remote", None)
     assert (item["id"], item["status"], item["enabled"]) == (connection["id"], "connected", True)
     for token in oauth_server.access | oauth_server.refresh:
         assert token not in callback.headers["location"]

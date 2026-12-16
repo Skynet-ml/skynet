@@ -33,6 +33,9 @@ from sqlalchemy.pool import StaticPool
 from ...billing import mcp_oauth_client
 from ...config import settings
 from ...connectors import huggingface as hf
+from ...connectors import kaggle, notion
+from ...connectors import oauth as generic_oauth
+from ...connectors.base import Credential
 from ...connectors.vault import ConnectorVault
 from ...local import hosted_link
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
@@ -41,6 +44,7 @@ from ...storage.remote import RemoteDBJobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers.connectors import create_connectors_router
+from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -720,3 +724,210 @@ def test_unlink_keeps_a_remote_connection_of_the_provider(vault_key: str) -> Non
     client.delete("/connectors/huggingface")
 
     assert _connection_kinds(store) == [("hf-mcp", "remote", "huggingface")]
+
+
+def _with_mcp_routes(client: TestClient) -> None:
+    """Mount the MCP connection routes on the connectors test app, for the same caller.
+
+    Args:
+        client: A client from :func:`_make_client`.
+    """
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.include_router(create_mcp_connections_router())
+    _as(client, _ALICE)
+
+
+def _as(client: TestClient, user: AuthenticatedUser) -> None:
+    """Make every route of the test app answer as ``user``.
+
+    Args:
+        client: The test client.
+        user: The caller.
+    """
+    app = client.app
+    assert isinstance(app, FastAPI)
+    app.dependency_overrides[get_authenticated_user] = lambda: user
+    app.dependency_overrides[get_connectors_user] = lambda: user
+
+
+def _handle(callback: httpx.Response) -> tuple[str, str]:
+    """Read the connection id and the one-time handle from a web sign-in callback redirect.
+
+    Args:
+        callback: The provider callback answer.
+
+    Returns:
+        The connection id and the handle.
+    """
+    assert callback.status_code == 303
+    location = urlparse(callback.headers["location"])
+    assert location.netloc == "app.example"
+    query = parse_qs(location.query)
+    assert (query["settings"], query["mcp"]) == (["connectors"], ["authorized"])
+    return query["connection"][0], parse_qs(location.fragment)["handle"][0]
+
+
+def test_an_oauth_dataset_preset_connects_through_the_provider_callback(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sign in to Hugging Face from ``POST /mcp/connections``; only the owner's finish keeps the token (SKY-1240)."""
+    monkeypatch.setattr(settings, "hf_oauth_client_id", "client-123")
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "huggingface"})
+
+    assert started.status_code == 200, started.text
+    body = started.json()
+    url = urlparse(body["authorize_url"])
+    assert url.netloc == "huggingface.co"
+    assert parse_qs(url.query)["redirect_uri"] == ["http://testserver/connectors/huggingface/oauth/callback"]
+    assert (body["connection"]["kind"], body["connection"]["preset"]) == ("dataset", "huggingface")
+    assert body["connection"]["status"] == "pending"
+    state = parse_qs(url.query)["state"][0]
+    with patch("core.connectors.huggingface.httpx.post") as never:
+        callback = client.get(
+            "/connectors/huggingface/oauth/callback",
+            params={"code": "code-xyz", "state": state},
+            follow_redirects=False,
+        )
+    never.assert_not_called()
+    connection_id, handle = _handle(callback)
+    assert connection_id == body["connection"]["id"]
+    assert "code-xyz" not in callback.headers["location"]
+
+    legacy, post = _hf_finish(client, state)
+    assert (legacy.status_code, legacy.json()["code"]) == (400, "connectors.hf_oauth_state_invalid")
+    post.assert_not_called()
+
+    _as(client, _BOB)
+    stolen = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+    assert (stolen.status_code, stolen.json()["code"]) == (404, "mcp_connection.not_found")
+    _as(client, _ALICE)
+
+    token_body = {"access_token": "at-1", "refresh_token": "rt-1", "expires_in": 28800, "scope": "openid"}
+    with (
+        patch("core.connectors.huggingface.httpx.post", return_value=_response(200, token_body)) as post,
+        patch("core.connectors.huggingface.httpx.get", return_value=_response(200, {"preferred_username": "a-hf"})),
+    ):
+        finished = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+        reused = client.post(f"/mcp/connections/{connection_id}/finish", json={"handle": handle})
+
+    assert finished.status_code == 200, finished.text
+    assert (finished.json()["status"], finished.json()["kind"]) == ("connected", "dataset")
+    assert post.call_args.kwargs["data"]["code"] == "code-xyz"
+    assert reused.status_code == 400
+    assert ConnectorVault(store.engine).resolve("bob", "huggingface") is None
+    secret = ConnectorVault(store.engine).resolve("alice", "huggingface")
+    assert secret is not None
+    assert (secret.access_token, secret.refresh_token) == ("at-1", "rt-1")
+    listed = client.get("/mcp/connections").text
+    assert "at-1" not in listed
+    assert "rt-1" not in listed
+    assert _approvals(store, "huggingface") == dict.fromkeys(
+        ("dataset_browse", "dataset_preview", "dataset_read"), "auto"
+    )
+
+
+def test_a_generic_oauth_dataset_preset_ends_with_a_mac_handle(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sign in to Notion on its registered callback and finish through the Mac app redirect (SKY-1240)."""
+    monkeypatch.setattr(settings, "notion_oauth_client_id", "notion-client")
+    monkeypatch.setattr(settings, "notion_oauth_redirect_uri", "https://api.example/connectors/notion/oauth/callback")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    started = client.post("/mcp/connections", json={"kind": "dataset", "preset": "notion", "client": "mac"})
+
+    assert started.status_code == 200, started.text
+    query = parse_qs(urlparse(started.json()["authorize_url"]).query)
+    assert query["redirect_uri"] == ["https://api.example/connectors/notion/oauth/callback"]
+    callback = client.get(
+        "/connectors/notion/oauth/callback",
+        params={"code": "code-n", "state": query["state"][0]},
+        follow_redirects=False,
+    )
+    assert callback.status_code == 303
+    location = urlparse(callback.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == "skynet://connectors/callback"
+    answer = parse_qs(location.query)
+    assert answer["status"] == ["authorized"]
+
+    legacy = client.post("/connectors/notion/oauth/finish", json={"state": query["state"][0], "code": "code-n"})
+    assert (legacy.status_code, legacy.json()["code"]) == (400, "connectors.oauth_state_invalid")
+
+    tokens = generic_oauth.TokenSet(access_token="nt-1", refresh_token=None, expires_at=None, scope=None)
+    with (
+        patch.object(generic_oauth, "exchange_code", return_value=tokens) as exchange,
+        patch.object(notion, "fetch_account_label", return_value="Alice's workspace"),
+    ):
+        finished = client.post(
+            f"/mcp/connections/{answer['connection'][0]}/finish", json={"handle": answer["handle"][0]}
+        )
+
+    assert finished.status_code == 200, finished.text
+    assert (finished.json()["status"], finished.json()["preset"]) == ("connected", "notion")
+    verifier = generic_oauth.parse_state(notion.oauth_app(), query["state"][0])["v"]
+    redirect_uri = "https://api.example/connectors/notion/oauth/callback"
+    assert exchange.call_args.args[1:] == ("code-n", verifier, redirect_uri)
+    secret = ConnectorVault(store.engine).resolve("alice", "notion")
+    assert secret is not None
+    assert secret.access_token == "nt-1"
+
+
+def test_a_credential_dataset_preset_checks_the_credentials_first(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse bad Kaggle credentials with the module's error and keep nothing; link good ones (SKY-1240)."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    def refuse(fields: dict[str, str]) -> Any:
+        """Refuse every pair, as Kaggle does for a bad key.
+
+        Args:
+            fields: The pasted fields.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("connectors.invalid_credentials", status=400)
+
+    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
+    monkeypatch.setattr(kaggle, "verify_credentials", refuse)
+    refused = client.post("/mcp/connections", json=body)
+
+    assert (refused.status_code, refused.json()["code"]) == (400, "connectors.invalid_credentials")
+    assert "kg-secret" not in refused.text
+    assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
+    assert _connection_kinds(store) == []
+
+    monkeypatch.setattr(
+        kaggle,
+        "verify_credentials",
+        lambda fields: Credential(secret=json.dumps(fields), auth_method="credentials", account_label="alice"),
+    )
+    linked = client.post("/mcp/connections", json=body)
+
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["authorize_url"] is None
+    connection = linked.json()["connection"]
+    assert (connection["kind"], connection["preset"], connection["status"]) == ("dataset", "kaggle", "connected")
+    assert "kg-secret" not in linked.text
+    secret = ConnectorVault(store.engine).resolve("alice", "kaggle")
+    assert secret is not None
+    assert json.loads(secret.access_token)["key"] == "kg-secret"
+
+
+def test_a_dataset_preset_must_be_a_dataset_provider(bound_store: Any) -> None:
+    """Refuse a ``dataset`` connection for a provider that has no dataset tools."""
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    answer = client.post("/mcp/connections", json={"kind": "dataset", "preset": "linear"})
+
+    assert (answer.status_code, answer.json()["code"]) == (422, "mcp_connection.invalid_preset")
+    assert _connection_kinds(store) == []

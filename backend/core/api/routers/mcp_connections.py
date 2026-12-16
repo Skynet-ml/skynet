@@ -12,6 +12,11 @@ account. No redirect carries a code or a token. A run payload names the connecti
 and the broker on the parent adds the token to each tool call, so the token
 never reaches the box.
 
+A ``dataset`` preset is a dataset provider (SKY-1240). It signs in with the
+provider's own OAuth app and its registered connectors callback, which ends
+the same way, with a handle; or it links with pasted credentials that the
+provider checks first.
+
 Every route except the callback accepts the web session and the Mac desktop
 token with the ``connectors`` scope.
 """
@@ -20,7 +25,7 @@ from __future__ import annotations
 
 import json
 from typing import Annotated, Literal
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.responses import RedirectResponse
@@ -35,24 +40,30 @@ from ...billing.mcp_oauth_client import (
     KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_FAILED,
+    STATUS_PENDING,
     ConnectionView,
     McpOAuthError,
     access_token_and_url,
     authorize_connection,
     callback_client,
+    complete_connection,
     connections_engine,
     disconnect,
-    finish_connection,
     get_connection,
     list_connections,
     mark_needs_auth,
     pending_connection_id,
+    redeem_handle,
     set_enabled,
     set_tool_approval,
     start_connection,
+    start_dataset_connection,
 )
 from ...billing.mcp_server_presets import PRESETS
 from ...config import settings
+from ...connectors import huggingface as hf
+from ...connectors import oauth as provider_oauth
+from ...connectors import registry
 from ...connectors.dataset_mcp import PROVIDERS as DATASET_PROVIDERS
 from ...connectors.dataset_mcp import (
     REPOSITORY_HOSTS,
@@ -104,6 +115,8 @@ class McpConnectionResponse(BaseModel):
     enabled: bool
     last_error: str | None
     tool_approvals: dict[str, str]
+    kind: str
+    preset: str | None
 
 
 # The caller's connections, by name.
@@ -112,12 +125,16 @@ class McpConnectionListResponse(BaseModel):
 
 
 # Add a connection from a preset, or from a name and an HTTPS MCP server URL.
+# A ``dataset`` preset is a dataset provider: it signs in with the provider's
+# own OAuth app, or links with ``credentials`` (SKY-1240).
 class McpConnectionCreateRequest(BaseModel):
     preset: str | None = Field(default=None, max_length=40)
     name: str | None = Field(default=None, max_length=40)
     url: str | None = Field(default=None, max_length=2048)
     title: str | None = Field(default=None, max_length=200)
     client: ClientApp = CLIENT_WEB
+    kind: Literal["remote", "dataset"] = "remote"
+    credentials: dict[str, str] | None = Field(default=None, max_length=20)
 
 
 # Start a new sign-in for a connection.
@@ -125,10 +142,10 @@ class McpConnectionReconnectRequest(BaseModel):
     client: ClientApp = CLIENT_WEB
 
 
-# The connection and the URL where the browser signs in.
+# The connection and the URL where the browser signs in; no URL when credentials linked it.
 class McpConnectionStartResponse(BaseModel):
     connection: McpConnectionResponse
-    authorize_url: str
+    authorize_url: str | None = None
 
 
 # The one-time completion handle from the callback redirect.
@@ -213,6 +230,8 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
         enabled=view.enabled,
         last_error=view.last_error,
         tool_approvals=view.tool_approvals,
+        kind=view.kind,
+        preset=view.preset,
     )
 
 
@@ -297,6 +316,137 @@ def _start(
     return McpConnectionStartResponse(connection=_response(view), authorize_url=authorize_url)
 
 
+def _serving(username: str, provider: str) -> ConnectionView:
+    """Return the connection that serves a linked dataset provider.
+
+    Args:
+        username: The caller.
+        provider: Dataset provider slug.
+
+    Returns:
+        The provider's dataset connection, or the remote connection of its preset.
+
+    Raises:
+        DomainError: 409 ``name_reserved`` when a connection of another server
+            holds the provider's name, so the provider has no connection.
+    """
+    for view in list_connections(username):
+        if dataset_provider(view.kind, view.preset) == provider and view.status != STATUS_PENDING:
+            return view
+    raise DomainError("mcp_connection.name_reserved", status=409, params={"name": provider})
+
+
+def _link_dataset_credentials(username: str, provider: str, fields: dict[str, str]) -> ConnectionView:
+    """Check pasted credentials with the provider, keep them in the vault and link the connection.
+
+    Args:
+        username: The caller.
+        provider: Dataset provider slug.
+        fields: The provider's credential fields; Hugging Face takes ``token``.
+
+    Returns:
+        The connection that serves the provider.
+
+    Raises:
+        DomainError: The provider's refusal (nothing is saved then); 503 when
+            the vault key is unset; 409 ``name_reserved`` as in :func:`_serving`.
+    """
+    engine = connections_engine()
+    if provider == hf.PROVIDER:
+        secret = fields.get("token", "").strip()
+        if not secret:
+            raise DomainError("connectors.hf_invalid_token", status=400)
+        method, account = "token", hf.verify_token(secret)
+    else:
+        credential = registry.get_provider(provider).verify_credentials(fields)
+        secret, method, account = credential.secret, credential.auth_method, credential.account_label
+    known = {} if is_linked(engine, username, provider) else None
+    ConnectorVault(engine).save(username, provider, access_token=secret, auth_method=method, account_label=account)
+    link_connection(engine, username, provider, approvals=known)
+    return _serving(username, provider)
+
+
+def _start_dataset(user: AuthenticatedUser, request: Request, provider: str, client: str) -> McpConnectionStartResponse:
+    """Start a dataset provider's sign-in through its own OAuth app and registered callback.
+
+    Args:
+        user: The caller.
+        request: Incoming request, for the provider callback URL.
+        provider: Dataset provider slug.
+        client: ``web`` or ``mac``.
+
+    Returns:
+        The pending connection and the provider's authorization URL.
+
+    Raises:
+        DomainError: 422 for a provider without OAuth; 503 when its OAuth app
+            or the vault is not configured; 409 ``name_reserved``.
+    """
+    if provider == hf.PROVIDER:
+        redirect_uri = settings.hf_oauth_redirect_uri or str(request.url_for("huggingface_oauth_callback"))
+        authorize_url = hf.build_authorize_url(user.username, redirect_uri, client=client)
+        state = parse_qs(urlsplit(authorize_url).query)["state"][0]
+        payload = hf.parse_state(state)
+    elif provider in registry.OAUTH_PROVIDERS:
+        app = registry.get_provider(provider).oauth_app()
+        redirect_uri = provider_oauth.registered_redirect_uri(provider) or str(
+            request.url_for("connector_oauth_callback", provider=provider)
+        )
+        authorize_url = provider_oauth.build_authorize_url(app, user.username, redirect_uri, client=client)
+        state = parse_qs(urlsplit(authorize_url).query)["state"][0]
+        payload = provider_oauth.parse_state(app, state)
+    else:
+        raise _http_error(McpOAuthError("mcp_connection.invalid_request", 422))
+    try:
+        connection_id = start_dataset_connection(
+            user.username,
+            provider,
+            state,
+            title=label(provider),
+            client=client,
+            verifier=payload["v"],
+            redirect_uri=redirect_uri,
+        )
+    except McpOAuthError as error:
+        raise _http_error(error) from error
+    return McpConnectionStartResponse(connection=_response(_owned(user, connection_id)), authorize_url=authorize_url)
+
+
+def _finish_dataset(username: str, pending: dict) -> None:
+    """Trade a dataset sign-in's code with the provider's OAuth app, keep the tokens and link the connection.
+
+    Args:
+        username: The caller, who redeemed the handle.
+        pending: The redeemed sign-in from :func:`redeem_handle`.
+
+    Raises:
+        DomainError: 400 when the provider refuses the code; 503 when its
+            OAuth app or the vault is not configured.
+    """
+    provider = pending["dataset"]
+    code, verifier, redirect_uri = pending["code"], pending["verifier"], pending["redirect_uri"]
+    if provider == hf.PROVIDER:
+        tokens = hf.exchange_code(code, verifier, redirect_uri)
+        account = hf.fetch_userinfo(tokens.access_token)
+    else:
+        module = registry.get_provider(provider)
+        tokens = provider_oauth.exchange_code(module.oauth_app(), code, verifier, redirect_uri)
+        account = module.fetch_account_label(tokens.access_token)
+    engine = connections_engine()
+    known = {} if is_linked(engine, username, provider) else None
+    ConnectorVault(engine).save(
+        username,
+        provider,
+        access_token=tokens.access_token,
+        auth_method="oauth",
+        account_label=account,
+        refresh_token=tokens.refresh_token,
+        expires_at=tokens.expires_at,
+        scopes=tokens.scope,
+    )
+    link_connection(engine, username, provider, approvals=known)
+
+
 def _callback_redirect(client: str, status: str, **params: str) -> RedirectResponse:
     """Send the browser back to the app that started the sign-in.
 
@@ -318,6 +468,38 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
     query = urlencode({"settings": "connectors", "mcp": status, **params})
     fragment = f"#{urlencode({'handle': handle})}" if handle else ""
     return RedirectResponse(f"{settings.app_public_url.rstrip('/')}/?{query}{fragment}", status_code=303)
+
+
+def end_sign_in(
+    client: str, *, code: str | None, state: str | None, iss: str | None, error: str | None
+) -> RedirectResponse:
+    """Keep the code of a sign-in callback and send the browser back to its app with a handle.
+
+    The MCP callback and, for a dataset preset (SKY-1240), the provider's own
+    registered callback both end here.
+
+    Args:
+        client: ``web`` or ``mac``.
+        code: Authorization code.
+        state: The state from the start step.
+        iss: The RFC 9207 issuer of the code, when the server sends one.
+        error: The server's error code when the user declined.
+
+    Returns:
+        A redirect with ``authorized``, the connection id and the handle,
+        or with ``failed``, an error key and, when the state matched a live
+        sign-in, the connection id.
+    """
+    if error or not code or not state:
+        declined = pending_connection_id(state or "")
+        ids = {"connection": declined} if declined else {}
+        return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
+    try:
+        connection_id, handle = authorize_connection(state, code, iss)
+    except McpOAuthError as failure:
+        ids = {"connection": failure.connection_id} if failure.connection_id else {}
+        return _callback_redirect(client, STATUS_FAILED, error=failure.code, **ids)
+    return _callback_redirect(client, _AUTHORIZED, connection=connection_id, handle=handle)
 
 
 def _token_refused(error: BaseException) -> bool:
@@ -411,6 +593,13 @@ def create_mcp_connections_router() -> APIRouter:
                 that resolves to a private or loopback address; 409 when the
                 server needs a pre-registered client; 502 when discovery fails.
         """
+        if body.kind == KIND_DATASET:
+            if body.preset not in DATASET_PROVIDERS:
+                raise _http_error(McpOAuthError("mcp_connection.invalid_preset", 422))
+            if body.credentials is not None:
+                view = _link_dataset_credentials(user.username, body.preset, body.credentials)
+                return McpConnectionStartResponse(connection=_response(view))
+            return _start_dataset(user, request, body.preset, body.client)
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
             if preset is None:
@@ -482,17 +671,7 @@ def create_mcp_connections_router() -> APIRouter:
             or with ``failed``, an error key and, when the state matched a live
             sign-in, the connection id.
         """
-        client = callback_client(state or "")
-        if error or not code or not state:
-            declined = pending_connection_id(state or "")
-            ids = {"connection": declined} if declined else {}
-            return _callback_redirect(client, STATUS_FAILED, error="mcp_connection.declined", **ids)
-        try:
-            connection_id, handle = authorize_connection(state, code, iss)
-        except McpOAuthError as failure:
-            ids = {"connection": failure.connection_id} if failure.connection_id else {}
-            return _callback_redirect(client, STATUS_FAILED, error=failure.code, **ids)
-        return _callback_redirect(client, _AUTHORIZED, connection=connection_id, handle=handle)
+        return end_sign_in(callback_client(state or ""), code=code, state=state, iss=iss, error=error)
 
     @router.post(
         "/mcp/connections/{connection_id}/finish",
@@ -503,6 +682,9 @@ def create_mcp_connections_router() -> APIRouter:
         connection_id: str, body: McpConnectionFinishRequest, user: UserDep
     ) -> McpConnectionResponse:
         """Trade the kept code for tokens when the caller owns the connection.
+
+        A dataset sign-in trades the code with the provider's own OAuth app,
+        keeps the tokens in the connector vault and links the connection.
 
         Args:
             connection_id: Connection id from the callback redirect.
@@ -517,9 +699,13 @@ def create_mcp_connections_router() -> APIRouter:
                 wrong, used or old handle; 502 when the token endpoint refuses the code.
         """
         try:
-            finish_connection(user.username, connection_id, body.handle)
+            pending = redeem_handle(user.username, connection_id, body.handle)
+            if "dataset" not in pending:
+                complete_connection(user.username, connection_id, pending)
         except McpOAuthError as failure:
             raise _http_error(failure) from failure
+        if "dataset" in pending:
+            _finish_dataset(user.username, pending)
         return _response(_owned(user, connection_id))
 
     @router.patch(
