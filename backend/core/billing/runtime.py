@@ -7,6 +7,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Generic, TypeVar
@@ -62,6 +63,16 @@ class UsagePendingError(RuntimeError):
 
 class AdmissionPendingError(UsagePendingError):
     """Report covered work that kept an attempt out; nothing was dispatched."""
+
+
+class CallerGoneError(AdmissionPendingError):
+    """Report a call whose caller left while it waited for coverage; nothing was dispatched."""
+
+
+# Set by the sandbox model mailbox while it answers one box request. The event
+# is set when the box's command ends; then nobody reads the answer, so a call
+# that still waits for coverage must not be admitted and paid for (SKY-658).
+CALLER_GONE: ContextVar[threading.Event | None] = ContextVar("caller_gone", default=None)
 
 
 class ProviderFailedError(UsagePendingError):
@@ -368,13 +379,17 @@ class BudgetRuntime:
 
         Raises:
             AdmissionPendingError: When old or unconfirmed work prevents safe admission.
+            CallerGoneError: When the box command behind :data:`CALLER_GONE` ended first.
             BudgetReached: When no covered work can release sufficient allowance.
             BudgetInsufficientError: Without ``latch``, when the budget or funds refuse.
         """
         if deadline is None:
             deadline = time.monotonic() + self.wait_timeout
+        gone = CALLER_GONE.get()
         while True:
             self.stop.check()
+            if gone is not None and gone.is_set():
+                raise CallerGoneError("The box's command ended before the call was admitted.")
             try:
                 return self.service.reserve(
                     self.budget_id,
