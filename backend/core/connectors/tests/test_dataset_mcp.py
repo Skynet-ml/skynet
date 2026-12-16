@@ -145,6 +145,28 @@ def test_a_connector_failure_is_a_tool_error(linked: Any) -> None:
     assert bad_page["isError"] is True
 
 
+def test_failure_message_adds_the_reconnect_step_only_for_a_dead_credential() -> None:
+    """A dead credential asks for a reconnect; any other failure keeps the plain message."""
+    expired, expired_reconnect = dataset_mcp.failure_message("kaggle", DomainError("connectors.expired", status=401))
+    bad_ref, bad_ref_reconnect = dataset_mcp.failure_message(
+        "kaggle", DomainError("connectors.invalid_ref", status=422)
+    )
+
+    assert expired_reconnect is True
+    assert expired.endswith("Settings, Connectors.")
+    assert bad_ref_reconnect is False
+    assert "reconnect" not in bad_ref
+
+
+@pytest.mark.parametrize("ref", ["", None, 7, "x" * (dataset_mcp.REF_MAX_CHARS + 1)])
+def test_load_item_refuses_a_bad_ref(connections: Any, ref: Any) -> None:  # noqa: F811
+    """Refuse a bad ref before any provider read."""
+    with pytest.raises(DomainError) as caught:
+        dataset_mcp.load_item(ConnectorVault(connections), "alice", "kaggle", ref)
+
+    assert caught.value.code == "connectors.invalid_ref"
+
+
 def test_an_unlinked_provider_asks_for_a_reconnect(connections: Any, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """Tell the agent to ask the user to reconnect when no credential is stored."""
     monkeypatch.setitem(registry.PROVIDERS, "kaggle", _fake_provider([]))

@@ -461,10 +461,13 @@ def _page(arguments: Mapping[str, Any], max_rows: int, default: int | None = Non
     return offset, limit
 
 
-def _load(
-    vault: ConnectorVault, username: str, provider: str, ref: str
+def load_item(
+    vault: ConnectorVault, username: str, provider: str, ref: Any
 ) -> tuple[list[dict[str, Any]], dict[str, Any], str | None]:
     """Read every row of one item from the provider.
+
+    The dataset read tool and the chat's dataset import both read through
+    here, so they check a ref and read an item the same way (SKY-1266).
 
     Args:
         vault: The connector vault.
@@ -477,8 +480,9 @@ def _load(
         name, or ``None`` for Hugging Face.
 
     Raises:
-        DomainError: The provider's typed failures.
+        DomainError: The provider's typed failures, and 422 ``connectors.invalid_ref`` for a bad ref.
     """
+    ref = _check_ref(ref)
     if provider == hf.PROVIDER:
         rows, column_schema = hf.import_split(_hf_token(vault, username), *_hf_split(ref))
         return rows, column_schema, None
@@ -519,7 +523,7 @@ def _read_all(vault: ConnectorVault, username: str, provider: str, ref: str) -> 
         DomainError: The provider's typed failures; 413 ``connectors.import_too_large``
             when the rows' JSON is larger than the library's file cap.
     """
-    rows, column_schema, name = _load(vault, username, provider, ref)
+    rows, column_schema, name = load_item(vault, username, provider, ref)
     count = len(rows)
     rows_text = json.dumps(rows, default=str, ensure_ascii=False)
     del rows
@@ -597,7 +601,7 @@ def _read(vault: ConnectorVault, username: str, provider: str, ref: str, offset:
     Raises:
         DomainError: The provider's typed failures.
     """
-    rows, column_schema, name = _load(vault, username, provider, ref)
+    rows, column_schema, name = load_item(vault, username, provider, ref)
     page: list[dict[str, Any]] = []
     size = 0
     for row in rows[offset : offset + limit]:
@@ -655,7 +659,7 @@ class DatasetCredentialError(McpEndpointAuthError):
         self.args = (f"The stored {label(provider)} credential no longer works. Reconnect it in Settings.",)
 
 
-def _mark_needs_auth(engine: Engine, username: str, provider: str) -> None:
+def mark_needs_auth(engine: Engine, username: str, provider: str) -> None:
     """Mark the provider's dataset connection ``needs_auth``, as a refused token marks a remote one.
 
     Args:
@@ -678,6 +682,26 @@ def _mark_needs_auth(engine: Engine, username: str, provider: str) -> None:
         session.commit()
 
 
+def failure_message(provider: str, error: DomainError) -> tuple[str, bool]:
+    """Give the English message of a connector failure, and whether the user must reconnect.
+
+    The dataset tools and the chat's dataset import share it (SKY-1266).
+
+    Args:
+        provider: The provider slug.
+        error: The failure.
+
+    Returns:
+        ``(message, reconnect)``; a reconnect message tells the model where the user reconnects.
+    """
+    reconnect = error.code in _RECONNECT_CODES
+    # The backend English table lacks most connector keys; the shared English catalog has them all.
+    message = t_locale("en", error.code, **error.params)
+    if reconnect:
+        message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
+    return message, reconnect
+
+
 def _failure(provider: str, error: DomainError) -> dict[str, Any]:
     """Turn a connector failure into a tool error result.
 
@@ -690,11 +714,7 @@ def _failure(provider: str, error: DomainError) -> dict[str, Any]:
         ``status`` and ``params`` let the Mac's dataset routes raise the same
         error (SKY-1240); the params fill user messages, so they hold no credential.
     """
-    reconnect = error.code in _RECONNECT_CODES
-    # The backend English table lacks most connector keys; the shared English catalog has them all.
-    message = t_locale("en", error.code, **error.params)
-    if reconnect:
-        message = f"{message} Ask the user to reconnect {label(provider)} in Settings, Connectors."
+    message, reconnect = failure_message(provider, error)
     payload = {
         "code": error.code,
         "status": error.status_code,
@@ -766,7 +786,7 @@ def call_tool(
             payload = _read(vault, username, provider, ref, *_page(arguments, READ_MAX_ROWS))
     except DomainError as error:
         if reconnect_errors and error.code in _RECONNECT_CODES:
-            _mark_needs_auth(engine, username, provider)
+            mark_needs_auth(engine, username, provider)
             raise DatasetCredentialError(provider) from None
         return _failure(provider, error)
     except Exception as error:
