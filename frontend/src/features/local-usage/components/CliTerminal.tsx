@@ -60,6 +60,30 @@ export function setupSignedIn(setup: CliSetup): boolean {
 
 type Tone = "run" | "ok" | "err" | "dim";
 
+/** A terminal action is a bare glyph with a tooltip: no button chrome, and the focused one lights up as a cursor. */
+const ACTION_CLASS =
+  "size-6 text-muted-foreground hover:bg-transparent hover:text-foreground focus-visible:border-transparent focus-visible:bg-primary/15 focus-visible:text-primary focus-visible:ring-0";
+
+/** Everything in the terminal that the arrows can stop on. */
+const STOPS = '[role="listbox"], input, [data-terminal-action]:not(:disabled)';
+
+/** Move between the terminal's stops with the arrows; Enter runs the focused one natively. */
+function moveFocus(event: KeyboardEvent<HTMLElement>) {
+  if (event.defaultPrevented) return;
+  const vertical = event.key === "ArrowDown" || event.key === "ArrowUp";
+  const horizontal = event.key === "ArrowRight" || event.key === "ArrowLeft";
+  if (!vertical && !horizontal) return;
+  const stops = [...event.currentTarget.querySelectorAll<HTMLElement>(STOPS)];
+  const index = stops.indexOf(event.target as HTMLElement);
+  if (index < 0) return;
+  const input = event.target as HTMLInputElement;
+  // Left and right belong to the text while there is text to move through.
+  if (horizontal && input.tagName === "INPUT" && input.value) return;
+  event.preventDefault();
+  const delta = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
+  stops[(index + delta + stops.length) % stops.length]?.focus();
+}
+
 /** One output line: a glyph for its kind, then the text. New lines slide in; reduced motion only fades. */
 function Line({
   tone,
@@ -111,18 +135,6 @@ function Line({
   );
 }
 
-/** The prompt that starts each command, as a shell shows it. */
-function Prompt({ children }: { children: ReactNode }) {
-  return (
-    <div className="flex items-start gap-2 text-foreground">
-      <span aria-hidden="true" className="w-3.5 shrink-0 text-center font-semibold text-primary">
-        $
-      </span>
-      <span className="min-w-0 flex-1">{children}</span>
-    </div>
-  );
-}
-
 /** The paste-the-code line: a prompt with a caret, for Claude Code and Antigravity, whose page shows a code. */
 function CodePrompt({ cli }: { cli: CliProvider }) {
   const codeRef = useRef<HTMLInputElement>(null);
@@ -163,7 +175,9 @@ function CodePrompt({ cli }: { cli: CliProvider }) {
         <Button
           type="submit"
           size="icon-xs"
-          variant="outline"
+          variant="ghost"
+          className={ACTION_CLASS}
+          data-terminal-action
           aria-label={msg("localUsage.setup.sendCode")}
           disabled={sent === "sending"}
         >
@@ -183,11 +197,6 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   const { step } = setup;
   return (
     <div data-cli={cli} className="flex flex-col gap-0.5">
-      {/* A shell command, so it stays in English in every locale. */}
-      <Prompt>
-        {`connect `}
-        <span className="text-primary">{cli}</span>
-      </Prompt>
       {step === "waiting" && <Line tone="dim">{msg("localUsage.terminal.waiting")}</Line>}
       {step === "checking" && <Line tone="run">{msg("localUsage.terminal.checking", { cli: name })}</Line>}
       {step === "installing" && <Line tone="run">{msg("localUsage.setup.installHint", { cli: name })}</Line>}
@@ -208,9 +217,11 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
                   ariaLabel={msg("localUsage.terminal.copyLink")}
                   copiedAriaLabel={msg("localUsage.terminal.copied")}
                   size="icon-xs"
+                  className={ACTION_CLASS}
+                  data-terminal-action
                   autoTooltip
                 />
-                <Button asChild size="icon-xs" variant="outline" aria-label={msg("localUsage.signInLink")}>
+                <Button asChild size="icon-xs" variant="ghost" className={ACTION_CLASS} data-terminal-action aria-label={msg("localUsage.signInLink")}>
                   <a href={setup.url} target="_blank" rel="noreferrer">
                     <ArrowSquareOut className="size-3.5" aria-hidden="true" />
                   </a>
@@ -229,6 +240,8 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
                   ariaLabel={msg("localUsage.terminal.copyCode")}
                   copiedAriaLabel={msg("localUsage.terminal.copied")}
                   size="icon-xs"
+                  className={ACTION_CLASS}
+                  data-terminal-action
                   autoTooltip
                 />
               }
@@ -259,7 +272,9 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
             actions={
               <Button
                 size="icon-xs"
-                variant="outline"
+                variant="ghost"
+                className={ACTION_CLASS}
+                data-terminal-action
                 aria-label={msg("localUsage.setup.retry")}
                 onClick={() => void setUpClis([cli])}
               >
@@ -418,10 +433,21 @@ export function CliTerminal({
     void setUpClis([cli]);
   };
   const logs = clis.filter((cli) => setups[cli].step !== "idle");
+  const terminalRef = useRef<HTMLElement>(null);
+  const view = clis.map((cli) => `${setups[cli].step}:${setups[cli].folder}:${setups[cli].url ?? ""}`).join("|");
+  useEffect(() => {
+    const terminal = terminalRef.current;
+    // Take the keys only when nothing else has them, such as after the focused line went away.
+    if (!terminal || (document.activeElement && document.activeElement !== document.body)) return;
+    const stops = [...terminal.querySelectorAll<HTMLElement>(STOPS)];
+    (stops.find((stop) => stop.tagName === "INPUT") ?? stops[0])?.focus({ preventScroll: true });
+  }, [view, locked]);
 
   return (
-    <div className={cn("flex flex-col gap-3", className)}>
+    <div className={className}>
       <section
+        ref={terminalRef}
+        onKeyDown={moveFocus}
         aria-label={msg("localUsage.terminal.label")}
         data-cli={single}
         className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"
@@ -439,15 +465,23 @@ export function CliTerminal({
               <SetupLog cli={cli} setup={setups[cli]} reading={reading} />
             </div>
           ))}
+          {onDone && anyDone && (
+            <div className="flex justify-end">
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className={ACTION_CLASS}
+                data-terminal-action
+                aria-label={msg("localUsage.terminal.done")}
+                disabled={busy}
+                onClick={onDone}
+              >
+                <Check className="size-4" aria-hidden="true" />
+              </Button>
+            </div>
+          )}
         </motion.div>
       </section>
-      {onDone && anyDone && (
-        <div className="flex justify-end">
-          <Button size="icon-sm" aria-label={msg("localUsage.terminal.done")} disabled={busy} onClick={onDone}>
-            <Check className="size-4" aria-hidden="true" />
-          </Button>
-        </div>
-      )}
     </div>
   );
 }
@@ -481,7 +515,9 @@ function ConnectLine({
       actions={
         <Button
           size="icon-xs"
-          variant="outline"
+          variant="ghost"
+          className={ACTION_CLASS}
+          data-terminal-action
           disabled={locked}
           aria-label={msg(failed ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}
           onClick={() => onPick(cli)}

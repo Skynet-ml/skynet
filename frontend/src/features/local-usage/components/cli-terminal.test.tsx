@@ -268,6 +268,21 @@ void describe("CliTerminal menu", () => {
     );
   });
 
+  void it("moves between the actions of a running sign-in with the arrows", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ pick, container }) => {
+      await pick("claude");
+      const input = container.querySelector("input");
+      assert.ok(input, "no code box");
+      input.focus();
+      input.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+      assert.equal(document.activeElement?.getAttribute("aria-label"), "localUsage.setup.sendCode");
+      document.activeElement?.dispatchEvent(
+        new window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true, cancelable: true }),
+      );
+      assert.equal(document.activeElement, input);
+    });
+  });
+
   void it("installs and signs in the picked CLIs one after the other, with each one's output", async () => {
     await withSetup(
       <CliTerminal />,
