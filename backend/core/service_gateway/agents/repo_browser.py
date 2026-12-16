@@ -954,6 +954,8 @@ def checkout_fetcher(github_token: Callable[[], str | None] | None, repository: 
         try:
             commit = git_access.pin(mac_git, repository, ref)
             data = git_access.checkout_archive(mac_git, repository, commit, REPO_TARBALL_BYTES)
+        except git_access.RepoTooLargeError as exc:
+            raise RepoCheckoutError(str(exc), permanent=True) from exc
         except RepoFetchError as exc:
             raise RepoCheckoutError(str(exc)) from exc
         return checkout_tarball(data)

@@ -952,5 +952,93 @@ def test_checkout_archive_packs_the_commit_under_repo(mac_repo: tuple[str, str])
     data = git_access.checkout_archive("ssh", "acme/app", commit, 10**6)
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         assert "repo/src/app.py" in archive.getnames()
-    with pytest.raises(RepoFetchError, match="larger than"):
+    with pytest.raises(git_access.RepoTooLargeError, match="larger than"):
         git_access.checkout_archive("ssh", "acme/app", commit, 10)
+
+
+def test_file_content_and_archives_stream_and_stop_at_the_cap(
+    mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Never take a whole blob or archive into memory: stream git's output and stop at the cap (SKY-1262)."""
+    commit, _ = mac_repo
+    whole = git_access._git_bytes
+
+    def no_whole_reads(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Fail on a command whose output is file content.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            The output of other commands.
+        """
+        assert arguments[:2] != ["cat-file", "blob"], arguments
+        assert arguments[0] != "archive", arguments
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", no_whole_reads)
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 4)["size"] == 12
+    assert git_access.file_at("ssh", "acme/app", commit, "src/app.py", 100)["content"] == b"print('hi')\n"
+    assert git_access.read_text_file("ssh", "acme/app", commit, "README.md", 4) == ("read", True)
+    with pytest.raises(git_access.RepoTooLargeError):
+        git_access.checkout_archive("ssh", "acme/app", commit, 10)
+
+
+def test_a_failed_file_download_gives_the_login_advice(mac_repo: tuple[str, str], tmp_path: Path) -> None:
+    """Name the method and the sign-in advice when git's lazy file download fails (SKY-1262)."""
+    commit, _ = mac_repo
+    git_access.tree_entries("ssh", "acme/app", commit)
+    (tmp_path / "source").rename(tmp_path / "gone")
+    for read in (git_access.file_at, git_access.read_text_file):
+        with pytest.raises(RepoFetchError, match="This Mac's git used the SSH key"):
+            read("ssh", "acme/app", commit, "README.md", 100)
+
+
+def test_access_error_adds_the_advice_once() -> None:
+    """Keep one copy of the sign-in advice when a failure already has it (SKY-1262)."""
+    once = git_access.access_error(RepoFetchError(f"gh is missing. {git_access.NO_ACCESS_ADVICE}"), "gh")
+    assert str(once).count(git_access.NO_ACCESS_ADVICE) == 1
+    twice = git_access.access_error(git_access.access_error(RepoFetchError("git failed."), "ssh"), "ssh")
+    assert str(twice).count(git_access.NO_ACCESS_ADVICE) == 1
+
+
+def test_one_repositorys_fetch_does_not_block_another_repository(
+    mac_repo: tuple[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Hold no shared lock during a network fetch, so a cached repository stays readable (SKY-1262)."""
+    commit, _ = mac_repo
+    git_access.tree_entries("ssh", "acme/app", commit)
+    whole = git_access._git_bytes
+    started, release = threading.Event(), threading.Event()
+
+    def slow_fetch(arguments: list[str], folder: Path, environment: dict[str, str]) -> bytes:
+        """Hold a fetch of the other repository until the test releases it.
+
+        Args:
+            arguments: Arguments after ``git``.
+            folder: The bare copy.
+            environment: The git environment.
+
+        Returns:
+            Git's output.
+        """
+        if arguments[0] == "fetch" and threading.current_thread().name == "slow":
+            started.set()
+            release.wait(10)
+        return whole(arguments, folder, environment)
+
+    monkeypatch.setattr(git_access, "_git_bytes", slow_fetch)
+    slow = threading.Thread(target=git_access.tree_entries, args=("ssh", "acme/other", commit), name="slow")
+    slow.start()
+    try:
+        assert started.wait(10)
+        done: list[dict[str, Any]] = []
+        reader = threading.Thread(target=lambda: done.append(git_access.tree_entries("ssh", "acme/app", commit)))
+        reader.start()
+        reader.join(5)
+        assert done, "a cached repository waited for another repository's fetch"
+    finally:
+        release.set()
+        slow.join(10)

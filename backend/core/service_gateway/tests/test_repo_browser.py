@@ -1153,3 +1153,21 @@ def test_a_failed_mac_checkout_is_a_checkout_error(monkeypatch: pytest.MonkeyPat
     with pytest.raises(RepoCheckoutError, match="git ls-remote failed"):
         checkout_fetcher(None, "acme/shop", "main")()
     assert checkout_commit(None, "acme/shop", "main") == "main"
+
+
+def test_a_too_large_mac_checkout_is_a_permanent_checkout_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac checkout above the size cap fails the same way on every try, so it is permanent (SKY-1262)."""
+    monkeypatch.setattr(repo_browser.git_access, "method_for", lambda provider: "ssh")
+
+    def too_large(method: str, name: str, ref: str, max_bytes: int) -> bytes:
+        """Fail as an archive above the cap does.
+
+        Raises:
+            RepoTooLargeError: Always.
+        """
+        raise repo_browser.git_access.RepoTooLargeError("acme/shop is larger than 1 MB compressed.")
+
+    monkeypatch.setattr(repo_browser.git_access, "checkout_archive", too_large)
+    with pytest.raises(RepoCheckoutError, match="larger than") as refused:
+        checkout_fetcher(None, "acme/shop", "d" * 40)()
+    assert refused.value.permanent

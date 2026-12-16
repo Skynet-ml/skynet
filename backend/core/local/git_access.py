@@ -23,6 +23,10 @@ a repository's tree and files as Claude Code does: from a local git copy, not
 the GitHub API. :func:`tree_entries`, :func:`file_at` and
 :func:`read_text_file` keep one bare, shallow, blobless copy per repository
 for the life of the backend, and fetch a file's content only when it is read.
+They stream file content and archives and stop at the caller's byte cap, so
+memory stays bounded. Git has no partial blob download: the first read of a
+file still downloads that whole blob into the copy, and a checkout still
+downloads the whole commit before it packs it.
 """
 
 from __future__ import annotations
@@ -65,9 +69,18 @@ _NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "GIT_SSH_CO
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 # A symlink's blob is its target path; the GitHub contents API does not serve it as a file either.
 _SYMLINK_MODE = b"120000"
+# Guards only the table below. Each copy has its own lock, held during its fetch,
+# so a slow fetch of one repository never blocks reads of another (SKY-1262).
 _COPIES_LOCK = threading.Lock()
-# (method, repository) -> the bare copy and the commits already fetched into it.
-_COPIES: dict[tuple[GitMethod, str], tuple[Path, set[str]]] = {}
+# (method, repository) -> the bare copy, the commits already fetched into it, and the copy's lock.
+_COPIES: dict[tuple[GitMethod, str], tuple[Path, set[str], threading.Lock]] = {}
+_STREAM_CHUNK_BYTES = 64 * 1024
+
+
+class RepoTooLargeError(RepoFetchError):
+    """A checkout archive above the caller's size cap; a new try fails the same way."""
+
+
 _COPIES_ROOT: list[Path] = []
 
 
@@ -373,8 +386,11 @@ def access_error(error: RepoFetchError, method: GitMethod) -> RepoFetchError:
         method: The method git used.
 
     Returns:
-        The error a run's owner can act on.
+        The error a run's owner can act on. A failure that already has the
+        advice comes back as it is, so the advice shows once (SKY-1262).
     """
+    if NO_ACCESS_ADVICE in str(error):
+        return error
     return RepoFetchError(f"{error} This Mac's git used {_LABELS[method]}. {NO_ACCESS_ADVICE}")
 
 
@@ -517,6 +533,64 @@ def _git_bytes(arguments: list[str], folder: Path, environment: dict[str, str]) 
     return result.stdout
 
 
+def _git_capped(arguments: list[str], folder: Path, environment: dict[str, str], limit: int) -> tuple[bytes, bool]:
+    """Run one git command in a bare copy and read at most ``limit`` bytes of its output.
+
+    The output is read in chunks. When it goes past ``limit``, git is stopped,
+    so a large blob or archive never sits whole in memory.
+
+    Args:
+        arguments: Arguments after ``git``.
+        folder: The bare copy.
+        environment: The method's git environment.
+        limit: The most output bytes to keep.
+
+    Returns:
+        The first ``limit`` bytes at most, and True when the output was longer.
+
+    Raises:
+        RepoFetchError: When git is missing, runs out of time, or fails.
+    """
+    argv = ["git", "--literal-pathspecs", "-C", str(folder), *arguments]
+    timed_out = threading.Event()
+    chunks: list[bytes] = []
+    total = 0
+    # A file, not a pipe, takes stderr, so git never blocks on a full stderr pipe.
+    with tempfile.TemporaryFile() as errors:
+        try:
+            process = subprocess.Popen(
+                argv,
+                env={**os.environ, **_NO_PROMPT, **environment},
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=errors,
+            )
+        except OSError as error:
+            raise RepoFetchError("git is not installed on this Mac.") from error
+        timer = threading.Timer(_LOOKUP_TIMEOUT_SECONDS, lambda: (timed_out.set(), process.kill()))
+        timer.start()
+        try:
+            assert process.stdout is not None
+            while total <= limit and (chunk := process.stdout.read(min(_STREAM_CHUNK_BYTES, limit + 1 - total))):
+                chunks.append(chunk)
+                total += len(chunk)
+            if total > limit:
+                process.kill()
+            process.stdout.close()
+            returncode = process.wait()
+        finally:
+            timer.cancel()
+        if total > limit:
+            return b"".join(chunks)[:limit], True
+        if timed_out.is_set():
+            raise RepoFetchError(f"git {arguments[0]} ran out of time.")
+        if returncode != 0:
+            errors.seek(0)
+            detail = errors.read().decode("utf-8", errors="replace").strip().splitlines()
+            raise RepoFetchError(f"git {arguments[0]} failed: {detail[-1] if detail else 'no output'}")
+    return b"".join(chunks), False
+
+
 def _copies_root() -> Path:
     """Return the private folder that holds the bare copies, made once per backend process.
 
@@ -553,10 +627,12 @@ def _copy(method: GitMethod, repository: str, commit: str) -> tuple[Path, dict[s
         found = _COPIES.get((method, repository))
         if found is None:
             folder = Path(tempfile.mkdtemp(prefix="copy-", dir=_copies_root()))
+            found = _COPIES[(method, repository)] = (folder, set(), threading.Lock())
+    folder, fetched, lock = found
+    with lock:
+        if not (folder / "HEAD").exists():
             _git_bytes(["init", "--quiet", "--bare"], folder, environment)
             _git_bytes(["remote", "add", "origin", remote], folder, environment)
-            found = _COPIES[(method, repository)] = (folder, set())
-        folder, fetched = found
         if commit not in fetched:
             fetch = ["fetch", "--quiet", "--no-tags", "--depth", "1", "--filter=blob:none", "origin", commit]
             try:
@@ -594,6 +670,30 @@ def tree_entries(method: GitMethod, repository: str, ref: str | None) -> dict[st
         if kind is not None and path:
             entries.append({"path": path.decode("utf-8", errors="replace"), "type": kind})
     return {"entries": entries, "truncated": False}
+
+
+def _blob_bytes(
+    method: GitMethod, folder: Path, environment: dict[str, str], blob: str, limit: int
+) -> tuple[bytes, bool]:
+    """Read at most ``limit`` bytes of a blob, which git may first download from the remote.
+
+    Args:
+        method: The picked method, for the sign-in advice.
+        folder: The bare copy.
+        environment: The method's git environment.
+        blob: The blob id.
+        limit: The most bytes to keep.
+
+    Returns:
+        The bytes, and True when the blob is longer than ``limit``.
+
+    Raises:
+        RepoFetchError: When git cannot download or read the blob, with the method and the sign-in advice.
+    """
+    try:
+        return _git_capped(["cat-file", "blob", blob], folder, environment, limit)
+    except RepoFetchError as error:
+        raise access_error(error, method) from error
 
 
 def _blob(method: GitMethod, repository: str, commit: str, path: str) -> tuple[Path, dict[str, str], str | None]:
@@ -639,10 +739,10 @@ def file_at(method: GitMethod, repository: str, commit: str, path: str, max_byte
     folder, environment, blob = _blob(method, repository, commit, path)
     if blob is None:
         return {"content": None, "size": None, "missing": True, "too_large": False}
-    size = int(_git_bytes(["cat-file", "-s", blob], folder, environment))
-    if size > max_bytes:
+    content, too_large = _blob_bytes(method, folder, environment, blob, max_bytes)
+    if too_large:
+        size = int(_git_bytes(["cat-file", "-s", blob], folder, environment))
         return {"content": None, "size": size, "missing": False, "too_large": True}
-    content = _git_bytes(["cat-file", "blob", blob], folder, environment)
     return {"content": content, "size": len(content), "missing": False, "too_large": False}
 
 
@@ -665,8 +765,8 @@ def read_text_file(method: GitMethod, repository: str, commit: str, path: str, m
     folder, environment, blob = _blob(method, repository, commit, path)
     if blob is None:
         raise RepoFetchError(f"No file named {path!r} at commit {commit}.")
-    content = _git_bytes(["cat-file", "blob", blob], folder, environment)
-    return content[:max_bytes].decode("utf-8", errors="replace"), len(content) > max_bytes
+    content, truncated = _blob_bytes(method, folder, environment, blob, max_bytes)
+    return content.decode("utf-8", errors="replace"), truncated
 
 
 def checkout_archive(method: GitMethod, repository: str, commit: str, max_bytes: int) -> bytes:
@@ -686,7 +786,8 @@ def checkout_archive(method: GitMethod, repository: str, commit: str, max_bytes:
         The archive's bytes.
 
     Raises:
-        RepoFetchError: When git cannot fetch the commit, or the archive is larger than ``max_bytes``.
+        RepoFetchError: When git cannot fetch the commit.
+        RepoTooLargeError: When the archive is larger than ``max_bytes``.
     """
     remote, environment = remote_and_env(method, repository)
     folder = Path(tempfile.mkdtemp(prefix="skynet-mac-checkout-"))
@@ -696,11 +797,13 @@ def checkout_archive(method: GitMethod, repository: str, commit: str, max_bytes:
             _git_bytes(["fetch", "--quiet", "--no-tags", "--depth", "1", remote, commit], folder, environment)
         except RepoFetchError as error:
             raise access_error(error, method) from error
-        data = _git_bytes(["archive", "--format=tar.gz", "--prefix=repo/", commit], folder, environment)
+        data, too_large = _git_capped(
+            ["archive", "--format=tar.gz", "--prefix=repo/", commit], folder, environment, max_bytes
+        )
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    if len(data) > max_bytes:
-        raise RepoFetchError(f"{repository} is larger than {max_bytes // 1024**2} MB compressed.")
+    if too_large:
+        raise RepoTooLargeError(f"{repository} is larger than {max_bytes // 1024**2} MB compressed.")
     return data
 
 

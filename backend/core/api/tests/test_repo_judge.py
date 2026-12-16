@@ -451,6 +451,24 @@ def test_a_candidate_commit_in_the_mac_app_is_fetched_with_the_macs_git(
     assert "This Mac's git used" in refused.value.detail
 
 
+def test_a_mac_judge_refusal_gives_the_sign_in_advice_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Do not repeat the sign-in advice that the Mac's git access already gave (SKY-1262)."""
+    monkeypatch.setattr(repo_judge.git_access, "method_for", lambda provider: "gh")
+
+    def no_gh(method: str, repository: str) -> tuple[str, dict[str, str]]:
+        """Fail as a Mac with no GitHub CLI does.
+
+        Raises:
+            RepoFetchError: Always, with the advice.
+        """
+        raise RepoFetchError(f"The GitHub CLI (gh) is not installed. {repo_judge.git_access.NO_ACCESS_ADVICE}")
+
+    monkeypatch.setattr(repo_judge.git_access, "remote_and_env", no_gh)
+    with pytest.raises(repo_judge.JudgeError) as refused:
+        repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, "a" * 40, "b" * 40, None, None)
+    assert refused.value.detail.count("gh auth login") == 1
+
+
 def test_open_session_in_the_mac_app_pins_the_branch_with_the_macs_git(
     store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
