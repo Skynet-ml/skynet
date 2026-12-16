@@ -56,8 +56,8 @@ class McpEndpointAuthError(ValueError):
         Args:
             insufficient_scope: True for a 403 that does not name
                 ``invalid_token``, or for any ``insufficient_scope`` challenge,
-                so the user must grant more scopes; False when the token is no
-                longer valid.
+                to a request with a bearer, so the user must grant more scopes;
+                False when the token is no longer valid or none was sent.
         """
         super().__init__("The MCP endpoint refused the stored credential.")
         self.insufficient_scope = insufficient_scope
@@ -473,20 +473,20 @@ class McpToolsBroker:
             )
             if refused is not None:
                 raise McpToolRefusalError(refused["reason"], refused) from error
+            failed = [item.response for item in leaves if isinstance(item, httpx.HTTPStatusError)]
+            # A recorded refusal explains the failure only when no request failed with its own HTTP error.
             refusal = next(
-                (
-                    item.response
-                    for item in leaves
-                    if isinstance(item, httpx.HTTPStatusError) and item.response.status_code in (401, 403)
-                ),
-                refusals[0] if refusals else None,
+                (response for response in failed if response.status_code in (401, 403)),
+                None if failed or not refusals else refusals[0],
             )
             if refusal is not None:
                 challenge = refusal.headers.get("www-authenticate", "")
                 # A 403 that names ``invalid_token`` refuses the token, as the Settings tools list reads it.
-                insufficient_scope = (
-                    refusal.status_code == 403 and "invalid_token" not in challenge
-                ) or "insufficient_scope" in challenge
+                # A request with no bearer has no grant to widen, so every refusal asks for a sign-in.
+                insufficient_scope = "Authorization" in (credentials[0] or {}) and (
+                    (refusal.status_code == 403 and "invalid_token" not in challenge)
+                    or "insufficient_scope" in challenge
+                )
                 raise McpEndpointAuthError(insufficient_scope) from error
             raise ValueError("The selected MCP endpoint could not complete the tool request.") from error
 

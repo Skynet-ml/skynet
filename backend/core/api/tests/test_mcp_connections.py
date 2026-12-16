@@ -26,6 +26,7 @@ from core.storage.models import McpServerConnectionModel
 
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
+from ..routers import mcp_proxy
 from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
 from .conftest import TEST_USER
 
@@ -695,6 +696,73 @@ def test_reconnect_signs_in_after_a_401_when_initialize_needs_no_auth(
     listed = api.get(f"/mcp/connections/{connection_id}/tools")
     assert listed.status_code == 200, listed.text
     assert oauth_server.mcp_auth[-1] == f"Bearer {next(iter(oauth_server.access))}"
+
+
+@pytest.mark.parametrize("challenge", ["", 'Bearer error="insufficient_scope", scope="tools"'])
+def test_a_no_auth_connection_signs_in_after_a_403_or_a_scope_refusal(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    challenge: str,
+) -> None:
+    """Mark a no-auth row needs_auth on any refusal, as it sent no token to widen, so reconnect signs in."""
+    oauth_server.no_auth = True
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.method_failures = {"tools/list": (403, challenge)}
+
+    refused = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert (refused.status_code, refused.json()["code"]) == (409, "mcp_connection.needs_auth")
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["authorize_url"] is not None
+
+
+def test_a_server_failure_after_a_refused_event_stream_is_not_an_auth_error(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+) -> None:
+    """Keep a row connected when the tools call fails with a 500 after the GET event stream got a 401."""
+    oauth_server.no_auth = True
+    oauth_server.session_id = "session-1"
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+    oauth_server.get_status = 401
+    oauth_server.method_failures = {"tools/list": (500, "")}
+
+    answer = api.get(f"/mcp/connections/{connection_id}/tools")
+
+    assert (answer.status_code, answer.json()["code"]) == (502, "mcp_connection.tools_unavailable")
+    view = mcp_oauth_client.get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "connected"
+
+
+@pytest.mark.parametrize(
+    ("open_methods", "failures"),
+    [({"initialize"}, {}), ({"initialize", "notifications/initialized", "tools/list"}, {"tools/list": (403, "")})],
+)
+def test_the_proxy_asks_a_no_auth_connection_to_sign_in_after_a_refusal(
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    open_methods: set[str],
+    failures: dict[str, tuple[int, str]],
+) -> None:
+    """Answer reauthentication_required from the hosted proxy for a 401 after an open initialize, or a 403."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    app = _app()
+    app.include_router(mcp_proxy.create_mcp_proxy_router())
+    api = TestClient(app, follow_redirects=False)
+    oauth_server.open_methods = open_methods
+    oauth_server.method_failures = failures
+    connection_id = _add(api, oauth_server)["connection"]["id"]
+
+    answer = api.post(f"/v1/mcp/{connection_id}", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["error"]["data"]["reason"] == "reauthentication_required"
+    view = mcp_oauth_client.get_connection(TEST_USER.username, connection_id)
+    assert view is not None
+    assert view.status == "needs_auth"
 
 
 def test_tools_sends_the_token_to_the_server_that_issued_it(

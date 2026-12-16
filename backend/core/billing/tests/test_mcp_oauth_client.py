@@ -9,6 +9,7 @@ hides a wrong header or URL.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import gzip
 import hashlib
@@ -87,6 +88,9 @@ class OAuthServerState:
     # The ``mcp-session-id`` the endpoint sets on ``initialize``, and the session ids clients DELETE.
     session_id: str | None = None
     deleted_sessions: list[str] = field(default_factory=list)
+    # The status of the standalone GET stream, and a status per method that the endpoint fails after a short wait.
+    get_status: int = 405
+    method_failures: dict[str, tuple[int, str]] = field(default_factory=dict)
 
 
 def _form(body: bytes) -> dict[str, str]:
@@ -206,7 +210,7 @@ def _app(state: OAuthServerState) -> Starlette:
             state.deleted_sessions.append(request.headers.get("mcp-session-id", ""))
             return Response(status_code=200)
         if request.method != "POST":
-            return Response(status_code=405)
+            return Response(status_code=state.get_status)
         if state.mcp_failure is not None:
             status, challenge = state.mcp_failure
             return JSONResponse({"error": "refused"}, status_code=status, headers={"WWW-Authenticate": challenge})
@@ -218,6 +222,11 @@ def _app(state: OAuthServerState) -> Starlette:
             return JSONResponse({"error": "invalid_token"}, status_code=401, headers={"WWW-Authenticate": challenge})
         state.mcp_methods.append(body["method"])
         state.mcp_auth.append(header)
+        if body["method"] in state.method_failures:
+            # The wait lets the standalone GET stream get its answer first.
+            await asyncio.sleep(0.5)
+            status, challenge = state.method_failures[body["method"]]
+            return JSONResponse({"error": "failed"}, status_code=status, headers={"WWW-Authenticate": challenge})
         if "id" not in body:
             return Response(status_code=202)
         if body["method"] == "initialize":
