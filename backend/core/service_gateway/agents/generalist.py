@@ -874,6 +874,27 @@ def _placeholder_error(fields: dict[str, Any]) -> str | None:
     )
 
 
+def _privacy_refusal(fields: dict[str, Any]) -> str | None:
+    """Refuse an agent's wizard write that changes the run's privacy.
+
+    The user owns that choice, and a setup agent once made a run private
+    that the user never asked for (SKY-787). The wizard's own form still
+    writes ``is_private`` through ``/wizard/update``.
+
+    Args:
+        fields: The ``update_wizard_state`` call's fields, after the dedup.
+
+    Returns:
+        The refusal, or ``None`` when the call does not change ``is_private``.
+    """
+    if "is_private" not in fields:
+        return None
+    return (
+        "Refused, nothing was saved: only the user sets is_private (run privacy) in the wizard, "
+        "never the assistant. Leave is_private out of the call, and tell the user they set privacy themselves."
+    )
+
+
 _NO_CHANGES_SENTENCE = "You cannot change its files from this chat. "
 _HOST_CHANGES_SENTENCE = f"{EXEC_COMMAND_TOOL} runs commands in the folder itself, so a command can change its files. "
 # A plain chat bound to a folder or repository reads it like a coding agent reads its working directory.
@@ -1077,8 +1098,12 @@ class _ApprovalGatedTool:
             if self._tool_name == SAVE_ATTACHED_DATASET_TOOL and "staged_dataset_id" not in kwargs:
                 raise ValueError(_NO_ATTACHED_DATASET)
             if self._tool_name == "update_wizard_state":
-                order_error = _placeholder_error(kwargs) or validate_wizard_screen(
-                    self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
+                order_error = (
+                    _placeholder_error(kwargs)
+                    or _privacy_refusal(kwargs)
+                    or validate_wizard_screen(
+                        self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
+                    )
                 )
                 if order_error is None and self._tool_name == "update_wizard_state":
                     # The dedup drops fields this turn already wrote, so the
@@ -2029,9 +2054,10 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "check": frozenset(),
     "overview": frozenset(),
 }
-# The run's name, description and privacy show on no screen, and naming the
-# run gates every later step, so they stay editable from any screen.
-_SCREENLESS_FIELDS = frozenset({"job_name", "job_description", "is_private"})
+# The run's name and description show on no screen, and naming the run gates
+# every later step, so they stay editable from any screen. ``is_private`` is
+# the user's choice alone, so the agent never gets it (SKY-787).
+_SCREENLESS_FIELDS = frozenset({"job_name", "job_description"})
 
 
 def screen_fields(screen: str) -> frozenset[str]:
@@ -3430,8 +3456,7 @@ Reply language — hard rule:
 The wizard screen on view:
 * ``wizard_state.wizard_screen`` names the wizard screen the user is
   looking at, and each turn you may change only the fields on it (plus
-  ``job_name``, ``job_description`` and ``is_private``, which show on no
-  screen). Screens: ``brief`` (task_objective, task_background),
+  ``job_name`` and ``job_description``, which show on no screen). Screens: ``brief`` (task_objective, task_background),
   ``artifact`` (repository), ``source`` (data_mode,
   staged_dataset_id, split_fractions, shuffle, seed), ``plan``
   (optimizer_choice, model_config, reflection_model_config,
@@ -3600,7 +3625,7 @@ Capabilities worth knowing about:
   same id (progress so far is discarded — confirm the user wants
   that, and prefer ``resume_job`` for a paused job).
 * Any wizard field: ``update_wizard_state`` patches any subset of
-  editable fields — job_name, job_description, is_private,
+  editable fields — job_name, job_description,
   task_objective, task_background,
   repository, data_mode, staged_dataset_id, split_fractions, shuffle, seed,
   optimizer_choice, model_config (task model), reflection_model_config,
@@ -3676,8 +3701,8 @@ Capabilities worth knowing about:
   gap. When nothing is missing, tell the user to press the wizard's Run
   button.
 * Run privacy: runs are private by default (not listed in Explore).
-  Set ``is_private`` to false via update_wizard_state only when the
-  user asks for a public run, and say so in the reply.
+  Only the user sets ``is_private``; update_wizard_state refuses it.
+  When the user asks for a public run, tell them they set it themselves.
 * Artifacts: an artifact is a page in the user's workspace, made with
   ``create_artifact`` and shown next to the chat. Make one for content
   the user reads or uses again and that is longer than about 15 lines:
@@ -3976,7 +4001,7 @@ This screen:
   loading, for example). Otherwise a screen on the way needs a fix
   first, so say they go to the next screen. When it belongs to a later screen, change nothing for
   it: save it with ``remember_for_later`` and say it will be handled there.
-* ``job_name``, ``job_description`` and ``is_private`` show on no screen.
+* ``job_name`` and ``job_description`` show on no screen.
   Set them only when the user asks for them this turn, with one exception:
   when ``job_name`` is null, every write is refused until the run has a
   name, so put a short name drawn from the user's task into your first
