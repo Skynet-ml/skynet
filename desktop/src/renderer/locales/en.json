@@ -1,6 +1,4 @@
 {
-  "check.runtime": "Container runtime",
-  "check.stack": "Local services",
   "checking.title": "Checking this Mac",
   "macos_too_old.title": "Update macOS",
   "macos_too_old.body": "Skynet runs its database and every job sandbox in a lightweight Linux VM. This needs macOS 26 or newer. Update macOS, then check again.",

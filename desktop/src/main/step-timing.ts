@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-/** The startup steps in the order startStack runs them. */
-export const STARTUP_STEPS = ["secrets", "runtime", "postgres", "sandbox", "python", "migrations", "api", "frontend"] as const;
+import { STARTUP_STEPS } from "../renderer/timeline";
+
+export { STARTUP_STEPS };
 
 export interface TimelineStep {
   name: string;

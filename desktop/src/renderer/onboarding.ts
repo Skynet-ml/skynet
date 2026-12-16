@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { runningView, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
+import { runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "./timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -142,24 +142,6 @@ function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
 
 type RowStatus = "ok" | "fail" | "active" | "pending";
 
-const CHECK_ORDER: Kind[][] = [
-  ["macos_too_old", "runtime_stopped"],
-  ["starting", "error", "image_missing", "copy_docker_stopped", "copy_docker_missing", "copy_ask", "copy_failed"],
-];
-
-function rowStatuses(state: State): { key: string; status: RowStatus }[] {
-  const keys = ["check.runtime", "check.stack"];
-  // The checklist covers only the build; the account has its own sign-in screen.
-  const built = state.kind === "sign_in" || state.kind === "ready";
-  const at = CHECK_ORDER.findIndex((kinds) => kinds.includes(state.kind));
-  return keys.map((key, i) => {
-    if (state.kind === "checking") return { key, status: i === 0 ? "active" : "pending" };
-    if (built || i < at) return { key, status: "ok" };
-    if (i === at) return { key, status: state.kind === "starting" ? "active" : "fail" };
-    return { key, status: "pending" };
-  });
-}
-
 const STEP_ICONS: Record<RowStatus, string[]> = {
   ok: ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"],
   active: ["M20.5 12a8.5 8.5 0 1 1-8.5-8.5M16.6 4.8a8.5 8.5 0 0 1 2.6 2.6", "M12 12h.01"],
@@ -167,25 +149,10 @@ const STEP_ICONS: Record<RowStatus, string[]> = {
   fail: ["M10 4.9Q12 1.5 14 4.9L21.3 17.5Q22.9 20.5 19.4 20.5H4.6Q1.1 20.5 2.7 17.5Z", "M12 9v4.4M12 16.9v.1"],
 };
 
-function stepIcon(status: RowStatus | "done", className: "dot" | "tl-icon"): SVGSVGElement {
+function stepIcon(status: RowStatus | "done"): SVGSVGElement {
   const mark = icon(STEP_ICONS[status === "done" ? "ok" : status]);
-  mark.classList.add(className);
+  mark.classList.add("tl-icon");
   return mark;
-}
-
-function renderChecklist(state: State): void {
-  const list = document.getElementById("checklist") as HTMLOListElement;
-  list.replaceChildren(
-    ...rowStatuses(state).map(({ key, status }) => {
-      const row = el("li", { className: `check check-${status}` }, [
-        stepIcon(status, "dot"),
-        el("span", { className: "check-label", text: t(key) }),
-      ]);
-      if (status === "active" || status === "fail") row.setAttribute("aria-current", "step");
-      if (status === "fail") row.setAttribute("aria-describedby", "intro");
-      return row;
-    }),
-  );
 }
 
 // The running step's clock and bar update from here; render() replaces it.
@@ -214,17 +181,37 @@ function bootIntro(): HTMLElement {
   return intro;
 }
 
-function timelinePanel(timeline: Timeline): HTMLElement {
+/** A startup that stopped: the step it stopped on, and what the screen says about it. */
+interface Failure {
+  step: string | null;
+  detail: HTMLElement;
+}
+
+const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "error", "copy_failed"];
+
+// The step a failure belongs to when the main process stopped before it timed any step.
+const UNTIMED_FAILURE_STEPS: Partial<Record<Kind, string>> = {
+  macos_too_old: "runtime",
+  runtime_stopped: "runtime",
+  image_missing: "sandbox",
+};
+
+function failedStep(state: State, timeline: Timeline): string | null {
+  const running = timeline.steps.find((step) => stepPhase(step) === "active");
+  return running?.name ?? UNTIMED_FAILURE_STEPS[state.kind] ?? null;
+}
+
+function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement {
   const updates: ((now: number) => void)[] = [];
 
   // Every step has a bar, like a stack of tqdm lines: full when done, empty
   // while it waits, and filling with the clock while it runs.
   const rows = timeline.steps.map((step, index) => {
-    const phase = stepPhase(step);
+    const phase = step.name === failure?.step ? "fail" : stepPhase(step);
     const time = el("span", { className: "tl-time", dir: "ltr" });
     const fill = el("div", { className: "tl-fill" });
     const row = el("li", { className: `tl-step tl-${phase}` }, [
-      stepIcon(phase, "tl-icon"),
+      stepIcon(phase),
       el("span", { className: "tl-label", text: t(`step.${step.name}`) }),
       el("div", { className: "tl-bar" }, [fill]),
       time,
@@ -236,7 +223,9 @@ function timelinePanel(timeline: Timeline): HTMLElement {
       fill.style.inlineSize = "100%";
     }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
-    if (phase !== "active") return row;
+    if (phase === "fail") row.setAttribute("aria-current", "step");
+    // A stopped startup has no running clock.
+    if (phase !== "active" || failure) return row;
 
     row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
@@ -262,9 +251,17 @@ function timelinePanel(timeline: Timeline): HTMLElement {
   tick();
 
   const card = el("div", { className: "timeline" });
-  // The clock changes every second; screen readers hear the checklist, not every tick.
+  const list = el("ol", { className: "tl-steps" }, rows);
+  card.append(list);
+  if (failure) {
+    const detail = el("li", { className: "tl-error" }, [failure.detail]);
+    const failed = timeline.steps.findIndex((step) => step.name === failure.step);
+    if (failed < 0) list.append(detail);
+    else rows[failed].after(detail);
+    return card;
+  }
+  // The clock changes every second; screen readers must not hear every tick.
   card.setAttribute("aria-live", "off");
-  card.append(el("ol", { className: "tl-steps" }, rows));
   if (bootPhase === "intro") {
     card.classList.add("tl-booting");
     card.append(bootIntro());
@@ -326,20 +323,12 @@ function panelBody(state: State): Node[] {
       );
       break;
     case "starting":
-      if (state.timeline) nodes.push(timelinePanel(state.timeline));
-      break;
-    // The first hosted check shows the finished checklist; every other
-    // sign-in step has its own screen (signInCard).
+    // Every sign-in step except the first hosted check has its own screen (signInCard).
     case "sign_in":
     case "ready":
       break;
     case "error":
-      nodes.push(errorBox(state.error ?? "", bridge));
-      nodes.push(
-        el("div", { className: "actions actions-full" }, [
-          button(t("action.retry"), "primary", () => void bridge.recheck()),
-        ]),
-      );
+      nodes.push(errorBox(state.error ?? "", bridge, true));
       break;
   }
   return nodes;
@@ -627,7 +616,7 @@ function showsWelcome(state: State): boolean {
 /**
  * The first hosted check ("waiting") follows the startup timeline at once, so
  * the timeline stays up through it: the move to the welcome step then starts
- * from the timeline, not from a checklist that shows for one frame.
+ * from the timeline as it finished.
  */
 function holdsTimeline(prev: State | null, next: State): boolean {
   return prev?.kind === "starting" && prev.timeline !== undefined && next.kind === "sign_in" && next.signIn === "waiting";
@@ -692,29 +681,38 @@ function show(state: State): void {
     return;
   }
   signInCardKey = "";
-  if (bootPhase === "pending" && state.kind === "starting" && state.timeline) {
+  if (bootPhase === "pending" && (state.kind === "checking" || state.kind === "starting")) {
     bootPhase = "intro";
     setTimeout(() => {
       bootPhase = "done";
       revealAt = Date.now();
-      if (lastState?.kind === "starting") render(lastState);
+      if (lastState?.kind === "checking" || lastState?.kind === "starting") render(lastState);
     }, BOOT_HOLD_MS);
   }
   document.body.toggleAttribute("data-progress", isProgress(state));
+  const failed = FAILURES.includes(state.kind);
+  const timeline: Timeline | null =
+    isProgress(state) || failed
+      ? (state.timeline ?? { steps: STARTUP_STEPS.map((name) => ({ name })), firstLaunch: false })
+      : null;
   // The startup timeline fills the whole window, edge to edge.
-  document.body.toggleAttribute("data-starting", state.kind === "starting" && state.timeline !== undefined);
-  renderChecklist(state);
-  // The startup timeline already lists every step, so the checklist would repeat it.
-  (document.getElementById("checklist") as HTMLOListElement).hidden = state.kind === "starting";
+  document.body.toggleAttribute("data-starting", timeline !== null);
   const lead = `${state.kind}.body`;
-  const intro = document.getElementById("intro") as HTMLDivElement;
-  // Progress screens show only the brand and the timeline; the timeline says what is happening.
-  intro.hidden = isProgress(state);
-  intro.replaceChildren(
+  const message = [
     el("h1", { text: t(`${state.kind}.title`) }),
     ...(lead in en ? [el("p", { className: "lead", text: t(lead) })] : []),
-  );
-  const body = panelBody(state);
+  ];
+  const intro = document.getElementById("intro") as HTMLDivElement;
+  // The timeline says what is happening, and a failure shows under its step.
+  intro.hidden = timeline !== null;
+  intro.replaceChildren(...(timeline ? [] : message));
+  let body = panelBody(state);
+  if (timeline) {
+    const failure = failed
+      ? { step: failedStep(state, timeline), detail: el("div", { className: "tl-error-body" }, [...message, ...body]) }
+      : null;
+    body = [timelinePanel(timeline, failure)];
+  }
   const panel = document.getElementById("panel") as HTMLDivElement;
   panel.hidden = body.length === 0;
   panel.replaceChildren(...body);

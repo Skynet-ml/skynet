@@ -142,7 +142,6 @@ input {
 
 .setup[hidden],
 .signin[hidden],
-.checklist[hidden],
 .intro[hidden] {
   display: none;
 }
@@ -155,43 +154,7 @@ input {
   text-align: center;
 }
 
-/* Each step owns the line to the next mark, including in Hebrew. */
-.checklist {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-}
-
-.check {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  position: relative;
-  text-align: center;
-}
-
-.check:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 11.5px;
-  inset-inline-start: calc(50% + 18px);
-  inline-size: calc(100% - 36px);
-  block-size: 1px;
-  background: var(--input);
-}
-
-.check-ok:not(:last-child)::after {
-  background: color-mix(in srgb, var(--primary) 48%, var(--input));
-}
-
-.dot,
 .tl-icon {
-  inline-size: 24px;
-  block-size: 24px;
   fill: none;
   color: var(--primary);
   stroke: currentColor;
@@ -200,61 +163,34 @@ input {
   stroke-width: 2;
 }
 
-.check-ok .dot path:first-child,
 .tl-done .tl-icon path:first-child {
   stroke-width: 2.65;
 }
 
-.check-ok .dot path + path,
 .tl-done .tl-icon path + path {
   opacity: 0.72;
 }
 
-.check-active .dot,
 .tl-active .tl-icon {
   stroke-width: 2.4;
 }
 
-.check-active .dot path + path,
 .tl-active .tl-icon path + path {
   stroke-width: 5;
 }
 
-.check-pending .dot,
 .tl-pending .tl-icon {
   color: var(--text-3);
   opacity: 0.8;
 }
 
-.check-fail .dot {
+.tl-fail .tl-icon {
   color: var(--danger);
   stroke-width: 1.85;
 }
 
-.check-fail .dot path + path {
+.tl-fail .tl-icon path + path {
   stroke-width: 2.25;
-}
-
-.check-label {
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.3;
-  text-wrap: balance;
-  color: var(--text-2);
-}
-
-.check-active .check-label {
-  color: var(--text-1);
-  font-weight: 600;
-}
-
-.check-pending .check-label {
-  color: var(--text-3);
-}
-
-.check-fail .check-label {
-  color: var(--danger);
-  font-weight: 600;
 }
 
 @keyframes spin {
@@ -519,6 +455,56 @@ body[data-starting] .timeline {
 
 .tl-label {
   color: var(--text-2);
+}
+
+.tl-fail {
+  margin-block-start: 4px;
+  margin-inline: -10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface-1));
+}
+
+.tl-fail .tl-label {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tl-fail .tl-bar {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* What went wrong, directly under the step it happened on and in line with its label. */
+.tl-error {
+  grid-column: 1 / -1;
+  padding-block: 10px 12px;
+  padding-inline-start: 30px;
+}
+
+.tl-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tl-error-body h1 {
+  font-size: 15px;
+  letter-spacing: -0.005em;
+}
+
+.tl-error-body .lead {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tl-error-body .error-text {
+  max-block-size: 144px;
+  overflow-y: auto;
+}
+
+.tl-error-body .actions {
+  align-self: flex-start;
+  padding-top: 0;
 }
 
 .tl-active .tl-label {

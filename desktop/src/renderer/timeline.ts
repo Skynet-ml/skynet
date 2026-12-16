@@ -1,5 +1,8 @@
 /** Pure timing helpers for the startup timeline (tested in test/step-timing.test.ts). */
 
+/** The startup steps in the order startStack runs them. */
+export const STARTUP_STEPS = ["secrets", "runtime", "postgres", "sandbox", "python", "migrations", "api", "frontend"] as const;
+
 export interface TimelineStep {
   name: string;
   startedAt?: number;
