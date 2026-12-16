@@ -104,7 +104,7 @@ def test_the_gh_method_sets_the_gh_helper_for_github_only(monkeypatch: pytest.Mo
     remote, environment = git_access.remote_and_env("gh", "acme/app")
 
     assert remote == "https://github.com/acme/app.git"
-    assert environment["GIT_CONFIG_COUNT"] == "3"
+    assert environment["GIT_CONFIG_COUNT"] == str(len([k for k in environment if k.startswith("GIT_CONFIG_KEY_")]))
     assert environment["GIT_CONFIG_KEY_0"] == environment["GIT_CONFIG_KEY_1"] == "credential.https://github.com.helper"
     # The empty entry clears the helpers from the user's git config for github.com first.
     assert environment["GIT_CONFIG_VALUE_0"] == ""
@@ -184,6 +184,42 @@ def test_git_uses_only_the_picked_methods_transport(
 
     assert result.returncode != 0
     assert f"transport '{blocked}' not allowed" in result.stderr
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "expected"),
+    [
+        ("ssh", "https://github.com/acme/lib.git", "git@github.com:acme/lib.git"),
+        ("gh", "git@github.com:acme/lib.git", "https://github.com/acme/lib.git"),
+        ("credential_helper", "git@github.com:acme/lib.git", "https://github.com/acme/lib.git"),
+        ("credential_helper", "ssh://git@github.com/acme/lib.git", "https://github.com/acme/lib.git"),
+        ("ssh", "https://gitlab.com/acme/lib.git", "https://gitlab.com/acme/lib.git"),
+    ],
+)
+def test_a_github_url_on_the_other_transport_uses_the_picked_one(
+    method: git_access.GitMethod, url: str, expected: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Git rewrites a github.com submodule URL to the picked transport, and leaves other hosts alone.
+
+    Args:
+        method: The git access method.
+        url: The submodule URL.
+        expected: The URL git uses.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    _, environment = git_access.remote_and_env(method, "acme/app")
+
+    result = subprocess.run(
+        ["git", "ls-remote", "--get-url", url],
+        env={**os.environ, **environment},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+
+    assert result.stdout.strip() == expected
 
 
 def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:

@@ -55,10 +55,10 @@ from ..connectors.github_publish import (
     push_version,
 )
 from ..connectors.github_repo import (
+    RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
     RepoSnapshot,
-    RepoSubmoduleError,
     clone_snapshot,
     fetch_snapshot,
     github_token,
@@ -504,7 +504,7 @@ def stage_repository(
                     allow_local_submodules=False,
                     github_submodules_only=True,
                 )
-            except RepoSubmoduleError:
+            except RepoContentError:
                 raise
             except RepoFetchError as error:
                 raise git_access.access_error(error, mac_git) from error

@@ -27,6 +27,7 @@ from ...storage.models import Base
 from .. import github, github_repo, oauth, transport
 from ..github_repo import (
     GITHUB_HOST,
+    RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
     RepoSubmoduleError,
@@ -443,6 +444,7 @@ def test_a_mac_git_clone_keeps_lfs_on_the_runs_own_repository(tmp_path: Path, pi
         )
     assert "lfs.example.com" not in str(raised.value)
     assert ".lfsconfig" in str(raised.value)
+    assert isinstance(raised.value, RepoContentError)
 
 
 def test_fetch_failure_explains_without_leaking_the_token(tmp_path: Path) -> None:

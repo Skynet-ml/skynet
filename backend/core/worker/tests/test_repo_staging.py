@@ -55,7 +55,7 @@ from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, PROPOSER_REGISTRY_HOSTS
 from core.config import LOCAL_CONTAINER_IMAGE_PATTERN
 from core.connectors.github_publish import HardeningSummary, PublishedChange, RepoPublishError
-from core.connectors.github_repo import RepoFetchError, RepoRateLimitError, RepoSnapshot
+from core.connectors.github_repo import RepoContentError, RepoFetchError, RepoRateLimitError, RepoSnapshot
 from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
@@ -1645,6 +1645,49 @@ def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monke
     assert "Permission denied (publickey)" in message
     assert "the SSH key" in message
     assert "gh auth login" in message
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "The repository is larger than 100 MB compressed.",
+        "The repository uses Git LFS, which this server cannot fetch.",
+    ],
+)
+def test_a_mac_clone_content_failure_keeps_its_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    """A failure that is not about sign-in keeps its own message, with no ``gh auth login`` advice.
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+        reason: Why the snapshot failed after git read the repository.
+    """
+    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(repo_staging.settings, "local_mode", True)
+    monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
+
+    def clone(pinned: str, workdir: Path, remote: str, environment: dict[str, str], **options: bool) -> RepoSnapshot:
+        """Fail after git read the repository.
+
+        Args:
+            pinned: The pinned commit.
+            workdir: The scratch folder.
+            remote: The clone URL.
+            environment: The git environment.
+            **options: The clone options.
+        """
+        raise RepoContentError(reason)
+
+    monkeypatch.setattr(repo_staging, "resolve_repo_secrets", lambda payload, **_: {})
+    monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
+    monkeypatch.setattr(repo_staging, "clone_snapshot", clone)
+
+    with pytest.raises(RepoFetchError) as raised:
+        repo_staging.stage_repository(_payload("c" * 40), username="alice", binding_id="b", engine=None)
+
+    assert str(raised.value) == reason
 
 
 def test_a_mac_run_with_no_saved_git_method_keeps_the_token_path(

@@ -218,6 +218,15 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
     # A submodule on the other transport would reach the SSH key or the HTTPS helper that
     # the user did not pick; git refuses that transport for the whole clone.
     config.append(("protocol.https.allow" if method == "ssh" else "protocol.ssh.allow", "never"))
+    # A github.com submodule on the other transport moves to the picked one, so it uses the
+    # same sign-in; the host and owner checks run on the URL as written.
+    if method == "ssh":
+        config.append((f"url.{GITHUB_SSH}:.insteadOf", f"{GITHUB_HTTPS}/"))
+    else:
+        config += [
+            (f"url.{GITHUB_HTTPS}/.insteadOf", f"{GITHUB_SSH}:"),
+            (f"url.{GITHUB_HTTPS}/.insteadOf", f"ssh://{GITHUB_SSH}/"),
+        ]
     environment["GIT_CONFIG_COUNT"] = str(len(config))
     for index, (key, value) in enumerate(config):
         environment[f"GIT_CONFIG_KEY_{index}"] = key

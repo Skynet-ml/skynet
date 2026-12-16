@@ -52,7 +52,11 @@ class RepoRateLimitError(RepoFetchError):
     """The host's rate limit stopped the lookup, so the repository itself may be readable."""
 
 
-class RepoSubmoduleError(RepoFetchError):
+class RepoContentError(RepoFetchError):
+    """Git read the repository, but its content cannot become a snapshot, so sign-in advice does not apply."""
+
+
+class RepoSubmoduleError(RepoContentError):
     """A submodule points outside github.com, so a clone with the Mac's own git refuses it."""
 
 
@@ -435,7 +439,7 @@ def clone_snapshot(
     lfs = _uses_lfs(checkout)
     if lfs:
         if shutil.which("git-lfs") is None:
-            raise RepoFetchError("The repository uses Git LFS, which this server cannot fetch.")
+            raise RepoContentError("The repository uses Git LFS, which this server cannot fetch.")
         # A repository's .lfsconfig can point LFS at any store or host; a command-line
         # lfs.url wins over it (SKY-1250).
         pin = [] if lfs_url is None else ["-c", f"lfs.url={lfs_url}"]
@@ -444,7 +448,7 @@ def clone_snapshot(
         except RepoFetchError as error:
             if lfs_url is None or not _names_lfs_server(checkout, environment):
                 raise
-            raise RepoFetchError(
+            raise RepoContentError(
                 f"{error} The repository's .lfsconfig names another LFS server. Skynet ignores it "
                 f"and fetches LFS files only from {lfs_url}, so put the LFS files there."
             ) from error
@@ -457,7 +461,7 @@ def clone_snapshot(
     size = archive.stat().st_size
     if size > MAX_ARCHIVE_BYTES:
         archive.unlink()
-        raise RepoFetchError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
+        raise RepoContentError(f"The repository is larger than {MAX_ARCHIVE_BYTES // (1024 * 1024)} MB compressed.")
     return RepoSnapshot(commit=commit, archive=archive, readonly_paths=readonly, size_bytes=size)
 
 
