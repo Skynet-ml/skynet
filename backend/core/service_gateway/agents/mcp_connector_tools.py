@@ -32,6 +32,7 @@ from mcp import ClientSession
 from mcp.types import CallToolResult, Tool
 
 from ...api.errors import DomainError
+from ...api.routers.mcp_connections import _NEEDS_AUTH_CODES
 from ...api.routers.mcp_proxy import reconnect_url
 from ...billing.mcp_broker import (
     DEFAULT_TIMEOUT_SECONDS,
@@ -217,7 +218,7 @@ def _broker(engine: Any, username: str, connection: Connection, deadline_seconds
         The broker, or ``None`` when hosted has no usable connection by that name.
 
     Raises:
-        McpOAuthError: ``reauth_required`` when the user must sign in again.
+        McpOAuthError: a code in ``_NEEDS_AUTH_CODES`` when the user must sign in again.
         DomainError: When the build has no hosted API URL.
     """
     if settings.local_mode:
@@ -353,7 +354,7 @@ def _call(
             ) from error
         raise RuntimeError(_reconnect_message(connection)) from error
     except McpOAuthError as error:
-        if error.code == "mcp_connection.reauth_required":
+        if error.code in _NEEDS_AUTH_CODES:
             raise RuntimeError(_reconnect_message(connection)) from error
         raise RuntimeError(error.message) from error
     result = json.loads(answer.body).get("result") or {}
@@ -460,7 +461,7 @@ def _connection_tools(
         logger.warning("The chat cannot list the tools of connector %s: %s", connection.name, error.reason)
         return ConnectorToolset()
     except McpOAuthError as error:
-        if error.code == "mcp_connection.reauth_required":
+        if error.code in _NEEDS_AUTH_CODES:
             return ConnectorToolset([_authenticate_tool(connection)])
         logger.warning("The chat cannot list the tools of connector %s: %s", connection.name, error.code)
         return ConnectorToolset()

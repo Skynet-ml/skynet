@@ -14,7 +14,7 @@ import pytest
 
 from core.billing import model_gateway
 from core.billing.mcp_broker import McpToolRefusalError
-from core.billing.mcp_oauth_client import ConnectionView
+from core.billing.mcp_oauth_client import ConnectionView, McpOAuthError
 from core.billing.model_dispatch import ModelHTTPResult
 from core.config import settings
 from core.service_gateway.agents import mcp_connector_tools as module
@@ -380,6 +380,59 @@ def test_a_connection_that_needs_auth_gets_one_authenticate_tool(
     assert not toolset.needs_approval("linear__authenticate", "ask")
     message = asyncio.run(toolset.tools[0].func())
     assert "https://app.example/?settings=connectors&connection=id-linear" in message
+
+
+_SIGN_IN_CODES = ["mcp_connection.not_connected", "mcp_connection.reauth_required", "mcp_connection.vault_key_changed"]
+
+
+def _sign_in_failure(code: str) -> Callable[..., Any]:
+    """Build a stand-in that fails as the vault does when the user must sign in again.
+
+    Args:
+        code: The vault error code.
+
+    Returns:
+        A function that always raises.
+    """
+
+    def fail(*_args: Any) -> Any:
+        """Fail with the code.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            McpOAuthError: Always.
+        """
+        raise McpOAuthError(code, 409, name="linear")
+
+    return fail
+
+
+@pytest.mark.parametrize("code", _SIGN_IN_CODES)
+def test_every_sign_in_failure_in_the_listing_gives_the_authenticate_tool(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """A missing link, a refused refresh or a changed vault key all need a new sign-in."""
+    monkeypatch.setattr(module, "connected_server_url", _sign_in_failure(code))
+
+    toolset = _toolset([_view("linear")], monkeypatch)
+
+    assert [tool.name for tool in toolset.tools] == ["linear__authenticate"]
+
+
+@pytest.mark.parametrize("code", _SIGN_IN_CODES)
+def test_every_sign_in_failure_in_a_call_gives_the_reconnect_url(
+    hosted: list[_FakeBroker], monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """A call that fails on any sign-in code answers with the reconnect URL."""
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    toolset = _toolset([_view("linear", approvals={"list_issues": "auto"})], monkeypatch)
+    monkeypatch.setattr(_FakeBroker, "call", staticmethod(_sign_in_failure(code)))
+
+    with pytest.raises(RuntimeError, match="reauthentication_required") as raised:
+        asyncio.run(toolset.tools[0].func())
+    assert "https://app.example/?settings=connectors&connection=id-linear" in str(raised.value)
 
 
 def test_tool_names_keep_only_model_safe_characters() -> None:
