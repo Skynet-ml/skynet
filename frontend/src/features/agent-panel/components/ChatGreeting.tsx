@@ -42,7 +42,17 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
           className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground"
           dir="auto"
         >
-          {question}
+          {question.split(" ").map((word, i) => (
+            <span key={i}>
+              {i > 0 && " "}
+              <span
+                className="inline-block motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:fill-mode-backwards motion-safe:duration-500 motion-safe:ease-out"
+                style={{ animationDelay: `${350 + i * 800}ms` }}
+              >
+                {word}
+              </span>
+            </span>
+          ))}
         </p>
       )}
     </div>
