@@ -1,6 +1,6 @@
 [Voir toutes les plateformes](/download)
 
-L'app Mac Skynet exécute Skynet sur votre propre ordinateur. Votre propre clé de fournisseur paie les appels de modèle. Un agent de code, comme le proposeur, peut s'exécuter sur une CLI de code connectée sur votre Mac, et l'abonnement de votre CLI le paie. Vous pouvez aussi associer l'app à votre compte Skynet hébergé.
+L'app Mac Skynet exécute Skynet sur votre propre ordinateur. Lors des exécutions locales, votre propre clé de fournisseur paie les appels de modèle, et Skynet ne facture aucuns frais de modèle. Un agent de code, comme le proposeur, peut s'exécuter sur une CLI de code connectée sur votre Mac, et l'abonnement de votre CLI le paie. Vous pouvez aussi associer l'app à votre compte Skynet hébergé.
 
 ## Prérequis
 
@@ -94,7 +94,7 @@ Avant un remplacement, l'app enregistre une sauvegarde de la base de données ac
 
 ## Exécutions locales
 
-Dans l'app, le modèle d'optimisation utilise votre propre clé de fournisseur. Le menu des modèles affiche les modèles des clés que vous avez enregistrées. La note du budget précise : « Votre clé de fournisseur paie les appels au modèle. Un agent de code sur votre forfait CLI utilise ce forfait. Skynet ne facture rien. » Sans clé enregistrée, le menu est vide et l'indication précise : « Ajoutez une clé de fournisseur pour choisir un modèle. Votre clé paie ; Skynet ne facture rien. » Ajoutez une clé avec le bouton **Gérer les clés** à côté de l'indication.
+Lors des exécutions locales, le modèle d'optimisation utilise votre propre clé de fournisseur. Le menu des modèles affiche les modèles des clés que vous avez enregistrées et qui sont vérifiées. La note du budget précise : « Votre clé de fournisseur paie les appels au modèle. Un agent de code sur votre forfait CLI utilise ce forfait. Skynet ne facture rien. » Sans clé vérifiée, le menu est vide et l'indication précise : « Ajoutez une clé de fournisseur pour choisir un modèle. Votre clé paie ; Skynet ne facture rien. » Pour ajouter une clé, sélectionnez le bouton en forme de clé à côté de l'indication (**Gérer les clés**).
 
 Dans l'app, les CLI s'appellent **Claude Code** et **Codex**.
 

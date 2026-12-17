@@ -55,7 +55,7 @@ Yes. With your own key (BYOK), your provider bills model tokens to your key. Sky
 
 ### Can I run Skynet without paying for model calls?
 
-In the [Mac app](/docs/guides/mac-app), Skynet charges nothing for model calls. The app runs Skynet on your own computer. Your own provider key pays for the model calls. A coding agent, such as the proposer, can run on Claude Code or Codex, signed in on your Mac. Then your CLI plan pays for that agent.
+Not fully. In local runs of the [Mac app](/docs/guides/mac-app), Skynet charges no model fee, but your own provider key pays your provider for the model calls. A coding agent, such as the proposer, can run on Claude Code or Codex, signed in on your Mac. Then your CLI plan pays for that agent. If you link the Mac to your hosted account, hosted models are paid from your balance.
 
 ## Tools and integrations
 

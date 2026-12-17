@@ -1,6 +1,6 @@
 [See all platforms](/download)
 
-The Skynet Mac app runs Skynet on your own computer. Your own provider key pays for its model calls. A coding agent, such as the proposer, can run on a coding CLI that is signed in on your Mac, and your CLI plan pays for it. You can also link the app to your hosted Skynet account.
+The Skynet Mac app runs Skynet on your own computer. In local runs, your own provider key pays for the model calls, and Skynet charges no model fee. A coding agent, such as the proposer, can run on a coding CLI that is signed in on your Mac, and your CLI plan pays for it. You can also link the app to your hosted Skynet account.
 
 ## Requirements
 
@@ -94,7 +94,7 @@ Before a replace, the app saves a backup of the current database in the `backups
 
 ## Local runs
 
-In the app, the optimization model uses your own provider key. The model menu lists the models of the keys that you saved. The budget note says: "Your provider key pays for the model calls. A coding agent on your CLI plan uses that plan. Skynet charges nothing." With no saved key, the menu is empty, and the hint says: "Add a provider key to pick a model. Your key pays; Skynet charges nothing." Add a key with the **Manage keys** button next to the hint.
+In local runs, the optimization model uses your own provider key. The model menu lists the models of the keys that you saved and verified. The budget note says: "Your provider key pays for the model calls. A coding agent on your CLI plan uses that plan. Skynet charges nothing." With no verified key, the menu is empty, and the hint says: "Add a provider key to pick a model. Your key pays; Skynet charges nothing." To add a key, select the key button next to the hint (**Manage keys**).
 
 The CLI names in the app are **Claude Code** and **Codex**.
 

@@ -1,6 +1,6 @@
 [Vedi tutte le piattaforme](/download)
 
-L'app Skynet per Mac esegue Skynet sul tuo computer. La tua chiave del provider paga le chiamate ai modelli. Un agente di coding, come il proponente, può girare su una CLI di programmazione con cui hai effettuato l'accesso sul tuo Mac, e lo paga il piano della tua CLI. Puoi anche collegare l'app al tuo account Skynet ospitato.
+L'app Skynet per Mac esegue Skynet sul tuo computer. Nelle esecuzioni locali, la tua chiave del provider paga le chiamate ai modelli e Skynet non addebita alcuna tariffa per i modelli. Un agente di coding, come il proponente, può girare su una CLI di programmazione con cui hai effettuato l'accesso sul tuo Mac, e lo paga il piano della tua CLI. Puoi anche collegare l'app al tuo account Skynet ospitato.
 
 ## Requisiti
 
@@ -94,7 +94,7 @@ Prima di una sostituzione, l'app salva un backup del database attuale nella cart
 
 ## Esecuzioni locali
 
-Nell'app, il modello di ottimizzazione usa la tua chiave del provider. Il menu dei modelli mostra i modelli delle chiavi che hai salvato. La nota sul budget dice: «La tua chiave del provider paga le chiamate al modello. Un agente di coding sul tuo piano CLI usa quel piano. Skynet non addebita nulla.» Senza chiavi salvate, il menu è vuoto e il suggerimento dice: «Aggiungi una chiave del provider per scegliere un modello. Paga la tua chiave; Skynet non addebita nulla.» Aggiungi una chiave con il pulsante **Gestisci le chiavi** accanto al suggerimento.
+Nelle esecuzioni locali, il modello di ottimizzazione usa la tua chiave del provider. Il menu dei modelli mostra i modelli delle chiavi che hai salvato e che sono verificate. La nota sul budget dice: «La tua chiave del provider paga le chiamate al modello. Un agente di coding sul tuo piano CLI usa quel piano. Skynet non addebita nulla.» Senza chiavi verificate, il menu è vuoto e il suggerimento dice: «Aggiungi una chiave del provider per scegliere un modello. Paga la tua chiave; Skynet non addebita nulla.» Per aggiungere una chiave, seleziona il pulsante con la chiave accanto al suggerimento (**Gestisci le chiavi**).
 
 Nell'app i nomi delle CLI sono **Claude Code** e **Codex**.
 

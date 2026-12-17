@@ -55,7 +55,7 @@ Evet. Kendi anahtarınızla (BYOK) sağlayıcınız model belirteçlerini kendi 
 
 ### Skynet'i model çağrılarına ödeme yapmadan çalıştırabilir miyim?
 
-[Mac uygulamasında](/docs/guides/mac-app) Skynet model çağrıları için hiçbir ücret almaz. Uygulama Skynet'i kendi bilgisayarınızda çalıştırır. Model çağrılarını kendi sağlayıcı anahtarınız öder. Önerici gibi bir kodlama ajanı, Mac'inizde oturum açılmış Claude Code veya Codex üzerinde çalışabilir. Bu durumda o ajanı CLI planınız öder.
+Tam olarak değil. [Mac uygulamasındaki](/docs/guides/mac-app) yerel çalıştırmalarda Skynet model ücreti almaz, ancak model çağrılarının ücretini kendi sağlayıcı anahtarınız sağlayıcınıza öder. Önerici gibi bir kodlama ajanı, Mac'inizde oturum açılmış Claude Code veya Codex üzerinde çalışabilir. Bu durumda o ajanı CLI planınız öder. Mac'i barındırılan hesabınıza bağlarsanız, barındırılan modeller bakiyenizden ödenir.
 
 ## Araçlar ve entegrasyonlar
 

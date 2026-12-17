@@ -55,7 +55,7 @@ Sì. Con la tua chiave (BYOK), il provider addebita i token del modello sulla tu
 
 ### Posso usare Skynet senza pagare le chiamate ai modelli?
 
-Nell'[app per Mac](/docs/guides/mac-app), Skynet non addebita nulla per le chiamate ai modelli. L'app esegue Skynet sul tuo computer. La tua chiave del provider paga le chiamate ai modelli. Un agente di coding, come il proponente, può girare su Claude Code o Codex, con l'accesso effettuato sul tuo Mac. In quel caso è il piano della tua CLI a pagare quell'agente.
+Non del tutto. Nelle esecuzioni locali dell'[app per Mac](/docs/guides/mac-app), Skynet non addebita alcuna tariffa per i modelli, ma la tua chiave del provider paga il tuo provider per le chiamate ai modelli. Un agente di coding, come il proponente, può girare su Claude Code o Codex, con l'accesso effettuato sul tuo Mac. In quel caso è il piano della tua CLI a pagare quell'agente. Se colleghi il Mac al tuo account ospitato, i modelli ospitati si pagano con il tuo saldo.
 
 ## Strumenti e integrazioni
 
