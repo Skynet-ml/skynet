@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "하나를 고르거나 아래에 직접 답변을 입력하세요.",
   "agent.choices.hint_multi": "해당하는 항목을 모두 선택하세요",
   "agent.choices.label": "추천 답변",
-  "agent.choices.other": "기타",
-  "agent.choices.other_placeholder": "직접 입력하세요.",
   "agent.choices.next": "다음",
   "agent.choices.submit": "제출",
   "agent.choices.review": "답변 검토",

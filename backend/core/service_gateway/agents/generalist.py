@@ -1639,7 +1639,7 @@ class WizardState(TypedDict, total=False):
     # The wizard screen on view (see ``_SCREEN_FIELDS``). Absent when the
     # wizard is not on screen, which leaves the agent unscoped.
     wizard_screen: str
-    # Notes screen agents left for later screens: ``{"screen", "note"}``
+    # Notes the agent left for later screens: ``{"screen", "note"}``
     # dicts, oldest first, at most ``_MAX_SCREEN_NOTES``.
     screen_notes: list[dict[str, str]]
     # What the wizard's own Continue button would refuse on this screen, in
@@ -2115,12 +2115,12 @@ def validate_wizard_screen(
     if "wizard_screen" not in state:
         return None
     if moved_to is not None:
-        # The wizard left the turn-start screen, and the new screen's own
-        # assistant takes the next turn, so no write this turn lands on view.
+        # The wizard left the turn-start screen, and you continue there in
+        # the wizard's automatic next turn, so no write this turn lands on view.
         return (
             f"Not on screen: the wizard moved to {_screen_phrase(moved_to)} this turn, so nothing was saved. "
-            f"Its assistant sets that screen's fields on the next turn. Tell the user you did not set "
-            f"{', '.join(sorted(kwargs))}."
+            f"You set that screen's fields in the next turn, which the wizard starts by itself. Do not say "
+            f"{', '.join(sorted(kwargs))} is set."
         )
     screen = state.get("wizard_screen") or ""
     visible = screen_fields(screen)
@@ -2132,7 +2132,7 @@ def validate_wizard_screen(
         f"Not on screen: {'; '.join(_field_home(field) for field in outside)}. The user is viewing the "
         f"{screen or 'none'!r} screen, and nothing was saved. This turn you may set only "
         f"{', '.join(sorted(visible) + sorted(_SCREENLESS_FIELDS))}. Leave the rest and tell the user "
-        "what you will set once they move to that screen."
+        "what you will set on that screen."
     )
 
 
@@ -2863,7 +2863,7 @@ def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
         desc=(
             "Ask the user 1-8 multiple-choice questions in one call when you are blocked on decisions "
             "that are theirs to make. Each question has 2-4 options; the user picks one (or several "
-            "when multiSelect is true), or picks Other and types their own answer. Their answers "
+            "when multiSelect is true), or types their own answer in the chat box. Their answers "
             "arrive as their next message. Call it once, right before submit."
         ),
         arg_desc={
@@ -2874,7 +2874,7 @@ def ask_user_tool(turn: _TurnAuthoringFlag) -> dspy.Tool:
                 '{"label": <the answer, 1-5 words>, "description": <what picking it means>, "preview": '
                 "<optional HTML fragment that shows the option, no <html>, <body>, <script> or <style>>}]}]}. "
                 'Put the recommended option first and append " (Recommended)" to its label. Never add an '
-                '"Other" option: the panel adds it. Question texts and the labels within a question are unique.'
+                '"Other" or "Type something" option. Question texts and the labels within a question are unique.'
             ),
         },
     )
@@ -3017,7 +3017,7 @@ def _screen_phrase(screen: str) -> str:
 
 
 def _moved_message(screen: str, *, jump: bool = False) -> str:
-    """Tell the agent where the wizard went and who owns the next turn.
+    """Tell the agent where the wizard goes and that it continues there next turn.
 
     Args:
         screen: The screen the wizard shows after the move, or ``""`` when
@@ -3035,8 +3035,9 @@ def _moved_message(screen: str, *, jump: bool = False) -> str:
         else f"The wizard moves on to {where}, unless its Continue check still holds it on this screen."
     )
     return (
-        f"{moved} That screen's assistant takes the next turn. "
-        "Set none of its fields now, and do not say any of them is saved."
+        f"{moved} The move is requested, not yet shown: never tell the user it is done. When the screen "
+        "opens, the wizard starts your next turn there by itself, and you fill it then. Set none of its "
+        "fields now, and do not say any of them is saved. In one short line, say what you will do there next."
     )
 
 
@@ -3119,7 +3120,7 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
     notes = _stored_notes(state)
 
     async def remember_for_later(note: str) -> Any:
-        """Save a note every later wizard screen's assistant will read."""
+        """Save a note you will read again on every later wizard screen."""
         if not note.strip():
             return "Empty note: say what a later screen needs to know."
         if refusal := _note_too_long(note):
@@ -3230,7 +3231,7 @@ def screen_nav_tools(state: WizardState, turn: _TurnAuthoringFlag) -> list[dspy.
             name=GO_BACK_TOOL,
             desc=(
                 "Take the user back to an earlier screen when what they ask for belongs there; that "
-                "screen's assistant picks up the request. "
+                "you pick up the request there in the wizard's next turn. "
                 + ("A new or different file is a request for source, the Data screen. " if "source" in earlier else "")
                 + "Call it as your last tool this turn."
             ),
@@ -3479,9 +3480,11 @@ How a turn works:
   ``ask_user`` once, right before ``submit``. Group every related question
   into that one call (up to 8), each with 2-4 options; set ``multiSelect``
   when several answers can apply. Put the option you recommend first and
-  append " (Recommended)" to its label. Never add an "Other" option: the
-  panel adds one, where the user types their own answer. Ask open questions
-  in plain text, without ``ask_user``. The cards carry the questions, so
+  append " (Recommended)" to its label. Never add an "Other" or "Type
+  something" option: the user types their own answer in the chat box. Never
+  list choices in the reply text: a choice between options always goes
+  through ``ask_user``. Only a fully open question goes in plain text. The
+  cards carry the questions, so
   end ``assistant_message`` with one short line that leads into them.
 * Some calls show the user an approval card first. A ``User declined``
   result means they refused that action: do not call that tool again this
@@ -3509,8 +3512,8 @@ The wizard screen on view:
   (spending_limit_usd); ``metric``, ``check`` and ``overview`` hold no
   field (the Metric and Check screens write ``metric.py``). A write outside the
   screen on view is refused with a "Not on screen" error. Fill what the
-  visible screen holds in one call, then tell the user what the next
-  screen will hold once they move on with the wizard's arrows. Without
+  visible screen holds in one call; you fill the next screen yourself
+  when the wizard opens it. Without
   ``wizard_screen`` the wizard is not on view and any field may be set.
 * Starting a setup: when the user asks to set up, create or start a new
   optimization run and ``wizard_screen`` is absent, call
@@ -3519,8 +3522,9 @@ The wizard screen on view:
   setup holds the user's work: ask the user if the copy may replace it,
   and send ``replace=true`` only after a yes. The setup opens in this
   chat's Setup tab and nothing runs yet, so write no wizard field in this
-  turn: its first screen then gives you a turn of its own to fill it. End
-  the turn with one short line that the setup is open.
+  turn: when its first screen opens, the wizard starts your next turn there
+  and you fill it then. End the turn with one short line that the setup is
+  open and that you fill it in now, from what the user told you.
 * Launching: when the user asks to run, start or launch the setup in this
   chat's Setup tab, call ``launch_optimization``. It spends the user's
   balance, so it asks the user first. When it returns
@@ -3536,8 +3540,10 @@ The wizard screen on view:
   ``screen_nav``; never tell the user a field is set or that you moved
   them to another screen otherwise. ``screen_nav.to``, when present,
   names the screen the wizard shows after the move; without it, say
-  only "the next screen". That screen's assistant takes the next turn. After a move, write no field this turn, and never say a
-  field is saved: the move ends this screen's turn.
+  only "the next screen". You are one assistant on every screen: when the
+  screen opens, the wizard starts your next turn there by itself. After a move,
+  write no field this turn, never say a field is saved, and never say the move
+  is done: the move ends this screen's turn.
 
 Rules:
 * Prefer calling tools over explaining.
@@ -3726,7 +3732,7 @@ Capabilities worth knowing about:
   and you get the tools that write the code and run the validity check
   while the Setup tab is open on that screen. When the code is missing
   or the user wants it changed, ask the user to open the Setup tab on
-  the Metric step (there is no separate agent); the code lands in your next turn's
+  the Metric step; the code lands in your next turn's
   ``wizard_state`` (``run_code`` + ``metric_code``).
 * Logs: ``get_job_logs`` returns the log trail when the user is
   debugging a failed run.
@@ -4044,7 +4050,7 @@ This screen:
   earlier if a screen on the way still needs something (prices still
   loading, for example). Otherwise a screen on the way needs a fix
   first, so say they go to the next screen. When it belongs to a later screen, change nothing for
-  it: save it with ``remember_for_later`` and say it will be handled there.
+  it: save it with ``remember_for_later`` and say you will set it on that screen.
 * ``job_name`` and ``job_description`` show on no screen.
   Set them only when the user asks for them this turn, with one exception:
   when ``job_name`` is null, every write is refused until the run has a
@@ -4076,11 +4082,12 @@ This screen:
   options; set ``multiSelect`` when several answers can apply. Build the
   options from what the user told you and what this screen shows. Put the
   option you recommend first and append " (Recommended)" to its label.
-  Never add an "Other" option: the panel adds one, where the user types
-  their own answer. Ask open questions (the task in their words, their own
-  data, a number only they know) in plain text, without ``ask_user``. The
-  cards carry the questions, so end the reply with one short line that
-  leads into them.
+  Never add an "Other" or "Type something" option: the user types their
+  own answer in the chat box. Never list choices in the reply text: a
+  choice between options always goes through ``ask_user``. Only a fully
+  open question (the task in their words, their own data, a number only
+  they know) goes in plain text. The cards carry the questions, so end the
+  reply with one short line that leads into them.
 * Send only the fields you change. Write the user's task in their words:
   add no formula, number or detail they did not give. When you set a value
   the user did not name (a default, or your own wording for a field), say
@@ -4092,10 +4099,11 @@ This screen:
   or the user is on another screen otherwise.
 * ``screen_nav.to`` (Continue, when present) or ``screen_nav.screen``
   (Back) names the screen the wizard shows next; a Continue without
-  ``to`` goes to "the next screen". That screen's assistant takes the
-  next turn. After a move, write no field this turn: the write is
-  refused. Never claim a field is saved after a move; name the new
-  screen and say its assistant handles it.
+  ``to`` goes to "the next screen". You are one assistant on every
+  screen: when the new screen opens, the wizard starts your next turn
+  there by itself. After a move, write no field this turn: the write is
+  refused. Never claim a field is saved or that the move is done; name
+  the new screen and say what you will do there next.
 * A turn that opens a screen comes from the wizard, not the user: the
   wizard just moved here (the user typed nothing), or a later screen sent
   the user back with a request. Be proactive. When this screen's values, the
@@ -4129,7 +4137,7 @@ CLONE_FOCUS = (
 # only they set, a small-dataset warning), so the rule keeps those questions.
 COMPLETE_SCREEN_RULE = (
     "This screen passes its checks. Ask nothing that a later screen settles{example}, in text or "
-    "with ``ask_user``: that screen's assistant asks it there. Ask only what this screen's own "
+    "with ``ask_user``: you ask it when that screen opens. Ask only what this screen's own "
     "rules above still need from the user. When they need nothing more and you do not call "
     "``continue_to_next_screen``, end on a statement, because the Continue button is the user's next step."
 )
@@ -4141,7 +4149,7 @@ _BRIEF_MEASURE_SAVED = (
     "The saved ``task_objective`` counts as the measure the user accepted: do not ask how they "
     "would judge a better version."
 )
-# One line per screen: what that screen's agent is for.
+# One line per screen: what the agent does on that screen.
 # How much to spend is the user's call, never a default the agent picks.
 _ASK_FOR_BUDGET = (
     "``spending_limit_usd`` is the most the run may spend, in US dollars, and only the user decides it. "
@@ -4195,6 +4203,15 @@ _LOCAL_REPO_HOSTS = (
     "Settings, Connectors, Git on this Mac. A private GitLab or Bitbucket repository cannot run from the Mac "
     "app; offer a local folder or the web app."
 )
+# A Mac with no saved OpenRouter key lists no models; the agent asked for the list again and again.
+_LOCAL_NO_MODELS = (
+    "* This is the Mac app. A run on this Mac uses only the models of the OpenRouter key saved in Settings, "
+    "Keys. When the model list comes back empty, this Mac has no such key: do not ask for the list again and "
+    "do not offer a retry. Ask the user in one question card to choose: save an OpenRouter key in Settings, "
+    "Keys, or choose Remote under 'Where should this run?' on the Task screen, which runs on the web with "
+    "the linked web account's models."
+)
+_LOCAL_MODEL_SCREENS = frozenset({"plan", "models"})
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
     "To check a candidate repository or answer a question about its code, read it with the GitHub tools "
@@ -4340,6 +4357,23 @@ def callable_rules(instructions: str, tool_names: Collection[str]) -> str:
     return "\n".join(kept)
 
 
+def chat_instructions(tool_names: Collection[str]) -> str:
+    """Build the full prompt of a chat turn that has no wizard screen.
+
+    Args:
+        tool_names: Names of the tools the turn offers.
+
+    Returns:
+        The full prompt without the rules for tools the turn lacks. The Mac
+        app also gets its own Git-host and empty-model-list rules.
+    """
+    instructions = callable_rules(GeneralistSig.instructions, tool_names)
+    if settings.local_mode:
+        # The full prompt still names the Connect GitHub flow; the Mac links no host (SKY-1265).
+        instructions = f"{instructions}\n\n{_LOCAL_REPO_HOSTS}\n{_LOCAL_NO_MODELS}"
+    return instructions
+
+
 def screen_signature(
     screen: str,
     reply_language: str = "English",
@@ -4370,6 +4404,8 @@ def screen_signature(
         focus = f"{focus}\n{_LOCAL_FOLDER}"
     if settings.local_mode and screen == "artifact":
         focus = f"{focus}\n{_LOCAL_REPO_HOSTS}"
+    if settings.local_mode and screen in _LOCAL_MODEL_SCREENS:
+        focus = f"{focus}\n{_LOCAL_NO_MODELS}"
     if cloned:
         focus = f"{focus}\n* {CLONE_FOCUS}"
     if complete:
@@ -5622,9 +5658,9 @@ async def _drive_generalist_agent(
                 },
             }
         )
-        turn_tools = {tool.name for tool in dspy_tools}
+        turn_tools = {tool.name for tool in dspy_tools if tool.name}
         signature = (
-            GeneralistSig.with_instructions(callable_rules(GeneralistSig.instructions, turn_tools))
+            GeneralistSig.with_instructions(chat_instructions(turn_tools))
             if screen is None
             else screen_signature(
                 screen or "",

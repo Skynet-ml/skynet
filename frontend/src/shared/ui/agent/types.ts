@@ -151,11 +151,6 @@ export function pickOption(question: AskedQuestion, answer: AskAnswer, label: st
   return { ...answer, picks };
 }
 
-/** Type in the "Other" row: on a single-select question the text replaces any pick. */
-export function typeOther(question: AskedQuestion, answer: AskAnswer, text: string): AskAnswer {
-  return question.multiSelect ? { ...answer, other: text } : { picks: [], other: text };
-}
-
 /** How many questions have no answer yet. */
 export function unansweredCount(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): number {
   return questions.filter((q, i) => answerValues(q, answers[i]).length === 0).length;

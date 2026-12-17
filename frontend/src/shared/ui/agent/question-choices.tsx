@@ -10,7 +10,7 @@ import { cn } from "@/shared/lib/utils";
 import { Check, Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AskAnswer, AskedQuestion, QuestionChoice } from "./types";
-import { answerValues, arrowStep, moveStep, pickOption, typeOther, unansweredCount } from "./types";
+import { answerValues, arrowStep, moveStep, pickOption, unansweredCount } from "./types";
 
 interface QuestionChoicesProps {
   options: QuestionChoice[];
@@ -397,13 +397,13 @@ interface AskQuestionsProps {
 
 /**
  * The `ask_user` picker, as Claude Code's AskUserQuestion: each question's
- * options in `QuestionChoices`'s cards, plus an "Other" row to type in.
+ * options in `QuestionChoices`'s cards. The composer is the free-text path,
+ * so the picker has no "Other" row (Gilad, 2026-12-17).
  * Several questions get a tab bar of their headers and a review step; a pick
  * on a single-select question records it and moves on. One single-select
  * question sends at the first pick, as `QuestionChoices` does.
  *
- * Keys, as in Claude Code: Up and Down move through the options, the Other
- * row and Next; Tab and Shift+Tab, or Left and Right, move between questions;
+ * Keys, as in Claude Code: Up and Down move through the options and Next; Tab and Shift+Tab, or Left and Right, move between questions;
  * a digit picks; Escape declines.
  */
 export function AskQuestions({
@@ -420,7 +420,7 @@ export function AskQuestions({
   const rootRef = React.useRef<HTMLDivElement>(null);
   const tabsRef = React.useRef<HTMLDivElement>(null);
   const [step, setStep] = React.useState(0);
-  /** The row that holds the roving tab stop: an option, Other, then Next. */
+  /** The row that holds the roving tab stop: an option, then Next. */
   const [active, setActive] = React.useState(0);
   const [focusedOption, setFocusedOption] = React.useState<number | null>(null);
   const [hoveredOption, setHoveredOption] = React.useState<number | null>(null);
@@ -447,7 +447,7 @@ export function AskQuestions({
     setStep(next);
   };
   const withAnswer = (next: AskAnswer) => answers.map((a, i) => (i === step ? next : a));
-  /** Multi-select Next, or Enter in the Other row: on to the next step, or send a lone question. */
+  /** Multi-select Next: on to the next step, or send a lone question. */
   const advance = (all: AskAnswer[]) => {
     if (several) goTo(step + 1);
     else onSubmit(all);
@@ -493,8 +493,8 @@ export function AskQuestions({
       }
     }
     if (several && event.key === "Tab") {
-      // Tab moves between questions, as in Claude Code; Up and Down reach the
-      // Other row and Next. Shift+Tab from the review goes back to the last
+      // Tab moves between questions, as in Claude Code; Up and Down reach
+      // Next. Shift+Tab from the review goes back to the last
       // question, and Tab there reaches Cancel, then leaves the picker.
       let next = step;
       if (target.closest("[data-ask-rows]"))
@@ -516,9 +516,6 @@ export function AskQuestions({
       if (choice) {
         event.preventDefault();
         pick(choice.label);
-      } else if (index === question.options.length) {
-        event.preventDefault();
-        rows()[index]?.focus();
       }
     }
   };
@@ -532,8 +529,7 @@ export function AskQuestions({
   const questionId = `${id}-question`;
   const warningId = `${id}-unanswered`;
   const unanswered = unansweredCount(questions, answers);
-  const otherIndex = question?.options.length ?? 0;
-  const otherFilled = answer.other.trim() !== "";
+  const nextIndex = question?.options.length ?? 0;
   const hintText = question?.multiSelect
     ? msg("agent.choices.hint_multi")
     : several
@@ -678,44 +674,14 @@ export function AskQuestions({
                     </button>
                   );
                 })}
-                <label
-                  className={cn(
-                    CARD,
-                    "cursor-text",
-                    otherFilled ? "on-primary" : "border-border bg-background",
-                    "focus-within:border-primary-fill/60 focus-within:ring-[3px] focus-within:ring-ring/40",
-                  )}
-                >
-                  {badge(otherIndex + 1, otherFilled)}
-                  <input
-                    {...rowProps(otherIndex)}
-                    dir="auto"
-                    value={answer.other}
-                    aria-label={msg("agent.choices.other")}
-                    placeholder={msg("agent.choices.other_placeholder")}
-                    onFocus={() => {
-                      setActive(otherIndex);
-                      setFocusedOption(null);
-                    }}
-                    onChange={(event) =>
-                      onAnswersChange(withAnswer(typeOther(question, answer, event.target.value)))
-                    }
-                    onKeyDown={(event) => {
-                      if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      if (otherFilled) advance(answers);
-                    }}
-                    className="min-w-0 flex-1 bg-transparent text-sm font-medium leading-snug text-foreground outline-none placeholder:font-normal placeholder:text-muted-foreground"
-                  />
-                </label>
               </div>
               {question.multiSelect && (
                 <div className="flex justify-end">
                   <Button
                     size="sm"
-                    {...rowProps(otherIndex + 1)}
+                    {...rowProps(nextIndex)}
                     onFocus={() => {
-                      setActive(otherIndex + 1);
+                      setActive(nextIndex);
                       setFocusedOption(null);
                     }}
                     onClick={() => advance(answers)}

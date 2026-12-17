@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "Choisissez une réponse, ou saisissez la vôtre ci-dessous.",
   "agent.choices.hint_multi": "Sélectionnez toutes les réponses qui s’appliquent",
   "agent.choices.label": "Réponses suggérées",
-  "agent.choices.other": "Autre",
-  "agent.choices.other_placeholder": "Saisissez quelque chose.",
   "agent.choices.next": "Suivant",
   "agent.choices.submit": "Envoyer",
   "agent.choices.review": "Vérifiez vos réponses",

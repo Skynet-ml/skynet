@@ -15,7 +15,6 @@ export {
   moveStep,
   pickOption,
   stepCount,
-  typeOther,
   unansweredCount,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "../../../shared/ui/agent/types.ts";

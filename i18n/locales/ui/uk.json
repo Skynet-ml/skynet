@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "Оберіть варіант або введіть власну відповідь нижче.",
   "agent.choices.hint_multi": "Виберіть усі відповідні варіанти",
   "agent.choices.label": "Запропоновані відповіді",
-  "agent.choices.other": "Інше",
-  "agent.choices.other_placeholder": "Введіть свою відповідь.",
   "agent.choices.next": "Далі",
   "agent.choices.submit": "Надіслати",
   "agent.choices.review": "Перегляньте відповіді",

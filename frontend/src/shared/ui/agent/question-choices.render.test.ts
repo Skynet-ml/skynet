@@ -202,13 +202,11 @@ async function renderTests() {
     await view.unmount();
   });
 
-  test("Other is a text input; Enter sends a lone question's typed answer", async () => {
+  test("the picker has no typed Other row: the composer is the free-text path", async () => {
     const view = await mount([question("Which?")]);
-    const input = view.all("input")[0] as HTMLInputElement;
-    assert.equal(input.placeholder, "Type something.");
-    await view.type(input, "My own");
-    await view.key(input, "Enter");
-    assert.deepEqual(view.sent, [[{ picks: [], other: "My own" }]]);
+    assert.equal(view.all("input").length, 0);
+    assert.equal(view.all("[data-ask-option]").length, 2);
+    assert.doesNotMatch(view.host.textContent!, /Type something/);
     await view.unmount();
   });
 
@@ -270,19 +268,17 @@ async function renderTests() {
     await multi.unmount();
   });
 
-  test("Up and Down reach Other and Next; Tab moves questions; Shift+Tab leaves the review", async () => {
+  test("Up and Down reach Next; Tab moves questions; Shift+Tab leaves the review", async () => {
     const view = await mount([question("First?", { multiSelect: true }), question("Second?")]);
     const focused = () => document.activeElement as HTMLElement;
     const rows = view.all("[data-ask-option]");
-    assert.equal(rows.length, 4);
+    assert.equal(rows.length, 3);
     assert.deepEqual(
       rows.map((row) => row.tabIndex),
-      [0, -1, -1, -1],
+      [0, -1, -1],
     );
     await React.act(async () => rows[0]!.focus());
     await view.key(focused(), "ArrowDown");
-    await view.key(focused(), "ArrowDown");
-    assert.equal(focused().tagName, "INPUT");
     assert.equal(focused().tabIndex, 0);
     await view.key(focused(), "ArrowDown");
     assert.match(focused().textContent!, /Next/);
@@ -307,14 +303,14 @@ async function renderTests() {
     await view.unmount();
   });
 
-  test("Down from Other skips a disabled Submit and wraps to the first option", async () => {
+  test("Down from the last option skips a disabled Submit and wraps to the first option", async () => {
     const view = await mount([question("Which ones?", { multiSelect: true })]);
     // A lone question's Next button reads Submit.
     const next = view.byText("button", "Submit") as HTMLButtonElement;
     assert.equal(next.disabled, true);
-    const input = view.all("input")[0]!;
-    await React.act(async () => input.focus());
-    await view.key(input, "ArrowDown");
+    const last = view.all("[role=checkbox]")[1]!;
+    await React.act(async () => last.focus());
+    await view.key(last, "ArrowDown");
     assert.equal(document.activeElement, view.all("[role=checkbox]")[0]);
     await view.unmount();
   });
@@ -362,15 +358,6 @@ async function renderTests() {
     assert.match(region()!.textContent!, /Plan A/);
     await React.act(async () => option("B").focus());
     assert.equal(region(), null, "an option with no preview shows none");
-    await view.unmount();
-  });
-
-  test("the Other row looks selected when it has text", async () => {
-    const view = await mount([question("Which?")]);
-    const input = view.all("input")[0] as HTMLInputElement;
-    assert.doesNotMatch(input.closest("label")!.className, /on-primary/);
-    await view.type(input, "Mine");
-    assert.match(input.closest("label")!.className, /on-primary/);
     await view.unmount();
   });
 

@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "Выберите вариант или введите свой ответ ниже.",
   "agent.choices.hint_multi": "Выберите все подходящие варианты",
   "agent.choices.label": "Варианты ответа",
-  "agent.choices.other": "Другое",
-  "agent.choices.other_placeholder": "Введите свой ответ.",
   "agent.choices.next": "Далее",
   "agent.choices.submit": "Отправить",
   "agent.choices.review": "Проверьте ответы",

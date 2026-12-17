@@ -45,7 +45,8 @@ S="$FAKE_STATE"
 printf '%s\\n' "\${0##*/} $* pw=\${POSTGRES_PASSWORD:-} spw=\${SKYNET_PG_PASSWORD:-}" | tr -d '\\n' >> "$S/calls.log"; echo >> "$S/calls.log"
 key() { echo "$1" | tr ':/' '__'; }
 case "\${0##*/} $1 $2" in
-  "container system status") [ -f "$S/running" ] && exit 0; echo "apiserver is not running" >&2; exit 1 ;;
+  "container system status") [ -f "$S/running" ] && { [ -f "$S/stale-root" ] && echo "paths.installRoot   /nonexistent/skynet-stage/"; exit 0; }; echo "apiserver is not running" >&2; exit 1 ;;
+  "container system stop") rm -f "$S/running" "$S/stale-root" ;;
   "container system start") [ -f "$S/start-fails" ] && { echo "kernel download failed" >&2; exit 1; }; touch "$S/running" ;;
   "container image inspect")
     f="$S/image-$(key "$3")"; [ -f "$f" ] || { echo "not found" >&2; exit 1; }
@@ -129,6 +130,19 @@ describe("ensureRuntime", () => {
   it("starts a stopped system with the kernel install and checks again", async () => {
     expect(await ensureRuntime(ctx.bin, "26.1.0", ctx.env)).toMatchObject({ running: true, error: null });
     expect(calls().map((c) => c.split(" pw=")[0])).toEqual([
+      "container system status",
+      "container system start --enable-kernel-install",
+      "container system status",
+    ]);
+  });
+
+  it("restarts a running system whose install folder is gone", async () => {
+    fs.writeFileSync(path.join(dir, "running"), "");
+    fs.writeFileSync(path.join(dir, "stale-root"), "");
+    expect(await ensureRuntime(ctx.bin, "26.1.0", ctx.env)).toMatchObject({ running: true, error: null });
+    expect(calls().map((c) => c.split(" pw=")[0])).toEqual([
+      "container system status",
+      "container system stop",
       "container system status",
       "container system start --enable-kernel-install",
       "container system status",

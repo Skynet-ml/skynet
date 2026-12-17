@@ -902,6 +902,41 @@ void test("only a draft's secrets with no repository keep the field, until a rep
   }
 });
 
+void test("a repository the agent writes after the card opened selects its source card", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (draft: RepoDraft) =>
+    React.act(async () =>
+      root.render(
+        <SettingsModalProvider>
+          <TooltipProvider>
+            <RepoTargetCard
+              repo={draft}
+              onChange={() => {}}
+              issue={null}
+              guided={false}
+              seed={{ objective: "", scorerCode: "", cases: [] }}
+              localFolders={false}
+            />
+          </TooltipProvider>
+        </SettingsModalProvider>,
+      ),
+    );
+  const pressed = () =>
+    sourceCards(container).filter((card) => card.getAttribute("aria-pressed") === "true");
+  try {
+    const { provider: _host, ...empty } = { ...repo, repository: "" };
+    await render(empty);
+    assert.equal(pressed().length, 0, "a blank draft selected a source");
+    await render(repo);
+    assert.equal(pressed().length, 1, "the agent's repository selected no source");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 async function mountControlled(start: RepoDraft, sent: RepoDraft[]) {
   const container = document.createElement("div");
   document.body.append(container);

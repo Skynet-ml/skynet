@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "ひとつ選ぶか、下に自由に入力してください。",
   "agent.choices.hint_multi": "該当するものをすべて選択",
   "agent.choices.label": "候補の回答",
-  "agent.choices.other": "その他",
-  "agent.choices.other_placeholder": "入力してください。",
   "agent.choices.next": "次へ",
   "agent.choices.submit": "送信",
   "agent.choices.review": "回答を確認",
