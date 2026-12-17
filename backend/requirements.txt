@@ -266,7 +266,7 @@ openai==2.24.0
     #   litellm
 openapi-pydantic==0.5.1
     # via fastmcp-slim
-openascent==0.4.6
+openascent @ git+https://github.com/Skynet-ml/openascent@7291153d35d8d5217bf75b7f5627d5bca5e25b72
     # via skynet
 opentelemetry-api==1.45.2
     # via fastmcp-slim

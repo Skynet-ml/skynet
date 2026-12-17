@@ -100,8 +100,10 @@ dependencies = [
     # OpenAscent reference package (SKY-738): the metric box calls its
     # call_metric for a command [metric] entry, and repo_constraints reads
     # ascent.toml with its parser (SKY-760). Exact pin, as the standard's
-    # behaviour must not move under a run.
-    "openascent==0.4.6",
+    # behaviour must not move under a run. SKY-1295 pins the optimizer SDK
+    # commit of the feat/optimizer-sdk branch (SKY-1294); the pin moves to the
+    # PyPI release before the merge.
+    "openascent @ git+https://github.com/Skynet-ml/openascent@7291153d35d8d5217bf75b7f5627d5bca5e25b72",
 ]
 
 [project.optional-dependencies]

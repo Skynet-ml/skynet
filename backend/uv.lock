@@ -3319,12 +3319,8 @@ wheels = [
 
 [[package]]
 name = "openascent"
-version = "0.4.6"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/71/2d/e41b97b78ae28646a2fa30e62aeda4c7eb91eed51d16972e19e9ae0a1687/openascent-0.4.6.tar.gz", hash = "sha256:055606e59fe3a05a98a18a65702be25377ec12afbc971dc47e39e48d4bbc665c", size = 92479, upload-time = "2026-11-27T23:44:19.796Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/71/66/4b521856b6cb0c37d94010e520abef0af972e26675542036ad9dadf5e9af/openascent-0.4.6-py3-none-any.whl", hash = "sha256:54cc2e242aae2a9e22bd95e2e05d6f3fff63de63bf8e62fb042278b3d5e568ed", size = 87310, upload-time = "2026-11-27T23:44:18.541Z" },
-]
+version = "0.5.0"
+source = { git = "https://github.com/Skynet-ml/openascent?rev=7291153d35d8d5217bf75b7f5627d5bca5e25b72#7291153d35d8d5217bf75b7f5627d5bca5e25b72" }
 
 [[package]]
 name = "opentelemetry-api"
@@ -5596,7 +5592,7 @@ requires-dist = [
     { name = "networkx", marker = "extra == 'render'", specifier = ">=3" },
     { name = "novita-sandbox", marker = "extra == 'novita'", specifier = ">=2.1.4" },
     { name = "numpy", specifier = ">=1.24" },
-    { name = "openascent", specifier = "==0.4.6" },
+    { name = "openascent", git = "https://github.com/Skynet-ml/openascent?rev=7291153d35d8d5217bf75b7f5627d5bca5e25b72" },
     { name = "pgvector", specifier = ">=0.3" },
     { name = "pillow", marker = "extra == 'render'", specifier = ">=13.0.0" },
     { name = "pip", specifier = "==26.2.1" },
