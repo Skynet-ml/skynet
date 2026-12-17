@@ -8,19 +8,20 @@ import { layoutPhrase, VARIANT_NAMES } from "./wordmark-alphabet";
 const MORPH_MS = 250;
 const MORPH_FOR_MS = 10_000;
 const MAX_GLYPHS = 2;
-const TYPE_START_MS = 350;
-const TYPE_LETTER_MS = 55;
-const TYPE_PAUSE_MS = 550;
+const TYPE_START_MS = 230;
+const TYPE_LETTER_MS = 37;
+const TYPE_PAUSE_MS = TYPE_LETTER_MS;
+const SETTLE_MS = 200;
 
-/** Return the delay in ms before each letter of `text` appears: one by one, with a pause between words. */
-function typeDelays(text: string): number[] {
+/** Return the delay in ms before each letter of `text` appears, and when the last one is in. */
+function typeDelays(text: string, start: number): { delays: number[]; end: number } {
   const delays: number[] = [];
-  let at = TYPE_START_MS;
+  let at = start;
   for (const word of text.split(/\s+/).filter(Boolean)) {
     for (let i = 0; i < word.length; i++, at += TYPE_LETTER_MS) delays.push(at);
     at += TYPE_PAUSE_MS;
   }
-  return delays;
+  return { delays, end: at - TYPE_PAUSE_MS };
 }
 
 /**
@@ -31,29 +32,47 @@ function typeDelays(text: string): number[] {
  *
  * Args:
  *   text: The phrase; its case does not matter.
+ *   startMs: Delay in ms before the first letter appears.
  *   height: The height of the 92-unit letter box in px.
  *   className: Extra classes for the outer span.
  */
 export function MorphPhrase({
   text,
   height,
+  startMs = TYPE_START_MS,
   className,
 }: {
   text: string;
   height: number;
+  startMs?: number;
   className?: string;
 }) {
   const { letters, width } = layoutPhrase(text);
-  const delays = typeDelays(text);
+  const { delays, end } = typeDelays(text, startMs);
+  // Index of the letter that types next; the caret sits before it. -1 hides the caret.
+  const [caret, setCaret] = useState(-1);
   const [active, setActive] = useState<VariantName[]>(() => letters.map(() => "default"));
 
   useEffect(() => {
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
     const still = () => letters.map((): VariantName => "default");
     setActive(still());
-    if (reduce.matches) return;
+    if (reduce.matches) {
+      setCaret(-1);
+      return;
+    }
+    // The caret steps to each letter as it types, blinks at the end, then goes.
+    setCaret(-1);
+    const show = setTimeout(() => setCaret(0), Math.max(0, startMs - 100));
+    const steps = delays.map((d, i) => setTimeout(() => setCaret(i + 1), d));
+    const hide = setTimeout(() => setCaret(-1), end + 200 + SETTLE_MS);
+    // The morph waits until the last letter is in, so every letter morphs together.
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const begin = setTimeout(() => {
+      timer = setInterval(tick, MORPH_MS);
+    }, end + 200 + SETTLE_MS);
     // Limit square patterns so the phrase stays readable during a morph.
-    const timer = setInterval(() => {
+    const tick = () => {
       setActive((prev) => {
         const next = [...prev];
         for (const i of pickRandom(prev.length, 2 + Math.floor(Math.random() * 2))) {
@@ -66,18 +85,23 @@ export function MorphPhrase({
         }
         return next;
       });
-    }, MORPH_MS);
+    };
     const stop = () => {
+      clearTimeout(begin);
       clearInterval(timer);
       clearTimeout(settle);
       setActive(still());
     };
-    const settle = setTimeout(stop, MORPH_FOR_MS);
+    const settle = setTimeout(stop, end + 200 + SETTLE_MS + MORPH_FOR_MS);
     const onChange = () => {
       if (reduce.matches) stop();
     };
     reduce.addEventListener("change", onChange);
     return () => {
+      steps.forEach(clearTimeout);
+      clearTimeout(show);
+      clearTimeout(hide);
+      clearTimeout(begin);
       clearInterval(timer);
       clearTimeout(settle);
       reduce.removeEventListener("change", onChange);
@@ -108,6 +132,16 @@ export function MorphPhrase({
             </g>
           </g>
         ))}
+        {caret >= 0 && (
+          <rect
+            x={(letters[caret]?.offset ?? width) - (caret === 0 || caret < letters.length ? 9 : -4)}
+            y={0}
+            width={4}
+            height={92}
+            rx={2}
+            className="motion-safe:animate-pulse"
+          />
+        )}
       </svg>
     </span>
   );

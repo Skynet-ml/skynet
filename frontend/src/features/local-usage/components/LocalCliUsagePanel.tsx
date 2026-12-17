@@ -443,15 +443,34 @@ export function showsConnect(setup: CliSetup, entry: CliUsageEntry | undefined):
   return setup.folder === "not_installed" || setup.folder === "signed_out";
 }
 
-/** The tab's state mark: a spinner while a setup runs, else a dot in the state's color. */
+/**
+ * The tab's state mark: a spinner while a setup runs, else a dot in the state's color.
+ * A signed-in dot sends out a slow ring, so the tab reads as live; a dot that needs a
+ * connect stays still. Both settle in with a short spring. Only transform and opacity move.
+ */
 function StateMark({ state }: { state: CliState }) {
+  const reduceMotion = useReducedMotion();
   if (state === "busy") return <Spinner size="xs" className="text-current" />;
   if (state === null) return null;
+  const tone = state === "ok" ? "bg-[var(--success)]" : "bg-[var(--warning)]";
   return (
-    <span
-      aria-hidden="true"
-      className={cn("size-1.5 rounded-full", state === "ok" ? "bg-[var(--success)]" : "bg-[var(--warning)]")}
-    />
+    <span aria-hidden="true" className="relative inline-flex size-2 shrink-0">
+      {state === "ok" && !reduceMotion && (
+        <motion.span
+          className={cn("absolute inset-0 rounded-full", tone)}
+          initial={{ scale: 1, opacity: 0.5 }}
+          animate={{ scale: 2.6, opacity: 0 }}
+          transition={{ duration: 2.2, ease: "easeOut", repeat: Infinity, repeatDelay: 1.4 }}
+        />
+      )}
+      <motion.span
+        key={state}
+        className={cn("relative size-2 rounded-full", tone)}
+        initial={reduceMotion ? false : { scale: 0.3, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        transition={{ type: "spring", stiffness: 420, damping: 22 }}
+      />
+    </span>
   );
 }
 
