@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "Escolha uma opção ou digite sua própria resposta abaixo.",
   "agent.choices.hint_multi": "Selecione todas as que se aplicam",
   "agent.choices.label": "Respostas sugeridas",
-  "agent.choices.other": "Outra",
-  "agent.choices.other_placeholder": "Digite algo.",
   "agent.choices.next": "Próxima",
   "agent.choices.submit": "Enviar",
   "agent.choices.review": "Revise suas respostas",

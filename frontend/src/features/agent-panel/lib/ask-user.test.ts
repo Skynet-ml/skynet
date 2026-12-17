@@ -14,7 +14,6 @@ import {
   moveStep,
   pickOption,
   stepCount,
-  typeOther,
   unansweredCount,
   withAnswersSoFar,
 } from "./ask-user.ts";
@@ -103,8 +102,6 @@ test("pickOption replaces a single pick and toggles a multi pick; Other replaces
   const two = pickOption(files, one, "train.csv");
   assert.deepEqual(two.picks, ["test.csv", "train.csv"]);
   assert.deepEqual(pickOption(files, two, "test.csv").picks, ["train.csv"]);
-  assert.deepEqual(typeOther(measure, { picks: ["Judge model"], other: "" }, "BLEU"), { picks: [], other: "BLEU" });
-  assert.deepEqual(typeOther(files, two, "data.json"), { picks: two.picks, other: "data.json" });
   assert.deepEqual(answerValues(files, { picks: ["test.csv", "train.csv"], other: " data.json " }), [
     "train.csv",
     "test.csv",

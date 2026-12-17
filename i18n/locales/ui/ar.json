@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "اختر إجابة، أو اكتب إجابتك أدناه.",
   "agent.choices.hint_multi": "اختر كل ما ينطبق",
   "agent.choices.label": "إجابات مقترحة",
-  "agent.choices.other": "أخرى",
-  "agent.choices.other_placeholder": "اكتب شيئًا.",
   "agent.choices.next": "التالي",
   "agent.choices.submit": "إرسال",
   "agent.choices.review": "راجع إجاباتك",

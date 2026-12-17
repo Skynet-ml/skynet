@@ -4060,8 +4060,6 @@
   "agent.choices.hint": "Pick one, or type your own answer below.",
   "agent.choices.hint_multi": "Select all that apply",
   "agent.choices.label": "Suggested answers",
-  "agent.choices.other": "Other",
-  "agent.choices.other_placeholder": "Type something.",
   "agent.choices.next": "Next",
   "agent.choices.submit": "Submit",
   "agent.choices.review": "Review your answers",

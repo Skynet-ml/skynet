@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "एक चुनें, या नीचे अपना जवाब लिखें।",
   "agent.choices.hint_multi": "जो भी लागू हों, सभी चुनें",
   "agent.choices.label": "सुझाए गए जवाब",
-  "agent.choices.other": "अन्य",
-  "agent.choices.other_placeholder": "कुछ लिखें।",
   "agent.choices.next": "आगे",
   "agent.choices.submit": "भेजें",
   "agent.choices.review": "अपने जवाब देखें",

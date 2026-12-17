@@ -43,7 +43,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
-from .cli_login_folders import LoginFolderError, login_change_listeners, read_login_file, read_with_login
+from .cli_login_folders import (
+    LoginFolderError,
+    login_change_listeners,
+    read_login_file,
+    read_with_login,
+    uses_login_folder,
+)
 from .cli_probe import CLI_IDS, antigravity_signed_out
 from .codex_cli import codex_env, find_codex
 
@@ -230,17 +236,18 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     """Read the account that Claude Code is signed in as.
 
     The setup-token cannot read the profile, so its login folder names no
-    account. The Mac's own config file then gives the email and plan; it can
-    name another account than the one signed in here.
+    account. The Mac's own config file names the Mac's sign-in, which can be
+    another account than the one signed in to Skynet, so it is read only when
+    Skynet has no Claude Code sign-in of its own.
 
     Args:
         settings: Settings with the state folder.
 
     Returns:
-        ``{email, plan}``, or ``None`` when neither config file has an account.
+        ``{email, plan}``, or ``None`` when no config file names the account.
     """
     account = _parse_claude_account(read_login_file("claude", settings, ".claude.json"))
-    if account is not None or not settings.local_mode:
+    if account is not None or not settings.local_mode or uses_login_folder("claude", settings):
         return account
     try:
         return _parse_claude_account((Path.home() / ".claude.json").read_text(encoding="utf-8"))

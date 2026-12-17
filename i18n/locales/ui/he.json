@@ -4060,8 +4060,6 @@
   "agent.choices.hint": "בחרו אפשרות, או כתבו תשובה משלכם למטה.",
   "agent.choices.hint_multi": "בחרו את כל האפשרויות המתאימות",
   "agent.choices.label": "תשובות מוצעות",
-  "agent.choices.other": "אחר",
-  "agent.choices.other_placeholder": "הקלידו משהו.",
   "agent.choices.next": "הבא",
   "agent.choices.submit": "שליחה",
   "agent.choices.review": "בדקו את התשובות",

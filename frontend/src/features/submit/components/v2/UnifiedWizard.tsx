@@ -41,7 +41,12 @@ import {
 } from "../../lib/session-state";
 import { draftReadOnly } from "../../lib/setup-draft-sync";
 import { stepPages } from "../../lib/wizard-pages";
-import { WIZARD_V2_STEPS, objectiveIssue, type WizardStepId } from "../../lib/wizard-v2";
+import {
+  WIZARD_V2_STEPS,
+  objectiveIssue,
+  repoCheckIssue,
+  type WizardStepId,
+} from "../../lib/wizard-v2";
 import { closedSetupScreen, setupSummaryOf } from "../../lib/setup-summary";
 import { WIZARD_STAGE, canMoveForward } from "../../lib/wizard-steps";
 import { watchToastClearance } from "../../lib/toast-clearance";
@@ -256,6 +261,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const pricing =
     !w.costSettled &&
     (beforeMetric || (LIMIT_SCREENS as readonly string[]).includes(visibleScreen));
+  // The agent sets a repository and moves on in one turn, before the app's
+  // check of it answers; its move waits for that answer, not a refusal.
+  const repoChecking =
+    repoCheckIssue(w.state.task.repo, w.repoCheck) === "submit.v2.repo.issue.checking";
   // ``agent``: the agent's own Continue started the wait, so the agent panel
   // keeps its move mark until the move lands.
   const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
@@ -351,7 +360,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         toast.error(v2Text(objectiveHold, w.guided), { toastId: OBJECTIVE_TOAST_ID });
         return;
       }
-      if (pricing) {
+      if (pricing || (!checkSetup && repoChecking)) {
         setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
@@ -390,6 +399,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       objectiveHold,
       w.guided,
       pricing,
+      repoChecking,
       visibleScreen,
       w.limitCleared,
       beforeMetric,
@@ -409,12 +419,12 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const forward = useCallback(() => moveForward(true), [moveForward]);
   const agentForward = useCallback(() => moveForward(false), [moveForward]);
   useEffect(() => {
-    if (waitingOn === null || pricing) return;
+    if (waitingOn === null || pricing || (waitingOn.agent && repoChecking)) return;
     setWaitingOn(null);
     // An agent's move skips the setup check, as it does when nothing holds it.
     if (waitingOn.agent) agentForward();
     else forward();
-  }, [waitingOn, pricing, forward, agentForward]);
+  }, [waitingOn, pricing, repoChecking, forward, agentForward]);
   const [reopenedScreen, setReopenedScreen] = useState(() => (w.restored ? visibleScreen : null));
   if (reopenedScreen !== null && reopenedScreen !== visibleScreen) setReopenedScreen(null);
 
