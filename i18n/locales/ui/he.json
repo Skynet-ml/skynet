@@ -15,7 +15,7 @@
   "downloads.connect_agent": "חיבור הסוכן שלך",
   "downloads.docs": "תיעוד",
   "agent.greeting.welcome": "טוב לראות אותך.",
-  "agent.greeting.next": "מה הלאה?",
+  "agent.greeting.next": "מה הלאה...",
   "agent.greeting.welcome_name": "טוב לראות אותך, {name}.",
   "agent.approval.confirm_failed": "אישור הפעולה לא נקלט — נסו שוב",
   "agent.approval.choices": "תשובות",
