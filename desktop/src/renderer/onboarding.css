@@ -920,6 +920,12 @@ body[data-signin] .shell {
   background: color-mix(in srgb, var(--primary-fill) 65%, var(--primary-hover));
 }
 
+/* The welcome button style, kept the same while "Try again" waits. */
+.btn.offline-retry:disabled {
+  opacity: 1;
+  background: var(--primary-fill);
+}
+
 .signin-main {
   flex: none;
   height: 100vh;
