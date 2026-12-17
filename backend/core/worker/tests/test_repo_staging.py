@@ -1619,6 +1619,7 @@ def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
             "lfs_url": git_access.lfs_url(method, "acme/app"),
             "allow_local_submodules": False,
             "github_submodules_only": True,
+            "github_repository": "acme/app",
         }
     ]
     assert not any("extraheader" in value for value in environment.values())
@@ -3918,6 +3919,7 @@ def _mac_publish(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception | None = None,
+    during_push: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
     """Publish an improved result in local mode with a saved Mac git method and fake pushes.
 
@@ -3926,6 +3928,7 @@ def _mac_publish(
         tmp_path: The local state folder and scratch folder.
         monkeypatch: Pytest monkeypatch.
         failure: The error each push raises; ``None`` lets it succeed.
+        during_push: Called inside each push; ``None`` for nothing.
 
     Returns:
         The outcome, the push calls, and the gh pull request calls.
@@ -3949,6 +3952,8 @@ def _mac_publish(
             Exception: ``failure``.
         """
         pushes.append((args, kwargs))
+        if during_push is not None:
+            during_push()
         if failure is not None:
             raise failure
 
@@ -3992,6 +3997,56 @@ def test_a_mac_publish_pushes_with_the_macs_own_git(
     assert arguments[5] is None
     assert options["remote"] == remote
     assert options["git_env"] == environment
+
+
+def test_a_mac_publish_with_a_local_clone_writes_the_branch_there_and_opens_no_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the Mac app's clone of the repository, the branch goes into the clone and gh opens no pull request (SKY-875).
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+    clone = tmp_path / "clones" / "acme" / "app"
+    (clone / ".git" / "objects").mkdir(parents=True)
+
+    outcome, pushes, opened = _mac_publish("gh", tmp_path, monkeypatch)
+
+    [(_, options)] = pushes
+    assert options["remote"] == str(clone)
+    last = int(options["git_env"]["GIT_CONFIG_COUNT"]) - 1
+    assert options["git_env"][f"GIT_CONFIG_KEY_{last}"] == "remote.origin.pushurl"
+    assert options["git_env"][f"GIT_CONFIG_VALUE_{last}"] == str(clone)
+    assert opened == []
+    assert outcome is not None
+    # The branch is only in the clone, so a GitHub page for it would be a dead link.
+    assert outcome == {"branch": "skynet/optimize-0123456789ab", "local_clone": True}
+
+
+def test_a_clone_that_appears_during_a_github_push_still_gets_the_pull_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The remote that the push used decides where the branch is, not a later look at the disk (SKY-875).
+
+    Args:
+        tmp_path: The local state folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
+
+    def clone_appears() -> None:
+        """Make the Mac app's clone while the push to GitHub runs."""
+        (tmp_path / "clones" / "acme" / "app" / ".git" / "objects").mkdir(parents=True)
+
+    outcome, pushes, opened = _mac_publish("gh", tmp_path, monkeypatch, during_push=clone_appears)
+
+    [(_, options)] = pushes
+    assert options["remote"] == "https://github.com/acme/app.git"
+    assert len(opened) == 1
+    assert outcome is not None
+    assert outcome["url"] == "https://github.com/acme/app/pull/9"
 
 
 def _git_push_failure(message: str) -> RepoPublishError:

@@ -2248,19 +2248,24 @@ def test_mailbox_retries_have_independent_coverage_and_duplicate_frames_do_not_r
         def __init__(self) -> None:
             """Create an inspectable in-memory guest filesystem."""
             self.files: dict[str, str] = {}
+            self.retried = threading.Event()
 
         def write_files(self, files: dict[str, str]) -> None:
             """Persist supervisor inputs and responses by guest path."""
             self.files.update(files)
+            if any(path.endswith(f"/{documents[1]['id']}.json") for path in files):
+                self.retried.set()
 
         def run(self, _command: str, **kwargs: Any) -> CommandResult:
-            """Replay the first delivery frame, then emit the real retry."""
+            """Replay the first delivery frame, emit the real retry, and end once the retry is answered."""
             config_path = next(path for path in self.files if path.endswith("/config.json"))
             prefix = json.loads(self.files[config_path])["prefix"]
             output = kwargs["on_output"]
             output("stdout", prefix + json.dumps(documents[0]) + "\n")
             output("stdout", prefix + json.dumps(documents[0]) + "\n")
             output("stdout", prefix + json.dumps(documents[1]) + "\n")
+            # The guest waits for its answers; a call still queued when the command ends gets none (SKY-658).
+            assert self.retried.wait(5)
             return CommandResult(exit_code=0)
 
     ModelMailbox(gateway.dispatch_guest, concurrency=1).run(ReplaySession(), "ignored")

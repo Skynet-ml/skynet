@@ -391,6 +391,7 @@
   "optimization.blackbox.repo.undo_failed": "No se pudo restaurar la carpeta.",
   "optimization.blackbox.repo.pr_open": "Pull request en borrador #{p1}",
   "optimization.blackbox.repo.branch_pushed": "Rama enviada. Abre una pull request desde ella:",
+  "optimization.blackbox.repo.branch_in_clone": "La rama solo está en tu clon local. Skynet no la envió:",
   "optimization.blackbox.repo.unchanged": "Esta versión es el repositorio tal como estaba en el commit inicial.",
   "optimization.blackbox.repo.browser.view_files": "Archivos",
   "optimization.blackbox.repo.browser.view_renders": "Renders",

@@ -12,6 +12,7 @@ import {
   DownloadSimple,
   Eye,
   FolderOpen,
+  GitBranch,
   GitDiff,
   GitPullRequest,
   Image as ImageIcon,
@@ -663,6 +664,8 @@ type PullRequestDetail =
   | { url: string; number: number; branch: string }
   // The push worked but no pull request opened, as with the Mac's plain git (SKY-1259).
   | { url: string; branch: string }
+  // The branch went into the Mac app's local clone; GitHub has no copy of it (SKY-875).
+  | { branch: string; localClone: true }
   | { error: string };
 
 /** The draft pull request the worker opened, the branch it only pushed, or why it couldn't, from the run's details. */
@@ -673,6 +676,9 @@ function readPullRequest(details: Record<string, unknown>): PullRequestDetail | 
     return { url: raw.url, number: raw.number, branch: String(raw.branch ?? "") };
   }
   if (typeof raw.error === "string") return { error: raw.error };
+  if (raw.local_clone === true && typeof raw.branch === "string" && raw.branch) {
+    return { branch: raw.branch, localClone: true };
+  }
   // A pushed branch shows only with the page that opens its pull request.
   return typeof raw.branch === "string" && raw.branch && typeof raw.url === "string" && raw.url
     ? { url: raw.url, branch: raw.branch }
@@ -685,6 +691,17 @@ function PullRequestRow({ pullRequest }: { pullRequest: PullRequestDetail }) {
       <InlineWarningRow
         message={formatMsg("optimization.blackbox.repo.pr_failed", { p1: pullRequest.error })}
       />
+    );
+  }
+  if ("localClone" in pullRequest) {
+    return (
+      <div className="flex min-h-11 items-center gap-2 rounded-lg border border-border/60 bg-background px-3 py-2 text-sm">
+        <GitBranch className="size-4 shrink-0 text-primary" aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {msg("optimization.blackbox.repo.branch_in_clone")}
+          <span className="ms-2 font-mono text-xs text-muted-foreground">{pullRequest.branch}</span>
+        </span>
+      </div>
     );
   }
   return (

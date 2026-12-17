@@ -64,6 +64,7 @@ from core.service_gateway.agents.generalist import (
     TrustMode,
     WizardState,
     _clean_summary,
+    _continue_refusal,
     _history_from_chat,
     _needs_approval,
     _never_ask,
@@ -496,6 +497,21 @@ async def test_wizard_write_keeps_a_value_the_form_may_have_changed(field: str, 
     result = await tool.func._async_body(**{field: value})
     assert calls == [{field: value}]
     assert result == _WIZARD_NO_CHANGE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen", [None, "brief", "budget"])
+async def test_wizard_write_refuses_is_private(screen: str | None) -> None:
+    """The agent never changes the run's privacy; the whole call is refused (SKY-787)."""
+    state = {**_READY, "is_private": False}
+    if screen:
+        state["wizard_screen"] = screen
+    tool, calls, events = _wizard_write(state)
+    result = await cast(Any, tool.func)._async_body(is_private=True, job_description="Geocodes addresses")
+    assert calls == []
+    assert isinstance(result, str)
+    assert "only the user sets is_private" in result
+    assert next(e for e in events if e["event"] == "tool_end")["data"]["status"] == "error"
 
 
 @pytest.mark.asyncio
@@ -1241,7 +1257,6 @@ def test_screen_snapshot_lists_the_fields_the_screen_takes() -> None:
     """The snapshot names the writable fields, so the agent need not guess them from refusals."""
     snapshot = screen_snapshot(cast(WizardState, {"wizard_screen": "brief", "job_name": "Tickets"}))
     assert snapshot["editable_fields"] == [
-        "is_private",
         "job_description",
         "job_name",
         "task_background",
@@ -2003,6 +2018,60 @@ def test_budget_screen_refuses_a_limit_below_the_estimate(patch: dict[str, Any],
         assert "$3.70" in problems[0]
 
 
+@pytest.mark.parametrize(
+    ("patch", "blocked"),
+    [
+        ({"spending_limit_usd": 100}, True),
+        # A stored limit is the agent's old write; the form does not update it (SKY-792 review).
+        ({"max_cost_cents": 10_000}, False),
+        ({"spending_limit_usd": 1.86}, False),
+        # 0 is "no limit", which caps nothing, so the balance limits nothing here.
+        ({"spending_limit_usd": 0}, False),
+        ({"max_cost_cents": None}, False),
+        # A balance the wizard did not send (unknown, or a This Mac run) checks nothing.
+        ({"spending_limit_usd": 100, "wallet_balance_cents": None}, False),
+    ],
+)
+def test_budget_screen_refuses_a_limit_above_the_balance(patch: dict[str, Any], blocked: bool) -> None:
+    """Continue on the budget screen names both amounts when the limit is above the balance (SKY-792)."""
+    state = cast(WizardState, {"spending_floor_cents": 50, "wallet_balance_cents": 186, **patch})
+    problems = _screen_problems("budget", state)
+    assert bool(problems) is blocked
+    if blocked:
+        assert problems == [
+            "the spending limit $100.00 is above the user's balance $1.86; "
+            "set at most the balance, or ask the user to lower the limit or add funds"
+        ]
+
+
+@pytest.mark.asyncio
+async def test_continue_refuses_a_limit_above_the_balance_written_this_turn() -> None:
+    """The agent cannot set a limit the balance cannot pay and continue in the same turn (SKY-792)."""
+    state = {"wizard_screen": "budget", "spending_floor_cents": 50, "wallet_balance_cents": 186}
+    turn = _TurnAuthoringFlag()
+    turn.wizard_patch = {"spending_limit_usd": 100}
+    refusal = await _nav_tools(state, turn)[CONTINUE_TOOL].acall()
+    assert isinstance(refusal, str)
+    assert "above the user's balance $1.86" in refusal
+    turn.wizard_patch = {"spending_limit_usd": 1.5}
+    moved = await _nav_tools(state, turn)[CONTINUE_TOOL].acall()
+    assert not isinstance(moved, str)
+
+
+def test_continue_after_the_user_lowers_the_limit_in_the_form() -> None:
+    """A limit the user lowered by hand lets Continue go, though the agent's old write stays stored (SKY-792)."""
+    # The agent wrote $100 in an earlier turn; the user then set $1.50 in the
+    # form, which sends no screen_issue and leaves max_cost_cents at $100.
+    state = cast(
+        WizardState,
+        {"wizard_screen": "budget", "spending_floor_cents": 50, "wallet_balance_cents": 186, "max_cost_cents": 10_000},
+    )
+    assert _continue_refusal(state, _TurnAuthoringFlag(), None) is None
+    # The wizard's own check still blocks a form limit above the balance.
+    blocked = cast(WizardState, {**state, "screen_issue": "The limit is above your balance."})
+    assert "above your balance" in str(_continue_refusal(blocked, _TurnAuthoringFlag(), None))
+
+
 def test_budget_screen_asks_the_user_for_the_limit() -> None:
     """The one screen that holds the spending limit tells the agent to ask, not pick one."""
     assert "spending_floor_cents" not in SCREEN_FOCUS["plan"]
@@ -2048,7 +2117,7 @@ def _wizard_tool() -> dspy.Tool:
 def test_scope_wizard_tool_names_only_current_screen_fields() -> None:
     """On the budget screen the tool takes the budget plus the screenless fields."""
     tool = scope_wizard_tool(_wizard_tool(), WizardState(wizard_screen="budget"))
-    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
+    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description"}
     assert "set only spending_limit_usd" in tool.desc
     assert "optimizer_choice" not in tool.desc
 
@@ -2065,7 +2134,7 @@ def test_budget_screen_ignores_the_removed_plan_fields() -> None:
         },
     )
     tool = scope_wizard_tool(_wizard_tool(), state)
-    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description", "is_private"}
+    assert set(tool.args) == {"spending_limit_usd", "job_name", "job_description"}
     snapshot = screen_snapshot(state)
     assert "plan_shares" not in snapshot
     assert "plan_remainders" not in snapshot

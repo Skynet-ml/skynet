@@ -391,6 +391,7 @@
   "optimization.blackbox.repo.undo_failed": "Не вдалося повернути папку до попереднього стану.",
   "optimization.blackbox.repo.pr_open": "Чернетка pull request #{p1}",
   "optimization.blackbox.repo.branch_pushed": "Гілку надіслано. Відкрийте з неї pull request:",
+  "optimization.blackbox.repo.branch_in_clone": "Гілка є лише у вашому локальному клоні. Skynet не надсилав її:",
   "optimization.blackbox.repo.unchanged": "Ця версія — репозиторій у тому вигляді, в якому він був на початковому коміті.",
   "optimization.blackbox.repo.browser.view_files": "Файли",
   "optimization.blackbox.repo.browser.view_renders": "Рендери",

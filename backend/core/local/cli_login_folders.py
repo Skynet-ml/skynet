@@ -79,6 +79,8 @@ LOGIN_SECONDS = 600.0
 URL_WAIT_SECONDS = 15.0
 _INSTALL_SECONDS = 300.0
 _STATUS_SECONDS = 60.0
+# Codex links twice (.local/bin -> current -> releases/<version>); a loop of links stops here.
+_MAX_BINARY_LINKS = 8
 _LOGOUT_SECONDS = 30.0
 _REFRESH_CALL_SECONDS = 240.0
 _CODE_SECONDS = 15.0
@@ -298,7 +300,7 @@ def is_installed(cli: CliProvider, settings: Settings) -> bool:
         settings: Settings with ``local_state_dir``.
 
     Returns:
-        Whether ``.local/bin/<binary>`` exists in the master folder.
+        Whether ``.local/bin/<binary>`` leads to a program in the master folder.
     """
     return _has_binary(master_dir(cli, settings), cli)
 
@@ -458,29 +460,106 @@ def _claude_token(home: Path) -> str:
     return token
 
 
+def _lstat_in(home: Path, parts: list[str], name: str) -> os.stat_result:
+    """Stat one entry under ``home`` itself, following no symlink.
+
+    Args:
+        home: A login folder.
+        parts: The resolved folder names from ``home`` to the entry's parent.
+        name: The entry name.
+
+    Returns:
+        The entry's metadata; a link reports itself, not its target.
+
+    Raises:
+        OSError: The entry or a folder on its path is missing, or a folder is a symlink.
+    """
+    parent, name = _open_parent(home, "/".join([*parts, name]))
+    try:
+        return os.stat(name, dir_fd=parent, follow_symlinks=False)
+    finally:
+        os.close(parent)
+
+
+def _readlink_in(home: Path, parts: list[str], name: str) -> str:
+    """Read one symlink's target under ``home``, following no symlink on the way.
+
+    Args:
+        home: A login folder.
+        parts: The resolved folder names from ``home`` to the link's parent.
+        name: The link name.
+
+    Returns:
+        The link target text.
+
+    Raises:
+        OSError: The link or a folder on its path is missing, or a folder is a symlink.
+    """
+    parent, name = _open_parent(home, "/".join([*parts, name]))
+    try:
+        return os.readlink(name, dir_fd=parent)
+    finally:
+        os.close(parent)
+
+
 def _has_binary(home: Path, cli: CliProvider) -> bool:
-    """Return True when ``.local/bin/<binary>`` is in a login folder.
+    """Return True when ``.local/bin/<binary>`` in a login folder leads to a program.
+
+    The links resolve as the VM sees them, inside ``home`` only. The end must
+    be a non-empty regular file with an execute bit. A dangling link, an empty
+    file or a link out of the home does not count, so the user can install again.
 
     Args:
         home: The login folder.
         cli: The vendor CLI.
 
     Returns:
-        Whether the binary entry exists.
+        Whether the binary entry leads to a program in the login folder.
     """
-    # The installers make an absolute symlink to /home/user/..., which only resolves
-    # inside the VM, so the host checks the entry and follows no link.
+    # The installers make absolute symlinks to /home/user/..., which only resolve
+    # inside the VM, so the host maps them to ``home`` and walks each part with no follow.
+    pending = [".local", "bin", VENDORS[cli].binary]
+    parts: list[str] = []
+    links = 0
+    # None stands for a folder whose stat is not kept: home, or a parent after "..".
+    info: os.stat_result | None = None
     try:
-        parent, name = _open_parent(home, f".local/bin/{VENDORS[cli].binary}")
+        while pending:
+            name = pending.pop(0)
+            if name in ("", ".", ".."):
+                # In the VM "file/", "file/." and "file/.." fail with ENOTDIR.
+                if info is not None and not stat.S_ISDIR(info.st_mode):
+                    return False
+                if name == "..":
+                    if not parts:
+                        return False
+                    parts.pop()
+                    info = None
+                continue
+            entry = _lstat_in(home, parts, name)
+            if stat.S_ISLNK(entry.st_mode):
+                links += 1
+                if links > _MAX_BINARY_LINKS:
+                    return False
+                target = _readlink_in(home, parts, name)
+                if target.startswith("/"):
+                    if target != GUEST_HOME and not target.startswith(f"{GUEST_HOME}/"):
+                        return False
+                    parts = []
+                    info = None
+                    target = target[len(GUEST_HOME) :]
+                pending = target.split("/") + pending
+                continue
+            parts.append(name)
+            info = entry
     except OSError:
         return False
-    try:
-        os.stat(name, dir_fd=parent, follow_symlinks=False)
-    except OSError:
-        return False
-    finally:
-        os.close(parent)
-    return True
+    return (
+        info is not None
+        and stat.S_ISREG(info.st_mode)
+        and info.st_size > 0
+        and bool(info.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+    )
 
 
 def _helper(cli: CliProvider, settings: Settings, home: Path, hosts: tuple[str, ...], seconds: float) -> Any:

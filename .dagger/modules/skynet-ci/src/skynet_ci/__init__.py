@@ -78,7 +78,7 @@ class SkynetCi:
                 [
                     "sh",
                     "-c",
-                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git jq procps",
+                    "apt-get update -qq && apt-get install -y -qq --no-install-recommends ca-certificates curl git git-lfs jq procps",
                 ]
             )
             # The GitHub runner has curl and /usr/bin/python3. Some core tests
