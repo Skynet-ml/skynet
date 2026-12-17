@@ -14,6 +14,7 @@ export {
   readSplashState,
   setupCoversPath,
   splashExit,
+  subscribeSplash,
 } from "./lib/entrance";
 export { readIntakeDraft } from "./lib/intake";
 export {
