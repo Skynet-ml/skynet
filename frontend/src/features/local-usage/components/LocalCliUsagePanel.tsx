@@ -561,7 +561,7 @@ export function LocalCliUsageView({
                 clis={bare ? CLI_ORDER : [cli]}
                 locked={access.pending}
                 // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
-                autoConnect={autoConnect && entry?.quota.status !== "loading"}
+                autoConnect={autoConnect && entry?.quota.status !== "loading" && !entry?.quota.refreshing}
                 reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
               />
             </div>
@@ -580,7 +580,7 @@ export function LocalCliUsageView({
 
 /** How much of the local CLI subscriptions the user used. Renders nothing outside local mode. */
 export function LocalCliUsagePanel() {
-  const { report: read, loading, failed, reload, patch } = useLocalCliUsage();
+  const { report: read, loading, fresh, failed, reload, patch } = useLocalCliUsage();
   const [signIn, setSignIn] = useState<CliSignIn | null>(null);
   const signingOut = useSyncExternalStore(subscribeLogouts, readLogouts, readLogouts);
   // A read during a logout still sees the CLI signed in, so each running sign-out shows over every read.
@@ -653,7 +653,7 @@ export function LocalCliUsagePanel() {
   };
   return (
     <div className="flex flex-col gap-4" data-setup="cli-subscriptions">
-      <LocalCliUsageView autoConnect
+      <LocalCliUsageView autoConnect={fresh}
         report={report}
         loading={loading}
         failed={failed}

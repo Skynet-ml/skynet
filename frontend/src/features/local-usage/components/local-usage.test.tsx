@@ -623,8 +623,10 @@ void describe("useLocalCliUsage", () => {
         answer = resolve;
       });
     const renders: Array<{ report: CliUsageReport | null; loading: boolean }> = [];
+    let fresh = false;
     function Probe() {
-      const { report: current, loading } = useLocalCliUsage();
+      const { report: current, loading, fresh: answered } = useLocalCliUsage();
+      fresh = answered;
       renders.push({ report: current, loading });
       return null;
     }
@@ -653,6 +655,12 @@ void describe("useLocalCliUsage", () => {
       renders.length = 0;
       await mount();
       assert.deepEqual(renders[0], { report, loading: false });
+      // The kept report can be from before a sign-in, so it must not start one.
+      assert.equal(fresh, false);
+      await act(async () => {
+        answer(new Response(JSON.stringify(report), { status: 200 }));
+      });
+      assert.equal(fresh, true);
     } finally {
       unmount();
       globalThis.fetch = realFetch;

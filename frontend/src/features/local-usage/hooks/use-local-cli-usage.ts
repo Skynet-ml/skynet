@@ -99,6 +99,8 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
   loading: boolean;
+  /** A read of this mount answered: until then `report` can be the stored one, from before a sign-in. */
+  fresh: boolean;
   failed: boolean;
   reload: () => void;
   patch: (change: (current: CliUsageReport | null) => CliUsageReport | null) => void;
@@ -106,6 +108,7 @@ export function useLocalCliUsage(): {
   const enabled = isLocalMode();
   const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
   const [loading, setLoading] = React.useState(enabled && lastReport === null);
+  const [fresh, setFresh] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const request = React.useRef(0);
 
@@ -117,6 +120,7 @@ export function useLocalCliUsage(): {
         if (id !== request.current) return;
         remember(mergeLoadingQuotas(next, lastReport));
         setReport(lastReport);
+        setFresh(true);
         setFailed(false);
       })
       .catch(() => {
@@ -173,7 +177,7 @@ export function useLocalCliUsage(): {
     [],
   );
 
-  return { report, loading, failed, reload: load, patch };
+  return { report, loading, fresh, failed, reload: load, patch };
 }
 
 /** What `GET /local/cli-usage/{cli}/login-folder` answers about the CLI in its Mac login folder. */
