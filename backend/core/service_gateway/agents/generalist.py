@@ -677,6 +677,8 @@ def _needs_approval(tool_name: str, trust_mode: str) -> bool:
     if tool_name in _DESTRUCTIVE_TOOLS:
         return True
     if mode == ChatMode.AUTO_ACCEPT_EDITS:
+        # As T3's acceptEdits: every change Supervised asks about (files, Skynet records, the setup
+        # screen, an import) is an edit; a command or a saved secret's change still asks.
         return tool_name in _COMMAND_TOOLS
     return mode == ChatMode.SUPERVISED and (
         tool_name in _SAFE_MUTATIONS
@@ -936,13 +938,17 @@ async def _ask_user_input(
         questions: The ``user_input_request`` event's questions.
 
     Returns:
-        Question id to the picked labels or the typed text.
+        Question id to the picked labels or the typed text; none when no answer
+        comes within ``APPROVAL_TIMEOUT_SECONDS``, as an approval then expires.
     """
     call_id = uuid.uuid4().hex[:12]
     fut = registry.register(call_id, owner)
     emit({"event": "user_input_request", "data": {"request_id": call_id, "questions": questions}})
     try:
-        answers = await fut
+        answers = await asyncio.wait_for(fut, APPROVAL_TIMEOUT_SECONDS)
+    except TimeoutError:
+        # A lost answer must not hold the CLI turn and its chat for good.
+        answers = {}
     finally:
         registry.cancel(call_id)
     emit({"event": "user_input_resolved", "data": {"request_id": call_id}})

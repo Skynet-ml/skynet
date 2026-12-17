@@ -132,6 +132,17 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
   };
 }
 
+/** A stored turn's notices, with the arrival time `at` that places each among the turn's calls. */
+export function storedNotices(raw: unknown): ProviderNotice[] | undefined {
+  const notices = list(raw).flatMap((item) => {
+    const data = record(item);
+    const notice = providerNotice(data);
+    const at = num(data.at);
+    return notice.message ? [{ ...notice, ...(at !== null ? { at } : {}) }] : [];
+  });
+  return notices.length ? notices : undefined;
+}
+
 /**
  * Route one generalist-agent SSE event to its handler.
  *
@@ -237,6 +248,11 @@ export function dispatchGeneralistEvent(
         ...(data.auto_review_denied === true ? { auto_review_denied: true } : {}),
       });
       break;
+    case "approval_expired": {
+      const id = text(data.id);
+      if (id) handlers.onApprovalExpired?.(id);
+      break;
+    }
     case "message_patch": {
       const phase = data.phase === "commentary" || data.phase === "final" ? data.phase : undefined;
       const parentId = text(data.parent_id);

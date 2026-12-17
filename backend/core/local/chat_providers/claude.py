@@ -59,11 +59,9 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
-    UsageLimitsUpdated,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
-    usage_window,
 )
 from core.local.claude_code import claude_env, find_claude
 from core.local.cli_catalog import CLI_LABELS, CLI_MODELS
@@ -107,15 +105,11 @@ _USAGE_LIMIT_WINDOWS = {
     "seven_day_overage_included": "7-day model",
     "overage": "overage",
 }
-_WEEK_MINS = 7 * 24 * 60
-# T3's ``WINDOWS``: the rate-limit types that are account rows, with their kind, label and length.
-_ACCOUNT_WINDOWS: dict[str, tuple[Literal["session", "weekly"], str, int]] = {
-    "five_hour": ("session", "Session", 5 * 60),
-    "seven_day": ("weekly", "Weekly", _WEEK_MINS),
-}
 _OVERAGE_INCLUDED = "seven_day_overage_included"
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
+# The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
+_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _PLAN_CAPTURED = (
     "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation "
     "request in a later turn."
@@ -405,18 +399,6 @@ def offerable_suggestion(suggestion: Any, prompt: str, attachments: bool) -> str
     ):
         return None
     return text
-
-
-def _scoped_window_id(display_name: str) -> str:
-    """Name a model-scoped weekly window (T3 ``claudeScopedWindowId``).
-
-    Args:
-        display_name: The model's display name from ``get_usage``.
-
-    Returns:
-        The window id.
-    """
-    return "seven_day_" + re.sub(r"[^a-z0-9]+", "_", display_name.lower())
 
 
 def _usage_limit_notice(info: dict[str, Any], now: float, overage_included: str | None = None) -> str:
@@ -1595,30 +1577,18 @@ class ClaudeCodeSession:
         self._tails[call_id] = _Tail(call_id=call_id, pattern=f"*/{self._session_id}/tasks/{task_id}.output")
 
     def _rate_limit(self, record: dict[str, Any]) -> list[ProviderEvent]:
-        """Report the account window and announce a blocking usage limit once per window and reset time.
+        """Read a rate-limit event and announce a blocking usage limit.
 
         Args:
             record: A ``rate_limit_event`` message.
 
         Returns:
-            The window's ``UsageLimitsUpdated`` (T3 ``claudeRateLimitEventToUpdate``), then a ``Notice``
-            the first time a limit blocks.
+            A ``Notice`` the first time a limit blocks, else nothing.
         """
         info = record.get("rate_limit_info")
         if not isinstance(info, dict):
             return []
-        events: list[ProviderEvent] = []
-        kind_name = str(info.get("rateLimitType"))
-        window = _ACCOUNT_WINDOWS.get(kind_name)
-        if kind_name == _OVERAGE_INCLUDED and self._overage_included:
-            window = ("weekly", self._overage_included, _WEEK_MINS)
-        utilization = info.get("utilization")
-        if window and isinstance(utilization, int | float) and not isinstance(utilization, bool):
-            kind, label, mins = window
-            window_id = kind_name if kind_name in _ACCOUNT_WINDOWS else _scoped_window_id(label)
-            row = usage_window(window_id, kind, label, utilization * 100, info.get("resetsAt"), mins)
-            events.append(UsageLimitsUpdated((row,)))
-        return events + self._limit_notice(info)
+        return self._limit_notice(info)
 
     def _usage_response(self, record: dict[str, Any]) -> None:
         """Keep the model that the 7-day overage-included window counts (T3 ``claudeUsageResponseToLimits``).
@@ -1921,7 +1891,8 @@ class ClaudeCodeProviderFactory:
             One row per ``claude-code/<id>`` model, in the CLI's picker order.
         """
         return [
-            ProviderModel(id=CLI_MODELS["claude"][slug], label=label) for slug, label in CLI_LABELS["claude"].items()
+            ProviderModel(id=CLI_MODELS["claude"][slug], label=label, efforts=_EFFORTS)
+            for slug, label in CLI_LABELS["claude"].items()
         ]
 
     def create(self) -> ClaudeCodeSession:

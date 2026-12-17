@@ -127,8 +127,7 @@ async def _rows(provider: ProviderFactory) -> list[dict[str, Any]]:
             "label": model.label,
             "provider": provider.provider_id,
             "provider_label": provider.label,
-            # The provider contract names no effort levels; each CLI uses its own default.
-            "reasoning_efforts": [],
+            "reasoning_efforts": list(model.efforts),
             "capabilities": capabilities,
         }
         for model in models

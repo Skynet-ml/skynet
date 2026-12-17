@@ -39,9 +39,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
-    UsageLimitsUpdated,
     UsageUpdated,
-    UsageWindow,
     UserInputRequested,
 )
 
@@ -153,17 +151,6 @@ _FAKE = textwrap.dedent(
             note("item/agentMessage/delta", itemId="m2", delta="Done")
             note("item/completed", item={**retry, "text": "Done"})
             done()
-        elif scenario == "rate_limits":
-            def limits(**snapshot):
-                send({"method": "account/rateLimits/updated", "params": {"rateLimits": snapshot}})
-            limits(limitId="codex", planType="plus", primary={"usedPercent": 40, "resetsAt": 1800000000},
-                   secondary={"usedPercent": 10, "windowDurationMins": 10080})
-            limits(limitId="codex", primary={"usedPercent": 40, "resetsAt": 1800000000},
-                   secondary={"usedPercent": 12, "windowDurationMins": 10080})
-            limits(limitId="codex_other", primary={"usedPercent": 99})
-            limits(planType="free", primary={"usedPercent": 140}, individualLimit={"remainingPercent": 25,
-                   "resetsAt": 0})
-            done()
         elif scenario == "failed":
             note("error", willRetry=False, error={"message": "stream closed", "additionalDetails": " quota "})
             done("failed")
@@ -239,7 +226,8 @@ _FAKE = textwrap.dedent(
                     "nextCursor": None}})
             else:
                 send({"id": rpc_id, "result": {"data": [
-                    {"id": "a", "model": "gpt-a", "displayName": "GPT A", "hidden": False, "isDefault": True}],
+                    {"id": "a", "model": "gpt-a", "displayName": "GPT A", "hidden": False, "isDefault": True,
+                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "high"}, {}]}],
                     "nextCursor": "page-2"}})
         elif method == "thread/fork":
             T = "thr_fork"
@@ -656,10 +644,11 @@ async def test_second_turn_reuses_thread(tmp_path: Path, fake_codex: Path) -> No
 
 
 async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``model/list`` pages become ``ProviderModel`` rows with the bare slug as id."""
+    """``model/list`` pages become ``ProviderModel`` rows with the bare slug as id and the model's efforts."""
     monkeypatch.setattr(codex, "codex_env", lambda: {"FAKE_CODEX_LOG": str(tmp_path / "log.jsonl")})
     models = await codex.CodexChatSession(str(fake_codex)).list_models()
     assert [(model.id, model.label) for model in models] == [("gpt-a", "GPT A"), ("gpt-b", "GPT B")]
+    assert [model.efforts for model in models] == [("low", "high"), ()]
     assert codex.PROVIDER.provider_id == "codex-cli"
 
 
@@ -701,31 +690,6 @@ async def test_item_events(tmp_path: Path, fake_codex: Path) -> None:
         ProposedPlan("# Plan"),
         TextDelta("Do", "final"),
         TextDelta("ne", "final"),
-        TurnCompleted("thr_1"),
-    ]
-
-
-async def test_rate_limits_report_changed_windows(tmp_path: Path, fake_codex: Path) -> None:
-    """Rate-limit updates merge and report only changed account windows, as T3's Codex adapter does."""
-    session = codex.CodexChatSession(str(fake_codex))
-    try:
-        events = await _run(session, _config(tmp_path, "rate_limits"))
-    finally:
-        await session.close()
-    assert events == [
-        UsageLimitsUpdated(
-            (
-                UsageWindow("primary", "session", "Session", 40, "2027-01-15T08:00:00.000Z", 300),
-                UsageWindow("secondary", "weekly", "Weekly", 10, None, 10080),
-            )
-        ),
-        UsageLimitsUpdated((UsageWindow("secondary", "weekly", "Weekly", 12, None, 10080),)),
-        UsageLimitsUpdated(
-            (
-                UsageWindow("primary", "monthly", "Monthly", 100, None, 43200),
-                UsageWindow("individual", "monthly", "Monthly credit limit", 75),
-            )
-        ),
         TurnCompleted("thr_1"),
     ]
 

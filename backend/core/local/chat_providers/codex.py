@@ -22,7 +22,6 @@ import asyncio
 import base64
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -58,11 +57,8 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
-    UsageLimitsUpdated,
     UsageUpdated,
-    UsageWindow,
     UserInputRequested,
-    usage_window,
 )
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
 
@@ -125,10 +121,6 @@ _PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
     "completed": "completed",
 }
 _SUBAGENT_DONE = {"interrupted", "completed", "errored", "shutdown", "notFound"}
-# T3's fallback window lengths when Codex omits ``windowDurationMins``.
-_SESSION_MINS = 5 * 60
-_WEEK_MINS = 7 * 24 * 60
-_MONTH_MINS = 30 * 24 * 60
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # T3's quoteGitPatchPath escapes.
 _PATCH_ESCAPES = {
@@ -497,60 +489,6 @@ def _error_code(info: Any) -> str | None:
     return next(iter(info), None) if isinstance(info, dict) else None
 
 
-def _rate_limit_windows(snapshot: dict[str, Any] | None) -> list[UsageWindow]:
-    """Read a rate-limit snapshot's account windows (T3 ``codexRateLimitsToWindows``).
-
-    Args:
-        snapshot: The ``rateLimits`` snapshot, or ``None``.
-
-    Returns:
-        The primary, secondary and individual-credit windows that the snapshot has.
-    """
-    # T3 keeps model-specific limits out of the main allowance; older CLIs omit the limit id.
-    if not snapshot or snapshot.get("limitId") not in (None, "", "codex"):
-        return []
-    monthly_plan = snapshot.get("planType") in ("free", "go")
-    windows = []
-    for window_id, fallback in (("primary", _MONTH_MINS if monthly_plan else _SESSION_MINS), ("secondary", _WEEK_MINS)):
-        window = snapshot.get(window_id)
-        if not isinstance(window, dict):
-            continue
-        used = window.get("usedPercent")
-        if not isinstance(used, int | float) or isinstance(used, bool) or not math.isfinite(used):
-            continue
-        duration = window.get("windowDurationMins")
-        mins = duration if isinstance(duration, int) and not isinstance(duration, bool) else fallback
-        kind = "monthly" if mins >= _MONTH_MINS else "weekly" if mins >= _WEEK_MINS else "session"
-        windows.append(usage_window(window_id, kind, kind.capitalize(), used, window.get("resetsAt"), mins))
-    individual = snapshot.get("individualLimit")
-    remaining = individual.get("remainingPercent") if isinstance(individual, dict) else None
-    if (
-        isinstance(individual, dict)
-        and isinstance(remaining, int | float)
-        and not isinstance(remaining, bool)
-        and math.isfinite(remaining)
-    ):
-        windows.append(
-            usage_window("individual", "monthly", "Monthly credit limit", 100 - remaining, individual.get("resetsAt"))
-        )
-    return windows
-
-
-def _merge_rate_limits(previous: dict[str, Any] | None, update: dict[str, Any]) -> dict[str, Any] | None:
-    """Merge a partial rate-limit update into the session's snapshot (T3 ``mergeCodexRateLimits``).
-
-    Args:
-        previous: The snapshot so far, or ``None``.
-        update: The ``rateLimits`` of the new notification; omitted fields keep earlier values.
-
-    Returns:
-        The merged snapshot. A model-specific update leaves the snapshot as it was.
-    """
-    if update.get("limitId") not in (None, "", "codex"):
-        return previous
-    return {**(previous or {}), **update}
-
-
 def _retry_notice(error: dict[str, Any]) -> Notice:
     """Describe a retry Codex makes (T3's ``error`` handler with ``willRetry``).
 
@@ -734,6 +672,25 @@ def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
     return "", failed
 
 
+def _model_efforts(row: dict[str, Any]) -> tuple[str, ...]:
+    """Read a ``model/list`` row's effort levels, as T3's ``CodexProvider`` reads ``supportedReasoningEfforts``.
+
+    Args:
+        row: One model row.
+
+    Returns:
+        The levels in the CLI's order; empty when the row names none.
+    """
+    levels = row.get("supportedReasoningEfforts")
+    if not isinstance(levels, list):
+        return ()
+    return tuple(
+        level["reasoningEffort"]
+        for level in levels
+        if isinstance(level, dict) and isinstance(level.get("reasoningEffort"), str) and level["reasoningEffort"]
+    )
+
+
 def _elicitation_tool(params: dict[str, Any]) -> tuple[str, str]:
     """Return the MCP server and tool of a Codex tool-call approval (T3 ``persistableCodexMcpTool``).
 
@@ -861,7 +818,6 @@ class CodexChatSession:
         self._file_kinds: dict[str, dict[str, Any]] = {}
         self._denials: dict[str, str] = {}
         self._goal: tuple[str, str] = _NO_GOAL
-        self._rate_limits: dict[str, Any] | None = None
         self._mcp_name = ""
         self._mcp_failed: set[str] = set()
         self._background: set[asyncio.Task[None]] = set()
@@ -1092,8 +1048,6 @@ class CodexChatSession:
                 self._mcp_failed.add(name)
                 error = str(params.get("error") or "").strip()
                 self._emit(Notice("warning", f"MCP server {name} failed to start" + (f": {error}" if error else ".")))
-        elif method == "account/rateLimits/updated" and isinstance(params.get("rateLimits"), dict):
-            self._on_rate_limits(params["rateLimits"])
         elif method == "thread/goal/updated":
             for event in self._goal_change(_goal_of(params.get("goal"))):
                 self._emit(event)
@@ -1109,19 +1063,6 @@ class CodexChatSession:
                     self._spawn(self._send_interrupt(self._turn_id))
         elif method == "turn/completed":
             self._on_turn_completed(params.get("turn") or {})
-
-    def _on_rate_limits(self, update: dict[str, Any]) -> None:
-        """Report the account windows that a rate-limit update changed (T3 ``codexRateLimitsToUpdate``).
-
-        Args:
-            update: The notification's ``rateLimits``.
-        """
-        previous = _rate_limit_windows(self._rate_limits)
-        self._rate_limits = _merge_rate_limits(self._rate_limits, update)
-        # Token ticks repeat the cached limits, so only a changed window is news.
-        windows = tuple(window for window in _rate_limit_windows(update) if window not in previous)
-        if windows:
-            self._emit(UsageLimitsUpdated(windows))
 
     def _on_hook(self, run: dict[str, Any]) -> None:
         """Report a hook's warnings and its stop reason (T3's ``hook/completed`` handler).
@@ -1828,7 +1769,11 @@ class CodexChatSession:
                 while True:
                     result = await self._request("model/list", {"cursor": cursor} if cursor else {})
                     models.extend(
-                        ProviderModel(str(row["model"]), str(row.get("displayName") or row["model"]))
+                        ProviderModel(
+                            str(row["model"]),
+                            str(row.get("displayName") or row["model"]),
+                            _model_efforts(row),
+                        )
                         for row in result.get("data") or []
                     )
                     cursor = result.get("nextCursor")

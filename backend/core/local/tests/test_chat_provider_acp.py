@@ -882,13 +882,17 @@ def test_acp_disposition(mode: ChatMode, kind: str, path: str, expected: str, tm
 
 
 def test_flavor_dispositions(tmp_path: Path) -> None:
-    """agy runs Skynet's MCP tools in Auto and asks the rest; Kiro never auto-approves with allow_always only."""
+    """agy runs Skynet's proxied MCP tools in Auto and asks the rest; Kiro never auto-approves with allow_always only.
+
+    A ``Run mcp_skynet_<tool>`` title is not surely Skynet's (a server ``skynet_x`` gives the same title), so it asks.
+    """
     agy = antigravity.AntigravityChatProvider()
     agy._mcp_name = "skynet"
     mcp = {"toolCall": {"kind": "other", "title": "Run mcp_skynet_list_runs", "rawInput": {}}}
     proxied = {"toolCall": {"title": "MCP Tool run", "rawInput": {"ServerName": "skynet", "ToolName": "run"}}}
     other = {"toolCall": {"kind": "execute", "title": "Run mcp_skynet_x", "rawInput": {"CommandLine": "rm"}}}
-    assert agy.disposition(ChatMode.AUTO, tmp_path, mcp) == "allow"
+    assert agy.disposition(ChatMode.AUTO, tmp_path, mcp) == "ask"
+    assert agy.disposition(ChatMode.AUTO, tmp_path, proxied) == "allow"
     assert agy.disposition(ChatMode.AUTO_ACCEPT_EDITS, tmp_path, proxied) == "allow"
     assert agy.disposition(ChatMode.AUTO, tmp_path, other) == "ask"
     assert agy.disposition(ChatMode.FULL_ACCESS, tmp_path, other) == "allow"

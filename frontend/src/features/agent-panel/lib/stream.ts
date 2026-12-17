@@ -98,6 +98,8 @@ export interface GeneralistAgentHandlers {
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
   onApprovalResolved?: (ev: ApprovalResolvedPayload) => void;
+  /** The approval `id` ended unanswered with its turn; its card goes away. */
+  onApprovalExpired?: (id: string) => void;
   /**
    * Reply text; `phase` "commentary" is a local CLI's progress text, not the reply. `replace` is
    * how many UTF-16 units of the earlier text `chunk` replaces (a restarted Pi text block).

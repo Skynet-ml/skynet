@@ -21,7 +21,6 @@ import asyncio
 import base64
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -56,11 +55,9 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
-    UsageLimitsUpdated,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
-    usage_window,
 )
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
@@ -81,8 +78,6 @@ _TOOLS_WITH_NATIVE_ROWS = frozenset({"write_todos", "request_user_input", "workf
 _HIDDEN_KINDS = frozenset({"userMessage", "reminderChild"})
 _MAX_FREE_TEXT = 500
 _EOF = object()
-# T3 protocol.ts ``LATEST_DATE_MS``: the latest instant a JavaScript Date holds.
-_LATEST_DATE_MS = 8.64e15
 
 
 class MuseRpcError(RuntimeError):
@@ -437,71 +432,6 @@ def answer(raw: dict[str, Any], values: list[str]) -> dict[str, Any] | None:
     return entry
 
 
-def _number(value: Any, minimum: float, *, strict: bool = False) -> float | None:
-    """Return a finite number at or above a bound, as T3's Muse schema checks it.
-
-    Args:
-        value: The raw value.
-        minimum: The lowest allowed value.
-        strict: Whether the value must be above ``minimum`` rather than at or above it.
-
-    Returns:
-        The number, or ``None`` when it fails the check.
-    """
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
-        return None
-    return float(value) if (value > minimum if strict else value >= minimum) else None
-
-
-def _date_ms(value: Any) -> float | None:
-    """Return an epoch-millisecond date that T3's ``DateMillis`` accepts.
-
-    Args:
-        value: The raw value.
-
-    Returns:
-        The milliseconds, or ``None`` when the value is not a valid date.
-    """
-    ms = _number(value, 0, strict=True)
-    return ms if ms is not None and ms <= _LATEST_DATE_MS else None
-
-
-def usage_limits(params: dict[str, Any]) -> UsageLimitsUpdated | None:
-    """Map Muse's account-wide ``usage/changed`` report to limit windows (T3 ``museUsageToLimits``).
-
-    Args:
-        params: The notification parameters (T3 ``MuseSubscriptionUsage``).
-
-    Returns:
-        The windows with the tier as the plan, or ``None`` when the report fails T3's schema.
-    """
-    window = raw_window if isinstance(raw_window := params.get("window"), dict) else {}
-    weekly = raw_weekly if isinstance(raw_weekly := params.get("weekly"), dict) else {}
-    tier = params.get("tier")
-    session_used = _number(window.get("usedPercent"), 0)
-    session_mins = _number(window.get("windowDurationMins"), 0, strict=True)
-    session_reset = _date_ms(window.get("resetsAtMs"))
-    weekly_used = _number(weekly.get("usedPercent"), 0)
-    weekly_reset = _date_ms(weekly.get("resetsAtMs"))
-    if (
-        _date_ms(params.get("observedAtMs")) is None
-        or not isinstance(tier, str)
-        or session_used is None
-        or session_mins is None
-        or session_reset is None
-        or weekly_used is None
-        or weekly_reset is None
-    ):
-        return None
-    return UsageLimitsUpdated(
-        (
-            usage_window("session", "session", "Session", session_used, session_reset / 1000, int(session_mins)),
-            usage_window("weekly", "weekly", "Weekly", weekly_used, weekly_reset / 1000, 7 * 24 * 60),
-        ),
-        tier.strip(),
-    )
-
-
 def prompt_parts(prompt: str, attachments: tuple[Attachment, ...]) -> list[dict[str, str]]:
     """Build the user's input parts (T3 ``prompt``).
 
@@ -728,12 +658,6 @@ class MuseChatSession:
                 await self._send({"jsonrpc": "2.0", "id": message["id"], **reply})
             return
         params = message.get("params") or {}
-        # T3: ``usage/changed`` is account-wide and carries no session id.
-        if method == "usage/changed":
-            limits = usage_limits(params)
-            if limits is not None and self._turn_id is not None:
-                self._events.put_nowait(limits)
-            return
         if params.get("sessionId") != self._session_id:
             return
         if method == "session/contextUsage":

@@ -173,6 +173,8 @@ class ConversationMessage(BaseModel):
     stats: dict[str, Any] | None = None
     # What the agent said it would do that turn, from router_metadata.
     plan: str | None = None
+    # Whether the plan came from a plan-mode turn, so the user can run it, from router_metadata.
+    proposed_plan: bool | None = None
     # The turn's thinking rows (reasoning, timing, summary), from router_metadata.
     thinking: list[dict[str, Any]] | None = None
     # The host CLI's notices with their arrival time ``at`` (ms), from router_metadata.
@@ -738,7 +740,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             # Only the Mac app runs host CLIs; a hosted chat has no session file.
             if settings.local_mode:
-                _copy_cli_session(conversation_id, row.id, _kept_session_index(kept))
+                _copy_cli_session(conversation_id, row.id, kept_session_index(kept))
             return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
 
     @router.post(
@@ -836,6 +838,7 @@ def conversation_detail(
                 served_model=meta.get("served_model"),
                 stats=meta.get("stats"),
                 plan=meta.get("plan"),
+                proposed_plan=meta.get("proposed_plan"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
                 compaction=meta.get("compaction"),
@@ -904,7 +907,7 @@ def _media_ids(m: AgentMessageModel) -> list[str]:
     return [item["id"] for item in media if isinstance(item, dict) and isinstance(item.get("id"), str)]
 
 
-def _kept_session_index(kept: list[AgentMessageModel]) -> tuple[str, int] | None:
+def kept_session_index(kept: list[AgentMessageModel]) -> tuple[str, int] | None:
     """Return the CLI session turn index that a fork keeps, as T3 counts provider turns.
 
     The index is on the last kept user turn that is not a steer; a steer runs

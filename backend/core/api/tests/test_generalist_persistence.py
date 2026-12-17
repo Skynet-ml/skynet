@@ -1044,6 +1044,62 @@ async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_en
     assert detail.messages[-1].notices == notices
 
 
+async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wrapper_engine: Engine) -> None:
+    """A reload shows the same CLI card (kind, subagent parent, file changes, exit code) and a runnable plan."""
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a subagent and a command inside it, then propose a plan."""
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
+        change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
+        yield {"event": "tool_end", "data": {"id": "s1", "status": "error", "result": "", "exit_code": 2}}
+        yield {"event": "plan", "data": {"text": "1. Move the file."}}
+        yield {"event": "done", "data": {"assistant_message": "Plan ready", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _cli_turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        proposes_plan=True,
+    )
+    _ = [event async for event in wrapped]
+
+    row = _assistant_rows(wrapper_engine)[0]
+    payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["c1"] == {
+        "arguments": {},
+        "kind": "command",
+        "parentId": "s1",
+        "result": "",
+        "changes": [{"path": "b.py", "change": "move", "diff": "@@", "oldPath": "a.py"}],
+    }
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+
+
+async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:
+    """Commentary and subagent text are not the reply, and a replacing patch cuts the text it replaces."""
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Stream progress, subagent text and a restarted reply, then stop with no ``done``."""
+        yield {"event": "message_patch", "data": {"chunk": "Looking around", "phase": "commentary"}}
+        yield {"event": "message_patch", "data": {"chunk": "sub text", "parent_id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Hello wor"}}
+        yield {"event": "message_patch", "data": {"chunk": "world!", "replace": 3}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "Bash", "arguments": {}}}
+        await asyncio.sleep(3600)
+
+    await _drive_then_close(_cli_turn(), wrapper_engine, until="tool_start")
+
+    assert [r.content for r in _assistant_rows(wrapper_engine)] == ["Hello world!"]
+
+
 async def test_the_cli_session_turn_index_is_saved_on_the_user_row_and_not_sent(wrapper_engine: Engine) -> None:
     """A fork counts the CLI session's turns from the user rows, so the index goes on the turn's user row."""
     with Session(wrapper_engine) as session:

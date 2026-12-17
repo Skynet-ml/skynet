@@ -261,6 +261,11 @@ def changed_paths(tool_call: dict[str, Any]) -> list[str] | None:
     complete = True
 
     def require(value: Any) -> None:
+        """Add one location's path, or mark the list as incomplete when the path cannot be checked.
+
+        Args:
+            value: A location or a content item's path field.
+        """
         nonlocal complete
         path = _checkable_path(value)
         if path is None:

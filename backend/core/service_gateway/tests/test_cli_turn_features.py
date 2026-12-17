@@ -45,9 +45,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
-    UsageLimitsUpdated,
     UsageUpdated,
-    UsageWindow,
     UserInputRequested,
 )
 from core.models import ModelConfig
@@ -321,9 +319,6 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             ToolFinished("c2", "done", False),
             PlanUpdated((PlanStep("read", "completed"), PlanStep("edit", "in_progress")), "Two steps."),
             PlanUpdated((PlanStep("read", "completed"),), status="superseded"),
-            UsageLimitsUpdated(
-                (UsageWindow("primary", "session", "Session", 42.0, "2026-12-17T10:00:00.000Z", 300),), "pro"
-            ),
             UsageUpdated(100, context_window=1000, input_tokens=60, output_tokens=40),
             ContextCompacted("manual", "short"),
             Notice("warning", "slow down", kind="rate_limit", retry_in_s=2.0),
@@ -344,9 +339,8 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "data": {
                 "id": "c1",
                 "tool": "Bash",
-                "title": "ls",
                 "arguments": {"command": "ls"},
-                "reason": "",
+                "reason": "ls",
                 "native": True,
                 "kind": "command",
             },
@@ -358,9 +352,8 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "data": {
                 "id": "c2",
                 "tool": "Task",
-                "title": "sub",
                 "arguments": {},
-                "reason": "",
+                "reason": "sub",
                 "native": True,
                 "kind": "subagent",
             },
@@ -372,9 +365,8 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "data": {
                 "id": "c3",
                 "tool": "Edit",
-                "title": "a.py",
                 "arguments": {"path": "a.py"},
-                "reason": "",
+                "reason": "a.py",
                 "native": True,
                 "kind": "file_change",
                 "parent_id": "c2",
@@ -405,22 +397,6 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
         {
             "event": "todo_update",
             "data": {"explanation": "", "steps": [{"step": "read", "status": "completed"}], "status": "superseded"},
-        },
-        {
-            "event": "usage_limits",
-            "data": {
-                "windows": [
-                    {
-                        "id": "primary",
-                        "kind": "session",
-                        "label": "Session",
-                        "used_percent": 42.0,
-                        "resets_at": "2026-12-17T10:00:00.000Z",
-                        "window_duration_mins": 300,
-                    }
-                ],
-                "plan": "pro",
-            },
         },
         {
             "event": "context_usage",
@@ -822,13 +798,15 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
     """
     caps = frozenset({"effort", "fast_mode", "plan_mode", "fork", "rollback"}) if capable else frozenset()
     factory = _install(monkeypatch, _events(TextDelta("ok"), TurnCompleted(resume_id="s-1")), caps)
+    for _ in range(3):
+        await _turn(tmp_path, [])
+    key = json.loads((tmp_path / "cli-session.json").read_text())["session"]
     # A provider without any rollback refuses a rollback; test_a_cli_that_cannot_roll_back covers it.
     settings = cli_turn.CliTurnSettings(
-        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=2 if capable else 0
+        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=1 if capable else 0, keep=(key, 1)
     )
-    await _turn(tmp_path, [])
     await _turn(tmp_path, [], settings=settings)
-    first, resumed = factory.sessions[0].configs[0], factory.sessions[1].configs[0]
+    first, resumed = factory.sessions[0].configs[0], factory.sessions[3].configs[0]
     assert (first.fork, first.rollback_turns) == (False, 0)
     assert resumed.resume_id == "s-1"
     if capable:
@@ -874,7 +852,9 @@ async def test_a_rollback_without_cli_rollback_replays_the_kept_history_in_a_new
         assert (stored["session"], stored["turns"]) == ("k", 5)
 
 
-async def test_a_cli_that_cannot_roll_back_refuses_the_rollback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+async def test_a_cli_that_cannot_roll_back_refuses_the_rollback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """A CLI with neither rollback refuses the turn and starts no session, as T3's ``ensureRollback`` does.
 
     T3's Muse declares ``canRollbackThread: false``, and its command policy
@@ -967,7 +947,8 @@ async def test_a_forks_first_turn_forks_and_rolls_back_the_source_sessions_later
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), frozenset({"fork", "rollback"}))
     _fork_chat(tmp_path, 3, source_turns=63)
     events: list[dict[str, Any]] = []
-    await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(rollback_turns=2), history=_HISTORY)
+    settings = cli_turn.CliTurnSettings(rollback_turns=1, keep=("k", 1))
+    await _turn(tmp_path, events, settings=settings, history=_HISTORY)
     first = factory.sessions[0].configs[0]
     assert (first.resume_id, first.fork, first.rollback_turns) == ("parent", True, 62)
     assert "earlier question" not in factory.sessions[0].prompts[0]
@@ -1081,14 +1062,114 @@ async def test_each_turn_stores_and_reports_its_session_turn_index(
     """
     _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")), frozenset({"rollback"}))
     reports: list[dict[str, Any]] = []
-    for settings in (None, None, cli_turn.CliTurnSettings(rollback_turns=1)):
+    for edit in (False, False, True):
         events: list[dict[str, Any]] = []
-        await _turn(tmp_path, events, settings=settings)
+        keep = (reports[0]["session"], 1) if reports else None
+        await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(rollback_turns=1, keep=keep) if edit else None)
         reports += [e["data"] for e in events if e["event"] == "cli_session"]
     assert [r["turns"] for r in reports] == [1, 2, 2]
     assert reports[0]["session"] == reports[1]["session"] != reports[2]["session"]
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     assert (stored["session"], stored["turns"]) == (reports[2]["session"], 2)
+
+
+@pytest.mark.parametrize(
+    "keep", [None, ("other", 1), ("k", 3)], ids=["no-kept-index", "other-session", "more-than-the-session"]
+)
+async def test_a_rewind_whose_kept_turns_are_not_in_the_session_replays_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, keep: tuple[str, int] | None
+) -> None:
+    """A session that began mid-chat holds the earlier chat only in its first prompt, so it is not rolled back.
+
+    The edit of that first turn finds no kept index in the session; dropping every turn would leave
+    the CLI with no history. The turn starts a new session with the kept history instead.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        keep: The kept turns' session index.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-2")), frozenset({"rollback"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    settings = cli_turn.CliTurnSettings(rollback_turns=2, keep=keep)
+    await _turn(tmp_path, [], settings=settings, history=_HISTORY)
+    config = factory.sessions[0].configs[0]
+    assert (config.resume_id, config.rollback_turns) == (None, 0)
+    assert "earlier question" in factory.sessions[0].prompts[0]
+
+
+async def test_a_rewind_drops_the_session_turns_after_the_kept_index_not_one_per_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The client's count is only a signal: a steer ran inside its turn, so the kept index decides.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")), frozenset({"rollback"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=2, keep=("k", 1)), history=_HISTORY)
+    config = factory.sessions[0].configs[0]
+    assert (config.resume_id, config.rollback_turns) == ("s-1", 1)
+
+
+@pytest.mark.parametrize(
+    ("settings", "kept"),
+    [
+        (cli_turn.CliTurnSettings(), {"provider": "fake", "resume_id": "s-1"}),
+        (cli_turn.CliTurnSettings(rollback_turns=1, keep=("k", 1)), None),
+    ],
+    ids=["plain-resume", "rollback"],
+)
+async def test_a_stopped_turn_leaves_no_session_count_that_a_later_turn_trusts(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    settings: cli_turn.CliTurnSettings,
+    kept: dict[str, Any] | None,
+) -> None:
+    """A stop keeps a plain resume's id with no count, and forgets a session that a rollback rewrote.
+
+    The stopped turn may or may not be in the CLI's session, so its old count is wrong.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        settings: The stopped turn's options.
+        kept: The session file's fields after the stop, or ``None`` for no file.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Stream text, then end only after the interrupt.
+
+        Args:
+            _config: Unused.
+            provider: Waits for the interrupt.
+
+        Yields:
+            The text and the interrupted end.
+        """
+        yield TextDelta("working")
+        await provider.interrupted.wait()
+        yield TurnCompleted(resume_id=None, stop_reason="interrupted")
+
+    _install(monkeypatch, script, frozenset({"rollback"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    turn = asyncio.create_task(_turn(tmp_path, events, settings=settings, history=_HISTORY))
+    for _ in range(500):
+        if events:
+            break
+        await asyncio.sleep(0.01)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    path = tmp_path / "cli-session.json"
+    stored = json.loads(path.read_text()) if path.exists() else None
+    assert stored == (kept and {**kept, "cwd": str(tmp_path)})
 
 
 async def test_a_session_with_no_count_reports_no_index(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

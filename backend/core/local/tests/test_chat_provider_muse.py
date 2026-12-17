@@ -38,9 +38,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
-    UsageLimitsUpdated,
     UsageUpdated,
-    UsageWindow,
     UserInputRequested,
 )
 
@@ -149,11 +147,6 @@ _FAKE = textwrap.dedent(
             note("item/delta", itemId="m1", delta="late")
         elif scenario == "features":
             turn = state["turn"]
-            reset = 4102444800000
-            send({"method": "usage/changed", "params": {"observedAtMs": 1, "tier": " Pro ", "window": {
-                "usedPercent": 120, "windowDurationMins": 300, "resetsAtMs": reset},
-                "weekly": {"usedPercent": 5, "resetsAtMs": reset}}})
-            send({"method": "usage/changed", "params": {"tier": "Pro"}})
             note("session/tokenUsage", turnId=turn, promptTokens=5, usage={
                 "inputTokens": 10, "outputTokens": 3, "cachedTokens": 2, "reasoningTokens": 1,
                 "cacheReadTokens": 4})
@@ -621,15 +614,7 @@ async def test_rich_items_usage_todos_and_notices(tmp_path: Path, fake_muse: Pat
         events = await _run(session, _config(tmp_path, "features"))
     finally:
         await session.close()
-    reset = "2100-01-01T00:00:00.000Z"
     assert events[:-1] == [
-        UsageLimitsUpdated(
-            (
-                UsageWindow("session", "session", "Session", 100.0, reset, 300),
-                UsageWindow("weekly", "weekly", "Weekly", 5.0, reset, 10080),
-            ),
-            "Pro",
-        ),
         UsageUpdated(100, 1000, 10, 4, 3, 1),
         PlanUpdated((PlanStep("a", "completed"), PlanStep("b", "in_progress"), PlanStep("c", "pending"))),
         Notice("warning", "Model request failed (HTTP 429)", "retry", 1.5),

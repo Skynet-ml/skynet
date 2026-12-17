@@ -55,8 +55,9 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
 
 /**
  * How many of the chat's user turns an edit or retry from `messageIndex`
- * replaces: the turns a local CLI takes back from its own
- * session. The backend accepts 0 to 50.
+ * replaces. For a local CLI a count above 0 only signals a rewind: the
+ * server counts the CLI's own turns from the kept turn's stored session
+ * index, as T3 counts provider turns. The backend accepts 0 to 50.
  */
 export function rollbackTurnsFrom(
   messages: ReadonlyArray<{ role: string; hidden?: boolean }>,

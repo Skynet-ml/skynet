@@ -131,7 +131,7 @@ class _FakeFactory:
         Returns:
             The model.
         """
-        return [ProviderModel(id="m1", label="Model One")]
+        return [ProviderModel(id="m1", label="Model One", efforts=("low", "high"))]
 
     def create(self) -> _FakeProvider:
         """Start a session.
@@ -296,9 +296,8 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
             "data": {
                 "id": "c1",
                 "tool": "Bash",
-                "title": "ls -la",
                 "arguments": {"command": "ls -la"},
-                "reason": "",
+                "reason": "ls -la",
                 "native": True,
                 "kind": "other",
             },
@@ -309,9 +308,8 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
             "data": {
                 "id": "c3",
                 "tool": "Read",
-                "title": "x.py",
                 "arguments": {"path": "x.py"},
-                "reason": "",
+                "reason": "x.py",
                 "native": True,
                 "kind": "other",
             },
@@ -801,7 +799,7 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "label": "Model One",
             "provider": "fake",
             "provider_label": "Fake CLI",
-            "reasoning_efforts": [],
+            "reasoning_efforts": ["low", "high"],
             "capabilities": [],
         }
     ]
@@ -836,3 +834,20 @@ def test_one_chat_mode_gates_skynet_tools(
         for tool in ("rename_job_optimizations", "exec_command", "delete_job_optimizations", "change_protected_setting")
     ]
     assert asks == [rename, exec_command, delete, protected]
+
+
+async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lost answer must not hold the turn forever: the question ends with no answers, and its card goes.
+
+    Args:
+        monkeypatch: Shortens the approval timeout.
+    """
+    monkeypatch.setattr(generalist, "APPROVAL_TIMEOUT_SECONDS", 0.05)
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    answers = await asyncio.wait_for(generalist._ask_user_input(inputs, events.append, "alice", questions), 5)
+    assert answers == {}
+    request_id = events[0]["data"]["request_id"]
+    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
+    assert inputs.resolve(request_id, "alice", {"q1": ["late"]}) == "unknown"

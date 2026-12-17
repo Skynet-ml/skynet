@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatchGeneralistEvent } from "./stream-events.ts";
+import { dispatchGeneralistEvent, storedNotices } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 
 type Call = [name: string, ...args: unknown[]];
@@ -504,4 +504,18 @@ test("a CLI compaction goes to its own handler", () => {
     ["cliCompaction", { trigger: "auto", summary: "" }],
     ["compaction", { summary: "s" }],
   ]);
+});
+
+test("a reload reads the stored notices with their arrival time, as the stream gave them", () => {
+  const stored = [
+    { level: "warning", kind: "retry", message: "Retrying", retry_in_s: 5, at: 100 },
+    { level: "odd", message: "Late" },
+    { level: "info", message: "" },
+    "junk",
+  ];
+  assert.deepEqual(storedNotices(stored), [
+    { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
+    { level: "info", kind: "", message: "Late", retryInS: null },
+  ]);
+  assert.equal(storedNotices(null), undefined);
 });

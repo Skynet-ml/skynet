@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import logging
 import re
 import threading
@@ -108,6 +109,7 @@ from .agent_history import (
     ConversationWorkspace,
     bind_workspace,
     ends_on_question,
+    kept_session_index,
     row_activity,
     turn_may_run,
 )
@@ -337,7 +339,8 @@ class GeneralistAgentRequest(BaseModel):
         ge=0,
         le=50,
         description=(
-            "Drop this many of the latest turns from a host CLI's resumed session before this turn. "
+            "Above 0, the turn rewinds a host CLI's resumed session to the turns the edit or "
+            "regenerate keeps; the server counts the CLI's own turns from the stored session index. "
             "Models without rollback ignore it."
         ),
     )
@@ -1503,6 +1506,7 @@ async def _wrap_with_persistence(
     claimed_beat: datetime | None = None,
     claim_overlaps: bool = False,
     on_start: Callable[[], None] | None = None,
+    proposes_plan: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1536,6 +1540,8 @@ async def _wrap_with_persistence(
             claim (:attr:`TurnClaim.overlaps`).
         on_start: Called when the stream starts. From then on, this
             generator's ``finally`` settles the turn's activity.
+        proposes_plan: Whether the turn ran in plan mode, so its plan is a
+            proposal that the user can run after a reload too.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1722,6 +1728,7 @@ async def _wrap_with_persistence(
                         ("served_model", served_model_used),
                         ("stats", turn_stats),
                         ("plan", plan),
+                        ("proposed_plan", proposes_plan and plan is not None),
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
                     )
@@ -1751,7 +1758,11 @@ async def _wrap_with_persistence(
                 await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
-                if isinstance(chunk, str):
+                # Commentary and a subagent's text are not the reply.
+                if isinstance(chunk, str) and data.get("phase") != "commentary" and not data.get("parent_id"):
+                    replace = data.get("replace")
+                    if isinstance(replace, int) and replace > 0:
+                        assistant_buf[:] = [_cut_utf16("".join(assistant_buf), replace)]
                     assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
@@ -1802,7 +1813,7 @@ async def _wrap_with_persistence(
                         "status": "running",
                         "startedAt": int(datetime.now(UTC).timestamp() * 1000),
                         "endedAt": None,
-                        "payload": {"arguments": data.get("arguments", {})},
+                        "payload": {"arguments": data.get("arguments", {}), **_card_start(data)},
                     }
                     tool_order.append(tid)
             elif name == "tool_end":
@@ -1814,6 +1825,7 @@ async def _wrap_with_persistence(
                     payload = existing.get("payload") or {}
                     result = data.get("result")
                     payload["result"] = result
+                    payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
             elif name == "done":
@@ -1866,6 +1878,61 @@ async def _wrap_with_persistence(
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
             await _settle()
+
+
+def _cut_utf16(text: str, count: int) -> str:
+    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
+
+    Args:
+        text: The reply text so far.
+        count: The UTF-16 units that the patch replaces.
+
+    Returns:
+        The text without its replaced tail.
+    """
+    units = text.encode("utf-16-le")
+    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+def _card_start(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a CLI call's card fields from its ``tool_start``, in the panel's payload shape.
+
+    Args:
+        data: The ``tool_start`` data.
+
+    Returns:
+        ``kind`` and ``parentId`` when the event has them.
+    """
+    fields = {"kind": data.get("kind"), "parentId": data.get("parent_id")}
+    return {key: value for key, value in fields.items() if isinstance(value, str) and value}
+
+
+def _card_end(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a CLI call's card fields from its ``tool_end``, in the panel's payload shape.
+
+    Args:
+        data: The ``tool_end`` data.
+
+    Returns:
+        ``changes`` and ``exitCode`` when the event has them.
+    """
+    fields: dict[str, Any] = {}
+    changes = [
+        {
+            "path": c["path"],
+            "change": str(c.get("change") or "update"),
+            "diff": str(c.get("diff") or ""),
+            **({"oldPath": c["old_path"]} if isinstance(c.get("old_path"), str) and c["old_path"] else {}),
+        }
+        for c in data.get("changes") or []
+        if isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"]
+    ]
+    if changes:
+        fields["changes"] = changes
+    exit_code = data.get("exit_code")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        fields["exitCode"] = exit_code
+    return fields
 
 
 def _context_window(model_name: str) -> int:
@@ -2460,7 +2527,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
 
-        def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str]]:
+        def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str], tuple[str, int] | None]:
             """Persist the user turn off the event loop.
 
             Runs the blocking conversation upsert and user-message insert in a
@@ -2472,13 +2539,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             404 ``HTTPException`` propagate.
 
             Returns:
-                ``(conversation_id, title, user_message_id, held)``. ``held`` maps
-                each attached file id to the id that the chat stores. All ``None``
-                and an empty map when persistence is off (no ``job_store`` or
-                ``persist`` is False) or failed non-fatally.
+                ``(conversation_id, title, user_message_id, held, keep)``. ``held`` maps
+                each attached file id to the id that the chat stores. ``keep`` is the
+                host CLI session index of the turns that a rewind keeps, or ``None``.
+                All ``None`` and an empty map when persistence is off (no ``job_store``
+                or ``persist`` is False) or failed non-fatally.
             """
             if job_store is None or not req.persist:
-                return None, None, None, {}
+                return None, None, None, {}, None
             try:
                 # Check the quota for file copies before a new chat is created and
                 # before an edit deletes turns, so a refused copy leaves no empty
@@ -2528,6 +2596,17 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             only_if_media=[row.id for row in media],
                             session=session,
                         )
+                    keep = None
+                    if req.rollback_turns and (req.edit_user_text is not None or req.regenerate):
+                        # T3 counts provider turns: the CLI drops what came after the last kept
+                        # turn's own session index, not one turn per shown user message.
+                        kept = (
+                            session.query(AgentMessageModel)
+                            .filter(AgentMessageModel.conversation_id == cid)
+                            .order_by(AgentMessageModel.id)
+                            .all()
+                        )
+                        keep = kept_session_index(kept)
                     user_message_id = _persist_user_turn(
                         job_store,
                         cid,
@@ -2548,8 +2627,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 raise
             except Exception:
                 logger.exception("Failed to persist user turn")
-                return None, None, None, {}
-            return cid, ttl, user_message_id, held
+                return None, None, None, {}, None
+            return cid, ttl, user_message_id, held, keep
 
         if req.rollback_turns and cannot_roll_back(req.model):
             # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn.
@@ -2596,7 +2675,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # Model routing can refuse the turn with a 4xx. Store nothing before it
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
-            conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
+            conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if cli_settings is not None:
+                cli_settings = dataclasses.replace(cli_settings, keep=keep)
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.
                 # An editor's turn gets no environment: the stored binding is the owner's.
@@ -2864,6 +2945,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             claimed_beat=claim.beat,
             claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
+            proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
         )
         if title_task is not None and conversation_id:
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")

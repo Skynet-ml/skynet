@@ -10,10 +10,8 @@ the agent driver and the UI never see a CLI's wire format.
 from __future__ import annotations
 
 import enum
-import math
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -332,63 +330,6 @@ class UsageUpdated:
 
 
 @dataclass(frozen=True)
-class UsageWindow:
-    """One account usage-limit window, as T3's ``ServerProviderUsageWindow``. ``used_percent`` is 0 to 100."""
-
-    id: str
-    kind: Literal["session", "weekly", "monthly", "other"]
-    label: str
-    used_percent: float
-    resets_at: str | None = None
-    window_duration_mins: int | None = None
-
-
-@dataclass(frozen=True)
-class UsageLimitsUpdated:
-    """The account's usage limits changed (T3 ``onUsageLimits``). Carries only the windows that changed.
-
-    ``plan`` is the account tier when the CLI names one (T3's ``authLabel``).
-    """
-
-    windows: tuple[UsageWindow, ...]
-    plan: str = ""
-    type: Literal["usage_limits_updated"] = "usage_limits_updated"
-
-
-def usage_window(
-    id: str,
-    kind: Literal["session", "weekly", "monthly", "other"],
-    label: str,
-    used_percent: float,
-    resets_at: object = None,
-    window_duration_mins: int | None = None,
-) -> UsageWindow:
-    """Build a usage window from CLI numbers, as T3's ``clampPercent`` and ``isoFromEpochSeconds`` do.
-
-    Args:
-        id: The window id.
-        kind: The window kind.
-        label: The window label.
-        used_percent: The used share, clamped to 0 to 100; not finite counts as 0.
-        resets_at: The reset time in epoch seconds; anything else that is not positive means unknown.
-        window_duration_mins: The window length.
-
-    Returns:
-        The window.
-    """
-    used = max(0.0, min(100.0, used_percent)) if math.isfinite(used_percent) else 0.0
-    reset = None
-    if (
-        isinstance(resets_at, int | float)
-        and not isinstance(resets_at, bool)
-        and math.isfinite(resets_at)
-        and resets_at > 0
-    ):
-        reset = datetime.fromtimestamp(resets_at, UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    return UsageWindow(id, kind, label, used, reset, window_duration_mins)
-
-
-@dataclass(frozen=True)
 class ContextCompacted:
     """The CLI compacted the session's context."""
 
@@ -452,7 +393,6 @@ ProviderEvent = (
     | PlanUpdated
     | ProposedPlan
     | UsageUpdated
-    | UsageLimitsUpdated
     | ContextCompacted
     | Notice
     | PromptSuggestions
@@ -467,6 +407,8 @@ class ProviderModel:
 
     id: str
     label: str
+    # The effort levels the CLI takes for this model, lowest first; empty hides the effort control.
+    efforts: tuple[str, ...] = ()
 
 
 class ChatProvider(Protocol):

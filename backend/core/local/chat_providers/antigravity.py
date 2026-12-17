@@ -199,32 +199,33 @@ def _link_user_config(profile: Path) -> None:
         _link(user / entry, profile / entry, False)
 
 
-def title_mcp_identity(tool_call: dict[str, Any], server: str) -> tuple[str, str] | None:
-    """Return the MCP server and tool that agy names in a tool call's title (T3 ``isAntigravityT3McpRequest``).
+def proxy_mcp_identity(tool_call: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the MCP server and tool of agy's ``call_mcp_tool`` proxy call (T3 ``extractMcpToolCallIdentity``).
+
+    agy routes the proxy call by the exact server and tool in its rawInput, so they
+    name the server with certainty. The ``Run mcp_<server>_<tool>`` title does not:
+    a server named ``skynet_x`` with a tool ``y`` gives the same title as Skynet's ``x_y``.
 
     Args:
         tool_call: The tool call.
-        server: Skynet's MCP server name; agy writes its tools as ``Run mcp_<server>_<tool>``.
 
     Returns:
-        The server and the tool, or ``None`` for a call that names no MCP tool.
+        The server and the tool, or ``None`` for any other call.
     """
     title = str(tool_call.get("title") or "").strip()
     raw = tool_call["rawInput"] if isinstance(tool_call.get("rawInput"), dict) else {}
-    # call_mcp_tool is the one call whose rawInput names a server and tool; agy routes the call by them.
     proxied = re.match(r"^MCP Tool ([A-Za-z0-9_]+)\??$", title)
-    if proxied is not None:
-        named = raw.get("ServerName")
-        valid = isinstance(named, str) and named and raw.get("ToolName") == proxied.group(1)
-        return (str(named), proxied.group(1)) if valid else None
-    if isinstance(raw.get("CommandLine"), str) or not server:
+    named = raw.get("ServerName")
+    if proxied is None or not isinstance(named, str) or not named or raw.get("ToolName") != proxied.group(1):
         return None
-    match = re.match(rf"^Run mcp_{re.escape(server)}_([A-Za-z0-9_]+)\??$", title)
-    return (server, match.group(1)) if match is not None else None
+    return named, proxied.group(1)
 
 
 def is_skynet_mcp_request(params: dict[str, Any], server: str) -> bool:
-    """Return whether a permission request calls a tool of Skynet's MCP server (T3 ``isAntigravityT3McpRequest``).
+    """Return whether a permission request surely calls a tool of Skynet's MCP server.
+
+    T3's ``isAntigravityT3McpRequest`` also trusts the ``Run mcp_<server>_<tool>``
+    title; Skynet does not, because another server's name can give the same title.
 
     Args:
         params: The ``session/request_permission`` params.
@@ -234,7 +235,7 @@ def is_skynet_mcp_request(params: dict[str, Any], server: str) -> bool:
         Whether the request is for Skynet's own MCP tool.
     """
     tool_call = params["toolCall"] if isinstance(params.get("toolCall"), dict) else {}
-    found = title_mcp_identity(tool_call, server)
+    found = proxy_mcp_identity(tool_call)
     return found is not None and found[0] == server
 
 
@@ -418,7 +419,7 @@ class AntigravityChatProvider(AcpChatProvider):
         }
 
     def mcp_identity(self, tool: dict[str, Any]) -> tuple[str, str] | None:
-        """Return the MCP server and tool from the ACP metadata, else from agy's own title forms.
+        """Return the MCP server and tool from the ACP metadata, else from agy's proxy call.
 
         Args:
             tool: The tool call.
@@ -426,7 +427,7 @@ class AntigravityChatProvider(AcpChatProvider):
         Returns:
             The server and the tool, or ``None``.
         """
-        return super().mcp_identity(tool) or title_mcp_identity(tool, self._mcp_name)
+        return super().mcp_identity(tool) or proxy_mcp_identity(tool)
 
     def _mcp_servers(self, mcp: McpEndpoint) -> list[dict[str, Any]]:
         """Remember Skynet's MCP server name for the permission policy.

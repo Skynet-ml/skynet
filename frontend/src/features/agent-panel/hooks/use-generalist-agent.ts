@@ -1166,6 +1166,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3"),
               });
             },
+            onApprovalExpired: (id) => {
+              if (ended()) return;
+              patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== id));
+            },
             onMessagePatch: (chunk, meta) => {
               if (ended()) return;
               // A subagent's text streams into its call's card, not the reply.
@@ -1215,6 +1219,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 status: "done",
                 statusLabel: "",
                 capacityFailures: 0,
+                // The stream that would act on an answer is over.
+                pendingApprovals: [],
                 pendingInputs: [],
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1466,6 +1472,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         rollbackTurns,
       };
 
+      // The meter showed the old turns and the old model's window: an edit, a retry
+      // or another model makes it wrong until the turn reports its own usage.
+      const lastModel = [...history].reverse().find((m) => m.role === "assistant")?.model ?? null;
+      const usageStays = !regenerate && !editUserTurn && lastModel === modelRef.current;
       commit((draft) => {
         const cur = draft.get(key);
         if (!cur) return;
@@ -1478,6 +1488,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           pendingInputs: [],
           promptSuggestions: [],
           compacting: null,
+          ...(usageStays ? {} : { contextUsage: null }),
         });
       });
 
@@ -1652,7 +1663,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     steerQueueFor(key).pause();
     const wasQueued = sessionsRef.current.get(key)?.status === "queued";
     abortSession(key);
-    patchSession(key, { status: "idle", statusLabel: "", compacting: null });
+    // The stopped stream can no longer act on an answer.
+    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], pendingInputs: [] });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, (prev) => {
       const last = prev[prev.length - 1];

@@ -36,9 +36,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
-    UsageLimitsUpdated,
     UsageUpdated,
-    UsageWindow,
     UserInputRequested,
     mcp_name,
 )
@@ -567,6 +565,7 @@ async def test_list_models_match_host_cli_ids() -> None:
     models = await claude.PROVIDER.list_models()
     assert models[0].id == "claude-opus-5-5"
     assert models[0].label == "Opus 5.5"
+    assert models[0].efforts == ("low", "medium", "high", "xhigh", "max")
     assert claude.PROVIDER.provider_id == "claude-code"
 
 
@@ -615,20 +614,16 @@ async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("scoped", [[], [{"display_name": "Fable", "utilization": 40, "resets_at": None}]])
 async def test_overage_included_window(fake_cli: Path, tmp_path: Path, scoped: list[dict[str, Any]]) -> None:
-    """The 7-day model window takes the probed model's name, and drops without one (T3 ``claudeUsageLimits``)."""
+    """The 7-day model limit notice names the probed model, else says "model" (T3 ``claudeUsageLimits``)."""
     session = claude.PROVIDER.create()
     events = await _collect(
         session, _config(tmp_path, "overage", env={"FAKE_SCENARIO": "overage", "FAKE_MODEL_SCOPED": json.dumps(scoped)})
     )
     await session.close()
-    limits = [event for event in events if isinstance(event, UsageLimitsUpdated)]
     notice = next(event for event in events if isinstance(event, Notice))
     if scoped:
-        row = UsageWindow("seven_day_fable", "weekly", "Fable", 70.0, "2100-01-01T00:00:00.000Z", 10080)
-        assert limits == [UsageLimitsUpdated((row,)), UsageLimitsUpdated((row,))]
         assert "until the 7-day Fable limit resets" in notice.message
     else:
-        assert limits == []
         assert "until the 7-day model limit resets" in notice.message
 
 
@@ -680,10 +675,6 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     assert notices[2].message.startswith("Claude usage limit reached. This turn is paused until the 5-hour limit")
     assert notices[3] == Notice(level="warning", message="Model is deprecated")
     assert len(notices) == 4
-    limits = [event for event in events if isinstance(event, UsageLimitsUpdated)]
-    assert limits == [
-        UsageLimitsUpdated((UsageWindow("seven_day", "weekly", "Weekly", 50.0, "2100-01-01T00:00:00.000Z", 10080),))
-    ]
     assert events[-3] == UsageUpdated(
         used_tokens=135,
         context_window=200000,

@@ -9,7 +9,7 @@ import pytest
 
 from core.local.chat_providers import antigravity
 from core.local.chat_providers.acp import AcpChatProvider
-from core.local.chat_providers.base import Attachment, InputOption, PlanStep, UsageUpdated
+from core.local.chat_providers.base import Attachment, ChatMode, InputOption, PlanStep, UsageUpdated
 
 
 def _provider(prompt_capabilities: dict[str, bool] | None = None) -> antigravity.AntigravityChatProvider:
@@ -119,25 +119,39 @@ def test_oversize_image_fails_the_turn(tmp_path: Path, monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     ("tool_call", "identity"),
     [
-        ({"title": "Run mcp_skynet_list_jobs"}, ("skynet", "list_jobs")),
+        (
+            {"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "skynet", "ToolName": "list_jobs"}},
+            ("skynet", "list_jobs"),
+        ),
         (
             {"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "other", "ToolName": "list_jobs"}},
             ("other", "list_jobs"),
         ),
         ({"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "skynet", "ToolName": "x"}}, None),
-        ({"title": "Run mcp_other_list_jobs"}, None),
-        ({"title": "Run mcp_skynet_list_jobs", "rawInput": {"CommandLine": "ls"}}, None),
+        ({"title": "Run mcp_skynet_list_jobs"}, None),
         ({"title": "list_jobs", "rawInput": {"tool_name": "mcp__skynet__list_jobs"}}, None),
     ],
-    ids=["run-title", "proxy-foreign", "proxy-mismatch", "foreign-title", "command", "spoofed-argument"],
+    ids=["proxy", "proxy-foreign", "proxy-mismatch", "ambiguous-run-title", "spoofed-argument"],
 )
-def test_agy_names_the_mcp_server_only_from_its_own_title_forms(
+def test_agy_names_the_mcp_server_only_from_its_proxy_call(
     tool_call: dict[str, object], identity: tuple[str, str] | None
 ) -> None:
-    """agy's title forms name an MCP tool; a tool argument never does.
+    """Only agy's proxy call names the server with certainty; a server ``skynet_list`` could write the run title.
 
     Args:
         tool_call: The ACP tool call.
         identity: The expected server and tool.
     """
-    assert antigravity.title_mcp_identity(tool_call, "skynet") == identity
+    assert antigravity.proxy_mcp_identity(tool_call) == identity
+
+
+def test_auto_accept_edits_asks_for_a_run_title_that_another_server_could_write(tmp_path: Path) -> None:
+    """A ``Run mcp_skynet_<tool>`` request is not surely Skynet's, so auto-accept edits does not allow it.
+
+    Args:
+        tmp_path: The chat folder.
+    """
+    session = antigravity.AntigravityChatProvider()
+    session._mcp_name = "skynet"
+    params = {"toolCall": {"title": "Run mcp_skynet_exec_command", "kind": "other"}, "options": []}
+    assert session.disposition(ChatMode.AUTO_ACCEPT_EDITS, tmp_path, params) != "allow"

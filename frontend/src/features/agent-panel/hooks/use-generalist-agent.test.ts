@@ -246,6 +246,35 @@ test("a CLI that cannot roll back refuses an edit or a retry of an earlier turn,
   }
 });
 
+test("the context meter stays for a follow-up and resets for a retry or an edit", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const usage = {
+    usedTokens: 900,
+    contextWindow: 1000,
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    reasoningTokens: null,
+    costUsd: null,
+  };
+  try {
+    await act(() => agent().send("one"));
+    await act(() => calls[0]!.handlers.onContextUsage!(usage));
+    await act(() => calls[0]!.handlers.onDone!(done));
+    await act(() => agent().send("two"));
+    assert.deepEqual(agent().contextUsage, usage, "a follow-up keeps the meter");
+    await act(() => calls[1]!.handlers.onDone!(done));
+    await act(() => agent().retry());
+    assert.equal(agent().contextUsage, null, "a retry resets it");
+    await act(() => calls[2]!.handlers.onContextUsage!(usage));
+    await act(() => calls[2]!.handlers.onDone!(done));
+    await act(() => void agent().editAndResend(0, "one, edited"));
+    assert.equal(agent().contextUsage, null, "an edit resets it");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a new stream closes the oldest title tail when the connections would pass the cap", async () => {
   const { agent, calls, act, unmount } = await mount();
   try {
@@ -659,6 +688,36 @@ test("Cancel turn declines the approval and stops the turn; a subagent stop stop
     assert.equal(h2.signal.aborted, false);
     await act(() => agent().stopSubagent("s1"));
     assert.equal(h2.signal.aborted, true);
+  } finally {
+    delete g.approvalCalls;
+    await unmount();
+  }
+});
+
+test("no approval or question card outlives the stream that would act on its answer", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][] };
+  g.approvalCalls = [];
+  const ask = (id: string) => ({ id, tool: "Bash", arguments: {}, kind: "command", title: id });
+  const question = { requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] };
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onPendingApproval!(ask("a1")));
+    await act(() => h.onPendingApproval!(ask("a2")));
+    await act(() => h.onApprovalExpired!("a2"));
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1"]);
+    await act(() => h.onDone!({ assistant_message: "ok", model: null, served_model: null, stats: null }));
+    assert.deepEqual(agent().pendingApprovals, []);
+
+    await act(() => agent().send("again"));
+    const h2 = calls[1]!.handlers;
+    await act(() => h2.onPendingApproval!(ask("b1")));
+    await act(() => h2.onPendingApproval!(ask("b2")));
+    await act(() => h2.onUserInputRequest!(question));
+    await act(() => void agent().cancelApproval("b1"));
+    assert.deepEqual(agent().pendingApprovals, []);
+    assert.deepEqual(agent().pendingInputs, []);
   } finally {
     delete g.approvalCalls;
     await unmount();

@@ -825,9 +825,7 @@ class OpenCodeSession:
         out: list[ProviderEvent] = []
         if call_id not in self._started_tools:
             self._started_tools.add(call_id)
-            server, served = self._mcp_identity(tool)
-            title = str(state.get("title") or tool)
-            out.append(ToolStarted(call_id, tool, title, tool_input, kind, parent, server, served))
+            out.append(ToolStarted(call_id, tool, str(state.get("title") or tool), tool_input, kind, parent))
         child = metadata.get("sessionId") or metadata.get("sessionID")
         if kind == "subagent" and child and str(child) not in self._task_by_child:
             self._task_by_child[str(child)] = call_id
@@ -916,7 +914,8 @@ class OpenCodeSession:
         patterns = [str(pattern) for pattern in request.get("patterns") or []]
         tool = self._tools.get(str((request.get("tool") or {}).get("callID")), "")
         self._pending.add(request_id)
-        server, served = self._mcp_identity(tool)
+        # OpenCode names an MCP tool only as ``<server>_<tool>``, which cannot name the server with
+        # certainty, so every request shows its card, as T3's OpenCode adapter asks for every one.
         return [
             ApprovalRequested(
                 request_id,
@@ -924,23 +923,8 @@ class OpenCodeSession:
                 permission,
                 "\n".join(patterns) or permission,
                 {"permission": permission, "patterns": patterns, "metadata": request.get("metadata") or {}},
-                mcp_server=server,
-                mcp_tool=served,
             )
         ]
-
-    def _mcp_identity(self, tool: str) -> tuple[str, str]:
-        """Return the MCP server and tool of an OpenCode tool name, which OpenCode writes as ``<server>_<tool>``.
-
-        Args:
-            tool: The tool name from OpenCode's own tool part, never from the tool's input.
-
-        Returns:
-            Skynet's server and the tool, or two empty strings for any other tool.
-        """
-        if self._mcp_name and tool.startswith(f"{self._mcp_name}_") and len(tool) > len(self._mcp_name) + 1:
-            return self._mcp_name, tool[len(self._mcp_name) + 1 :]
-        return "", ""
 
     async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
         """Answer a permission request (T3 ``toOpenCodePermissionReply``); ``CANCEL`` also aborts.

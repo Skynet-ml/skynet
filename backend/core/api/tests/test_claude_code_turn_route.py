@@ -6,6 +6,7 @@ user's own CLI in the Mac app. It needs no Skynet balance, and the hosted app re
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -276,6 +277,45 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     too_far = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 51})
     assert too_far.status_code == 422
     assert len(seen) == 1
+
+
+def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The route reads the kept turn's stored CLI index, so the client's count is only a signal.
+
+    T3 counts provider turns. A turn that ran three CLI turns (a plan, its follow-ups)
+    still rewinds to its own index, not one turn per shown user message.
+
+    Args:
+        client: The test client.
+        monkeypatch: Turns the Mac app mode on and records the turn.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    seen: list[dict[str, Any]] = []
+    turns = iter([3, 5])
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn's arguments, report the session index and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "cli_session", "data": {"session": "k", "turns": next(turns, 6)}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {"chat_history": [], "wizard_state": {}, "model": _PICK}
+    first = client.post("/optimizations/generalist-agent", json={**body, "user_message": "one"})
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    client.post("/optimizations/generalist-agent", json={**body, "user_message": "two", "conversation_id": cid})
+    edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
+    assert client.post("/optimizations/generalist-agent", json={**edit, "rollback_turns": 1}).status_code == 200
+    assert [call["cli_settings"].keep for call in seen] == [None, None, ("k", 3)]
 
 
 def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(

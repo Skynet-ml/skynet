@@ -49,7 +49,7 @@ import tempfile
 import threading
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -91,7 +91,6 @@ from ...local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
-    UsageLimitsUpdated,
     UsageUpdated,
     UserInputRequested,
 )
@@ -152,8 +151,11 @@ class CliTurnSettings:
         effort: The reasoning-effort pick, or ``None`` for the CLI's default.
         fast_mode: Whether the CLI's fast mode is on.
         interaction_mode: ``plan`` asks the CLI for a plan only.
-        rollback_turns: Drop this many of the last turns from the resumed session. A CLI
-            without ``rollback`` starts a new session with the kept history instead.
+        rollback_turns: Above 0, the turn rewinds the resumed session to the turns that ``keep`` names.
+            A CLI without ``rollback`` starts a new session with the kept history instead.
+        keep: For a rewind, the session key and completed turns of the last kept turn (T3 counts
+            provider turns, and a steer runs inside its turn). ``None`` replays the kept history
+            in a new session, because the kept turns cannot be found in the session.
         files: The turn's attached files.
     """
 
@@ -161,6 +163,7 @@ class CliTurnSettings:
     fast_mode: bool = False
     interaction_mode: InteractionMode = "default"
     rollback_turns: int = 0
+    keep: tuple[str, int] | None = None
     files: tuple[AttachedFile, ...] = ()
 
 
@@ -679,9 +682,6 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
             "cost_usd": event.cost_usd,
         }
         return {"event": "context_usage", "data": usage}
-    if isinstance(event, UsageLimitsUpdated):
-        windows = [asdict(window) for window in event.windows]
-        return {"event": "usage_limits", "data": {"windows": windows, "plan": event.plan}}
     if isinstance(event, ContextCompacted):
         return {"event": "compaction", "data": {"source": "cli", "trigger": event.trigger, "summary": event.summary}}
     if isinstance(event, Notice):
@@ -942,9 +942,9 @@ async def _stream_turn(
                 data: dict[str, Any] = {
                     "id": event.call_id,
                     "tool": event.name,
-                    "title": event.title,
                     "arguments": event.input,
-                    "reason": "",
+                    # The card shows the reason as its detail line, as T3 shows the item's title.
+                    "reason": event.title,
                     "native": True,
                     "kind": event.kind,
                 }
@@ -1195,13 +1195,13 @@ async def _run_host_cli_turn(
     capabilities = factory.capabilities
     start = await asyncio.to_thread(read_session_start, state_file, factory.provider_id, cwd)
     resume_id = start.resume_id
-    own_rollback = turn.rollback_turns if "rollback" in capabilities else 0
-    rollback = own_rollback
-    if turn.rollback_turns and "rollback" not in capabilities:
+    own_rollback = _rewind_turns(start, turn)
+    if own_rollback is None or (own_rollback and "rollback" not in capabilities):
         # T3's ACP rollback: with no truncation in the CLI, a new session replays the kept turns.
-        resume_id = None
+        resume_id, own_rollback = None, 0
+    rollback = own_rollback
     if start.fork_rollback is not None:
-        rollback = turn.rollback_turns + start.fork_rollback
+        rollback = own_rollback + start.fork_rollback
         # A plain resume of the copied id would write into the source chat's session.
         if "fork" not in capabilities or (rollback and "rollback" not in capabilities):
             resume_id = None
@@ -1250,6 +1250,16 @@ async def _run_host_cli_turn(
                         steer_inbox=steer_inbox if "steer" in capabilities else None,
                         stop_owner=owner if "stop_subagent" in capabilities else None,
                     )
+                except asyncio.CancelledError:
+                    # The stopped turn may or may not be in the session, so its count is unknown. A
+                    # rollback, fork or new session left the stored id pointing at other turns.
+                    plain = resume is not None and not rollback and start.fork_rollback is None
+                    await asyncio.shield(
+                        asyncio.to_thread(
+                            _write_resume_id, state_file, factory.provider_id, cwd, resume if plain else None
+                        )
+                    )
+                    raise
                 finally:
                     # A stop must still end the CLI's process group.
                     await asyncio.shield(provider.close())
@@ -1270,6 +1280,24 @@ async def _run_host_cli_turn(
     if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
+
+
+def _rewind_turns(start: SessionStart, turn: CliTurnSettings) -> int | None:
+    """Count the session's last turns that a rewind drops.
+
+    Args:
+        start: The session the turn continues.
+        turn: The composer's per-turn options.
+
+    Returns:
+        The count, 0 for a turn that does not rewind, or ``None`` when the kept turns are not in the session.
+    """
+    if not turn.rollback_turns:
+        return 0
+    keep = turn.keep
+    if keep is None or start.session != keep[0] or start.turns is None or start.turns < keep[1]:
+        return None
+    return start.turns - keep[1]
 
 
 def _session_count(start: SessionStart, resumed: bool, own_rollback: int) -> tuple[str | None, int | None]:
