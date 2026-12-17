@@ -113,6 +113,7 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
   return rows.map((row, index) => ({
     value: row.value,
     label: row.label,
+    display_name: row.label,
     provider: row.provider,
     supports_thinking: row.reasoning_efforts.length > 0,
     reasoning_efforts: row.reasoning_efforts,

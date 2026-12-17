@@ -507,3 +507,18 @@ test("the host CLI's models fill the Local menu, and its pick stays only on the 
     stale: false,
   });
 });
+
+test("host CLI rows show the name from the CLI's own picker, not the slug", async () => {
+  const { modelDisplayName } = await import("../../../shared/lib/model-provider.ts");
+  const rows = hostCliCatalog([
+    {
+      value: "claude-code/claude-opus-5-5",
+      label: "Opus 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["high"],
+    },
+    { value: "codex-cli/gpt-6-luna", label: "GPT-6 Luna", provider: "openai", reasoning_efforts: ["high"] },
+  ]);
+  assert.equal(modelDisplayName("claude-code/claude-opus-5-5", rows), "Opus 5.5");
+  assert.equal(modelDisplayName("codex-cli/gpt-6-luna", rows), "GPT-6 Luna");
+});
