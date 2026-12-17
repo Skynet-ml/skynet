@@ -28,10 +28,9 @@ const REST_MS = 140;
 const MORPH_MS = JOURNEY_MS + REST_MS;
 const CONTENT_FADE_MS = 120;
 const BACKDROP_FADE_MS = 180;
-// The letters morph only while the first fish swims, then they stand still: when
-// the fish starts to change, the animal is the one thing that moves. The letters
-// need about 150 ms more to settle after this time.
-const LETTERS_SETTLE_MS = 240;
+// The letters morph through the whole journey, with the animal. They need about 150 ms
+// at the end to settle, so they stop that long before the human stands.
+const LETTERS_MORPH_MS = JOURNEY_MS - 150;
 // With reduced motion the still human stands this long before the fades. With no
 // hold the splash is on screen for a few frames only, and that reads as a flash.
 const REDUCED_HOLD_MS = 800;
@@ -161,7 +160,7 @@ export function SplashScreen() {
           <AnimatedWordmark
             fluid
             autoMorph
-            autoMorphDuration={LETTERS_SETTLE_MS}
+            autoMorphDuration={LETTERS_MORPH_MS}
             morphSpeed={120}
           />
         </div>
