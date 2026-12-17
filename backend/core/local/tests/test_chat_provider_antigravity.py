@@ -114,3 +114,30 @@ def test_oversize_image_fails_the_turn(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setattr(antigravity, "_MAX_TOTAL_ATTACHMENT_BYTES", 2)
     with pytest.raises(OSError, match="too large"):
         _provider({"image": True}).attachment_prompt("hi", (Attachment(image, "a.png", "image/png"),))
+
+
+@pytest.mark.parametrize(
+    ("tool_call", "identity"),
+    [
+        ({"title": "Run mcp_skynet_list_jobs"}, ("skynet", "list_jobs")),
+        (
+            {"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "other", "ToolName": "list_jobs"}},
+            ("other", "list_jobs"),
+        ),
+        ({"title": "MCP Tool list_jobs", "rawInput": {"ServerName": "skynet", "ToolName": "x"}}, None),
+        ({"title": "Run mcp_other_list_jobs"}, None),
+        ({"title": "Run mcp_skynet_list_jobs", "rawInput": {"CommandLine": "ls"}}, None),
+        ({"title": "list_jobs", "rawInput": {"tool_name": "mcp__skynet__list_jobs"}}, None),
+    ],
+    ids=["run-title", "proxy-foreign", "proxy-mismatch", "foreign-title", "command", "spoofed-argument"],
+)
+def test_agy_names_the_mcp_server_only_from_its_own_title_forms(
+    tool_call: dict[str, object], identity: tuple[str, str] | None
+) -> None:
+    """agy's title forms name an MCP tool; a tool argument never does.
+
+    Args:
+        tool_call: The ACP tool call.
+        identity: The expected server and tool.
+    """
+    assert antigravity.title_mcp_identity(tool_call, "skynet") == identity

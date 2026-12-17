@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Contexto condensado",
   "agent.compact.tokens": "{change} tokens",
   "agent.compact.nothing": "Este chat é curto demais para condensar.",
+  "agent.cli.rollback_unavailable": "Este fornecedor não permite reverter o histórico da conversa. Inicie antes uma nova conversa.",
   "agent.compact.failed": "Não foi possível condensar o chat. Tente de novo.",
   "agent.compact.wait_reply": "Aguarde a resposta terminar.",
   "agent.fork.failed": "Não foi possível bifurcar o chat. Tente novamente.",

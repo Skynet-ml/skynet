@@ -48,6 +48,8 @@ interface ChatTranscriptProps {
   onEditingChange?: (editing: boolean) => void;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
+  /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
+  editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
   renderCompaction?: (entry: ChatCompaction) => React.ReactNode;
   /** The live row of a compaction that the streaming turn runs before its answer. */
@@ -85,6 +87,7 @@ export function ChatTranscript({
   trailing,
   onEditingChange,
   onFork,
+  editable = true,
   renderCompaction,
   compacting,
   renderBeforeUser,
@@ -242,7 +245,7 @@ export function ChatTranscript({
               note={answered.note}
               declined={answered.declined}
               text={pair.user.msg.content}
-              editable={!streaming}
+              editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
               createdAt={pair.user.msg.createdAt}
@@ -252,7 +255,7 @@ export function ChatTranscript({
               content={pair.user.msg.content}
               createdAt={pair.user.msg.createdAt}
               media={pair.user.msg.media}
-              editable={!streaming}
+              editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
             />

@@ -8,6 +8,8 @@ import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { msg } from "@/shared/lib/messages";
+
 import type { AgentMessage } from "./types";
 
 // The classic JSX transform the test loader applies reads a global React.
@@ -44,5 +46,24 @@ void describe("ChatTranscript after-content", () => {
 
   void it("shows every turn's after-content once the stream ends", () => {
     assert.deepEqual(cards(render(false)), ["Wrote it.", "Writing the metric"]);
+  });
+});
+
+void describe("ChatTranscript edit button", () => {
+  const html = (editable: boolean) =>
+    renderToStaticMarkup(
+      <ChatTranscript
+        messages={MESSAGES}
+        streaming={false}
+        editAndResend={() => true}
+        editable={editable}
+      />,
+    );
+  const label = msg("shared.agent.edit_and_resend");
+
+  // T3 shows no rewind for a provider with no rollback (Muse).
+  void it("hides every edit button when the chat cannot take back turns", () => {
+    assert.equal(html(true).split(`aria-label="${label}"`).length - 1, 2);
+    assert.equal(html(false).includes(`aria-label="${label}"`), false);
   });
 });

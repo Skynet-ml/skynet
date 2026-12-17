@@ -449,7 +449,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_pi: Path) -> 
         TextDelta("lo"),
         ToolStarted("c1", "bash", "bash", {"command": "ls"}, "command"),
         ToolFinished("c1", "a.txt"),
-        ToolStarted("t1", "mcp__skynet__list_runs", "mcp__skynet__list_runs", {"limit": 1}, "mcp_tool"),
+        ToolStarted(
+            "t1",
+            "mcp__skynet__list_runs",
+            "mcp__skynet__list_runs",
+            {"limit": 1},
+            "mcp_tool",
+            mcp_server="skynet",
+            mcp_tool="list_runs",
+        ),
         ToolFinished("t1", "denied", True),
         TurnCompleted("/sessions/new.jsonl"),
     ]

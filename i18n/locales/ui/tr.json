@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Bağlam özetlendi",
   "agent.compact.tokens": "{change} token",
   "agent.compact.nothing": "Bu sohbet özetlemek için çok kısa.",
+  "agent.cli.rollback_unavailable": "Bu sağlayıcı konuşma geçmişini geri almayı desteklemiyor. Bunun yerine yeni bir sohbet başlatın.",
   "agent.compact.failed": "Sohbet özetlenemedi. Tekrar deneyin.",
   "agent.compact.wait_reply": "Yanıtın bitmesini bekleyin.",
   "agent.fork.failed": "Sohbet çatallanamadı. Tekrar deneyin.",

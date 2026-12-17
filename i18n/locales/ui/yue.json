@@ -1105,6 +1105,7 @@
   "agent.compact.done": "上下文已濃縮",
   "agent.compact.tokens": "{change} 個 token",
   "agent.compact.nothing": "呢個對話太短，唔使濃縮。",
+  "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
   "agent.compact.failed": "濃縮唔到對話，請再試一次。",
   "agent.compact.wait_reply": "等回覆完成先。",
   "agent.fork.failed": "無法分支呢個對話。請再試一次。",

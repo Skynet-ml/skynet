@@ -1833,6 +1833,7 @@
   "agent.compact.done": "संदर्भ संक्षिप्त हुआ",
   "agent.compact.tokens": "{change} टोकन",
   "agent.compact.nothing": "यह चैट संक्षिप्त करने के लिए बहुत छोटी है।",
+  "agent.cli.rollback_unavailable": "यह प्रदाता बातचीत का इतिहास वापस लेने का समर्थन नहीं करता। इसके बजाय नई बातचीत शुरू करें।",
   "agent.compact.failed": "चैट संक्षिप्त नहीं हो सकी। फिर से कोशिश करें।",
   "agent.compact.wait_reply": "जवाब पूरा होने तक रुकें।",
   "agent.fork.failed": "चैट को फ़ोर्क नहीं किया जा सका। फिर से कोशिश करें।",

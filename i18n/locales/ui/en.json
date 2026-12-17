@@ -214,6 +214,7 @@
   "agent.compact.done": "Context compacted",
   "agent.compact.tokens": "{change} tokens",
   "agent.compact.nothing": "This chat is too short to compact.",
+  "agent.cli.rollback_unavailable": "This provider does not support reverting conversation history. Start a new thread instead.",
   "agent.compact.failed": "Could not compact the chat. Try again.",
   "agent.compact.wait_reply": "Wait for the reply to finish.",
   "agent.fork.failed": "Could not fork the chat. Try again.",

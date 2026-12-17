@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 from core.local.chat_providers import acp_registry
-from core.local.chat_providers.base import ProviderFactory
+from core.local.chat_providers.base import ROLLBACK_CAPABILITIES, ProviderFactory
 
 logger = logging.getLogger(__name__)
 

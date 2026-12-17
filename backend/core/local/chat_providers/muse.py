@@ -59,6 +59,7 @@ from core.local.chat_providers.base import (
     UsageLimitsUpdated,
     UsageUpdated,
     UserInputRequested,
+    mcp_name,
     usage_window,
 )
 from core.local.claude_code import find_cli, search_path
@@ -959,7 +960,10 @@ class MuseChatSession:
                 )
             else:
                 name, args = str(item.get("tool") or seen.kind), _parse_args(item.get("args"))
-            self._events.put_nowait(ToolStarted(item_id, name, item_title(item), args, kind))
+            server, tool = mcp_name(name) if seen.kind != "subagent" else ("", "")
+            self._events.put_nowait(
+                ToolStarted(item_id, name, item_title(item), args, kind, mcp_server=server, mcp_tool=tool)
+            )
         if seen.kind == "workflow":
             self._on_workflow_agents(item_id, item, status, seen)
         if status == "running" or seen.finished:
@@ -1061,6 +1065,7 @@ class MuseChatSession:
             approval_id, params.get("currentRequirementId"), approval_choices(params.get("availableChoices") or [])
         )
         self._pending[approval_id] = pending
+        server, tool = mcp_name(str(params.get("toolName") or ""))
         event = ApprovalRequested(
             approval_id,
             _approval_kind(subject),
@@ -1069,6 +1074,8 @@ class MuseChatSession:
             _parse_args(raw),
             session_scope=ApprovalDecision.ACCEPT_FOR_SESSION in pending.choices,
             options=tuple(decision for decision in ApprovalDecision if decision in pending.choices),
+            mcp_server=server,
+            mcp_tool=tool,
         )
         # T3: Muse does not pass allowAll to workflow children, so full access accepts for them.
         if params.get("subagentOrigin") is not None and self._mode is ChatMode.FULL_ACCESS:

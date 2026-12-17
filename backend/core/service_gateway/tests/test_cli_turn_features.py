@@ -19,6 +19,7 @@ from typing import Any
 import dspy
 import pytest
 
+from core.exceptions import ServiceError
 from core.local.chat_providers import registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
@@ -49,7 +50,6 @@ from core.local.chat_providers.base import (
     UsageWindow,
     UserInputRequested,
 )
-from core.exceptions import ServiceError
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL

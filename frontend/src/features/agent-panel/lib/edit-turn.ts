@@ -64,3 +64,13 @@ export function rollbackTurnsFrom(
 ): number {
   return Math.min(50, messages.slice(messageIndex).filter((m) => m.role === "user").length);
 }
+
+/**
+ * Whether a chat's local CLI cannot take back turns, so edit and retry are
+ * refused. T3 refuses a rollback when the provider declares
+ * `canRollbackThread: false` (Muse). `caps` is null for a model that is not
+ * a local CLI, which needs no rollback.
+ */
+export function rollbackRefused(caps: ReadonlySet<string> | null | undefined): boolean {
+  return !!caps && !caps.has("rollback") && !caps.has("replay_rollback");
+}

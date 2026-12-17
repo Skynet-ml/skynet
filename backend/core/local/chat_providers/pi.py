@@ -55,6 +55,7 @@ from core.local.chat_providers.base import (
     TurnCompleted,
     UsageUpdated,
     UserInputRequested,
+    mcp_name,
 )
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
@@ -1270,7 +1271,8 @@ class PiChatSession:
             args = value if isinstance(value := event.get("args"), dict) else {}
             self._tool_args[call_id] = args
             self._turn_args[call_id] = args
-            self._events.put_nowait(ToolStarted(call_id, name, name, args, tool_kind(name), parent))
+            server, tool = mcp_name(name)
+            self._events.put_nowait(ToolStarted(call_id, name, name, args, tool_kind(name), parent, server, tool))
             return
         if phase == "update":
             result = event.get("partialResult")
@@ -1428,6 +1430,7 @@ class PiChatSession:
         except ValueError:
             parsed = None
         self._pending[dialog_id] = _Pending(dialog_id, allow_key)
+        # Any Pi extension can write a dialog title, so the approval names no MCP server and always shows its card.
         self._events.put_nowait(
             ApprovalRequested(
                 dialog_id, _approval_kind(title), title, detail, parsed if isinstance(parsed, dict) else {}

@@ -707,7 +707,7 @@ async def test_plan_usage_tools_compaction_and_notices(tmp_path: Path, fake_fx: 
         ToolStarted("s1", "subagent", "Find bugs", {"action": "run", "task": "Find bugs"}, "subagent"),
         TextDelta("Found tw…", parent_call_id="s1"),
         ToolFinished("s1", "Found tw…"),
-        ToolStarted("k1", "mcp__docs__search", "search docs", {}, "mcp_tool"),
+        ToolStarted("k1", "mcp__docs__search", "search docs", {}, "mcp_tool", mcp_server="docs", mcp_tool="search"),
         ToolFinished("k1", "Cancelled", True),
         ContextCompacted("auto", "Summary"),
         Notice("error", "Context compaction failed: too big"),

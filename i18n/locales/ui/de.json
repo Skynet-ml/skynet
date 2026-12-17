@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Kontext verdichtet",
   "agent.compact.tokens": "{change} Tokens",
   "agent.compact.nothing": "Dieser Chat ist zu kurz zum Verdichten.",
+  "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starte stattdessen einen neuen Chat.",
   "agent.compact.failed": "Der Chat konnte nicht verdichtet werden. Versuche es erneut.",
   "agent.compact.wait_reply": "Warte, bis die Antwort fertig ist.",
   "agent.fork.failed": "Der Chat konnte nicht abgezweigt werden. Versuche es erneut.",

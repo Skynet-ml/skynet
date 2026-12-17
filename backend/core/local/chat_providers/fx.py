@@ -55,6 +55,7 @@ from core.local.chat_providers.base import (
     TurnCompleted,
     UsageUpdated,
     UserInputRequested,
+    mcp_name,
 )
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
@@ -934,9 +935,16 @@ class FxChatSession:
             or tool_call.get("name")
             or "fx requests permission"
         )
+        server, tool = mcp_name(str(tool_call.get("name") or ""))
         self._events.put_nowait(
             ApprovalRequested(
-                request_id, _approval_kind(tool_call), title, json.dumps(raw) if raw is not None else "", raw_input
+                request_id,
+                _approval_kind(tool_call),
+                title,
+                json.dumps(raw) if raw is not None else "",
+                raw_input,
+                mcp_server=server,
+                mcp_tool=tool,
             )
         )
 
@@ -1055,7 +1063,10 @@ class FxChatSession:
             if request is not None:
                 raw_input = request
                 title = request["agent"] if request["action"] == "message" else request["task"]
-            self._events.put_nowait(ToolStarted(call_id, name, title, raw_input, kind))
+            server, tool_name = mcp_name(str(update.get("name") or ""))
+            self._events.put_nowait(
+                ToolStarted(call_id, name, title, raw_input, kind, mcp_server=server, mcp_tool=tool_name)
+            )
         status = update.get("status")
         output = "\n".join(text for text in _texts(update.get("content")) if text)
         if status not in ("completed", "failed"):

@@ -1833,6 +1833,7 @@
   "agent.compact.done": "تم تكثيف السياق",
   "agent.compact.tokens": "{change} رمزًا",
   "agent.compact.nothing": "هذه المحادثة أقصر من أن تُكثَّف.",
+  "agent.cli.rollback_unavailable": "لا يدعم هذا المزوّد التراجع عن سجل المحادثة. ابدأ محادثة جديدة بدلًا من ذلك.",
   "agent.compact.failed": "تعذّر تكثيف المحادثة. حاول مرة أخرى.",
   "agent.compact.wait_reply": "انتظر حتى ينتهي الرد.",
   "agent.fork.failed": "تعذر تفريع المحادثة. حاول مرة أخرى.",

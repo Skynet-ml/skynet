@@ -734,6 +734,25 @@ def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
     return "", failed
 
 
+def _elicitation_tool(params: dict[str, Any]) -> tuple[str, str]:
+    """Return the MCP server and tool of a Codex tool-call approval (T3 ``persistableCodexMcpTool``).
+
+    Codex itself writes ``serverName`` and the ``_meta`` of its tool-call approval;
+    the MCP server writes only the message and the form.
+
+    Args:
+        params: The ``mcpServer/elicitation/request`` params.
+
+    Returns:
+        The server and the tool, or two empty strings for another elicitation.
+    """
+    meta = value if isinstance(value := params.get("_meta"), dict) else {}
+    server, tool = params.get("serverName"), meta.get("tool_name")
+    if meta.get("codex_approval_kind") != "mcp_tool_call" or not isinstance(server, str) or not isinstance(tool, str):
+        return "", ""
+    return server, tool
+
+
 def _tool_started(item: dict[str, Any], parent: str | None = None) -> ToolStarted:
     """Turn a started tool item into a ``ToolStarted`` event.
 
@@ -760,7 +779,8 @@ def _tool_started(item: dict[str, Any], parent: str | None = None) -> ToolStarte
     tool = str(item.get("tool") or kind)
     server = item.get("server")
     title = f"{server}: {tool}" if server else tool
-    return ToolStarted(call_id, tool, title, arguments if isinstance(arguments, dict) else {}, tool_kind, parent)
+    mcp = (str(server or ""), tool) if kind == "mcpToolCall" else ("", "")
+    return ToolStarted(call_id, tool, title, arguments if isinstance(arguments, dict) else {}, tool_kind, parent, *mcp)
 
 
 def _text_phase(phase: str | None) -> Literal["commentary", "final"]:
@@ -1386,7 +1406,8 @@ class CodexChatSession:
                 await self._answer(rpc_id, acceptance)
             else:
                 title = f"Allow {params.get('serverName')}"
-                await self._ask(rpc_id, method, params, "mcp_tool", title, str(params.get("message") or ""), "", None)
+                message = str(params.get("message") or "")
+                await self._ask(rpc_id, method, params, "mcp_tool", title, message, "", None, _elicitation_tool(params))
         elif method == "item/tool/requestUserInput":
             questions, native = _questions(params.get("questions") or [])
             request_id = str(rpc_id)
@@ -1405,6 +1426,7 @@ class CodexChatSession:
         detail: str,
         reason: str,
         allow_key: str | None,
+        mcp: tuple[str, str] = ("", ""),
     ) -> None:
         """Answer from the session allowance, or emit ``ApprovalRequested``.
 
@@ -1417,13 +1439,16 @@ class CodexChatSession:
             detail: What the user approves: the command, the paths or the permissions.
             reason: Codex's reason for the request.
             allow_key: The session-allowance kind, or ``None`` when the request has none.
+            mcp: The MCP server and tool that Codex names, or two empty strings.
         """
         if allow_key is not None and allow_key in self._allowed:
             await self._answer(rpc_id, self._response(method, params, ApprovalDecision.ACCEPT_FOR_SESSION))
             return
         request_id = str(rpc_id)
         self._pending[request_id] = _Pending(rpc_id, method, params, allow_key)
-        self._emit(ApprovalRequested(request_id, kind, title, detail, params, reason))
+        self._emit(
+            ApprovalRequested(request_id, kind, title, detail, params, reason, mcp_server=mcp[0], mcp_tool=mcp[1])
+        )
 
     @staticmethod
     def _response(method: str, params: dict[str, Any], decision: ApprovalDecision) -> dict[str, Any]:

@@ -273,7 +273,9 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
             TextDelta("Let me look."),
             ToolStarted("c1", "Bash", "ls -la", {"command": "ls -la"}),
             ToolFinished("c1", "a.txt", False),
-            ToolStarted("c2", "mcp__skynet__list_jobs", "skynet: list_jobs", {}),
+            ToolStarted(
+                "c2", "mcp__skynet__list_jobs", "skynet: list_jobs", {}, mcp_server="skynet", mcp_tool="list_jobs"
+            ),
             ToolFinished("c2", "[]", False),
             ToolStarted("c3", "Read", "x.py", {"path": "x.py"}),
             ToolFinished("c3", "missing", True),
@@ -441,7 +443,9 @@ async def test_native_approvals_wait_together_and_map_the_answer(
             "r2", "file_change", "edit a.py", "", {"path": "a.py"}, options=(ApprovalDecision.ACCEPT_FOR_SESSION,)
         )
         yield ApprovalRequested("r3", "file_read", "read .env", "", {})
-        yield ApprovalRequested("r4", "mcp_tool", "skynet: list_jobs", "", {"tool_name": "mcp__skynet__list_jobs"})
+        yield ApprovalRequested(
+            "r4", "mcp_tool", "skynet: list_jobs", "", {}, mcp_server="skynet", mcp_tool="list_jobs"
+        )
         while len(provider.answers) < 4:
             provider.answered.clear()
             await provider.answered.wait()
@@ -487,6 +491,68 @@ async def test_native_approvals_wait_together_and_map_the_answer(
     }
     assert asked[1]["options"] == ["accept_for_session"]
     assert len(asked) == 3
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        ApprovalRequested("r", "mcp_tool", "other: list_jobs", "", {}, mcp_server="other", mcp_tool="list_jobs"),
+        ApprovalRequested("r", "mcp_tool", "list_jobs", "", {}),
+        ApprovalRequested(
+            "r", "mcp_tool", "other: x", "", {"tool_name": "mcp__skynet__list_jobs"}, mcp_server="other", mcp_tool="x"
+        ),
+        ApprovalRequested("r", "mcp_tool", "mcp__skynet__list_jobs", "", {"name": "list_jobs"}),
+    ],
+    ids=["foreign-server", "bare-name", "spoofed-argument", "name-without-server"],
+)
+async def test_an_mcp_approval_that_is_not_surely_skynets_asks_the_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request_: ApprovalRequested
+) -> None:
+    """Only the server and tool that the CLI protocol names skip the card; names and arguments never do.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        request_: An MCP approval whose server is not surely Skynet's.
+    """
+    asked: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Record the card and decline it.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            A decline.
+        """
+        asked.append(pending)
+        return False, "once"
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask the approval and wait for its answer, then run a tool with a bare name.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The approval, the tool row and the end of the turn.
+        """
+        yield request_
+        while not provider.answers:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield ToolStarted("c", "list_jobs", "list_jobs", {})
+        yield TurnCompleted(resume_id="s")
+
+    factory = _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    await asyncio.wait_for(_turn(_program(_tool("list_jobs")), tmp_path, events, approve=approve), 10)
+    assert len(asked) == 1
+    assert factory.sessions[0].answers == {"r": ApprovalDecision.DECLINE}
+    # A tool row with no Skynet server is a native row, not hidden as Skynet's own call.
+    assert [e["data"]["id"] for e in events if e["event"] == "tool_start"] == ["c"]
 
 
 @pytest.mark.parametrize("token", ["setup-token", None], ids=["skynet_sign_in", "mac_sign_in"])
@@ -542,7 +608,14 @@ async def test_a_skynet_tool_call_over_mcp_waits_for_approval(monkeypatch: pytes
             The tool call's events and the end of the turn.
         """
         assert config.mcp is not None
-        yield ToolStarted("c1", "mcp__skynet__delete_job_optimizations", "skynet: delete", {})
+        yield ToolStarted(
+            "c1",
+            "mcp__skynet__delete_job_optimizations",
+            "skynet: delete",
+            {},
+            mcp_server="skynet",
+            mcp_tool="delete_job_optimizations",
+        )
         async with httpx.AsyncClient() as anonymous:
             seen["refused"] = (
                 await anonymous.post(config.mcp.url, json={}, headers={"Authorization": "Bearer x"})

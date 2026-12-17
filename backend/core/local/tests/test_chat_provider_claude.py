@@ -40,6 +40,7 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UsageWindow,
     UserInputRequested,
+    mcp_name,
 )
 
 # The fake replays the CLI's wire format. FAKE_SCENARIO picks the turn; it records
@@ -999,3 +1000,23 @@ def test_usage_limit_notice() -> None:
         claude._usage_limit_notice({}, 1000)
         == "Claude usage limit reached. This turn is paused until the limit resets."
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "identity"),
+    [
+        ("mcp__skynet__list_jobs", ("skynet", "list_jobs")),
+        ("mcp__other__list_jobs", ("other", "list_jobs")),
+        ("list_jobs", ("", "")),
+        ("mcp__skynet", ("", "")),
+        ("skynet__list_jobs", ("", "")),
+    ],
+)
+def test_an_mcp_tool_name_splits_into_its_server_and_tool(name: str, identity: tuple[str, str]) -> None:
+    """Claude Code's ``mcp__<server>__<tool>`` name gives the server; any other form gives none.
+
+    Args:
+        name: The CLI's tool name.
+        identity: The expected server and tool.
+    """
+    assert mcp_name(name) == identity

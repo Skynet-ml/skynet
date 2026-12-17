@@ -631,6 +631,23 @@ async def test_auto_accept_edits_allows_workspace_edit(agent: Path, tmp_path: Pa
     assert events == [TextDelta("chose once"), TurnCompleted("s1")]
 
 
+def _gone(pid: int) -> bool:
+    """Tell whether a process ended.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        True when no process has the id, or it is a zombie: a container whose PID 1 does not reap keeps one.
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    stat = Path(f"/proc/{pid}/stat")
+    return stat.exists() and stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
 async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Path) -> None:
     """interrupt() ends the turn as interrupted; close() kills the agent and its child."""
     provider = gemini.PROVIDER.create()
@@ -647,9 +664,8 @@ async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Pat
     await provider.close()
     await provider.close()
     await asyncio.sleep(0.2)
-    for gone in (pid, child):
-        with pytest.raises(ProcessLookupError):
-            os.kill(gone, 0)
+    assert _gone(pid)
+    assert _gone(child)
 
 
 @pytest.mark.parametrize(
@@ -1458,7 +1474,7 @@ async def test_copilot_tool_identity_background_task_compaction_and_idle(agent: 
         await provider.close()
     task_input = {"agent_type": "explore", "prompt": "p", "mode": "background"}
     assert events == [
-        ToolStarted("m1", "github.find", "github-find", {}, kind="mcp_tool"),
+        ToolStarted("m1", "github.find", "github-find", {}, kind="mcp_tool", mcp_server="github", mcp_tool="find"),
         ToolFinished("m1", "", False, (), None),
         ToolStarted("g1", "search", "grep", {}, kind="web_search"),
         ToolFinished("g1", "", False, (), None),

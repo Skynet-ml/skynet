@@ -65,6 +65,7 @@ from ...config import settings
 from ...exceptions import ServiceError
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import (
+    ROLLBACK_CAPABILITIES,
     ApprovalDecision,
     ApprovalRequested,
     Attachment,
@@ -104,8 +105,6 @@ from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
 logger = logging.getLogger(__name__)
 
 MCP_SERVER_NAME = "skynet"
-# How each CLI may name a tool of Skynet's MCP server; Codex uses the bare name.
-_SKYNET_PREFIXES = (f"mcp__{MCP_SERVER_NAME}__", f"{MCP_SERVER_NAME}__", f"{MCP_SERVER_NAME}.", f"{MCP_SERVER_NAME}/")
 
 # The user's answer to one native approval: approved, and the scope ``once``, ``conversation`` or ``cancel``.
 Approve = Callable[[dict[str, Any]], Awaitable[tuple[bool, str]]]
@@ -327,19 +326,21 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
-def _skynet_tool(name: str, tools: set[str]) -> bool:
-    """Tell whether a CLI tool name is a call to one of Skynet's MCP tools.
+def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> bool:
+    """Tell whether a CLI event is a call to one of Skynet's MCP tools.
+
+    Only the server and tool that the provider took from the CLI protocol count. A
+    bare tool name or a tool argument can come from another MCP server, which must
+    keep its own approval card.
 
     Args:
-        name: The tool name as the CLI reports it.
+        event: The CLI's approval request or tool call.
         tools: The names Skynet's MCP server serves.
 
     Returns:
-        True when the name, without a Skynet server prefix, is a served tool.
+        True when the server is exactly Skynet's and the tool is a served tool.
     """
-    for prefix in _SKYNET_PREFIXES:
-        name = name.removeprefix(prefix)
-    return name in tools
+    return event.mcp_server == MCP_SERVER_NAME and event.mcp_tool in tools
 
 
 def read_cli_file(path: Path) -> dict[str, Any] | None:
@@ -519,8 +520,7 @@ async def _answer(
         approve: Asks the user; returns the answer.
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
     """
-    named = str(event.input.get("tool_name") or event.input.get("tool") or event.input.get("name") or event.title)
-    if event.kind == "mcp_tool" and _skynet_tool(named, tools):
+    if _skynet_tool(event, tools):
         # Skynet's own approval wrapper gates the call with the same mode, so the user is not asked twice.
         decision = ApprovalDecision.ACCEPT
     else:
@@ -934,7 +934,7 @@ async def _stream_turn(
                     reply.clear()
                     emit({"event": "message_reset", "data": {}})
                 loose = False
-                if _skynet_tool(event.name, tools):
+                if _skynet_tool(event, tools):
                     # The approval wrapper of Skynet's tool sends its own tool_start and tool_end.
                     skynet_calls.add(event.call_id)
                     continue

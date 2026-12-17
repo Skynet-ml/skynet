@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Контекст сжат",
   "agent.compact.tokens": "{change} токенов",
   "agent.compact.nothing": "Этот чат слишком короткий для сжатия.",
+  "agent.cli.rollback_unavailable": "Этот провайдер не поддерживает откат истории разговора. Вместо этого начните новый чат.",
   "agent.compact.failed": "Не удалось сжать чат. Попробуйте ещё раз.",
   "agent.compact.wait_reply": "Дождитесь окончания ответа.",
   "agent.fork.failed": "Не удалось ответвить чат. Попробуйте ещё раз.",

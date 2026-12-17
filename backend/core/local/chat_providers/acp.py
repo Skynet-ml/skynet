@@ -1314,6 +1314,17 @@ class AcpChatProvider:
         """
         return None
 
+    def mcp_identity(self, tool: dict[str, Any]) -> tuple[str, str] | None:
+        """Return the MCP server and tool that the agent's protocol metadata names; flavors add their own forms.
+
+        Args:
+            tool: The tool call.
+
+        Returns:
+            The server and the tool, or ``None`` when the agent does not name them.
+        """
+        return _mcp_identity(tool)
+
     def tool_kind(self, tool: dict[str, Any]) -> ToolKind:
         """Return a tool call's item type; flavors mark their subagent tools here.
 
@@ -1323,7 +1334,7 @@ class AcpChatProvider:
         Returns:
             The item type.
         """
-        if _mcp_identity(tool) is not None:
+        if self.mcp_identity(tool) is not None:
             return "mcp_tool"
         return tool_kind(tool.get("kind"), str(tool.get("title") or ""))
 
@@ -1780,7 +1791,7 @@ class AcpChatProvider:
         shown = self.normalize_tool(tool)
         if not started:
             title = str(shown.get("title") or shown.get("kind") or "Tool")
-            mcp = _mcp_identity(shown)
+            mcp = self.mcp_identity(shown)
             self._events.put_nowait(
                 ToolStarted(
                     call_id,
@@ -1789,6 +1800,8 @@ class AcpChatProvider:
                     _record(shown.get("rawInput")),
                     kind=self.tool_kind(shown),
                     parent_call_id=parent,
+                    mcp_server=mcp[0] if mcp else "",
+                    mcp_tool=mcp[1] if mcp else "",
                 )
             )
         if call_id in self._finished:
@@ -1876,6 +1889,7 @@ class AcpChatProvider:
         title = str(tool_call.get("title") or params.get("title") or kind)
         request_id = str(rpc_id)
         self._pending[request_id] = (rpc_id, options)
+        mcp = self.mcp_identity(tool_call) or ("", "")
         self._events.put_nowait(
             ApprovalRequested(
                 request_id,
@@ -1885,6 +1899,8 @@ class AcpChatProvider:
                 _record(tool_call.get("rawInput")),
                 session_scope=self.session_scope(options),
                 session_warning=self.session_warning(options),
+                mcp_server=mcp[0],
+                mcp_tool=mcp[1],
             )
         )
 

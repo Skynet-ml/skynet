@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Contexte condensé",
   "agent.compact.tokens": "{change} jetons",
   "agent.compact.nothing": "Ce chat est trop court pour être condensé.",
+  "agent.cli.rollback_unavailable": "Ce fournisseur ne permet pas d'annuler l'historique de la conversation. Démarrez plutôt une nouvelle conversation.",
   "agent.compact.failed": "Impossible de condenser le chat. Réessayez.",
   "agent.compact.wait_reply": "Attendez la fin de la réponse.",
   "agent.fork.failed": "Impossible de dupliquer la conversation. Réessayez.",

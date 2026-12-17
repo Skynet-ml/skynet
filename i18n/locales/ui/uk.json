@@ -1833,6 +1833,7 @@
   "agent.compact.done": "Контекст стиснуто",
   "agent.compact.tokens": "{change} токенів",
   "agent.compact.nothing": "Цей чат закороткий для стиснення.",
+  "agent.cli.rollback_unavailable": "Цей постачальник не підтримує відкат історії розмови. Натомість почніть новий чат.",
   "agent.compact.failed": "Не вдалося стиснути чат. Спробуйте ще раз.",
   "agent.compact.wait_reply": "Дочекайтеся завершення відповіді.",
   "agent.fork.failed": "Не вдалося відгалузити чат. Спробуйте ще раз.",

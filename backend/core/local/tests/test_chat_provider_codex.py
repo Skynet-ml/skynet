@@ -460,7 +460,9 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) 
         ReasoningDelta("think"),
         ToolStarted("c1", "commandExecution", "ls", {"command": "ls", "cwd": "/w"}, "command"),
         ToolFinished("c1", "a.txt", exit_code=0),
-        ToolStarted("t1", "list_runs", "skynet: list_runs", {"limit": 1}, "mcp_tool"),
+        ToolStarted(
+            "t1", "list_runs", "skynet: list_runs", {"limit": 1}, "mcp_tool", mcp_server="skynet", mcp_tool="list_runs"
+        ),
         ToolFinished("t1", "no runs"),
         TurnCompleted("thr_1"),
     ]
@@ -974,3 +976,27 @@ async def test_rollback_past_history_is_a_failed_resume(tmp_path: Path, fake_cod
     assert (events[-1].stop_reason, events[-1].resume_failed, events[-1].resume_id) == ("error", True, None)
     assert "fewer than 5 turns" in (events[-1].error or "")
     assert not [m for m in _log(tmp_path) if m.get("method") in ("thread/revert", "turn/start")]
+
+
+@pytest.mark.parametrize(
+    ("params", "identity"),
+    [
+        (
+            {"serverName": "skynet", "_meta": {"codex_approval_kind": "mcp_tool_call", "tool_name": "list_jobs"}},
+            ("skynet", "list_jobs"),
+        ),
+        ({"serverName": "skynet", "_meta": {"tool_name": "list_jobs"}}, ("", "")),
+        ({"serverName": "skynet", "message": "list_jobs", "tool_name": "list_jobs"}, ("", "")),
+    ],
+    ids=["tool-approval", "other-elicitation", "no-metadata"],
+)
+def test_a_codex_elicitation_names_the_mcp_tool_only_from_codex_metadata(
+    params: dict[str, Any], identity: tuple[str, str]
+) -> None:
+    """Only Codex's own tool-call approval metadata names the MCP server and tool.
+
+    Args:
+        params: The elicitation params.
+        identity: The expected server and tool.
+    """
+    assert codex._elicitation_tool(params) == identity

@@ -1833,6 +1833,7 @@
   "agent.compact.done": "컨텍스트 요약됨",
   "agent.compact.tokens": "{change} 토큰",
   "agent.compact.nothing": "이 채팅은 너무 짧아 요약할 수 없습니다.",
+  "agent.cli.rollback_unavailable": "이 공급자는 대화 기록 되돌리기를 지원하지 않습니다. 대신 새 채팅을 시작하세요.",
   "agent.compact.failed": "채팅을 요약하지 못했습니다. 다시 시도하세요.",
   "agent.compact.wait_reply": "답변이 끝날 때까지 기다리세요.",
   "agent.fork.failed": "채팅을 분기하지 못했습니다. 다시 시도하세요.",

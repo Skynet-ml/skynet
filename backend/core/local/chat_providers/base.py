@@ -175,6 +175,19 @@ class ReasoningDelta:
     type: Literal["reasoning_delta"] = "reasoning_delta"
 
 
+def mcp_name(name: str) -> tuple[str, str]:
+    """Split a CLI's ``mcp__<server>__<tool>`` tool name (Claude Code's form) into its server and tool.
+
+    Args:
+        name: The tool name that the CLI reports.
+
+    Returns:
+        The server and the tool, or two empty strings for a name in another form.
+    """
+    server, sep, tool = name.removeprefix("mcp__").partition("__")
+    return (server, tool) if name.startswith("mcp__") and sep and server and tool else ("", "")
+
+
 @dataclass(frozen=True)
 class ToolStarted:
     """A native or MCP tool call starts. ``name`` is the CLI's tool name; ``title`` is a short human label."""
@@ -185,6 +198,9 @@ class ToolStarted:
     input: dict[str, Any]
     kind: ToolKind = "other"
     parent_call_id: str | None = None
+    # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
+    mcp_server: str = ""
+    mcp_tool: str = ""
     type: Literal["tool_started"] = "tool_started"
 
 
@@ -237,6 +253,9 @@ class ApprovalRequested:
     options: tuple[ApprovalDecision, ...] = ()
     # A warning on the accept-for-session answer only (T3 ``antigravityApprovalOptions``).
     session_warning: str = ""
+    # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
+    mcp_server: str = ""
+    mcp_tool: str = ""
     type: Literal["approval_requested"] = "approval_requested"
 
 

@@ -43,7 +43,7 @@ from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
-from ...local.chat_providers.registry import is_host_cli_model
+from ...local.chat_providers.registry import cannot_roll_back, is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
@@ -2551,6 +2551,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 return None, None, None, {}
             return cid, ttl, user_message_id, held
 
+        if req.rollback_turns and cannot_roll_back(req.model):
+            # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn.
+            raise DomainError("agent.cli.rollback_unavailable", status=422)
         cli_turn = is_host_cli_model(req.model)
         if not cli_turn:
             # A host CLI turn spends no Skynet credit, so it needs no balance.

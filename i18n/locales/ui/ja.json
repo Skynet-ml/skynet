@@ -1833,6 +1833,7 @@
   "agent.compact.done": "コンテキストを要約しました",
   "agent.compact.tokens": "{change} トークン",
   "agent.compact.nothing": "このチャットは短すぎて要約できません。",
+  "agent.cli.rollback_unavailable": "このプロバイダーは会話履歴の巻き戻しに対応していません。代わりに新しいチャットを開始してください。",
   "agent.compact.failed": "チャットを要約できませんでした。もう一度お試しください。",
   "agent.compact.wait_reply": "返信が終わるまでお待ちください。",
   "agent.fork.failed": "チャットを分岐できませんでした。もう一度お試しください。",

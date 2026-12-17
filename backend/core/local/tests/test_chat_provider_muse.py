@@ -433,7 +433,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -
         ToolStarted("t1", "shell", "shell", {"command": "ls"}, "command"),
         ToolOutputDelta("t1", "a.txt"),
         ToolFinished("t1", "a.txt"),
-        ToolStarted("t2", "mcp__skynet__list_runs", "mcp__skynet__list_runs", {}, "mcp_tool"),
+        ToolStarted(
+            "t2",
+            "mcp__skynet__list_runs",
+            "mcp__skynet__list_runs",
+            {},
+            "mcp_tool",
+            mcp_server="skynet",
+            mcp_tool="list_runs",
+        ),
         ToolFinished("t2", "denied", True),
         TurnCompleted(resume),
     ]

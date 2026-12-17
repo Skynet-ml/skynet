@@ -214,6 +214,7 @@
   "agent.compact.done": "ההקשר נדחס",
   "agent.compact.tokens": "{change} טוקנים",
   "agent.compact.nothing": "השיחה הזו קצרה מדי לדחיסה.",
+  "agent.cli.rollback_unavailable": "הספק הזה לא תומך בהחזרה של היסטוריית השיחה. פתחו שיחה חדשה במקום.",
   "agent.compact.failed": "לא ניתן היה לדחוס את השיחה. נסו שוב.",
   "agent.compact.wait_reply": "יש להמתין לסיום התשובה.",
   "agent.fork.failed": "לא ניתן לפצל את השיחה. נסו שוב.",

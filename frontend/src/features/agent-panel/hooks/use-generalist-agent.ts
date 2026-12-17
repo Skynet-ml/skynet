@@ -62,7 +62,7 @@ import {
   shiftPastDropped,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode, rollbackTurnsFrom } from "../lib/edit-turn";
+import { editMode, retryMode, rollbackRefused, rollbackTurnsFrom } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
 import type {
   ApprovalChoice,
@@ -142,7 +142,8 @@ export interface GeneralistAgentState {
   /** The displayed chat's messages sent mid-turn: steered into the running
    *  turn or queued to run after it. */
   midTurn: MidTurnQueue;
-  editAndResend: (messageIndex: number, content: string) => void;
+  /** Returns false when the edit was refused; the editor then stays open. */
+  editAndResend: (messageIndex: number, content: string) => boolean | void;
   retry: () => void;
   stop: () => void;
   /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
@@ -362,8 +363,9 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
 /**
  * The plan-mode and rollback fields of a turn, sent only to a local CLI;
  * another model would refuse them. Plan mode needs the `plan_mode`
- * capability. Every local CLI gets the rollback: one without `rollback`
- * starts a new session that replays the kept turns, as T3's ACP adapter does.
+ * capability. A local CLI gets the rollback unless it cannot take back turns
+ * (T3's Muse): one with `replay_rollback` starts a new session that replays
+ * the kept turns, as T3's ACP adapter does.
  * A new fork's first CLI turn needs no field: the server marks the copied session.
  */
 export function cliTurnOptions(
@@ -374,7 +376,7 @@ export function cliTurnOptions(
   const caps = hostCliCapabilities(sent);
   return {
     ...(mode === "plan" && caps?.has("plan_mode") ? { interaction_mode: "plan" as const } : {}),
-    ...(rollbackTurns > 0 && caps ? { rollback_turns: rollbackTurns } : {}),
+    ...(rollbackTurns > 0 && caps && !rollbackRefused(caps) ? { rollback_turns: rollbackTurns } : {}),
   };
 }
 
@@ -1571,6 +1573,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (messageIndex: number, content: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
+      // T3's rewind refuses a provider with no rollback before it sends anything.
+      if (rollbackRefused(hostCliCapabilities(modelRef.current))) {
+        toast.error(msg("agent.cli.rollback_unavailable"));
+        return false;
+      }
       const key = activeKeyRef.current;
       const current = sessionsRef.current.get(key)?.messages ?? [];
       const truncated = current.slice(0, messageIndex);
@@ -1606,6 +1613,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // and by the end-of-conversation regenerate action). Truncates back to the
   // user message so we don't re-feed a failed assistant turn into history.
   const retry = React.useCallback(() => {
+    if (rollbackRefused(hostCliCapabilities(modelRef.current))) {
+      toast.error(msg("agent.cli.rollback_unavailable"));
+      return;
+    }
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;

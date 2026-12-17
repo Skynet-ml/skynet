@@ -104,6 +104,7 @@ import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { latestCompactionIndex } from "../lib/compaction";
+import { rollbackRefused } from "../lib/edit-turn";
 import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
@@ -1498,6 +1499,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [lastMessage, activeBusy],
   );
   const planModeShown = localMenu.capabilities?.get(agent.model ?? "")?.has("plan_mode") === true;
+  const rollbackBlocked = rollbackRefused(localMenu.capabilities?.get(agent.model ?? ""));
 
   // Every call is a step in the turn's activity group except the ones the
   // user acts on: the request cards and the submit summary, which links to the
@@ -1925,6 +1927,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                       renderBeforeAnswer={renderBeforeAnswer}
                       animatePairs
                       onFork={canFork ? (index) => void handleFork(index) : undefined}
+                      editable={!rollbackBlocked}
                       renderCompaction={(entry) => <CompactionMarker entry={entry} />}
                       compacting={
                         agent.compacting?.reason === "threshold" ? (
@@ -2024,7 +2027,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 "auto.features.agent.panel.components.generalistpanel.error_retry",
                               )}
                               onRetry={
-                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
+                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ||
+                                rollbackBlocked
                                   ? undefined
                                   : agent.retry
                               }

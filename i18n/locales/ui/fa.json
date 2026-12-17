@@ -1833,6 +1833,7 @@
   "agent.compact.done": "زمینه فشرده شد",
   "agent.compact.tokens": "{change} توکن",
   "agent.compact.nothing": "این گفتگو برای فشرده‌سازی خیلی کوتاه است.",
+  "agent.cli.rollback_unavailable": "این ارائه‌دهنده از بازگرداندن تاریخچهٔ گفتگو پشتیبانی نمی‌کند. به‌جای آن یک گفتگوی جدید شروع کنید.",
   "agent.compact.failed": "فشرده‌سازی گفتگو انجام نشد. دوباره تلاش کنید.",
   "agent.compact.wait_reply": "صبر کنید تا پاسخ تمام شود.",
   "agent.fork.failed": "انشعاب گفتگو ممکن نشد. دوباره تلاش کنید.",

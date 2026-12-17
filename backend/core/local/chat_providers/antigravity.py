@@ -199,6 +199,30 @@ def _link_user_config(profile: Path) -> None:
         _link(user / entry, profile / entry, False)
 
 
+def title_mcp_identity(tool_call: dict[str, Any], server: str) -> tuple[str, str] | None:
+    """Return the MCP server and tool that agy names in a tool call's title (T3 ``isAntigravityT3McpRequest``).
+
+    Args:
+        tool_call: The tool call.
+        server: Skynet's MCP server name; agy writes its tools as ``Run mcp_<server>_<tool>``.
+
+    Returns:
+        The server and the tool, or ``None`` for a call that names no MCP tool.
+    """
+    title = str(tool_call.get("title") or "").strip()
+    raw = tool_call["rawInput"] if isinstance(tool_call.get("rawInput"), dict) else {}
+    # call_mcp_tool is the one call whose rawInput names a server and tool; agy routes the call by them.
+    proxied = re.match(r"^MCP Tool ([A-Za-z0-9_]+)\??$", title)
+    if proxied is not None:
+        named = raw.get("ServerName")
+        valid = isinstance(named, str) and named and raw.get("ToolName") == proxied.group(1)
+        return (str(named), proxied.group(1)) if valid else None
+    if isinstance(raw.get("CommandLine"), str) or not server:
+        return None
+    match = re.match(rf"^Run mcp_{re.escape(server)}_([A-Za-z0-9_]+)\??$", title)
+    return (server, match.group(1)) if match is not None else None
+
+
 def is_skynet_mcp_request(params: dict[str, Any], server: str) -> bool:
     """Return whether a permission request calls a tool of Skynet's MCP server (T3 ``isAntigravityT3McpRequest``).
 
@@ -210,15 +234,8 @@ def is_skynet_mcp_request(params: dict[str, Any], server: str) -> bool:
         Whether the request is for Skynet's own MCP tool.
     """
     tool_call = params["toolCall"] if isinstance(params.get("toolCall"), dict) else {}
-    title = str(tool_call.get("title") or "").strip()
-    raw = tool_call["rawInput"] if isinstance(tool_call.get("rawInput"), dict) else {}
-    # call_mcp_tool is the one call whose rawInput names a server and tool.
-    proxied = re.match(r"^MCP Tool ([A-Za-z0-9_]+)\??$", title)
-    if proxied is not None:
-        return raw.get("ServerName") == server and raw.get("ToolName") == proxied.group(1)
-    if isinstance(raw.get("CommandLine"), str):
-        return False
-    return re.match(rf"^Run mcp_{re.escape(server)}_[A-Za-z0-9_]+\??$", title) is not None
+    found = title_mcp_identity(tool_call, server)
+    return found is not None and found[0] == server
 
 
 def _is_child_tool(call_id: str, session_id: str | None) -> bool:
@@ -399,6 +416,17 @@ class AntigravityChatProvider(AcpChatProvider):
             "AGY_ACP_FORCE_FILE_STORAGE": "1",
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
         }
+
+    def mcp_identity(self, tool: dict[str, Any]) -> tuple[str, str] | None:
+        """Return the MCP server and tool from the ACP metadata, else from agy's own title forms.
+
+        Args:
+            tool: The tool call.
+
+        Returns:
+            The server and the tool, or ``None``.
+        """
+        return super().mcp_identity(tool) or title_mcp_identity(tool, self._mcp_name)
 
     def _mcp_servers(self, mcp: McpEndpoint) -> list[dict[str, Any]]:
         """Remember Skynet's MCP server name for the permission policy.

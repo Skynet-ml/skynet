@@ -62,6 +62,7 @@ from core.local.chat_providers.base import (
     UsageLimitsUpdated,
     UsageUpdated,
     UserInputRequested,
+    mcp_name,
     usage_window,
 )
 from core.local.claude_code import claude_env, find_claude
@@ -1375,6 +1376,7 @@ class ClaudeCodeSession:
             return []
         self._started_tools.add(call_id)
         self._tool_names[call_id] = name
+        server, tool = mcp_name(name)
         return [
             ToolStarted(
                 call_id=call_id,
@@ -1383,6 +1385,8 @@ class ClaudeCodeSession:
                 input=tool_input if isinstance(tool_input, dict) else {"input": tool_input},
                 kind=tool_kind(name),
                 parent_call_id=parent_call_id,
+                mcp_server=server,
+                mcp_tool=tool,
             )
         ]
 
@@ -1819,6 +1823,7 @@ class ClaudeCodeSession:
             "suggestions": request.get("permission_suggestions"),
         }
         suppress = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
+        server, tool = mcp_name(tool_name)
         events.append(
             ApprovalRequested(
                 request_id=request_id,
@@ -1828,6 +1833,8 @@ class ClaudeCodeSession:
                 input=tool_input,
                 reason="" if reason == prompt else reason,
                 session_scope=suppress is not True,
+                mcp_server=server,
+                mcp_tool=tool,
             )
         )
         return events
