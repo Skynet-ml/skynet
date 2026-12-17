@@ -1,6 +1,6 @@
 [Tüm platformları gör](/download)
 
-Skynet Mac uygulaması Skynet'i kendi bilgisayarınızda çalıştırır. Model çağrılarını Mac'inizde oturum açılmış bir kodlama CLI'ı üzerinden gönderir; bu yüzden bu çağrıları CLI planınız öder. Uygulamayı barındırılan Skynet hesabınıza da bağlayabilirsiniz.
+Skynet Mac uygulaması Skynet'i kendi bilgisayarınızda çalıştırır. Model çağrılarını kendi sağlayıcı anahtarınız öder. Önerici gibi bir kodlama ajanı, Mac'inizde oturum açılmış bir kodlama CLI'ı üzerinde çalışabilir ve onu CLI planınız öder. Uygulamayı barındırılan Skynet hesabınıza da bağlayabilirsiniz.
 
 ## Gereksinimler
 
@@ -94,7 +94,7 @@ Değiştirmeden önce uygulama, geçerli veritabanının bir yedeğini `~/Librar
 
 ## Yerel çalıştırmalar
 
-Uygulamada model çağrıları Mac'inizdeki CLI üzerinden gider. Model menüsü bu modu **Yerel** olarak gösterir. İpucu şöyle der: "Çağrıları planınız öder, bu yüzden bu model çalıştırmaya 0 $ ekler."
+Uygulamada optimizasyon modeli kendi sağlayıcı anahtarınızı kullanır. Model menüsü kaydettiğiniz anahtarların modellerini gösterir. Bütçe notu şöyle der: "Model çağrılarını sağlayıcı anahtarınız öder. CLI planınızdaki kodlama ajanı o planı kullanır. Skynet hiçbir ücret almaz." Kayıtlı anahtar yoksa menü boştur ve ipucu şöyle der: "Model seçmek için bir sağlayıcı anahtarı ekleyin. Anahtarınız öder; Skynet hiçbir ücret almaz." İpucunun yanındaki **Anahtarları yönet** düğmesiyle bir anahtar ekleyin.
 
 Uygulamadaki CLI adları **Claude Code** ve **Codex**'tir.
 

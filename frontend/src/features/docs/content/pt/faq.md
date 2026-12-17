@@ -55,7 +55,7 @@ Sim. Com sua própria chave (BYOK), o provedor cobra os tokens do modelo na sua 
 
 ### Posso usar o Skynet sem pagar pelas chamadas de modelo?
 
-O [app para Mac](/docs/guides/mac-app) executa o Skynet no seu próprio computador. Ele envia as chamadas de modelo pelo Claude Code ou pelo Codex, com sessão iniciada no seu Mac. O plano da sua CLI paga essas chamadas, então elas somam US$ 0 à execução.
+No [app para Mac](/docs/guides/mac-app), o Skynet não cobra nada pelas chamadas de modelo. O app executa o Skynet no seu próprio computador. A sua própria chave do fornecedor paga as chamadas de modelo. Um agente de código, como o proponente, pode rodar no Claude Code ou no Codex, com sessão iniciada no seu Mac. Nesse caso, o plano da sua CLI paga esse agente.
 
 ## Ferramentas e integrações
 

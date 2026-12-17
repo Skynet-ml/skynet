@@ -1,6 +1,6 @@
 [Alle Plattformen anzeigen](/download)
 
-Die Skynet-Mac-App führt Skynet auf Ihrem eigenen Computer aus. Sie sendet Modellaufrufe über eine Coding-CLI, die auf Ihrem Mac angemeldet ist. So bezahlt Ihr CLI-Tarif diese Aufrufe. Sie können die App auch mit Ihrem gehosteten Skynet-Konto verknüpfen.
+Die Skynet-Mac-App führt Skynet auf Ihrem eigenen Computer aus. Ihr eigener Anbieterschlüssel bezahlt die Modellaufrufe. Ein Coding-Agent, zum Beispiel der Proposer, kann über eine Coding-CLI laufen, die auf Ihrem Mac angemeldet ist. Dann bezahlt Ihr CLI-Tarif diesen Agenten. Sie können die App auch mit Ihrem gehosteten Skynet-Konto verknüpfen.
 
 ## Voraussetzungen
 
@@ -94,7 +94,7 @@ Vor dem Ersetzen speichert die App eine Sicherung der aktuellen Datenbank im Ord
 
 ## Lokale Durchläufe
 
-In der App laufen Modellaufrufe über die CLI auf Ihrem Mac. Das Modellmenü zeigt diesen Modus als **Lokal**. Der Hinweis lautet: „Dein Tarif bezahlt die Aufrufe, daher fügt dieses Modell dem Lauf 0 $ hinzu.“
+In der App nutzt das Optimierungsmodell Ihren eigenen Anbieterschlüssel. Das Modellmenü zeigt die Modelle der Schlüssel, die Sie gespeichert haben. Der Budgethinweis lautet: „Dein Anbieterschlüssel bezahlt die Modellaufrufe. Ein Coding-Agent in deinem CLI-Tarif nutzt diesen Tarif. Skynet berechnet nichts.“ Ohne gespeicherten Schlüssel ist das Menü leer, und der Hinweis lautet: „Füge einen Anbieterschlüssel hinzu, um ein Modell zu wählen. Dein Schlüssel bezahlt; Skynet berechnet nichts.“ Fügen Sie einen Schlüssel mit der Schaltfläche **Schlüssel verwalten** neben dem Hinweis hinzu.
 
 Die CLI-Namen in der App sind **Claude Code** und **Codex**.
 

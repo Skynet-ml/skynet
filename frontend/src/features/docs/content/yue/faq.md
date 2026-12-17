@@ -55,7 +55,7 @@ Skynet 用預付結餘。託管模型用量同加價，以及沙盒用量都會�
 
 ### 我可唔可以唔使為模型呼叫畀錢就運行 Skynet？
 
-[Mac 應用程式](/docs/guides/mac-app) 喺你自己部電腦運行 Skynet。佢經喺你部 Mac 登入咗嘅 Claude Code 或者 Codex 傳送模型呼叫。呢啲呼叫由你嘅 CLI 方案支付，所以呢啲呼叫喺運行入面嘅費用係 $0。
+喺 [Mac 應用程式](/docs/guides/mac-app) 入面，Skynet 唔會為模型呼叫收任何費用。應用程式喺你自己部電腦運行 Skynet。模型呼叫嘅費用由你自己嘅供應商金鑰支付。編程代理，例如提議器，可以喺你部 Mac 登入咗嘅 Claude Code 或者 Codex 上面運行。咁樣嗰個代理就由你嘅 CLI 方案支付。
 
 ## 工具同整合
 

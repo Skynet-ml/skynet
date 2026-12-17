@@ -55,7 +55,7 @@ Skynet은 선불 잔액을 사용합니다. 관리형 모델 사용량과 마크
 
 ### 모델 호출 비용 없이 Skynet을 실행할 수 있나요?
 
-[Mac 앱](/docs/guides/mac-app)은 내 컴퓨터에서 Skynet을 실행합니다. 모델 호출은 Mac에서 로그인한 Claude Code나 Codex를 통해 보냅니다. 이 호출 비용은 CLI 요금제가 부담하므로, 실행 비용에 $0가 추가됩니다.
+[Mac 앱](/docs/guides/mac-app)에서는 Skynet이 모델 호출 요금을 받지 않습니다. 앱은 내 컴퓨터에서 Skynet을 실행합니다. 모델 호출 비용은 내 공급자 키가 지불합니다. 제안자 같은 코딩 에이전트는 Mac에서 로그인한 Claude Code나 Codex에서 실행할 수 있습니다. 이때 그 에이전트 비용은 CLI 요금제가 부담합니다.
 
 ## 도구와 연동
 

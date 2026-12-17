@@ -1,6 +1,6 @@
 [Ver todas las plataformas](/download)
 
-La app de Skynet para Mac ejecuta Skynet en tu propio ordenador. Envía las llamadas a los modelos a través de una CLI de programación con la sesión iniciada en tu Mac, de modo que el plan de tu CLI paga esas llamadas. También puedes vincular la app a tu cuenta alojada de Skynet.
+La app de Skynet para Mac ejecuta Skynet en tu propio ordenador. Tu propia clave del proveedor paga las llamadas a los modelos. Un agente de código, como el proponente, puede ejecutarse en una CLI de programación con la sesión iniciada en tu Mac, y el plan de tu CLI lo paga. También puedes vincular la app a tu cuenta alojada de Skynet.
 
 ## Requisitos
 
@@ -94,7 +94,7 @@ Antes de reemplazar, la app guarda una copia de seguridad de la base de datos ac
 
 ## Ejecuciones locales
 
-En la app, las llamadas a los modelos pasan por la CLI de tu Mac. El menú de modelos muestra este modo como **Local**. La indicación dice: «Tu plan paga las llamadas, así que este modelo añade 0 $ a la ejecución.»
+En la app, el modelo de optimización usa tu propia clave del proveedor. El menú de modelos muestra los modelos de las claves que guardaste. La nota del presupuesto dice: «Tu clave del proveedor paga las llamadas al modelo. Un agente de código en tu plan de CLI usa ese plan. Skynet no cobra nada.» Si no guardaste ninguna clave, el menú está vacío y la indicación dice: «Añade una clave del proveedor para elegir un modelo. Paga tu clave; Skynet no cobra nada.» Añade una clave con el botón **Gestionar claves** junto a la indicación.
 
 Los nombres de las CLI en la app son **Claude Code** y **Codex**.
 

@@ -55,7 +55,7 @@ Skynet 使用预付余额。托管模型用量及加价和沙箱用量均按量�
 
 ### 我可以在不为模型调用付费的情况下运行 Skynet 吗？
 
-[Mac 应用](/docs/guides/mac-app)在你自己的电脑上运行 Skynet。它通过你在 Mac 上登录的 Claude Code 或 Codex 发送模型调用。这些调用由你的 CLI 套餐支付，因此不会给运行增加任何费用（$0）。
+在 [Mac 应用](/docs/guides/mac-app)中，Skynet 不对模型调用收取任何费用。应用在你自己的电脑上运行 Skynet。模型调用的费用由你自己的提供商密钥支付。编程代理（例如提议器）可以在你于 Mac 上登录的 Claude Code 或 Codex 上运行。此时该代理由你的 CLI 套餐支付。
 
 ## 工具与集成
 
