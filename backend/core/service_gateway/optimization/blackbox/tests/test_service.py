@@ -492,8 +492,6 @@ def test_run_scores_baseline_and_best_in_a_separate_final_run(fake_lm: FakeRefle
     }
     assert response.optimization_metadata["target"]["kind"] == "text"
     assert response.details["optimizer_best_score"] == 1.0
-    assert response.details["n_samples"] == len(fake_lm.history)
-    assert response.details["n_parse_failures"] == 0
 
     events = [event for event, _ in sink]
     assert events[-3:] == [PROGRESS_EVALUATION_STARTED, PROGRESS_BASELINE, PROGRESS_OPTIMIZED]
@@ -697,9 +695,11 @@ def test_a_stored_run_keeps_its_retired_stop_score_unless_the_file_sets_a_target
 
 def test_the_search_stops_when_the_score_reaches_the_outcome_target(fake_lm: FakeReflectionLM, tmp_path: Path) -> None:
     """A target that an early proposal reaches ends the search before the scorer-run cap does (SKY-691)."""
-    full = _run(_payload(), artifact_id="job-full", gepa_log_dir_path=str(tmp_path / "full"))
+    # The budget holds two full samples, so a run with no target goes on after the first.
+    budget = {"max_scorer_runs": 21}
+    full = _run(_payload(budget=budget), artifact_id="job-full", gepa_log_dir_path=str(tmp_path / "full"))
     stopped = _run(
-        _payload(),
+        _payload(budget=budget),
         artifact_id="job-stop",
         gepa_log_dir_path=str(tmp_path / "stop"),
         repo_snapshot={"outcome": {"target": 0.5, "require": {}}},

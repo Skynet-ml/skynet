@@ -1,19 +1,39 @@
 """Tests for the built-in optimizer programs on the SDK, with a fake model and a fake scorer (SKY-1295).
 
-No test uses the network or makes a paid call.
+The repository tests run a program on a real engine loop over a SQLite file, the local-filesystem object store and
+local subprocess boxes. No test uses the network or makes a paid call.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy import create_engine, select, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
+from core.billing.budgets import BudgetService
+from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
+from core.storage.object_store import LocalObjectStore
+from core.storage.step_log_store import StepLogStore
+from core.storage.tree_store import TreeEntry, TreeStore
+from core.storage.workspace_store import WorkspaceStore
+from core.worker.actors import User
+from core.worker.engine_loop import ROOT_AGENT_ID, EngineLoop
+
+from ..harness import GatewayConfig
+from ..native_runtime import NativeOptions
 from ..programs import best_of_n, gepa
-from ..protocol import EngineContext, EvalServer, Task
+from ..protocol import EngineContext, EvalServer, ModelReply, RepoSeed, Result, Task
+from ..registry import get_engine
+from ..sandbox import LocalSubprocessRuntime, SandboxSpec
+from ..sandbox_contract import SandboxSession
 from ..sdk_runner import ProgramEngine
+from ..tree_sandbox import RuntimeBoxSource
 
 
 def _server(max_evals: int, direction: str = "maximize") -> EvalServer:
@@ -36,8 +56,9 @@ class _Model:
 
     def __call__(self, prompt: Any) -> str:
         """Answer with the current candidate plus one ``x``."""
-        self.prompts.append(str(prompt))
-        current = re.search(r"## Current candidate\n```\n(.*?)\n```", str(prompt), re.DOTALL)
+        text = prompt if isinstance(prompt, str) else prompt[0]["content"]
+        self.prompts.append(text)
+        current = re.search(r"## Current candidate\n```\n(.*?)\n```", text, re.DOTALL)
         assert current is not None
         return f"```\n{current.group(1)}x\n```"
 
@@ -110,3 +131,319 @@ def test_gepa_with_no_budget_names_no_version(tmp_path: Path) -> None:
     engine = ProgramEngine("gepa", gepa.optimize, settings=_settings)
     result = engine.run(Task(seed_candidate="a", cases=[0]), _server(0), _context(_Model(), tmp_path))
     assert (result.best_candidate, result.best_score) == ("a", None)
+
+
+_RUN_ID = "run-1"
+_BOX_SPEC = SandboxSpec(lifetime_seconds=60, allowed_hosts=(), operation_key="op")
+_CASES = [{"case": 0}, {"case": 1}]
+_OPTIONS = NativeOptions(
+    runtime="docker",
+    model="m",
+    gateway=GatewayConfig(url="https://gw.example/v1", api_key="secret-key"),
+    max_token_cost=None,
+    repo={"editable_paths": ["answer.txt"], "readonly_paths": [], "constrained": False},
+)
+
+
+class _Stores:
+    """The database, step log and tree store of one run."""
+
+    def __init__(self, folder: Path) -> None:
+        """Create the database with a funded wallet for ``alice`` and the running job.
+
+        Args:
+            folder: Where the database and the objects live.
+        """
+        folder.mkdir(parents=True, exist_ok=True)
+        self.engine: Engine = create_engine(f"sqlite:///{folder / 'db.sqlite'}", connect_args={"timeout": 30})
+        Base.metadata.create_all(self.engine)
+        with Session(self.engine) as session:
+            session.add(
+                BillingCustomerModel(
+                    username="alice", stripe_customer_id="local-alice", balance_cents=10_000, grant_remaining=0
+                )
+            )
+            session.add(JobModel(optimization_id=_RUN_ID, username="alice", status="running", execution_generation=1))
+            session.commit()
+        self.step_log = StepLogStore(
+            self.engine, LocalObjectStore(folder / "objects"), "worker-1", flush_window_seconds=0.02
+        )
+        self.trees = TreeStore(self.step_log)
+        budgets = BudgetService(engine=self.engine)
+        budget = budgets.create("alice", 1_000, idempotency_key="workspace-budget")
+        budget = budgets.attach_to_job(budget.id, "alice", _RUN_ID, expected_revision=budget.revision)
+        self.user = User("alice", engine=self.engine, budgets=budgets)
+        WorkspaceStore(self.engine).set_budget(self.user.workspace().id, budget.id)
+        self.budget_generation = budget.generation
+
+    def tree(self, files: dict[str, str]) -> str:
+        """Store files as one tree.
+
+        Args:
+            files: The file text by name.
+
+        Returns:
+            The tree id.
+        """
+        entries = [TreeEntry(name, "file", self.trees.put_blob(_RUN_ID, text.encode())) for name, text in files.items()]
+        return self.trees.put_tree(_RUN_ID, entries)
+
+    def steps(self) -> list[tuple[int, str, int]]:
+        """Return the root agent's committed steps.
+
+        Returns:
+            ``(seq, kind, execution_generation)`` for each step, in order.
+        """
+        with Session(self.engine) as session:
+            rows = session.execute(
+                select(AgentStepModel.seq, AgentStepModel.kind, AgentStepModel.execution_generation)
+                .where(AgentStepModel.run_id == _RUN_ID, AgentStepModel.agent_id == ROOT_AGENT_ID)
+                .order_by(AgentStepModel.seq)
+            )
+            return [(row.seq, row.kind, row.execution_generation) for row in rows]
+
+    def new_generation(self) -> None:
+        """Move the job to generation 2, as the orphan sweep does after a worker dies."""
+        with Session(self.engine) as session:
+            session.execute(update(JobModel).where(JobModel.optimization_id == _RUN_ID).values(execution_generation=2))
+            session.commit()
+
+    def close(self) -> None:
+        """Close the step log and the database."""
+        self.step_log.close()
+        self.engine.dispose()
+
+
+@pytest.fixture
+def stores(tmp_path: Path) -> Iterator[_Stores]:
+    """Yield the stores of one run.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+
+    Yields:
+        The stores.
+    """
+    created = _Stores(tmp_path / "stores")
+    yield created
+    created.close()
+
+
+class _WorkerDiedError(BaseException):
+    """The worker dies in the middle of a call: like a kill, no handler of ``Exception`` sees it."""
+
+
+class _CountingSource(RuntimeBoxSource):
+    """Open a local box for each acquire, and count the boxes that it opens."""
+
+    def __init__(self, counter: dict[str, int]) -> None:
+        """Bind the source to a shared counter.
+
+        Args:
+            counter: Holds ``opened``.
+        """
+        super().__init__(LocalSubprocessRuntime(), _BOX_SPEC)
+        self.counter = counter
+
+    def acquire(self, agent_id: str, grants: Any) -> SandboxSession:
+        """Open a box and count it.
+
+        Args:
+            agent_id: The agent that runs the step.
+            grants: The step's grants.
+
+        Returns:
+            The box.
+        """
+        self.counter["opened"] += 1
+        return super().acquire(agent_id, grants)
+
+
+class _RepoHarness:
+    """A fake Proposer step on a real loop: one command step that runs ``command`` in the parent tree."""
+
+    def __init__(self, loop: EngineLoop, command: str, die_at: int | None = None) -> None:
+        """Bind the harness to the loop.
+
+        Args:
+            loop: The engine loop whose command steps the harness commits.
+            command: The shell command of each step.
+            die_at: The index of the step after whose commit the worker dies; ``None`` never dies.
+        """
+        self.loop = loop
+        self.command = command
+        self.die_at = die_at
+        self.calls = 0
+
+    def __call__(self, ctx: Any, task: str, tree_id: str, **_: Any) -> str:
+        """Edit the tree with one committed command step.
+
+        Args:
+            ctx: The engine context, not used.
+            task: The brief, not used.
+            tree_id: The parent tree.
+            **_: The step's session, not used.
+
+        Returns:
+            The edited tree.
+
+        Raises:
+            _WorkerDiedError: After the step at ``die_at`` commits.
+        """
+        _result, new_tree = self.loop.run(tree_id, self.command)
+        if self.calls == self.die_at:
+            raise _WorkerDiedError
+        self.calls += 1
+        return new_tree
+
+
+def _no_model(prompt: Any, tools: Any = None) -> ModelReply:
+    """Fail the test: on the loop every repository edit is a Proposer step, so no model call is made.
+
+    Args:
+        prompt: Not used.
+        tools: Not used.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("The program called the loop's model outside a Proposer step")
+
+
+def _repo_run(
+    stores: _Stores,
+    run_dir: Path,
+    engine: str,
+    *,
+    generation: int,
+    die_at: int | None = None,
+    command: str = "printf x >> answer.txt",
+    counter: dict[str, int] | None = None,
+) -> tuple[Result, dict[str, int], EngineLoop]:
+    """Run a built-in program on a repository, on an engine loop over local boxes and the fake harness.
+
+    Args:
+        stores: The run's stores.
+        run_dir: The loop's local folder.
+        engine: The engine id.
+        generation: The job's execution generation.
+        die_at: The harness step after which the worker dies.
+        command: The command of each harness step.
+        counter: The box counter; a new one when ``None``.
+
+    Returns:
+        The result, the box counter and the loop.
+    """
+    run = stores.user.workspace().start_run(
+        _RUN_ID,
+        step_log=stores.step_log,
+        execution_generation=generation,
+        budget_generation=stores.budget_generation,
+        grant_list_id="grants-1",
+        chunk_cents=10,
+        lease_slices=4,
+    )
+    counter = {"opened": 0} if counter is None else counter
+    loop = EngineLoop(
+        run,
+        engine=stores.engine,
+        trees=stores.trees,
+        candidates=_CountingSource(counter),
+        metrics=_CountingSource(counter),
+        model=_no_model,
+        model_max_cents=2,
+        run_dir=run_dir,
+    )
+    metric_tree = stores.tree({"metric.txt": "len"})
+
+    def score(loop: EngineLoop, candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
+        """Measure ``answer.txt`` of one version in a metric box.
+
+        Args:
+            loop: The engine loop.
+            candidate: The version's tree id.
+            case: Not used.
+
+        Returns:
+            The length of ``answer.txt`` and some feedback.
+        """
+        return loop.score(str(candidate), metric_tree, "wc -c < outputs/answer.txt"), {"feedback": "make it longer"}
+
+    seed = RepoSeed(stores.tree({"answer.txt": "a\n", "notes.txt": "n\n"}), editable_paths=("answer.txt",))
+    ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=_RepoHarness(loop, command, die_at=die_at))
+    result = get_engine(engine).run(Task("", cases=list(_CASES)), loop.server(score, max_evals=24), ctx)
+    return result, counter, loop
+
+
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n"])
+def test_a_repository_run_edits_with_proposer_steps_and_scores_in_boxes(
+    engine: str, stores: _Stores, tmp_path: Path
+) -> None:
+    """Run a program on a real loop: each edit is one Proposer step, and the program makes no model call.
+
+    Args:
+        engine: The engine id.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    result, _, loop = _repo_run(stores, tmp_path / "loop", engine, generation=1)
+
+    answer = loop.read_file(str(result.best_candidate), "answer.txt")
+    assert answer is not None
+    assert answer.startswith(b"a\nx")
+    assert result.best_score == len(answer)
+    assert "model" not in [kind for _, kind, _ in stores.steps()]
+
+
+@pytest.mark.parametrize("engine", ["gepa", "best_of_n"])
+def test_a_killed_program_replays_its_finished_calls_with_no_new_box(
+    engine: str, stores: _Stores, tmp_path: Path
+) -> None:
+    """Kill the worker after the second Proposer step commits, and restart the program on the same step log.
+
+    The finished calls replay from the step log: the restart opens only the boxes that a clean run opens after
+    them, and no call makes a model call (SKY-1295 acceptance).
+
+    Args:
+        engine: The engine id.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    clean_stores = _Stores(tmp_path / "clean")
+    try:
+        clean, clean_boxes, _ = _repo_run(clean_stores, tmp_path / "clean-loop", engine, generation=1)
+        clean_steps = [kind for _, kind, _ in clean_stores.steps()]
+    finally:
+        clean_stores.close()
+
+    killed_boxes = {"opened": 0}
+    with pytest.raises(_WorkerDiedError):
+        _repo_run(stores, tmp_path / "loop", engine, generation=1, die_at=1, counter=killed_boxes)
+    committed = len(stores.steps())
+    stores.new_generation()
+    resumed, resumed_boxes, _ = _repo_run(stores, tmp_path / "loop", engine, generation=2)
+
+    # A tree id is the hash of its content, so the two databases give the same ids.
+    assert resumed.best_candidate == clean.best_candidate
+    assert resumed.best_score == clean.best_score
+    steps = stores.steps()
+    assert [kind for _, kind, _ in steps] == clean_steps
+    assert [generation for _, _, generation in steps] == [1] * committed + [2] * (len(steps) - committed)
+    # Each box of the killed run served a committed step, and the restart opens none for those steps.
+    assert killed_boxes["opened"] > 0
+    assert killed_boxes["opened"] + resumed_boxes["opened"] == clean_boxes["opened"]
+
+
+def test_a_proposer_step_that_breaks_a_path_rule_gives_no_version(stores: _Stores, tmp_path: Path) -> None:
+    """A step that removes a file outside the editable paths gives no version, so no scorer run is paid for it.
+
+    Args:
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    result, _, loop = _repo_run(
+        stores, tmp_path / "loop", "best_of_n", generation=1, command="printf x >> answer.txt && rm notes.txt"
+    )
+
+    assert loop.read_file(str(result.best_candidate), "notes.txt") == b"n\n"
+    assert result.best_score is None

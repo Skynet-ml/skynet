@@ -27,10 +27,9 @@ from ...unified.split import CaseSplits, split_cases
 from .. import repo_tree
 from .. import service as service_mod
 from ..autoresearch import AutoResearchEngine
-from ..best_of_n import BestOfNEngine
-from ..gepa_engine import GepaEngine
 from ..harness import GatewayConfig
 from ..protocol import Result, Task
+from ..sdk_runner import ProgramEngine
 from ..shinka_evolve import ShinkaEvolveEngine
 from .mocks import FakeReflectionLM
 
@@ -39,8 +38,7 @@ HELDOUT_EXPECTED = "HELDOUT_EXPECTED_9b02fa"
 MARKERS = (HELDOUT_INPUT, HELDOUT_EXPECTED)
 _PATCH = "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
 _ENGINE_CLASSES = (
-    GepaEngine,
-    BestOfNEngine,
+    ProgramEngine,
     AutoResearchEngine,
     ShinkaEvolveEngine,
 )

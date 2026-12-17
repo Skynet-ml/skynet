@@ -28,12 +28,11 @@ from gepa.core.result import GEPAResult
 from gepa.core.state import GEPAState
 from gepa.gepa_launcher import EngineConfig, GEPAConfig, ReflectionConfig, TrackingConfig, optimize_anything
 
-from .....billing.usage_tags import usage_scope
-from ...trajectory import current_proposal_iteration
 from ..feedback import FEEDBACK_KEY, SCORES_KEY, STR_CANDIDATE_KEY, gepa_side_info
 from ..native_engines import record_text
-from ..protocol import UNSCORED, BudgetExhaustedError, engine_score, fill_unscored
+from ..protocol import RUN_FAILED_STATUS, STATUS_KEY, UNSCORED, BudgetExhaustedError, engine_score, fill_unscored
 from ..sdk_runner import OptimizerSdk
+from ..upstream import GEPA_SOURCE
 
 logger = logging.getLogger(__name__)
 # GEPA's reflective records for one proposal; the brief shows the first few.
@@ -67,6 +66,7 @@ class _Scores:
         self.sdk = sdk
         self.sign = -1.0 if sdk.input["direction"] == "minimize" else 1.0
         self.failed: set[str] = set()
+        self.run_failed: set[str] = set()
 
     def pairs(self, pairs: list[tuple[str, Any]]) -> list[tuple[float | None, dict[str, Any]]]:
         """Run and score each ``(candidate, case)`` pair with one ``run`` call and one ``eval`` call.
@@ -78,11 +78,9 @@ class _Scores:
             One engine-scale score (``None`` after a failure) and side information for each pair.
         """
         items = [{"candidate": candidate, **(case or {})} for candidate, case in pairs]
-        # The run record keys a GEPA version's calls by the iteration that proposed it, as its candidate event does.
-        with usage_scope(candidate=current_proposal_iteration()):
-            runs = self.sdk.run(items)
-            done = [index for index, run in enumerate(runs) if "run" in run]
-            scores = self.sdk.eval([{"run": runs[index]["run"]} for index in done])
+        runs = self.sdk.run(items)
+        done = [index for index, run in enumerate(runs) if "run" in run]
+        scores = self.sdk.eval([{"run": runs[index]["run"]} for index in done])
         results: list[tuple[float | None, dict[str, Any]]] = [
             (None, {"error": str(run.get("error", "")), FEEDBACK_KEY: str(run.get("error", ""))}) for run in runs
         ]
@@ -93,10 +91,13 @@ class _Scores:
                     info[SCORES_KEY] = answer[SCORES_KEY]
                 results[index] = (self.sign * float(answer["score"]), info)
             else:
-                results[index] = (None, {"error": str(answer.get("error", "")), FEEDBACK_KEY: answer.get("error", "")})
-        for (candidate, _), (score, _) in zip(pairs, results, strict=True):
+                text = str(answer.get("error", ""))
+                results[index] = (None, {"error": text, FEEDBACK_KEY: text, STATUS_KEY: answer.get("status")})
+        for (candidate, _), (score, info) in zip(pairs, results, strict=True):
             if score is None:
                 self.failed.add(candidate)
+                if info.get(STATUS_KEY) == RUN_FAILED_STATUS:
+                    self.run_failed.add(candidate)
         return results
 
     def batch(self, pairs: list[tuple[str, Any]]) -> list[tuple[float, dict[str, Any]]]:
@@ -122,9 +123,12 @@ class _Scores:
             case: The case, or ``None``.
 
         Returns:
-            The score, :data:`UNSCORED` after a failure, and side information.
+            The score, :data:`UNSCORED` after a failure, and side information. A version with a failed ``[run]``
+            entry on any case scored so far also gets :data:`UNSCORED`, as a batch gives it (SKY-751).
         """
         ((score, info),) = self.pairs([(candidate, case)])
+        if candidate in self.run_failed:
+            return UNSCORED, gepa_side_info(info)
         return engine_score(score), gepa_side_info(info)
 
 
@@ -140,6 +144,17 @@ class _Proposer:
         """
         self.sdk = sdk
         self.session = session
+        self.failure: Exception | None = None
+        self.cost_usd = 0.0
+
+    @property
+    def total_cost(self) -> float:
+        """Return the USD cost of this proposer's steps, which GEPA's reflection cost stopper reads.
+
+        Returns:
+            The spend of the session that the last edit reported; a text run reports none.
+        """
+        return self.cost_usd
 
     def __call__(
         self,
@@ -157,15 +172,29 @@ class _Proposer:
             **_: GEPA's other proposer arguments, not used.
 
         Returns:
-            The component's new id, or an empty mapping when the Proposer failed or changed nothing, so GEPA skips
+            The component's new id, or an empty mapping when the edit gave an error or changed nothing, so GEPA skips
             the proposal and pays no minibatch for a copy of the parent.
+
+        Raises:
+            Exception: An error that leaves the step call, such as the loop's stop or a spending budget stop. The
+                proposer keeps it, and the program raises it after GEPA returns.
         """
+        if self.failure is not None:
+            raise self.failure
         key = (components_to_update or list(candidate)[:1])[0]
         records = list(reflective_dataset.get(key) or [])[:FEEDBACK_RECORDS]
         notes = [record_text(record) for record in records] or ["No feedback was recorded."]
-        (made,) = self.sdk.edit(
-            [{"parents": [candidate[key]], "instruction": INSTRUCTION, "context": notes, "session": self.session}]
-        )
+        try:
+            (made,) = self.sdk.edit(
+                [{"parents": [candidate[key]], "instruction": INSTRUCTION, "context": notes, "session": self.session}]
+            )
+        except Exception as error:
+            # GEPA logs every proposer error and retries the proposal, which pays for the Proposer step again and
+            # hides a bug, so each error ends the run. A replay raises the committed error at the same step.
+            self.failure = error
+            raise
+        if isinstance(made.get("session_cost_usd"), int | float):
+            self.cost_usd = float(made["session_cost_usd"])
         if "candidate" not in made or made.get("unchanged"):
             return {}
         return {key: made["candidate"]}
@@ -176,20 +205,22 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
 
     Args:
         sdk: The optimizer SDK. ``sdk.input`` holds ``baseline``, ``cases``, ``val_cases``, ``budget.evals``,
-            ``direction``, ``stop_at_score``, ``seed`` and ``run_dir`` (GEPA's state folder).
+            ``direction``, ``stop_at_score``, ``seed``, ``run_dir`` (GEPA's state folder) and
+            ``proposer_budget_usd`` (the Proposer spend at which GEPA stops, or ``None``).
 
     Returns:
         ``{"best": <id>, "score": <validation mean>, "selection_scope": "validation"}``, or ``{"best": None}`` when
         GEPA stopped before it scored a version.
     """
     params = sdk.input
-    if params["budget"]["evals"] <= 0 or params["baseline"] is None:
+    if params["budget"]["evals"] <= 0:
         return {"best": None}
     run_dir = Path(params["run_dir"]) / "gepa"
     shutil.rmtree(run_dir, ignore_errors=True)
     run_dir.mkdir(parents=True, exist_ok=True)
     scores = _Scores(sdk)
-    stop_callbacks: list[Any] = []
+    proposer = _Proposer(sdk, f"gepa:{Path(params['run_dir']).name}")
+    stop_callbacks: list[Any] = [lambda _state: proposer.failure is not None]
     stop_at = params.get("stop_at_score")
     if stop_at is not None:
         # GEPA ranks a version by the mean with each failed case filled; such a version must not stop the run.
@@ -205,15 +236,16 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
             run_dir=str(run_dir),
             seed=params.get("seed", 0),
             max_metric_calls=params["budget"]["evals"],
+            # GEPA's cost stopper reads the proposer's ``total_cost``, so an Auto lane stops at its share of the
+            # Proposer budget (SKY-1093).
+            max_reflection_cost=params.get("proposer_budget_usd"),
             # The batch evaluator is GEPA's only scoring path, and it scores a batch in one call.
             parallel=False,
             display_progress_bar=False,
         ),
-        reflection=ReflectionConfig(
-            reflection_lm=None, custom_candidate_proposer=_Proposer(sdk, f"gepa:{Path(params['run_dir']).name}")
-        ),
+        reflection=ReflectionConfig(reflection_lm=None, custom_candidate_proposer=proposer),
         tracking=TrackingConfig(logger=_JobLogger()),
-        stop_callbacks=stop_callbacks or None,
+        stop_callbacks=stop_callbacks,
     )
     kwargs: dict[str, Any] = {
         "seed_candidate": params["baseline"],
@@ -232,13 +264,59 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
     except BudgetExhaustedError:
         # GEPA checks its call limit between batches, so its last batch can hit the scorer budget first.
         result = _from_state(run_dir, seed=params.get("seed", 0))
+    if proposer.failure is not None:
+        # GEPA logs a proposer's error and goes on, so the stop comes back here.
+        raise proposer.failure
     if result is None:
         return {"best": None}
     best = _version(result.best_candidate)
-    value = result.val_aggregate_scores[result.best_idx]
+    metadata = {
+        "upstream_source": GEPA_SOURCE,
+        "candidates": len(result.candidates),
+        "gepa_metric_calls": result.total_metric_calls,
+        "candidate_tree": _candidate_tree(result, scores.sign),
+    }
+    value = _metric(result.val_aggregate_scores[result.best_idx], scores.sign)
+    if value is None:
+        return {"best": best, "metadata": metadata}
+    return {"best": best, "score": value, "selection_scope": "validation", "metadata": metadata}
+
+
+def _metric(value: float | None, sign: float) -> float | None:
+    """Turn GEPA's validation mean into the metric's own score.
+
+    Args:
+        value: GEPA's engine-scale mean; ``-inf`` or :data:`UNSCORED` when a case of the version failed.
+        sign: ``-1`` for a minimize run, else ``1``.
+
+    Returns:
+        The score, or ``None`` when it is missing or not finite.
+    """
     if value is None or not math.isfinite(value) or value == UNSCORED:
-        return {"best": best}
-    return {"best": best, "score": scores.sign * float(value), "selection_scope": "validation"}
+        return None
+    return sign * float(value)
+
+
+def _candidate_tree(result: GEPAResult[Any, Any], sign: float) -> list[dict[str, Any]]:
+    """Flatten GEPA's lineage into nodes for the run result.
+
+    Args:
+        result: The finished or state-recovered result.
+        sign: ``-1`` for a minimize run, else ``1``.
+
+    Returns:
+        One node for each version, in discovery order: its id, the indices of the versions it came from (``None``
+        for the baseline), its validation mean in the metric's scale and the scorer-call count at discovery.
+    """
+    return [
+        {
+            "candidate": _version(candidate),
+            "parents": [None if parent is None else int(parent) for parent in result.parents[index]],
+            "val_score": _metric(result.val_aggregate_scores[index], sign),
+            "discovery_evals": int(result.discovery_eval_counts[index]),
+        }
+        for index, candidate in enumerate(result.candidates)
+    ]
 
 
 def _from_state(run_dir: Path, *, seed: int) -> GEPAResult[Any, Any] | None:

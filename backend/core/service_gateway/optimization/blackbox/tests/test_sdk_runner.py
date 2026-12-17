@@ -70,8 +70,9 @@ def test_program_engine_returns_the_version_the_program_names() -> None:
     assert result.total_evals == 4
     assert (PROGRESS_SDK_LOG, {"event": "done", "fields": {"versions": 2}}) in events
     announced = [data for kind, data in events if kind == "candidate"]
-    assert [event["candidate_id"] for event in announced] == [candidate_id("abc"), candidate_id("ab")]
-    assert announced[0]["parent_id"] == candidate_id("a")
+    # The baseline is number 0; it was never scored, so each version is a root of the tree.
+    assert [event["candidate_id"] for event in announced] == ["1", "2"]
+    assert announced[0]["parent_id"] is None
 
 
 def test_input_names_the_baseline_and_the_cases() -> None:
@@ -116,7 +117,7 @@ def test_metric_error_is_an_eval_error() -> None:
     runner = StepRunner(Task(seed_candidate="bad", cases=[0]), _server(), _context([]))
     sdk = WorkerSdk(runner)
     (run,) = sdk.run([{"candidate": runner.baseline, "case": 0}])
-    assert sdk.eval([{"run": run["run"]}]) == [{"error": "boom"}]
+    assert sdk.eval([{"run": run["run"]}]) == [{"error": "boom", "status": "metric_error"}]
 
 
 def test_finished_call_id_is_not_run_again() -> None:

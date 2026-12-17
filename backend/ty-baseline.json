@@ -17495,32 +17495,6 @@
         "lineCount": 1
       }
     ],
-    "core/service_gateway/optimization/blackbox/best_of_n.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 51,
-        "endColumn": 103,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 47,
-        "endColumn": 69,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 13,
-        "endColumn": 81,
-        "lineCount": 1
-      },
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 15,
-        "endColumn": 26,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/optimization/blackbox/classification.py": [
       {
         "rule": "invalid-explicit-return",
@@ -17568,56 +17542,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 8,
         "endColumn": 19,
-        "lineCount": 1
-      }
-    ],
-    "core/service_gateway/optimization/blackbox/gepa_engine.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 53,
-        "endColumn": 87,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 55,
-        "endColumn": 74,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-callable",
-        "startColumn": 24,
-        "endColumn": 59,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 30,
-        "endColumn": 48,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 31,
-        "endColumn": 50,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-callable",
-        "startColumn": 28,
-        "endColumn": 70,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-callable",
-        "startColumn": 23,
-        "endColumn": 105,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 45,
         "lineCount": 1
       }
     ],
@@ -18527,14 +18451,6 @@
         "lineCount": 1
       }
     ],
-    "core/service_gateway/optimization/blackbox/tests/test_best_of_n.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 19,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/optimization/blackbox/tests/test_classification.py": [
       {
         "rule": "invalid-argument-type",
@@ -18592,44 +18508,6 @@
         "rule": "not-subscriptable",
         "startColumn": 11,
         "endColumn": 53,
-        "lineCount": 1
-      }
-    ],
-    "core/service_gateway/optimization/blackbox/tests/test_gepa_engine.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 19,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 39,
-        "endColumn": 83,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 25,
         "lineCount": 1
       }
     ],

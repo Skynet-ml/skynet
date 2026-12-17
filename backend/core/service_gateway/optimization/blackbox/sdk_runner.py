@@ -40,14 +40,17 @@ from typing import Any, Protocol
 
 from openascent.optimize import HISTORY_STEPS, MEMORY_OPS, call_id
 
+from ....billing.usage_tags import usage_scope
 from ....exceptions import ServiceError
 from ....models.blackbox import UNCAPPED_PLAN_RUNS
 from ....sandbox.trees import BoxFailureError, TreeRejectedError
 from ....storage.step_log_store import OBJECT_ID
 from ..budget_stop import BudgetReached
-from .feedback import FEEDBACK_KEY, SCORES_KEY, emit_candidate, scorer_feedback_text
+from .feedback import FEEDBACK_KEY, SCORES_KEY, emit_candidate, emit_scorer_feedback, scorer_feedback_text
 from .harness_bridge import hashed_kind
 from .protocol import (
+    METRIC_ERROR,
+    RUN_FAILED_STATUS,
     BudgetExhaustedError,
     Candidate,
     EngineContext,
@@ -57,8 +60,10 @@ from .protocol import (
     SideInfo,
     Task,
     candidate_key,
+    is_run_failed,
+    step_entry_refusal,
 )
-from .repo_tree import patch_paths, with_git_headers
+from .repo_tree import EXPLOITS_DIR, inside, is_bytecode_cache, patch_paths, with_git_headers
 from .sdk_journal import SdkJournal
 
 logger = logging.getLogger(__name__)
@@ -149,16 +154,20 @@ class StepRunner:
         self.journal = SdkJournal()
         self.values: dict[str, Candidate] = {}
         self._parents: dict[str, str | None] = {}
-        self._generation: dict[str, int] = {}
+        # The frontend orders versions by number, and the run record keys a version's calls by it, so each
+        # candidate gets the next number when it is first made; an edit that makes no new candidate leaves a gap.
+        self._numbers: dict[str, int] = {}
+        self._next_number = 0
         self._runs: dict[str, dict[str, Any]] = {}
         self._train_scores: dict[str, dict[int, float | None]] = {}
-        self._announced: set[str] = set()
-        self._edits = 0
+        self._announced: dict[str, int] = {}
         self.events: list[dict[str, Any]] = []
         self.notes: dict[str, Any] = {}
         self.repo = ctx.proposer is not None and ctx.repo_seed is not None
-        baseline = _start_tree(task, ctx) if self.repo else task.seed_candidate
-        self.baseline = None if baseline is None else self._register(baseline, None)
+        # A text run with no starting point edits from empty text, so every program has a parent for its first edit;
+        # the empty text is never the run's result unless it scored.
+        self.seedless = not self.repo and task.seed_candidate is None
+        self.baseline = self._register(_start_tree(task, ctx) if self.repo else task.seed_candidate or "", None)
         self.input: dict[str, Any] = {
             "baseline": self.baseline,
             "cases": len(task.cases),
@@ -262,7 +271,8 @@ class StepRunner:
         if key not in self.values:
             self.values[key] = value
             self._parents[key] = parent
-            self._generation[key] = 0 if parent is None else self._generation.get(parent, 0) + 1
+            self._numbers[key] = self._next_number
+        self._next_number = max(self._next_number, self._numbers[key] + 1)
         return key
 
     def _edit(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -285,16 +295,69 @@ class StepRunner:
         instruction = item.get("instruction") or ""
         if not isinstance(instruction, str):
             raise SdkItemError("instruction must be text.")
-        self._edits += 1
         brief = self._brief(values, instruction, item.get("context"))
+        number = self._next_number
+        # A model call is keyed by the number of the candidate it makes.
+        self._next_number += 1
         if self.repo:
             session = item.get("session")
-            made: Candidate = self.ctx.propose(brief, str(values[0]), session=None if session is None else str(session))
+            with usage_scope(candidate=str(number)):
+                made: Candidate = self.ctx.propose(
+                    brief, str(values[0]), session=None if session is None else str(session)
+                )
+            refusal = self._rule_refusal(str(values[0]), str(made))
+            if refusal is not None:
+                # A step that breaks a path rule gives no version, so no scorer run is paid for it.
+                logger.info("A Proposer step broke the editing rules: %s", refusal)
+                raise SdkItemError(f"The edit broke the editing rules: {refusal}")
         else:
-            made = _parse_reply(self.ctx.reflection_lm(brief), values[0])
+            with usage_scope(candidate=str(number)):
+                reply = self.ctx.reflection_lm([{"role": "user", "content": brief}])
+            made = _parse_reply(reply, values[0])
+        if candidate_id(made) not in self.values:
+            self._next_number = number
         key = self._register(made, parents[0])
         unchanged = key == parents[0]
-        return {"candidate": key, "summary": "unchanged" if unchanged else "new version", "unchanged": unchanged}
+        answer: dict[str, Any] = {
+            "candidate": key,
+            "summary": "unchanged" if unchanged else "new version",
+            "unchanged": unchanged,
+        }
+        if self.repo and self.ctx.proposer_token_budget_usd is not None:
+            # A program with a Proposer cost limit, such as GEPA's reflection cost stopper, reads the spend of its
+            # session; an Auto lane stops at its share of the Proposer budget (SKY-1093).
+            session = item.get("session")
+            answer["session_cost_usd"] = self.ctx.propose_cost_usd(None if session is None else str(session))
+        return answer
+
+    def _rule_refusal(self, parent: str, new_tree: str) -> str | None:
+        """Explain how a Proposer step broke the run's path rules.
+
+        File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the
+        full ``(mode, object_id)`` entries. Python bytecode in a ``__pycache__`` folder is skipped: running the entry
+        module writes it, and the scored patch leaves it out.
+
+        Args:
+            parent: The tree the step started from.
+            new_tree: The tree the step left.
+
+        Returns:
+            The reason, or ``None`` when every changed entry keeps the rules or the run cannot list tree entries.
+            Hidden paths never appear, because ``tree_entries`` leaves them out.
+        """
+        if new_tree == parent or self.ctx.tree_entries is None:
+            return None
+        assert self.ctx.repo_seed is not None
+        seed = self.ctx.repo_seed
+        before, after = (
+            {path: entry for path, entry in self.ctx.tree_entries(tree).items() if not is_bytecode_cache(path)}
+            for tree in (parent, new_tree)
+        )
+        refusal = step_entry_refusal(before, after, lambda path: _path_problem(seed, path) is None)
+        if refusal is None:
+            return None
+        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+        return " ".join([refusal, *(problem for path in changed if (problem := _path_problem(seed, path)))])
 
     def _run(self, item: dict[str, Any]) -> dict[str, Any]:
         """Run one candidate on one case: one scorer call through the eval server.
@@ -319,7 +382,24 @@ class StepRunner:
             raise SdkItemError("This run has cases: a run item needs a case index.")
         if case is not None and (isinstance(case, bool) or not isinstance(case, int) or not 0 <= case < len(cases)):
             raise SdkItemError(f"case must be an index from 0 to {len(cases) - 1}.")
-        score, side_info = self.server.evaluate(value, None if case is None else cases[case])
+        number = self._numbers[str(candidate)]
+        if self.ctx.check_budget is not None:
+            self.ctx.check_budget()
+        # The baseline comes from no edit, so its calls stay run-wide.
+        with usage_scope(candidate=None if candidate == self.baseline else str(number)):
+            score, side_info = self.server.evaluate(value, None if case is None else cases[case])
+        if self.ctx.check_budget is not None:
+            self.ctx.check_budget()
+        # The display id of a case is its index in the train cases and then the validation cases, so the tree drawer
+        # pairs the scorer's notes with the case's score cell.
+        shown = "?" if case is None else str(case if split == "train" else len(self.task.cases) + case)
+        emit_scorer_feedback(
+            self.ctx.progress_callback,
+            example_id=shown,
+            score=score,
+            side_info=side_info,
+            iteration=None if candidate == self.baseline else number,
+        )
         key = f"r{len(self._runs) + 1}"
         self._runs[key] = {"score": score, "side_info": side_info}
         if split == "train":
@@ -333,10 +413,12 @@ class StepRunner:
             item: ``{"run": <id>}``.
 
         Returns:
-            ``{"score", "feedback", "scores"}`` with the metric's own score.
+            ``{"score", "feedback", "scores"}`` with the metric's own score. A run with no score gets
+            ``{"error": <text>, "status": <status>}``; the status tells a failed ``[run]`` entry (``run_failed``,
+            SKY-751) from a metric error.
 
         Raises:
-            SdkItemError: When the run does not exist or its metric failed.
+            SdkItemError: When the run does not exist.
         """
         name = item.get("run")
         run = self._runs.get(name) if isinstance(name, str) else None
@@ -344,7 +426,10 @@ class StepRunner:
             raise SdkItemError(f"There is no run {name!r}.")
         side_info: SideInfo = run["side_info"]
         if run["score"] is None:
-            raise SdkItemError(str(side_info.get("error") or side_info.get(FEEDBACK_KEY) or "metric_error"))
+            return {
+                "error": str(side_info.get("error") or side_info.get(FEEDBACK_KEY) or METRIC_ERROR),
+                "status": RUN_FAILED_STATUS if is_run_failed(side_info) else METRIC_ERROR,
+            }
         answer: dict[str, Any] = {"score": self.server.raw_score(run["score"])}
         feedback = scorer_feedback_text(side_info)
         if feedback:
@@ -434,6 +519,24 @@ class StepRunner:
             self.ctx.progress_callback(PROGRESS_SDK_LOG, {"event": event, "fields": fields})
         return {}
 
+    def completed_best(self) -> tuple[str, float] | None:
+        """Return the candidate with the best mean over every train case, among those with no failed case.
+
+        The eval server's best running mean mixes minibatch and full-split scores, so a stopped program's result is
+        a candidate that every train case scored.
+
+        Returns:
+            The candidate id and its engine-scale train mean, or ``None`` when no candidate completed the train cases.
+        """
+        means: list[tuple[str, float]] = []
+        for key, scores in self._train_scores.items():
+            values = [value for value in scores.values() if value is not None]
+            if key in self._announced and len(values) == len(scores):
+                means.append((key, sum(values) / len(values)))
+        if not means:
+            return None
+        return max(means, key=lambda pair: pair[1])
+
     def _train_scored(self, candidate: str, case: int, score: float | None) -> None:
         """Count one train score, and announce the candidate once every train case has a score.
 
@@ -446,21 +549,25 @@ class StepRunner:
         scores[case] = score
         if candidate in self._announced or len(scores) < max(1, len(self.task.cases)):
             return
-        self._announced.add(candidate)
-        # A version with a metric error on any case has no score (SKY-350), and the event carries a number.
-        known = [(index, value) for index, value in sorted(scores.items()) if value is not None]
-        if len(known) < len(scores):
-            return
+        # The tree links a version to its parent only when the parent is a node of the tree.
+        parent = self._parents.get(candidate)
+        generation = self._announced[parent] + 1 if parent in self._announced else 0
+        self._announced[candidate] = generation
+        number = self._numbers[candidate]
+        # A version with a metric error on any case has no score (SKY-350): its node shows none.
+        crashed = any(value is None for value in scores.values())
+        known = [(str(index), value) for index, value in sorted(scores.items()) if value is not None]
         emit_candidate(
             self.ctx.progress_callback,
-            candidate_id=candidate,
-            parent_id=self._parents.get(candidate),
-            generation=self._generation.get(candidate, 0),
-            score=sum(value for _, value in known) / len(known),
-            per_example=[(str(index), value) for index, value in known] if self.task.cases else [],
+            candidate_id=str(number),
+            parent_id=str(self._numbers[parent]) if parent in self._announced else None,
+            generation=generation,
+            score=None if crashed else sum(value for _, value in known) / len(known),
+            per_example=known if self.task.cases and not crashed else [],
             candidate=self.values[candidate],
             discovered_at_evals=self.server.used,
-            iteration=self._edits,
+            # The baseline comes from no edit, so it pairs with no model call.
+            iteration=None if candidate == self.baseline else number,
         )
 
     def _brief(self, parents: list[Candidate], instruction: str, context: Any) -> str:
@@ -639,6 +746,13 @@ class ProgramEngine:
             ServiceError: When nothing was scored and the run has no seed.
             BudgetReached: When the spending budget stops the run; it carries the best version so far.
         """
+        options = ctx.native_options
+        if (
+            options is not None
+            and options.repo is not None
+            and not (ctx.proposer is not None and ctx.repo_seed is not None)
+        ):
+            raise ServiceError(f"The {self.name} optimizer runs a repository only on the worker engine loop.")
         extra = self._settings(task, ctx) if self._settings is not None else None
         runner = StepRunner(task, server, ctx, input_extra=extra)
         try:
@@ -648,8 +762,13 @@ class ProgramEngine:
             output = None
         except BudgetReached as stop:
             # The spending budget stopped the run; the service publishes the best version so far.
-            if stop.result is None and server.best_candidate is not None:
+            if stop.result is None and runner.completed_best() is not None:
                 stop.result = program_result(runner, None)
+                stop.evidence.update(
+                    selection_scope="training",
+                    final_evaluation_completed=False,
+                    final_evaluation_reason="budget_reached",
+                )
             raise
         result = program_result(runner, output)
         result.metadata.setdefault("engine", self.name)
@@ -674,6 +793,8 @@ def program_result(runner: StepRunner, output: Any) -> Result:
     """
     server = runner.server
     metadata: dict[str, Any] = {"sdk_calls": runner.journal.finished}
+    if isinstance(output, dict) and isinstance(output.get("metadata"), dict):
+        metadata.update(_engine_metadata(runner, output["metadata"]))
     best_id = output.get("best") if isinstance(output, dict) else None
     if isinstance(best_id, str) and best_id in runner.values:
         assert isinstance(output, dict)
@@ -685,18 +806,47 @@ def program_result(runner: StepRunner, output: Any) -> Result:
         else:
             best_score = server.mean_score(best)
         return Result(best_candidate=best, best_score=best_score, total_evals=server.used, metadata=metadata)
-    if server.best_candidate is not None:
+    completed = runner.completed_best()
+    if completed is not None:
         return Result(
-            best_candidate=server.best_candidate,
-            best_score=server.best_score,
+            best_candidate=runner.values[completed[0]],
+            best_score=completed[1],
             total_evals=server.used,
             metadata=metadata,
         )
-    if runner.baseline is None:
-        raise ServiceError("The optimizer stopped before it scored any version.")
+    if runner.seedless:
+        raise ServiceError("The optimizer stopped before producing a fully evaluated candidate.")
     return Result(
         best_candidate=runner.values[runner.baseline], best_score=None, total_evals=server.used, metadata=metadata
     )
+
+
+def _engine_metadata(runner: StepRunner, extra: dict[str, Any]) -> dict[str, Any]:
+    """Copy a built-in program's metadata into the result, with each candidate id of its tree as its value.
+
+    A program gives scores in the metric's own scale; the result metadata keeps engine-scale scores, as the service
+    turns them back (``_raw_engine_scores``).
+
+    Args:
+        runner: The run's step runner.
+        extra: The program's ``metadata``; its ``candidate_tree`` nodes name candidates by id.
+
+    Returns:
+        The metadata for the result.
+    """
+    metadata = dict(extra)
+    nodes = metadata.pop("candidate_tree", None)
+    if isinstance(nodes, list):
+        metadata["candidate_tree"] = [
+            {
+                **node,
+                "candidate": runner.values[node["candidate"]],
+                "val_score": runner.server.raw_score(node.get("val_score")),
+            }
+            for node in nodes
+            if isinstance(node, dict) and node.get("candidate") in runner.values
+        ]
+    return metadata
 
 
 def _parse_reply(reply: str, parent: Candidate) -> Candidate:
@@ -800,6 +950,39 @@ def _visible(seed: RepoSeed, path: str) -> bool:
         ``True`` when the brief may name the path.
     """
     return hashed_kind(seed.hidden_hashes, path) is None
+
+
+def _path_problem(seed: RepoSeed, path: str) -> str | None:
+    """Explain how changing ``path`` breaks the run's path rules.
+
+    Args:
+        seed: The run's repository seed and path rules.
+        path: A repository-relative path that a Proposer step added, changed or removed.
+
+    Returns:
+        The reason, or ``None`` when the path is editable.
+    """
+    parts = path.split("/")
+    # A case-insensitive file system writes ``.GIT/config`` into the ``.git`` folder.
+    if path.startswith("/") or any(part in ("", ".", "..") or part.casefold() == ".git" for part in parts):
+        return f"'{path}' is not a path inside the repository."
+    # This check comes before the hidden check, so a hidden path outside the editable paths gets the same answer as
+    # any other path there, and the answer does not show that it is hidden (SKY-353).
+    if not inside(path, seed.editable_paths):
+        return f"'{path}' is outside the editable paths."
+    folded, exploits = path.casefold(), EXPLOITS_DIR.casefold()
+    # A file at a parent of the exploits folder, such as ``.optimize``, would block the hidden suite too.
+    if not _visible(seed, path) or inside(folded, [exploits]) or exploits.startswith(folded + "/"):
+        # Generic text: the Proposer must not learn where the hidden files live (SKY-353).
+        return f"'{path}' may not be changed."
+    if any(root.startswith(path + "/") for root in (*seed.constrained_paths, *seed.readonly_paths)):
+        # A file at a parent of a protected or read-only path replaces that path.
+        return f"'{path}' may not be changed."
+    if inside(path, seed.constrained_paths):
+        return f"'{path}' is protected by the repository rules ([paths] protected)."
+    if inside(path, seed.readonly_paths):
+        return f"'{path}' is a submodule or Git LFS file, which are read-only."
+    return None
 
 
 def _start_tree(task: Task, ctx: EngineContext) -> str:

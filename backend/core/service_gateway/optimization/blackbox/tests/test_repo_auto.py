@@ -15,11 +15,10 @@ from core.models.blackbox import (
 )
 
 from .. import auto
-from ..gepa_engine import GepaEngine
 from ..harness import GatewayConfig
 from ..native_runtime import NativeOptions
 from ..protocol import EngineContext, EvalServer, Result, Task
-from ..registry import EngineCapabilities
+from ..registry import EngineCapabilities, get_engine
 from ..upstream import AUTO_ENGINES
 from .mocks import make_ctx
 
@@ -157,4 +156,4 @@ def test_gepa_refuses_a_repository_run_off_the_engine_loop(tmp_path: Path) -> No
     server = EvalServer(score, max_evals=2)
 
     with pytest.raises(ServiceError, match="only on the worker engine loop"):
-        GepaEngine().run(Task(_patch("shinka_evolve")), server, make_ctx(str(tmp_path), native_options=_native()))
+        get_engine("gepa").run(Task(_patch("shinka_evolve")), server, make_ctx(str(tmp_path), native_options=_native()))

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Any
 
 from ....exceptions import ServiceError
 from ....models.blackbox import (
@@ -15,10 +16,11 @@ from ....models.blackbox import (
     BLACKBOX_ENGINE_GEPA,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
 )
+from . import loop_tools
 from .autoresearch import AutoResearchEngine
-from .best_of_n import BestOfNEngine
-from .gepa_engine import GepaEngine
-from .protocol import Engine
+from .programs import best_of_n, gepa
+from .protocol import Engine, EngineContext, Task
+from .sdk_runner import ProgramEngine
 from .shinka_evolve import ShinkaEvolveEngine
 
 _NO_SANDBOX_REASON = "Agent sandboxes are not configured on this deployment."
@@ -83,19 +85,75 @@ class EngineSpec:
         return self.unavailable_reason_for(caps) is None
 
 
+def _gepa_settings(task: Task, ctx: EngineContext) -> dict[str, Any]:
+    """Give the GEPA program its state folder, seed and Proposer cost limit.
+
+    Args:
+        task: The run's task.
+        ctx: The run's engine context.
+
+    Returns:
+        The program's extra input keys.
+
+    Raises:
+        ServiceError: When a repository run names a proposer setting that the Proposer step does not run.
+    """
+    options = ctx.native_options
+    if options is not None and options.repo is not None:
+        # A setting that the run would drop fails the run before GEPA pays to score the seed.
+        loop_tools.refuse_unsupported_proposer(options, "GEPA", file_proposer=True)
+    return {"run_dir": ctx.run_dir, "seed": ctx.seed, "proposer_budget_usd": ctx.proposer_token_budget_usd}
+
+
+def _best_of_n_settings(task: Task, ctx: EngineContext) -> dict[str, Any]:
+    """Refuse a Best-of-N run with named parts.
+
+    Args:
+        task: The run's task.
+        ctx: The run's engine context.
+
+    Returns:
+        No extra input keys.
+
+    Raises:
+        ServiceError: When the task's starting point has named parts.
+    """
+    if not task.str_mode:
+        raise ServiceError("Best-of-N supports text starting points only.")
+    return {}
+
+
+def _gepa() -> Engine:
+    """Build the GEPA engine: the GEPA program on the optimizer SDK.
+
+    Returns:
+        The engine.
+    """
+    return ProgramEngine(BLACKBOX_ENGINE_GEPA, gepa.optimize, settings=_gepa_settings)
+
+
+def _best_of_n() -> Engine:
+    """Build the Best-of-N engine: the Best-of-N program on the optimizer SDK.
+
+    Returns:
+        The engine.
+    """
+    return ProgramEngine(BLACKBOX_ENGINE_BEST_OF_N, best_of_n.optimize, settings=_best_of_n_settings)
+
+
 ENGINES: dict[str, EngineSpec] = {
     BLACKBOX_ENGINE_GEPA: EngineSpec(
         id=BLACKBOX_ENGINE_GEPA,
         label="GEPA",
         description="Reflective evolution with a Pareto front of versions.",
-        factory=GepaEngine,
+        factory=_gepa,
         checkpoint_recovery_supported=True,
     ),
     BLACKBOX_ENGINE_BEST_OF_N: EngineSpec(
         id=BLACKBOX_ENGINE_BEST_OF_N,
         label="Best-of-N",
         description="Independent proposals from the reflection model; keep the best.",
-        factory=BestOfNEngine,
+        factory=_best_of_n,
     ),
     BLACKBOX_ENGINE_AUTORESEARCH: EngineSpec(
         id=BLACKBOX_ENGINE_AUTORESEARCH,

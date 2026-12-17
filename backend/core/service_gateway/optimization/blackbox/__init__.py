@@ -1,8 +1,8 @@
 """Black-box repository optimization: every run optimizes a repository against its scorer.
 
 Modules: :mod:`protocol` (task / eval server / engine contract),
-:mod:`scorer` (score normalization and the remote scorer adapter), :mod:`gepa_engine`,
-:mod:`best_of_n` and :mod:`autoresearch` (in-process engines),
+:mod:`scorer` (score normalization and the remote scorer adapter), :mod:`sdk_runner` (the optimizer SDK
+steps that the :mod:`programs` GEPA and Best-of-N run on), :mod:`autoresearch` (an in-process engine),
 :mod:`registry` (engine catalog and capability-based availability),
 :mod:`shinka_evolve` (the pinned upstream package run in the sandbox),
 :mod:`auto` (the Auto explore → continue strategy) and :mod:`service` (job
