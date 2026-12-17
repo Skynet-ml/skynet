@@ -63,7 +63,7 @@ export function webMenuModels(
     (row) =>
       row.available &&
       supportsEffortSlider(row) &&
-      (!openRouterOnly || isOpenRouterModelId(row.value) || isClaudeCodeModelId(row.value)),
+      (!openRouterOnly || isOpenRouterModelId(row.value) || isHostCliModelId(row.value)),
   );
   const featured = allModels.filter((row) => row.featured || row.is_default);
   const rows = featured.length ? featured : allModels.slice(0, WEB_MENU_CAP);
@@ -92,15 +92,19 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
-/** Whether `model` is a `claude-code/<model>` id, which the Mac's own `claude` CLI runs. */
-export function isClaudeCodeModelId(model: string | null | undefined): boolean {
-  return !!model && model.startsWith("claude-code/");
+/**
+ * Whether `model` is a `claude-code/<model>` or `codex-cli/<model>` id, which
+ * the Mac's own `claude` or `codex` CLI runs.
+ */
+export function isHostCliModelId(model: string | null | undefined): boolean {
+  return !!model && (model.startsWith("claude-code/") || model.startsWith("codex-cli/"));
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
 export interface HostCliModel {
   value: string;
   label: string;
+  provider: string;
   reasoning_efforts: string[];
 }
 
@@ -109,7 +113,7 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
   return rows.map((row, index) => ({
     value: row.value,
     label: row.label,
-    provider: "anthropic",
+    provider: row.provider,
     supports_thinking: row.reasoning_efforts.length > 0,
     reasoning_efforts: row.reasoning_efforts,
     supports_vision: false,
@@ -313,15 +317,15 @@ export function menuModelGroup(model: CatalogModel): MenuModelGroup {
 export type MenuSide = "local" | "web";
 
 /**
- * Whether a saved pick belongs to the other side: a `claude-code/` model in
+ * Whether a saved pick belongs to the other side: a host CLI model in
  * the Web menu, or any other non-OpenRouter model in the Local menu. Both
  * sides share one saved pick, so the menu hides such a pick but keeps it for
  * when the user switches back.
  */
 export function otherSidePick(pick: string | null, side: MenuSide | undefined): boolean {
   if (!pick || !side || pick === RETIRED_AUTO_MODEL) return false;
-  if (side === "web") return isClaudeCodeModelId(pick);
-  return !isOpenRouterModelId(pick) && !isClaudeCodeModelId(pick);
+  if (side === "web") return isHostCliModelId(pick);
+  return !isOpenRouterModelId(pick) && !isHostCliModelId(pick);
 }
 
 /**

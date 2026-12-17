@@ -30,7 +30,7 @@ const {
   menuModelGroup,
   otherSidePick,
   hostCliCatalog,
-  isClaudeCodeModelId,
+  isHostCliModelId,
   isOpenRouterModelId,
   replacedPickEffort,
   RETIRED_AUTO_MODEL,
@@ -460,17 +460,39 @@ test("no UI locale keeps the old My subscription or My OpenRouter key labels", (
 
 test("the host CLI's models fill the Local menu, and its pick stays only on the Local side", () => {
   const rows = hostCliCatalog([
-    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", reasoning_efforts: ["low", "high"] },
-    { value: "claude-code/claude-haiku-5-5", label: "Haiku 5.5", reasoning_efforts: ["low"] },
+    {
+      value: "claude-code/claude-opus-5-5",
+      label: "Opus 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["low", "high"],
+    },
+    {
+      value: "claude-code/claude-haiku-5-5",
+      label: "Haiku 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["low"],
+    },
+    {
+      value: "codex-cli/gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
+      provider: "openai",
+      reasoning_efforts: ["low"],
+    },
   ]);
   const haiku = "claude-code/claude-haiku-5-5";
 
-  assert.equal(isClaudeCodeModelId(haiku), true);
-  assert.equal(isClaudeCodeModelId("openrouter/anthropic/claude-haiku-5.5"), false);
+  assert.equal(isHostCliModelId(haiku), true);
+  assert.equal(isHostCliModelId("codex-cli/gpt-6.3-astra"), true);
+  assert.equal(isHostCliModelId("openrouter/anthropic/claude-haiku-5.5"), false);
+  assert.deepEqual(
+    rows.map((row) => row.provider),
+    ["anthropic", "anthropic", "openai"],
+  );
+  assert.equal(otherSidePick("codex-cli/gpt-6.3-astra", "web"), true);
   // The Local side passes openRouterOnly; the CLI rows still list, default first.
   assert.deepEqual(
     webMenuModels(rows, null, true).models.map((row) => row.value),
-    ["claude-code/claude-opus-5-5", haiku],
+    ["claude-code/claude-opus-5-5", haiku, "codex-cli/gpt-6.3-astra"],
   );
   assert.equal(webAgentModel(haiku, rows), haiku);
   assert.equal(webAgentModel("openrouter/openai/gpt-5", rows), "claude-code/claude-opus-5-5");

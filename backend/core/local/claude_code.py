@@ -51,7 +51,7 @@ def is_claude_code_model(name: str | None) -> bool:
     return str(name or "").strip().startswith(CLAUDE_CODE_PREFIX)
 
 
-def _search_path() -> str:
+def search_path() -> str:
     """Return this process's PATH with the usual CLI install folders added.
 
     Returns:
@@ -61,22 +61,25 @@ def _search_path() -> str:
     return os.pathsep.join([*filter(None, os.environ.get("PATH", "").split(os.pathsep)), *extra])
 
 
-def find_claude() -> str | None:
-    """Find the host ``claude`` binary.
+def find_cli(name: str) -> str | None:
+    """Find a host CLI binary.
 
     It looks on PATH and the usual install folders first, then asks the
     user's login shell, which reads the PATH their profile sets.
 
+    Args:
+        name: The binary's name, such as ``claude`` or ``codex``.
+
     Returns:
         The binary's absolute path, or ``None`` when it is not installed.
     """
-    found = shutil.which("claude", path=_search_path())
+    found = shutil.which(name, path=search_path())
     if found:
         return found
     shell = os.environ.get("SHELL") or "/bin/zsh"
     try:
         result = subprocess.run(
-            [shell, "-lc", "command -v claude"],
+            [shell, "-lc", f"command -v {name}"],
             capture_output=True,
             text=True,
             timeout=_PROBE_TIMEOUT_SECONDS,
@@ -88,6 +91,15 @@ def find_claude() -> str | None:
         return None
     path = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
     return path if path.startswith("/") and os.access(path, os.X_OK) else None
+
+
+def find_claude() -> str | None:
+    """Find the host ``claude`` binary.
+
+    Returns:
+        The binary's absolute path, or ``None`` when it is not installed.
+    """
+    return find_cli("claude")
 
 
 def claude_env() -> dict[str, str]:
@@ -102,7 +114,7 @@ def claude_env() -> dict[str, str]:
     """
     return {
         **cli_env(),
-        "PATH": _search_path(),
+        "PATH": search_path(),
         "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
         "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
         "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1",
@@ -141,7 +153,7 @@ def claude_code_models() -> list[dict[str, Any]]:
     """List the Claude Code models when the host CLI is installed and signed in.
 
     Returns:
-        ``{value, label, reasoning_efforts}`` rows in the CLI's picker order, or ``[]``.
+        ``{value, label, provider, reasoning_efforts}`` rows in the CLI's picker order, or ``[]``.
     """
     binary = find_claude()
     if binary is None or not claude_signed_in(binary):
@@ -150,6 +162,7 @@ def claude_code_models() -> list[dict[str, Any]]:
         {
             "value": f"{CLAUDE_CODE_PREFIX}{CLI_MODELS['claude'][slug]}",
             "label": label,
+            "provider": "anthropic",
             "reasoning_efforts": list(cli_efforts("claude", slug)),
         }
         for slug, label in CLI_LABELS["claude"].items()

@@ -68,7 +68,7 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.claude_code import is_claude_code_model
+from ...local.host_cli import is_host_cli_model
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -100,7 +100,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
-from .cli_turn import run_claude_code_turn, turn_prompt
+from .cli_turn import run_host_cli_turn, turn_prompt
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -5223,8 +5223,8 @@ async def _drive_generalist_agent(
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
             binding for ``set_environment``; ``None`` leaves the tool out.
-        cli_model: A ``claude-code/<model>`` pick: the turn runs on the
-            user's own ``claude`` CLI instead of Pi, and ``lm`` is unused.
+        cli_model: A ``claude-code/<model>`` or ``codex-cli/<model>`` pick: the
+            turn runs on the user's own ``claude`` or ``codex`` CLI instead of Pi, and ``lm`` is unused.
         cli_effort: The composer's effort for a ``cli_model`` turn.
 
     Returns:
@@ -5619,7 +5619,7 @@ async def _drive_generalist_agent(
             if cli_model:
                 # The CLI keeps no session and has no steering; the turn carries its own history.
                 fields = {k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")}
-                reply_text = await run_claude_code_turn(
+                reply_text = await run_host_cli_turn(
                     react,
                     model=cli_model,
                     effort=cli_effort,
@@ -5886,8 +5886,8 @@ async def run_generalist_agent(
     url = mcp_url or settings.generalist_agent_mcp_url
     registry = approval_registry or get_approval_registry()
     model_name = model_config.name if model_config else agent_model_id(settings.generalist_agent_model)
-    # A Claude Code turn makes no Skynet model call: the user's CLI runs it, so it builds no LM and meters nothing.
-    cli_model = model_name if is_claude_code_model(model_name) else None
+    # A host CLI turn makes no Skynet model call: the user's CLI runs it, so it builds no LM and meters nothing.
+    cli_model = model_name if is_host_cli_model(model_name) else None
     try:
         lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:

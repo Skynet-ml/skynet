@@ -1,6 +1,6 @@
 """Run one chat turn on a host coding CLI, with the program's tools over MCP (SKY-1286).
 
-The Mac app can run a turn on the user's own ``claude`` CLI. The CLI owns
+The Mac app can run a turn on the user's own ``claude`` or ``codex`` CLI. The CLI owns
 the model and the loop, and pays for them through its own sign-in. Skynet
 makes no model call for the turn, so nothing is metered.
 
@@ -12,7 +12,7 @@ makes no model call for the turn, so nothing is metered.
 * **Process.** The CLI runs in an empty temporary folder, with an
   allow-listed environment, in its own process group. A stop or a dropped
   stream kills the group.
-* **Reply.** The CLI's final result text is the reply. Steering is not
+* **Reply.** The CLI's final reply text is the reply. Steering is not
   supported: a steer waits for the next turn.
 """
 
@@ -43,6 +43,7 @@ from starlette.types import Receive, Scope, Send
 
 from ...exceptions import ServiceError
 from ...local.claude_code import ClaudeStream, claude_argv, claude_env, find_claude, mcp_config, stdin_message
+from ...local.codex_cli import CodexStream, codex_argv, codex_env, find_codex, is_codex_cli_model
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
@@ -174,7 +175,7 @@ async def _serve(tools: _ToolServer) -> AsyncGenerator[str]:
                 while not server.started:
                     if task.done():
                         task.result()
-                        raise ServiceError("The tool server for the Claude Code turn stopped before it started.")
+                        raise ServiceError("The tool server for the CLI turn stopped before it started.")
                     await asyncio.sleep(0.01)
                 yield f"http://127.0.0.1:{port}/mcp"
             finally:
@@ -206,16 +207,16 @@ async def _kill_group(proc: asyncio.subprocess.Process) -> None:
             continue
 
 
-async def _write_prompt(stdin: asyncio.StreamWriter | None, prompt: str) -> None:
+async def _write_prompt(stdin: asyncio.StreamWriter | None, data: bytes) -> None:
     """Send the prompt on stdin and close it, so the CLI runs one turn.
 
     Args:
         stdin: The CLI's stdin.
-        prompt: The turn's user message.
+        data: The turn's user message, in the CLI's input format.
     """
     if stdin is None:
         return
-    stdin.write(stdin_message(prompt))
+    stdin.write(data)
     await stdin.drain()
     stdin.close()
 
@@ -252,6 +253,69 @@ def turn_prompt(history: list[dict], fields: dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
+async def _run_cli(
+    argv: list[str], env: dict[str, str], workdir: Path, data: bytes, stream: ClaudeStream | CodexStream
+) -> tuple[int | None, str]:
+    """Run the CLI process for one turn and feed its stdout to the parser.
+
+    Args:
+        argv: The CLI's argv.
+        env: The CLI's environment.
+        workdir: The turn's empty work folder.
+        data: The prompt for stdin.
+        stream: The CLI's stdout parser.
+
+    Returns:
+        The exit code and the last lines of stderr.
+    """
+    stderr: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        cwd=workdir,
+        env=env,
+        start_new_session=True,
+        limit=_STDOUT_LIMIT,
+    )
+    stderr_task = asyncio.create_task(_read_tail(proc.stderr, stderr))
+    try:
+        await _write_prompt(proc.stdin, data)
+        if proc.stdout is not None:
+            async for line in proc.stdout:
+                stream.feed(line)
+        await proc.wait()
+    finally:
+        await _kill_group(proc)
+        stderr_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await stderr_task
+    return proc.returncode, "\n".join(stderr)
+
+
+def _reply(name: str, stream: ClaudeStream | CodexStream, returncode: int | None, stderr: str) -> str:
+    """Return the turn's reply, or raise the CLI's error.
+
+    Args:
+        name: The CLI's product name, for the message.
+        stream: The CLI's stdout parser after the run.
+        returncode: The CLI's exit code.
+        stderr: The last lines of stderr.
+
+    Returns:
+        The reply.
+
+    Raises:
+        ServiceError: When the CLI ended with no reply.
+    """
+    if stream.reply is not None:
+        return stream.reply
+    detail = stream.error or stderr or f"exit code {returncode}"
+    logger.warning("%s turn failed: %s", name, detail)
+    raise ServiceError(f"{name} could not answer: {detail}")
+
+
 async def run_claude_code_turn(
     react: AgentProgram,
     *,
@@ -283,7 +347,6 @@ async def run_claude_code_turn(
     token = secrets.token_urlsafe(32)
     tools = _ToolServer(react, token)
     stream = ClaudeStream(emit)
-    stderr: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
     with tempfile.TemporaryDirectory(prefix="skynet-cli-") as folder:
         root = Path(folder)
         workdir = root / "work"
@@ -294,30 +357,71 @@ async def run_claude_code_turn(
         async with _serve(tools) as url:
             # The config holds the turn's token; the temporary folder is readable by this user only.
             config_file.write_text(json.dumps(mcp_config(url, token)), encoding="utf-8")
-            proc = await asyncio.create_subprocess_exec(
-                *claude_argv(binary, model, effort, config_file, prompt_file),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-                cwd=workdir,
-                env=claude_env(),
-                start_new_session=True,
-                limit=_STDOUT_LIMIT,
-            )
-            stderr_task = asyncio.create_task(_read_tail(proc.stderr, stderr))
-            try:
-                await _write_prompt(proc.stdin, prompt)
-                if proc.stdout is not None:
-                    async for line in proc.stdout:
-                        stream.feed(line)
-                await proc.wait()
-            finally:
-                await _kill_group(proc)
-                stderr_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await stderr_task
-    if stream.reply is not None:
-        return stream.reply
-    detail = stream.error or "\n".join(stderr) or f"exit code {proc.returncode}"
-    logger.warning("Claude Code turn failed: %s", detail)
-    raise ServiceError(f"Claude Code could not answer: {detail}")
+            argv = claude_argv(binary, model, effort, config_file, prompt_file)
+            returncode, stderr = await _run_cli(argv, claude_env(), workdir, stdin_message(prompt), stream)
+    return _reply("Claude Code", stream, returncode, stderr)
+
+
+async def run_codex_turn(
+    react: AgentProgram,
+    *,
+    model: str,
+    effort: str | None,
+    system_prompt: str,
+    prompt: str,
+    emit: Callable[[dict], None],
+) -> str:
+    """Run one turn on the host ``codex`` CLI with the program's tools.
+
+    Args:
+        react: The turn's program; its tools are served, ``submit`` left out.
+        model: The composer pick, ``codex-cli/<model>``.
+        effort: The composer's effort, or ``None`` for the CLI's default.
+        system_prompt: The program's instructions.
+        prompt: The turn's user message, from :func:`turn_prompt`.
+        emit: The SSE emitter.
+
+    Returns:
+        The CLI's final reply.
+
+    Raises:
+        ServiceError: When the CLI is missing, fails, or ends with no reply.
+    """
+    binary = await asyncio.to_thread(find_codex)
+    if binary is None:
+        raise ServiceError("Codex is not installed on this Mac.")
+    token = secrets.token_urlsafe(32)
+    tools = _ToolServer(react, token)
+    stream = CodexStream(emit)
+    with tempfile.TemporaryDirectory(prefix="skynet-cli-") as folder:
+        workdir = Path(folder)
+        async with _serve(tools) as url:
+            argv = codex_argv(binary, model, effort, workdir, url, system_prompt)
+            returncode, stderr = await _run_cli(argv, codex_env(token), workdir, prompt.encode(), stream)
+    return _reply("Codex", stream, returncode, stderr)
+
+
+async def run_host_cli_turn(
+    react: AgentProgram,
+    *,
+    model: str,
+    effort: str | None,
+    system_prompt: str,
+    prompt: str,
+    emit: Callable[[dict], None],
+) -> str:
+    """Run one turn on the host CLI that the composer pick names.
+
+    Args:
+        react: The turn's program.
+        model: The composer pick, ``claude-code/<model>`` or ``codex-cli/<model>``.
+        effort: The composer's effort, or ``None`` for the CLI's default.
+        system_prompt: The program's instructions.
+        prompt: The turn's user message, from :func:`turn_prompt`.
+        emit: The SSE emitter.
+
+    Returns:
+        The CLI's final reply.
+    """
+    run = run_codex_turn if is_codex_cli_model(model) else run_claude_code_turn
+    return await run(react, model=model, effort=effort, system_prompt=system_prompt, prompt=prompt, emit=emit)

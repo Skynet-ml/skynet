@@ -43,8 +43,8 @@ from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
-from ...local.claude_code import is_claude_code_model
 from ...local.cli_catalog import RetiredEffort
+from ...local.host_cli import is_host_cli_model
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
@@ -508,8 +508,8 @@ def _next_prompt_lm(job_store, username: str, model: str | None) -> tuple[Any | 
         refuse_managed_under_byok_only(getattr(job_store, "engine", None), username, [picked] if picked else [])
         lm = build_hosted_suggest_lm(picked, _SUGGEST_TIMEOUT_SECONDS) if picked else None
         return lm, TOKEN_SOURCE_MANAGED
-    if is_claude_code_model(model):
-        # Skynet makes no model call for a Claude Code chat, so it gets no suggestion and no model title.
+    if is_host_cli_model(model):
+        # Skynet makes no model call for a host CLI chat, so it gets no suggestion and no model title.
         return None, TOKEN_SOURCE_MANAGED
     picked = engine_agent_model(job_store, username, model)
     config = route_local_byok_model(picked, job_store=job_store, username=username) or route_agent_model(picked)
@@ -2258,9 +2258,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Raises:
             DomainError: When the turn needs the managed route and the account
-                turned on BYOK only, or a Claude Code pick comes outside the Mac app.
+                turned on BYOK only, or a host CLI pick comes outside the Mac app.
         """
-        if is_claude_code_model(model):
+        if is_host_cli_model(model):
             # The user's own CLI runs the turn (SKY-1286); only the Mac app has one.
             if not settings.local_mode:
                 raise DomainError("models.unknown_model", status=422)
@@ -2453,9 +2453,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 return None, None, None, {}
             return cid, ttl, user_message_id, held
 
-        cli_turn = is_claude_code_model(req.model)
+        cli_turn = is_host_cli_model(req.model)
         if not cli_turn:
-            # A Claude Code turn spends no Skynet credit, so it needs no balance.
+            # A host CLI turn spends no Skynet credit, so it needs no balance.
             await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
         claim = await asyncio.to_thread(
             _turn_owner,
@@ -2596,7 +2596,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # turn of a small window; fit_history below drops turns instead.
                 if not compaction.shrinks_prompt(history, cut):
                     cut = 0
-            # A Claude Code turn makes no paid summary call; fit_history below drops the oldest turns instead.
+            # A host CLI turn makes no paid summary call; fit_history below drops the oldest turns instead.
             if cut > 0 and not cli_turn:
                 result: dict[str, Any] = {}
                 anchor_id = req.chat_history[cut].id
@@ -2798,10 +2798,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             A :class:`StreamingResponse` of Server-Sent Events.
 
         Raises:
-            DomainError: 422 for a Claude Code pick: the summary would be a
+            DomainError: 422 for a host CLI pick: the summary would be a
                 Skynet model call, and that chat makes none.
         """
-        if is_claude_code_model(req.model):
+        if is_host_cli_model(req.model):
             raise DomainError("models.unknown_model", status=422)
         await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
         model_config = await _turn_model_config(
