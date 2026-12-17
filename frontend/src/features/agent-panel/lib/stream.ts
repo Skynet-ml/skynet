@@ -1,11 +1,17 @@
 import type {
   ApprovalChoice,
   ApprovalResolvedPayload,
+  ChatMode,
   ChatTurn,
+  ContextUsage,
+  GoalUpdate,
+  InteractionMode,
   PendingApprovalPayload,
+  ProviderNotice,
+  TodoList,
   ToolEndPayload,
   ToolStartPayload,
-  TrustMode,
+  UserInputRequestPayload,
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -29,7 +35,7 @@ export interface GeneralistAgentRequest {
   user_message: string;
   chat_history: ChatTurn[];
   wizard_state: WizardState;
-  trust_mode: TrustMode;
+  trust_mode: ChatMode;
   conversation_id?: string | null;
   regenerate?: boolean;
   /** Original text of the user turn this message edits; its stored copy and every later row are replaced. */
@@ -60,6 +66,10 @@ export interface GeneralistAgentRequest {
   media_cards?: Record<string, string>;
   /** The repository or folder a new chat works in; the server saves it when the turn creates the chat. */
   workspace?: RawWorkspace;
+  /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
+  interaction_mode?: InteractionMode;
+  /** A local CLI model with `rollback`: how many of the CLI's last turns to drop first (0..50). */
+  rollback_turns?: number;
 }
 
 interface ConversationMetaPayload {
@@ -70,7 +80,8 @@ interface ConversationMetaPayload {
 }
 
 export interface GeneralistAgentHandlers {
-  onReasoningPatch?: (chunk: string) => void;
+  /** Reasoning text; `replace` is how many UTF-16 units of earlier reasoning it replaces. */
+  onReasoningPatch?: (chunk: string, replace?: number) => void;
   /** A one- or two-sentence label for the turn's `index`-th stretch of reasoning. */
   onThinkingSummary?: (ev: { index: number; text: string }) => void;
   /** What the agent said it will do this turn. */
@@ -87,7 +98,30 @@ export interface GeneralistAgentHandlers {
   onToolOutput?: (ev: { id: string; chunk: string; skipped: boolean }) => void;
   onPendingApproval?: (ev: PendingApprovalPayload) => void;
   onApprovalResolved?: (ev: ApprovalResolvedPayload) => void;
-  onMessagePatch?: (chunk: string) => void;
+  /**
+   * Reply text; `phase` "commentary" is a local CLI's progress text, not the reply. `replace` is
+   * how many UTF-16 units of the earlier text `chunk` replaces (a restarted Pi text block).
+   */
+  onMessagePatch?: (
+    chunk: string,
+    meta?: { phase?: "commentary" | "final"; parentId?: string; replace?: number },
+  ) => void;
+  /** A local CLI waits for the user's answers. */
+  onUserInputRequest?: (ev: UserInputRequestPayload) => void;
+  /** The user-input request `requestId` got its answers or ended. */
+  onUserInputResolved?: (requestId: string) => void;
+  /** A local CLI's whole to-do list. */
+  onTodoUpdate?: (ev: TodoList) => void;
+  /** A local CLI's token use and context window. */
+  onContextUsage?: (ev: ContextUsage) => void;
+  /** A local CLI condensed its own context; `summary` may be empty. */
+  onCliCompaction?: (ev: { trigger: string; summary: string }) => void;
+  /** A local CLI's retry, rate-limit or other notice. */
+  onProviderNotice?: (ev: ProviderNotice) => void;
+  /** Prompts a local CLI suggests for the next turn. */
+  onPromptSuggestions?: (suggestions: string[]) => void;
+  /** A Codex goal changed. */
+  onGoalUpdate?: (ev: GoalUpdate) => void;
   /** The reply streamed so far prefaced a tool call and is not the reply. */
   onMessageReset?: () => void;
   onConversationMeta?: (ev: ConversationMetaPayload) => void;
@@ -318,4 +352,25 @@ export async function confirmGeneralistApproval(
   if (!res.ok) return false;
   const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
   return Boolean(data.resolved);
+}
+
+/** Send the user's answers to a local CLI's questions; false when the request is gone. */
+export async function submitUserInput(
+  requestId: string,
+  answers: Record<string, string[]>,
+  source: ApiSource = "local",
+): Promise<boolean> {
+  try {
+    const res = await fetchWithAuthRetry(
+      agentUrl("/optimizations/generalist-agent/input", source),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ call_id: requestId, answers }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
 }

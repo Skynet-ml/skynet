@@ -638,9 +638,9 @@ def test_charge_debits_exact_cents(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_commands_ask_only_in_ask_mode() -> None:
     """Check that a command and its input ask first in Ask mode, and run without a prompt in the other modes."""
     for name in (EXEC_COMMAND_TOOL, WRITE_STDIN_TOOL):
-        assert _needs_approval(name, "ask") is True
-        assert _needs_approval(name, "auto_safe") is False
-        assert _needs_approval(name, "yolo") is False
+        assert _needs_approval(name, "supervised") is True
+        assert _needs_approval(name, "auto") is False
+        assert _needs_approval(name, "full_access") is False
         assert chat_rule_allowed(name) is True
 
 
@@ -947,7 +947,7 @@ def test_command_tools_run_through_the_approval_wrapper() -> None:
         tools = [
             _wrap_tool_with_approval(
                 tool,
-                trust_mode="yolo",
+                trust_mode="full_access",
                 registry=ApprovalRegistry(),
                 emit=events.append,
                 outer_loop=asyncio.get_running_loop(),
@@ -1001,7 +1001,7 @@ def test_web_command_output_streams_between_tool_start_and_tool_end() -> None:
         [tool, _] = [
             _wrap_tool_with_approval(
                 tool,
-                trust_mode="yolo",
+                trust_mode="full_access",
                 registry=ApprovalRegistry(),
                 emit=lambda event: events.append((time.monotonic(), event)),
                 outer_loop=asyncio.get_running_loop(),

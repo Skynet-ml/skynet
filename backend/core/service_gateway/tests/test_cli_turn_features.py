@@ -1,0 +1,1328 @@
+"""Tests for the T3-style features of a host CLI chat turn.
+
+A fake provider declares a chosen set of capabilities and plays a script of
+provider events. The tests cover the stream event of every provider event,
+text coalescing, the user's answers to CLI questions, steering, stop, attached
+files and the per-turn settings that reach the session config.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+from collections.abc import AsyncIterator, Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import dspy
+import pytest
+
+from core.local.chat_providers import registry
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
+    ChatMode,
+    ContextCompacted,
+    FileChange,
+    GoalUpdated,
+    InputOption,
+    InputQuestion,
+    McpEndpoint,
+    Notice,
+    PlanStep,
+    PlanUpdated,
+    PromptSuggestions,
+    ProposedPlan,
+    ProviderEvent,
+    ProviderModel,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolOutputDelta,
+    ToolStarted,
+    TurnCompleted,
+    UsageLimitsUpdated,
+    UsageUpdated,
+    UsageWindow,
+    UserInputRequested,
+)
+from core.exceptions import ServiceError
+from core.models import ModelConfig
+from core.service_gateway.agents import cli_turn, generalist
+from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents.steering import STEER_APPLIED_EVENT, SteerInbox, SteerStore
+
+Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
+
+
+class _Provider:
+    """A provider session that plays one script and records every call."""
+
+    def __init__(self, script: Script, steer_result: bool) -> None:
+        """Bind the session to its script.
+
+        Args:
+            script: The turn's events.
+            steer_result: What ``steer`` returns.
+        """
+        self.script = script
+        self.steer_result = steer_result
+        self.configs: list[SessionConfig] = []
+        self.prompts: list[str] = []
+        self.calls: list[str] = []
+        self.inputs: dict[str, dict[str, list[str]]] = {}
+        self.steers: list[str] = []
+        self.steered = asyncio.Event()
+        self.interrupted = asyncio.Event()
+        self.answered = asyncio.Event()
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Record the turn and play the script.
+
+        Args:
+            config: The session config.
+            prompt: The user message.
+
+        Yields:
+            The script's events.
+        """
+        self.configs.append(config)
+        self.prompts.append(prompt)
+        async for event in self.script(config, self):
+            yield event
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Fail like an approval that must not happen.
+
+        Args:
+            request_id: Unused.
+            decision: Unused.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("no approval expected")
+
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+        """Record the user's answers.
+
+        Args:
+            request_id: The CLI's request.
+            answers: The answers by question id.
+        """
+        self.inputs[request_id] = answers
+        self.answered.set()
+
+    async def steer(self, text: str) -> bool:
+        """Record a mid-turn message.
+
+        Args:
+            text: The message.
+
+        Returns:
+            The configured result.
+        """
+        self.steers.append(text)
+        self.steered.set()
+        return self.steer_result
+
+    async def interrupt(self) -> None:
+        """Record the interrupt and let the script end the turn."""
+        self.calls.append("interrupt")
+        self.interrupted.set()
+
+    async def close(self) -> None:
+        """Record the close."""
+        self.calls.append("close")
+
+
+class _Factory:
+    """A provider factory with a chosen set of capabilities."""
+
+    provider_id = "fake"
+    label = "Fake CLI"
+    binary = "fake"
+
+    def __init__(self, script: Script, capabilities: frozenset[str], steer_result: bool) -> None:
+        """Bind the factory to its script and capabilities.
+
+        Args:
+            script: The turn's events.
+            capabilities: The declared optional features.
+            steer_result: What each session's ``steer`` returns.
+        """
+        self.script = script
+        self.capabilities = capabilities
+        self.steer_result = steer_result
+        self.sessions: list[_Provider] = []
+
+    def available(self) -> bool:
+        """Report the fake as installed.
+
+        Returns:
+            True.
+        """
+        return True
+
+    async def list_models(self) -> list[ProviderModel]:
+        """List one model.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel(id="m1", label="Model One")]
+
+    def create(self) -> _Provider:
+        """Start a session.
+
+        Returns:
+            The session.
+        """
+        self.sessions.append(_Provider(self.script, self.steer_result))
+        return self.sessions[-1]
+
+
+def _install(
+    monkeypatch: pytest.MonkeyPatch,
+    script: Script,
+    capabilities: frozenset[str] = frozenset(),
+    steer_result: bool = True,
+) -> _Factory:
+    """Register a fake provider as the only host CLI provider.
+
+    Args:
+        monkeypatch: Replaces the registry's providers.
+        script: The turn's events.
+        capabilities: The declared optional features.
+        steer_result: What ``steer`` returns.
+
+    Returns:
+        The factory.
+    """
+    factory = _Factory(script, capabilities, steer_result)
+    monkeypatch.setattr(registry, "PROVIDERS", {factory.provider_id: factory})
+    return factory
+
+
+def _events(*events: ProviderEvent) -> Script:
+    """Build a script that yields fixed events.
+
+    Args:
+        *events: The events.
+
+    Returns:
+        The script.
+    """
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Yield the fixed events.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The events.
+        """
+        for event in events:
+            yield event
+
+    return script
+
+
+def _program() -> Any:
+    """Build a program double with only the ``submit`` tool.
+
+    Returns:
+        An object with a ``tools`` mapping, which is all the runner reads.
+    """
+    submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
+    return SimpleNamespace(tools={SUBMIT_TOOL: submit})
+
+
+async def _turn(
+    tmp_path: Path,
+    events: list[dict[str, Any]],
+    *,
+    ask_input: cli_turn.AskInput | None = None,
+    steer_inbox: SteerInbox | None = None,
+    settings: cli_turn.CliTurnSettings | None = None,
+    history: list[dict] | None = None,
+) -> str:
+    """Run one turn on the fake provider.
+
+    Args:
+        tmp_path: Holds the chat's session file.
+        events: Receives the emitted events.
+        ask_input: Answers the CLI's questions.
+        steer_inbox: The turn's steer inbox.
+        settings: The composer's options and files.
+        history: The chat's earlier turns.
+
+    Returns:
+        The reply.
+    """
+
+    async def no_approval(_pending: dict[str, Any]) -> tuple[bool, str]:
+        """Fail like an approval that must not happen.
+
+        Args:
+            _pending: Unused.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("no approval expected")
+
+    return await cli_turn.run_host_cli_turn(
+        _program(),
+        model="fake/m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        system_prompt="Be brief.",
+        history=history or [],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
+        emit=events.append,
+        approve=no_approval,
+        ask_input=ask_input,
+        steer_inbox=steer_inbox,
+        turn_settings=settings,
+    )
+
+
+async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Each provider event gets its stream event, and text of one phase merges into one patch.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            TextDelta("Look", phase="commentary"),
+            TextDelta("ing.", phase="commentary"),
+            ToolStarted("c1", "Bash", "ls", {"command": "ls"}, kind="command"),
+            ToolOutputDelta("c1", "a.txt\n"),
+            ToolFinished("c1", "a.txt", False, exit_code=0),
+            ToolStarted("c2", "Task", "sub", {}, kind="subagent"),
+            TextDelta("inner", parent_call_id="c2"),
+            ToolStarted("c3", "Edit", "a.py", {"path": "a.py"}, kind="file_change", parent_call_id="c2"),
+            ToolFinished(
+                "c3",
+                "ok",
+                False,
+                changes=(FileChange("a.py", "modify", "-a\n+b"), FileChange("c.py", "move", "", "b.py")),
+            ),
+            ToolFinished("c2", "done", False),
+            PlanUpdated((PlanStep("read", "completed"), PlanStep("edit", "in_progress")), "Two steps."),
+            PlanUpdated((PlanStep("read", "completed"),), status="superseded"),
+            UsageLimitsUpdated(
+                (UsageWindow("primary", "session", "Session", 42.0, "2026-12-17T10:00:00.000Z", 300),), "pro"
+            ),
+            UsageUpdated(100, context_window=1000, input_tokens=60, output_tokens=40),
+            ContextCompacted("manual", "short"),
+            Notice("warning", "slow down", kind="rate_limit", retry_in_s=2.0),
+            PromptSuggestions(("next?",)),
+            GoalUpdated("ship it", "active"),
+            TextDelta("Do", phase="final"),
+            TextDelta("ne.", phase="final"),
+            TurnCompleted(resume_id="s-1"),
+        ),
+    )
+    events: list[dict[str, Any]] = []
+    reply = await _turn(tmp_path, events)
+    assert reply == "Done."
+    assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "message_patch", "data": {"chunk": "Looking.", "phase": "commentary"}},
+        {
+            "event": "tool_start",
+            "data": {
+                "id": "c1",
+                "tool": "Bash",
+                "title": "ls",
+                "arguments": {"command": "ls"},
+                "reason": "",
+                "native": True,
+                "kind": "command",
+            },
+        },
+        {"event": "tool_output", "data": {"id": "c1", "chunk": "a.txt\n"}},
+        {"event": "tool_end", "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt", "exit_code": 0}},
+        {
+            "event": "tool_start",
+            "data": {
+                "id": "c2",
+                "tool": "Task",
+                "title": "sub",
+                "arguments": {},
+                "reason": "",
+                "native": True,
+                "kind": "subagent",
+            },
+        },
+        {"event": "message_patch", "data": {"chunk": "inner", "parent_id": "c2"}},
+        {"event": "message_reset", "data": {}},
+        {
+            "event": "tool_start",
+            "data": {
+                "id": "c3",
+                "tool": "Edit",
+                "title": "a.py",
+                "arguments": {"path": "a.py"},
+                "reason": "",
+                "native": True,
+                "kind": "file_change",
+                "parent_id": "c2",
+            },
+        },
+        {
+            "event": "tool_end",
+            "data": {
+                "id": "c3",
+                "tool": "Edit",
+                "status": "ok",
+                "result": "ok",
+                "changes": [
+                    {"path": "a.py", "change": "modify", "diff": "-a\n+b"},
+                    {"path": "c.py", "change": "move", "diff": "", "old_path": "b.py"},
+                ],
+            },
+        },
+        {"event": "tool_end", "data": {"id": "c2", "tool": "Task", "status": "ok", "result": "done"}},
+        {
+            "event": "todo_update",
+            "data": {
+                "explanation": "Two steps.",
+                "steps": [{"step": "read", "status": "completed"}, {"step": "edit", "status": "in_progress"}],
+                "status": "active",
+            },
+        },
+        {
+            "event": "todo_update",
+            "data": {"explanation": "", "steps": [{"step": "read", "status": "completed"}], "status": "superseded"},
+        },
+        {
+            "event": "usage_limits",
+            "data": {
+                "windows": [
+                    {
+                        "id": "primary",
+                        "kind": "session",
+                        "label": "Session",
+                        "used_percent": 42.0,
+                        "resets_at": "2026-12-17T10:00:00.000Z",
+                        "window_duration_mins": 300,
+                    }
+                ],
+                "plan": "pro",
+            },
+        },
+        {
+            "event": "context_usage",
+            "data": {
+                "used_tokens": 100,
+                "context_window": 1000,
+                "input_tokens": 60,
+                "cached_input_tokens": None,
+                "output_tokens": 40,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        },
+        {"event": "compaction", "data": {"source": "cli", "trigger": "manual", "summary": "short"}},
+        {
+            "event": "provider_notice",
+            "data": {"level": "warning", "kind": "rate_limit", "message": "slow down", "retry_in_s": 2.0},
+        },
+        {"event": "prompt_suggestions", "data": {"suggestions": ["next?"]}},
+        {"event": "goal_update", "data": {"objective": "ship it", "status": "active"}},
+        {"event": "message_patch", "data": {"chunk": "Done.", "phase": "final"}},
+    ]
+
+
+async def test_a_plan_mode_turn_returns_the_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A proposed plan streams as a ``plan`` event, and it is the reply when the CLI writes no other text.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(
+        monkeypatch, _events(ProposedPlan("1. Edit a.py"), TurnCompleted(resume_id=None)), frozenset({"plan_mode"})
+    )
+    events: list[dict[str, Any]] = []
+    reply = await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(interaction_mode="plan"))
+    assert reply == "1. Edit a.py"
+    assert [e for e in events if e["event"] != "cli_session"] == [{"event": "plan", "data": {"text": "1. Edit a.py"}}]
+    assert factory.sessions[0].configs[0].interaction_mode == "plan"
+
+
+async def test_text_deltas_wait_together_for_one_flush(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Deltas that come within the flush window go out as one patch; a later delta gets its own.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_TEXT_FLUSH_SECONDS", 0.05)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Send two quick deltas, wait past the window, then send one more.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The text and the end of the turn.
+        """
+        yield TextDelta("a")
+        yield TextDelta("b")
+        await asyncio.sleep(0.2)
+        yield TextDelta("c")
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    assert await _turn(tmp_path, events) == "abc"
+    assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "message_patch", "data": {"chunk": "ab"}},
+        {"event": "message_patch", "data": {"chunk": "c"}},
+    ]
+
+
+async def test_replacing_deltas_cut_the_text_they_replace(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A delta that replaces earlier text sends its UTF-16 length, and the reply drops that text.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Send text, restart it, and correct the reasoning.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The text, the reasoning and the end of the turn.
+        """
+        yield ReasoningDelta("plan")
+        yield ReasoningDelta("Plan B", "plan")
+        yield TextDelta("Hel\U0001f600")
+        yield TextDelta("Hi", replaces="l\U0001f600")
+        yield TextDelta("!")
+        yield TurnCompleted(resume_id=None)
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    assert await _turn(tmp_path, events) == "HeHi!"
+    assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "reasoning_patch", "data": {"chunk": "plan"}},
+        {"event": "reasoning_patch", "data": {"chunk": "Plan B", "replace": 4}},
+        {"event": "message_patch", "data": {"chunk": "Hel\U0001f600"}},
+        {"event": "message_patch", "data": {"chunk": "Hi!", "replace": 3}},
+    ]
+
+
+async def test_cli_questions_reach_the_user_and_the_answers_reach_the_cli(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A ``UserInputRequested`` asks the user, and the CLI gets the answers by question id.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask one question and wait for the answer.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The question and the end of the turn.
+        """
+        question = InputQuestion("q1", "Which DB?", "DB", (InputOption("Postgres", "SQL"), InputOption("Redis")))
+        yield UserInputRequested("r1", (question,))
+        await provider.answered.wait()
+        yield TextDelta("ok")
+        yield TurnCompleted(resume_id=None)
+
+    asked: list[list[dict[str, Any]]] = []
+
+    async def ask_input(questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Record the questions and pick the first option.
+
+        Args:
+            questions: The event's questions.
+
+        Returns:
+            The answers.
+        """
+        asked.append(questions)
+        return {"q1": ["Postgres"]}
+
+    factory = _install(monkeypatch, script, frozenset({"user_input"}))
+    assert await asyncio.wait_for(_turn(tmp_path, [], ask_input=ask_input), 5) == "ok"
+    assert asked == [
+        [
+            {
+                "id": "q1",
+                "question": "Which DB?",
+                "header": "DB",
+                "options": [{"label": "Postgres", "description": "SQL"}, {"label": "Redis", "description": ""}],
+                "multi_select": False,
+            }
+        ]
+    ]
+    assert factory.sessions[0].inputs == {"r1": {"q1": ["Postgres"]}}
+
+
+async def test_ask_user_input_emits_the_request_and_waits_for_the_owner() -> None:
+    """The chat's question card waits for the owner's answer; others get ``forbidden``, a wrong id ``unknown``."""
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    carded = asyncio.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Record an event and wake the test.
+
+        Args:
+            event: The event.
+        """
+        events.append(event)
+        carded.set()
+
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, emit, "alice", questions))
+    await asyncio.wait_for(carded.wait(), 5)
+    request_id = events[0]["data"]["request_id"]
+    assert events[0] == {"event": "user_input_request", "data": {"request_id": request_id, "questions": questions}}
+    assert inputs.resolve(request_id, "bob", {"q1": ["x"]}) == "forbidden"
+    assert inputs.resolve("nope", "alice", {"q1": ["x"]}) == "unknown"
+    assert inputs.resolve(request_id, "alice", {"q1": ["mine"]}) == "resolved"
+    assert await asyncio.wait_for(ask, 5) == {"q1": ["mine"]}
+    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
+    assert inputs.resolve(request_id, "alice", {}) == "unknown"
+
+
+def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
+    """Build a steer inbox on an in-memory store with one waiting message.
+
+    Args:
+        events: Receives the inbox's events.
+        stored: Receives the text that ``on_taken`` stores.
+
+    Returns:
+        The inbox.
+    """
+    store = SteerStore()
+    store.open_turn("alice", "k1", 1000)
+    store.post("alice", "k1", "use tabs")
+    return SteerInbox(
+        owner="alice",
+        steer_key="k1",
+        input_field="user_message",
+        emit=events.append,
+        store=store,
+        on_taken=stored.append,
+    )
+
+
+def _wait_for_steer(script_end: ProviderEvent) -> Script:
+    """Build a script that waits for one steer, then ends.
+
+    Args:
+        script_end: The turn's last event.
+
+    Returns:
+        The script.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Wait for the steer.
+
+        Args:
+            _config: Unused.
+            provider: Records the steer.
+
+        Yields:
+            The end of the turn.
+        """
+        await provider.steered.wait()
+        yield script_end
+
+    return script
+
+
+async def test_a_steer_reaches_the_running_cli_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With ``steer``, a waiting message goes into the turn, is stored, and gets ``steer_applied``.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    factory = _install(monkeypatch, _wait_for_steer(TurnCompleted(resume_id=None)), frozenset({"steer"}))
+    events: list[dict[str, Any]] = []
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    assert factory.sessions[0].steers == ["use tabs"]
+    assert stored == ["use tabs"]
+    applied = [event for event in events if event["event"] == STEER_APPLIED_EVENT]
+    assert len(applied) == 1
+    assert applied[0]["data"]["text"] == "use tabs"
+    assert inbox.store.take("alice", "k1") == []
+
+
+async def test_a_steer_the_cli_refuses_stays_for_the_next_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """When ``steer`` returns False, the message goes back unread and gets no ``steer_applied``.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    _install(monkeypatch, _wait_for_steer(TurnCompleted(resume_id=None)), frozenset({"steer"}), steer_result=False)
+    events: list[dict[str, Any]] = []
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    assert stored == []
+    assert not [event for event in events if event["event"] == STEER_APPLIED_EVENT]
+    assert [text for _, text in inbox.store.take("alice", "k1")] == ["use tabs"]
+
+
+async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Without ``steer``, the turn never sends the message, so it waits for the next turn.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Run long enough for several polls.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        await asyncio.sleep(0.1)
+        yield TurnCompleted(resume_id=None)
+
+    factory = _install(monkeypatch, script)
+    inbox = _inbox([], [])
+    await asyncio.wait_for(_turn(tmp_path, [], steer_inbox=inbox), 5)
+    assert factory.sessions[0].steers == []
+    assert [text for _, text in inbox.store.take("alice", "k1")] == ["use tabs"]
+
+
+async def test_a_stop_interrupts_the_cli_then_closes_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A cancelled turn interrupts the CLI, reads the turn's end, and closes the session last.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Stream text, then end only after the interrupt.
+
+        Args:
+            _config: Unused.
+            provider: Records the interrupt.
+
+        Yields:
+            The text and the interrupted end.
+        """
+        yield TextDelta("working")
+        await provider.interrupted.wait()
+        provider.calls.append("ended")
+        yield TurnCompleted(resume_id=None, stop_reason="interrupted")
+
+    factory = _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    turn = asyncio.create_task(_turn(tmp_path, events))
+    for _ in range(500):
+        if events:
+            break
+        await asyncio.sleep(0.01)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert factory.sessions[0].calls == ["interrupt", "ended", "close"]
+
+
+@pytest.mark.parametrize("capable", [True, False], ids=["attachments", "no_attachments"])
+async def test_attached_files_reach_the_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capable: bool) -> None:
+    """With ``attachments`` the config holds the files; without it the prompt names their paths.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        capable: Whether the provider declares ``attachments``.
+    """
+    seen: dict[str, bytes] = {}
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Read the attached files while the turn runs.
+
+        Args:
+            config: Holds the attachments.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        for item in config.attachments:
+            seen[item.name] = item.path.read_bytes()
+        yield TurnCompleted(resume_id=None)
+
+    factory = _install(monkeypatch, script, frozenset({"attachments"}) if capable else frozenset())
+    files = (cli_turn.AttachedFile("../notes.txt", "text/plain", b"hello"),)
+    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(files=files))
+    config, prompt = factory.sessions[0].configs[0], factory.sessions[0].prompts[0]
+    if capable:
+        assert seen == {"notes.txt": b"hello"}
+        assert config.attachments[0].mime_type == "text/plain"
+        assert "<attached_files>" not in prompt
+    else:
+        assert config.attachments == ()
+        assert "<attached_files>\nThe user attached these files. Read them from disk.\n- " in prompt
+        assert "notes.txt (text/plain)\n</attached_files>" in prompt
+        assert ".." not in prompt.split("<attached_files>")[1]
+
+
+@pytest.mark.parametrize("capable", [True, False], ids=["declared", "undeclared"])
+async def test_turn_settings_reach_the_session_config_only_when_declared(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capable: bool
+) -> None:
+    """Effort, fast mode, plan mode and rollback reach the config only for a provider that declares them.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        capable: Whether the provider declares every feature.
+    """
+    caps = frozenset({"effort", "fast_mode", "plan_mode", "fork", "rollback"}) if capable else frozenset()
+    factory = _install(monkeypatch, _events(TextDelta("ok"), TurnCompleted(resume_id="s-1")), caps)
+    # A provider without any rollback refuses a rollback; test_a_cli_that_cannot_roll_back covers it.
+    settings = cli_turn.CliTurnSettings(
+        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=2 if capable else 0
+    )
+    await _turn(tmp_path, [])
+    await _turn(tmp_path, [], settings=settings)
+    first, resumed = factory.sessions[0].configs[0], factory.sessions[1].configs[0]
+    assert (first.fork, first.rollback_turns) == (False, 0)
+    assert resumed.resume_id == "s-1"
+    if capable:
+        assert (resumed.options.effort, resumed.options.fast_mode) == ("high", True)
+        assert (resumed.interaction_mode, resumed.fork, resumed.rollback_turns) == ("plan", False, 2)
+    else:
+        assert (resumed.options.effort, resumed.options.fast_mode) == (None, False)
+        assert (resumed.interaction_mode, resumed.fork, resumed.rollback_turns) == ("default", False, 0)
+
+
+@pytest.mark.parametrize("rollback_turns", [0, 2], ids=["plain", "rollback"])
+async def test_a_rollback_without_cli_rollback_replays_the_kept_history_in_a_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rollback_turns: int
+) -> None:
+    """A CLI with ``replay_rollback`` gets a new session with the kept turns, as T3's ACP rollback does.
+
+    T3 (`provider-acp/src/server/capabilities.ts`) declares `canRollbackThread`
+    with no provider truncation, so the next turn replays the kept history.
+    A plain turn still resumes the session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        rollback_turns: The turns the edit takes back.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-2")), frozenset({"fork", "replay_rollback"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 4}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    settings = cli_turn.CliTurnSettings(rollback_turns=rollback_turns)
+    await _turn(tmp_path, events, settings=settings, history=_HISTORY)
+    config, prompt = factory.sessions[0].configs[0], factory.sessions[0].prompts[0]
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    if rollback_turns:
+        assert (config.resume_id, config.fork, config.rollback_turns) == (None, False, 0)
+        assert "earlier question" in prompt
+        assert stored["resume_id"] == "s-2"
+        assert stored["session"] != "k"
+        assert stored["turns"] == 1
+    else:
+        assert (config.resume_id, config.rollback_turns) == ("s-1", 0)
+        assert "earlier question" not in prompt
+        assert (stored["session"], stored["turns"]) == ("k", 5)
+
+
+async def test_a_cli_that_cannot_roll_back_refuses_the_rollback(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A CLI with neither rollback refuses the turn and starts no session, as T3's ``ensureRollback`` does.
+
+    T3's Muse declares ``canRollbackThread: false``, and its command policy
+    rejects a rollback before the provider runs.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-2")), frozenset({"fork"}))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 4}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    with pytest.raises(ServiceError) as caught:
+        await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=1), history=_HISTORY)
+    assert caught.value.code == "agent.cli.rollback_unavailable"
+    assert factory.sessions == []
+    assert json.loads((tmp_path / "cli-session.json").read_text()) == state
+
+
+async def test_run_generalist_agent_passes_the_cli_settings_to_the_driver(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The route's CLI settings reach the turn driver unchanged.
+
+    Args:
+        monkeypatch: Replaces the turn driver.
+    """
+    driven: list[Any] = []
+
+    async def drive(**kwargs: Any) -> str:
+        """Record the CLI settings.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The reply.
+        """
+        driven.append(kwargs["cli_settings"])
+        return "ok"
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    _install(monkeypatch, _events())
+    settings = cli_turn.CliTurnSettings(interaction_mode="plan")
+    async for _event in generalist.run_generalist_agent(
+        wizard_state={},
+        chat_history=[],
+        user_message="hi",
+        model_config=ModelConfig(name="fake/m1"),
+        cli_settings=settings,
+    ):
+        pass
+    assert driven == [settings]
+
+
+_HISTORY = [{"role": "user", "content": "earlier question"}, {"role": "assistant", "content": "earlier answer"}]
+
+
+def _fork_chat(tmp_path: Path, keep_turns: Any, *, source_turns: int = 5, resume_id: str = "parent") -> Path:
+    """Give the chat a copied session file and a fork marker, like the fork route does.
+
+    Args:
+        tmp_path: The chat's folder; it holds both files and the source chat's folder.
+        keep_turns: The marker's count of the source session's turns that the fork keeps.
+        source_turns: The source session's turn count now.
+        resume_id: The id that the marker names.
+
+    Returns:
+        The source chat's session file.
+    """
+    source = tmp_path / "source" / "cli-session.json"
+    source.parent.mkdir(exist_ok=True)
+    source_state = {"provider": "fake", "cwd": "/src", "resume_id": "parent", "session": "k", "turns": source_turns}
+    source.write_text(json.dumps(source_state), encoding="utf-8")
+    # The copy holds the source's count at the fork; only the source's file is current.
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "parent", "session": "k", "turns": 2}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    marker = {"resume_id": resume_id, "session": "k", "keep_turns": keep_turns, "source": str(source)}
+    (tmp_path / cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    return source
+
+
+async def test_a_forks_first_turn_forks_and_rolls_back_the_source_sessions_later_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The rollback counts the source session's turns now, adds the edit's rollback, and has no cap.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), frozenset({"fork", "rollback"}))
+    _fork_chat(tmp_path, 3, source_turns=63)
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(rollback_turns=2), history=_HISTORY)
+    first = factory.sessions[0].configs[0]
+    assert (first.resume_id, first.fork, first.rollback_turns) == ("parent", True, 62)
+    assert "earlier question" not in factory.sessions[0].prompts[0]
+    assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    assert (stored["resume_id"], stored["session"], stored["turns"]) == ("child", "k", 2)
+    assert {"event": "cli_session", "data": {"session": "k", "turns": 2}} in events
+
+    await _turn(tmp_path, [])
+    second = factory.sessions[1].configs[0]
+    assert (second.resume_id, second.fork, second.rollback_turns) == ("child", False, 0)
+    assert json.loads((tmp_path / "cli-session.json").read_text())["turns"] == 3
+
+
+@pytest.mark.parametrize(
+    ("capabilities", "turns"),
+    [(frozenset({"rollback"}), 0), (frozenset({"fork"}), 1)],
+    ids=["no-fork", "no-rollback"],
+)
+async def test_a_fork_that_the_cli_cannot_make_starts_a_new_session_with_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capabilities: frozenset[str], turns: int
+) -> None:
+    """A provider that cannot fork, or roll back, never resumes the source chat's session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        capabilities: The provider's declared features.
+        turns: How many of the source session's turns the fork drops.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), capabilities)
+    _fork_chat(tmp_path, 5 - turns)
+    await _turn(tmp_path, [], history=_HISTORY)
+    config = factory.sessions[0].configs[0]
+    assert (config.resume_id, config.fork, config.rollback_turns) == (None, False, 0)
+    assert "earlier question" in factory.sessions[0].prompts[0]
+    assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
+
+
+@pytest.mark.parametrize(
+    ("marker", "resumed"),
+    [('{"resume_id": "older", "keep_turns": 3}', "parent"), ("{not json", None), ('{"resume_id": "parent"}', None)],
+    ids=["stale", "unreadable", "no-count"],
+)
+async def test_a_stale_marker_is_ignored_and_a_broken_one_starts_a_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, marker: str, resumed: str | None
+) -> None:
+    """A marker for another id is left from a crash; a marker that cannot be read must not resume the source.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        marker: The marker file's text.
+        resumed: The id the turn must resume, or ``None`` for a new session.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), frozenset({"fork", "rollback"}))
+    _fork_chat(tmp_path, 0)
+    (tmp_path / cli_turn.CLI_FORK_FILE).write_text(marker, encoding="utf-8")
+    await _turn(tmp_path, [])
+    config = factory.sessions[0].configs[0]
+    assert (config.resume_id, config.fork, config.rollback_turns) == (resumed, False, 0)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["running", "new-session", "new-id", "fewer-turns", "no-count", "deleted"],
+)
+async def test_a_fork_whose_source_count_cannot_be_trusted_starts_a_new_session_with_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    """A wrong rollback could drop the whole session, so an unknown count gives a new session, as T3's busy fork does.
+
+    Args:
+        monkeypatch: Installs the fake provider and marks the source's turn as running.
+        tmp_path: The chat's folder.
+        change: What happened to the source chat after the fork.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), frozenset({"fork", "rollback"}))
+    source = _fork_chat(tmp_path, 3)
+    state = json.loads(source.read_text())
+    if change == "running":
+        monkeypatch.setattr(cli_turn, "_RUNNING_TURNS", {str(source)})
+    elif change == "deleted":
+        source.unlink()
+    else:
+        key, value = {
+            "new-session": ("session", "k2"),
+            "new-id": ("resume_id", "other"),
+            "fewer-turns": ("turns", 2),
+            "no-count": ("turns", None),
+        }[change]
+        source.write_text(json.dumps({**state, key: value}), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events, history=_HISTORY)
+    config = factory.sessions[0].configs[0]
+    assert (config.resume_id, config.fork, config.rollback_turns) == (None, False, 0)
+    assert "earlier question" in factory.sessions[0].prompts[0]
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    assert stored["turns"] == 1
+    assert stored["session"] != "k"
+
+
+async def test_each_turn_stores_and_reports_its_session_turn_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A resume adds one turn; a new session or a rollback of the session's own turns starts a new count key.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")), frozenset({"rollback"}))
+    reports: list[dict[str, Any]] = []
+    for settings in (None, None, cli_turn.CliTurnSettings(rollback_turns=1)):
+        events: list[dict[str, Any]] = []
+        await _turn(tmp_path, events, settings=settings)
+        reports += [e["data"] for e in events if e["event"] == "cli_session"]
+    assert [r["turns"] for r in reports] == [1, 2, 2]
+    assert reports[0]["session"] == reports[1]["session"] != reports[2]["session"]
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    assert (stored["session"], stored["turns"]) == (reports[2]["session"], 2)
+
+
+async def test_a_session_with_no_count_reports_no_index(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A session file from before the count resumes, but its turns get no index that a fork could trust.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")))
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1"}
+    (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events)
+    assert factory.sessions[0].configs[0].resume_id == "s-1"
+    assert [e for e in events if e["event"] == "cli_session"] == []
+    assert json.loads((tmp_path / "cli-session.json").read_text()) == state
+
+
+async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_history(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A provider that cannot resume or roll back gets the whole history in a new session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Fail the resume, then answer in the new session.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id:
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield TextDelta("fresh")
+            yield TurnCompleted(resume_id="new")
+
+    factory = _install(monkeypatch, script, frozenset({"fork", "rollback"}))
+    _fork_chat(tmp_path, 1)
+    reply = await _turn(tmp_path, [], history=_HISTORY)
+    assert reply == "fresh"
+    retry = factory.sessions[1].configs[0]
+    assert (retry.resume_id, retry.fork, retry.rollback_turns) == (None, False, 0)
+    assert "earlier question" not in factory.sessions[0].prompts[0]
+    assert "earlier question" in factory.sessions[1].prompts[0]
+    assert [s.calls for s in factory.sessions] == [["close"], ["close"]]
+    assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "new"
+    assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
+
+
+def _config(tmp_path: Path) -> SessionConfig:
+    """Build a session config for a direct ``_stream_turn`` call.
+
+    Args:
+        tmp_path: The working folder.
+
+    Returns:
+        The config.
+    """
+    return SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+
+
+async def _never(_pending: dict[str, Any]) -> tuple[bool, str]:
+    """Wait for an answer the user never gives.
+
+    Args:
+        _pending: Unused.
+
+    Returns:
+        Never returns.
+    """
+    await asyncio.Event().wait()
+    return False, "once"
+
+
+@pytest.mark.parametrize(
+    ("end", "reason"),
+    [
+        (TurnCompleted(resume_id=None, stop_reason="end_turn"), cli_turn._APPROVAL_SESSION_CLOSED),
+        (TurnCompleted(resume_id=None, stop_reason="error"), cli_turn._APPROVAL_SESSION_FAILED),
+        (None, cli_turn._APPROVAL_SESSION_FAILED),
+    ],
+)
+async def test_an_open_approval_expires_with_t3s_reason_when_the_turn_ends(
+    tmp_path: Path, end: TurnCompleted | None, reason: str
+) -> None:
+    """A card that still waits when the provider's turn ends gets ``approval_expired``.
+
+    Args:
+        tmp_path: The working folder.
+        end: The turn's last event, or ``None`` when the CLI stops with no end.
+        reason: T3's reason for the end.
+    """
+    cards: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Record the card, then wait forever.
+
+        Args:
+            pending: The card.
+
+        Returns:
+            Never returns.
+        """
+        cards.append(pending)
+        return await _never(pending)
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask for an approval, then end before the answer.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The request and the end.
+        """
+        yield ApprovalRequested(request_id="r1", kind="command", title="rm", detail="", input={})
+        for _ in range(500):
+            if cards:
+                break
+            await asyncio.sleep(0.01)
+        if end is not None:
+            yield end
+
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, approve)
+    assert events[-1] == {"event": "approval_expired", "data": {"id": cards[0]["id"], "reason": reason}}
+
+
+async def test_a_stopped_turn_expires_its_open_approval_as_interrupted(tmp_path: Path) -> None:
+    """A user stop with a card still open reports T3's run-interrupted reason.
+
+    Args:
+        tmp_path: The working folder.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask for an approval, then end only after the interrupt.
+
+        Args:
+            _config: Unused.
+            provider: Records the interrupt.
+
+        Yields:
+            The request and the interrupted end.
+        """
+        yield ApprovalRequested(request_id="r1", kind="command", title="rm", detail="", input={})
+        await provider.interrupted.wait()
+        yield TurnCompleted(resume_id=None, stop_reason="interrupted")
+
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    turn = asyncio.create_task(cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never))
+    await asyncio.sleep(0.2)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    expired = [e["data"] for e in events if e["event"] == "approval_expired"]
+    assert [e["reason"] for e in expired] == [cli_turn._APPROVAL_INTERRUPTED]
+
+
+class _StoppableProvider(_Provider):
+    """A provider session that also stops subagents."""
+
+    async def stop_subagent(self, call_id: str) -> str:
+        """Record the stop and report the subagent as cancelled.
+
+        Args:
+            call_id: The subagent call.
+
+        Returns:
+            ``cancelled``.
+        """
+        self.calls.append(f"stop:{call_id}")
+        self.interrupted.set()
+        return "cancelled"
+
+
+@pytest.mark.parametrize("owner", ["alice", None])
+async def test_only_the_turns_owner_stops_a_running_subagent(tmp_path: Path, owner: str | None) -> None:
+    """A running subagent is stoppable by its owner until it ends, and only when the provider can stop it.
+
+    Args:
+        tmp_path: The working folder.
+        owner: The turn's stop owner; ``None`` for a provider without ``stop_subagent``.
+    """
+
+    async def script(_config: SessionConfig, provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Start a subagent, and end it after the stop or a short wait.
+
+        Args:
+            _config: Unused.
+            provider: Records the stop.
+
+        Yields:
+            The subagent's start and end, and the turn's end.
+        """
+        yield ToolStarted(call_id="a1", name="Agent", title="Agent", input={}, kind="subagent")
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(provider.interrupted.wait(), 1)
+        yield ToolFinished(call_id="a1", output="stopped", is_error=True)
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    stops = cli_turn.get_subagent_stops()
+    provider: Any = _StoppableProvider(script, True)
+    events: list[dict[str, Any]] = []
+    turn = asyncio.create_task(
+        cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never, stop_owner=owner)
+    )
+    for _ in range(500):
+        if events:
+            break
+        await asyncio.sleep(0.01)
+    assert await asyncio.to_thread(stops.stop, "nope", "alice") == ("unknown", None)
+    if owner is None:
+        assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("unknown", None)
+    else:
+        assert await asyncio.to_thread(stops.stop, "a1", "bob") == ("forbidden", None)
+        assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("stopped", "cancelled")
+        assert provider.calls == ["stop:a1"]
+    await turn
+    assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("unknown", None)

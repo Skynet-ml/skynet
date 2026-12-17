@@ -15,8 +15,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
-from ...storage.models import Base
+from ...local.chat_providers import acp_registry
+from ...service_gateway.agents.cli_turn import AttachedFile, CliTurnSettings
+from ...storage.models import Base, ChatMediaModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
@@ -88,9 +91,11 @@ def _turn(client: TestClient, pick: str = _PICK) -> Any:
     return client.post("/optimizations/generalist-agent", json=body)
 
 
-@pytest.mark.parametrize("pick", [_PICK, _CODEX_PICK])
+@pytest.mark.parametrize(
+    "pick", [_PICK, _CODEX_PICK, "opencode/anthropic/claude-x", "pi/gpt-x", "gemini-cli/gemini-x", "acp/any"]
+)
 def test_the_hosted_app_refuses_a_host_cli_pick(client: TestClient, monkeypatch: pytest.MonkeyPatch, pick: str) -> None:
-    """Outside the Mac app a ``claude-code/`` or ``codex-cli/`` pick is an unknown model.
+    """Outside the Mac app every host CLI pick is an unknown model, and no CLI turn starts.
 
     Args:
         client: The test client.
@@ -99,9 +104,27 @@ def test_the_hosted_app_refuses_a_host_cli_pick(client: TestClient, monkeypatch:
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", False)
     monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    started: list[dict[str, Any]] = []
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", lambda **kwargs: started.append(kwargs))
     response = _turn(client, pick)
     assert response.status_code == 422
     assert "unknown_model" in response.text
+    assert started == []
+
+
+def test_the_hosted_app_lists_no_acp_registry_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no Mac state folder, the ACP registry adds no provider and reads no index.
+
+    Args:
+        monkeypatch: Clears the Mac state folder.
+    """
+    monkeypatch.setattr(acp_registry.settings, "local_state_dir", None)
+    acp_registry.default_catalog.cache_clear()
+    try:
+        assert acp_registry.default_catalog() is None
+        assert acp_registry.providers() == []
+    finally:
+        acp_registry.default_catalog.cache_clear()
 
 
 @pytest.mark.parametrize("pick", [_PICK, _CODEX_PICK])
@@ -137,6 +160,8 @@ def test_a_mac_app_turn_needs_no_balance_and_meters_nothing(
     assert response.status_code == 200
     assert "insufficient_funds" not in response.text
     assert [call["model_config"].name for call in seen] == [pick]
+    # The legacy ``ask`` an old client sends reads as the Supervised chat mode.
+    assert [call["trust_mode"] for call in seen] == ["supervised"]
     assert all(lm is None for lms in metered for lm in lms)
 
 
@@ -162,7 +187,16 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
         monkeypatch: Sets the mode and the CLI rows.
     """
     rows = [{"value": _PICK, "label": "Haiku"}, {"value": _CODEX_PICK, "label": "GPT-6.3 Astra"}]
-    monkeypatch.setattr(local_runtime.host_cli, "host_cli_models", lambda: rows)
+
+    async def models() -> list[dict[str, str]]:
+        """Return the fixed rows.
+
+        Returns:
+            The rows.
+        """
+        return rows
+
+    monkeypatch.setattr(local_runtime.registry, "host_cli_models", models)
     app = FastAPI()
     app.include_router(local_runtime.create_local_runtime_router())
     app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
@@ -170,3 +204,189 @@ def test_the_host_cli_models_route_lists_the_signed_in_rows(monkeypatch: pytest.
     assert TestClient(app).get("/local/host-cli/models").json() == {"models": rows}
     monkeypatch.setattr(local_runtime.settings, "local_mode", False)
     assert TestClient(app).get("/local/host-cli/models").status_code == 404
+
+
+@pytest.mark.parametrize(
+    ("sent", "mode"),
+    [
+        ("supervised", "supervised"),
+        ("auto_accept_edits", "auto_accept_edits"),
+        ("auto", "auto"),
+        ("full_access", "full_access"),
+        ("ask", "supervised"),
+        ("auto_safe", "auto"),
+        ("yolo", "full_access"),
+    ],
+)
+def test_every_chat_request_takes_the_four_chat_modes(sent: str, mode: str) -> None:
+    """The hosted and the Mac app chat share one request: four modes, legacy names mapped.
+
+    Args:
+        sent: The client's trust mode.
+        mode: The chat mode the turn runs with.
+    """
+    request = agent_mod.GeneralistAgentRequest.model_validate(
+        {"user_message": "hi", "chat_history": [], "wizard_state": {}, "trust_mode": sent}
+    )
+    assert request.trust_mode == mode
+    assert agent_mod.GeneralistAgentRequest(user_message="hi", chat_history=[], wizard_state={}).trust_mode == (
+        "supervised"
+    )
+
+
+def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plan mode, rollback, effort and fast mode reach the CLI turn's settings.
+
+    Args:
+        client: The test client.
+        monkeypatch: Turns the Mac app mode on and records the turn.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    seen: list[dict[str, Any]] = []
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn's arguments and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {
+        "user_message": "hi",
+        "chat_history": [],
+        "wizard_state": {},
+        "model": _PICK,
+        "interaction_mode": "plan",
+        "rollback_turns": 3,
+        "reasoning_effort": "high",
+        "fast_mode": True,
+    }
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    assert seen[0]["cli_settings"] == CliTurnSettings(
+        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=3
+    )
+    too_far = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 51})
+    assert too_far.status_code == 422
+    assert len(seen) == 1
+
+
+def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Muse edit is refused with 422 before the route deletes turns, as T3's ``ensureRollback`` does.
+
+    T3's Muse declares ``canRollbackThread: false``. A plain Muse turn still runs.
+
+    Args:
+        client: The test client.
+        monkeypatch: Turns the Mac app mode on and records the turn.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    seen: list[dict[str, Any]] = []
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn's arguments and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "muse/m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "model": "muse/m"}
+    refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
+    assert refused.status_code == 422
+    assert "agent.cli.rollback_unavailable" in refused.text
+    assert seen == []
+    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
+    assert len(seen) == 1
+
+
+def test_the_cli_settings_carry_the_attached_files(tmp_path: Path) -> None:
+    """Every attached file reaches the CLI turn with its bytes, name and type.
+
+    Args:
+        tmp_path: Holds the database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'media.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine, expire_on_commit=False) as session:
+        row = ChatMediaModel(
+            id="m1",
+            username=_USER,
+            filename="a.pdf",
+            kind="document",
+            mime_type="application/pdf",
+            byte_size=3,
+            data=b"pdf",
+        )
+        session.add(row)
+        session.commit()
+    request = agent_mod.GeneralistAgentRequest(user_message="hi", chat_history=[], wizard_state={}, media_ids=["m1"])
+    settings = agent_mod._cli_settings(engine, request, [row])
+    assert settings.files == (AttachedFile("a.pdf", "application/pdf", b"pdf"),)
+    assert (settings.interaction_mode, settings.rollback_turns) == ("default", 0)
+    engine.dispose()
+
+
+class _Inputs:
+    """A question registry double that answers with a fixed outcome."""
+
+    def __init__(self, outcome: str) -> None:
+        """Store the outcome.
+
+        Args:
+            outcome: What ``resolve`` returns.
+        """
+        self.outcome = outcome
+        self.calls: list[tuple[str, str, dict[str, list[str]]]] = []
+
+    def resolve(self, call_id: str, owner: str, answers: dict[str, list[str]]) -> str:
+        """Record the answer.
+
+        Args:
+            call_id: The question's id.
+            owner: The caller.
+            answers: The answers.
+
+        Returns:
+            The fixed outcome.
+        """
+        self.calls.append((call_id, owner, answers))
+        return self.outcome
+
+
+@pytest.mark.parametrize(("outcome", "status"), [("resolved", 200), ("unknown", 404), ("forbidden", 403)])
+def test_the_input_route_answers_a_waiting_cli_question(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, outcome: str, status: int
+) -> None:
+    """The caller's answers go to the registry; an unknown id is 404 and another user's question 403.
+
+    Args:
+        client: The test client.
+        monkeypatch: Replaces the question registry and turns local mode on.
+        outcome: The registry's answer.
+        status: The expected HTTP status.
+    """
+    inputs = _Inputs(outcome)
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: inputs)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    response = client.post(
+        "/optimizations/generalist-agent/input", json={"call_id": "abc123", "answers": {"q1": ["Postgres"]}}
+    )
+    assert response.status_code == status
+    assert inputs.calls == [("abc123", _USER, {"q1": ["Postgres"]})]
+    if status == 200:
+        assert response.json() == {"resolved": True}

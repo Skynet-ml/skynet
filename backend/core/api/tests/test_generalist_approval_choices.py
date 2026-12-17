@@ -13,6 +13,7 @@ import json
 import time
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import dspy
@@ -126,7 +127,7 @@ def _wrap(
     registry: ApprovalRegistry,
     flag: _TurnAuthoringFlag,
     *,
-    trust_mode: str = "ask",
+    trust_mode: str = "supervised",
     owner: str | None = "alice",
     calls: list[dict[str, Any]] | None = None,
 ) -> dspy.Tool:
@@ -137,7 +138,7 @@ def _wrap(
         events: Receives the emitted events.
         registry: The approval registry.
         flag: The turn state shared by the turn's wrappers.
-        trust_mode: The trust mode.
+        trust_mode: The chat mode.
         owner: The stream's owner.
         calls: Receives the kwargs of each call that ran.
 
@@ -280,9 +281,9 @@ async def test_a_forged_rule_never_skips_a_protected_or_spend_prompt(tool: str, 
     flag.chat_allowed = {tool}
     # use_folder refuses a missing folder before its card, so it gets a real one. Pytest resolves tmp_path.
     kwargs = {"path": str(tmp_path), "reason": "r"} if tool == "use_folder" else {}
-    for mode in ("ask", "auto_safe"):
+    for mode in ("supervised", "auto"):
         call = asyncio.create_task(_wrap(tool, events, registry, flag, trust_mode=mode).func._async_body(**kwargs))
-        pending = await _pending(events, 1 if mode == "ask" else 2)
+        pending = await _pending(events, 1 if mode == "supervised" else 2)
         assert pending["chat_rule"] is False
         registry.resolve(approval_key(pending["id"], "alice"), False)
         assert await call == "User declined"
@@ -448,6 +449,133 @@ def test_the_confirm_route_stores_the_extras_before_the_decision(monkeypatch: py
     assert seen == ["Rename it instead"]
 
 
+def test_the_confirm_route_carries_a_cancel_to_the_waiting_cli(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decline with T3's ``cancel`` scope reaches the waiting host CLI card as ``cancel``.
+
+    Args:
+        monkeypatch: Replaces the approval registry.
+    """
+    decided: list[bool] = []
+
+    class _Registry:
+        """Record the decision."""
+
+        def resolve_or_persist(self, key: str, approved: bool) -> bool:
+            """Record the decision and accept it.
+
+            Args:
+                key: The approval key.
+                approved: The decision.
+
+            Returns:
+                True.
+            """
+            decided.append(approved)
+            return True
+
+    monkeypatch.setattr(agent_mod, "get_approval_registry", _Registry)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    response = TestClient(app).post(
+        "/optimizations/generalist-agent/confirm",
+        json={"call_id": "call1", "approved": False, "scope": "cancel"},
+    )
+    assert response.status_code == 200
+    assert decided == [False]
+    assert take_approval_choice(TEST_USER.username, "call1").scope == "cancel"
+
+
+@pytest.mark.parametrize(
+    ("result", "status", "body"),
+    [
+        (("stopped", "cancelled"), 200, {"outcome": "cancelled"}),
+        (("unknown", None), 404, None),
+        (("forbidden", None), 403, None),
+        (("unconfirmed", None), 409, None),
+    ],
+)
+def test_the_subagent_stop_route_returns_the_native_outcome(
+    monkeypatch: pytest.MonkeyPatch, result: tuple[str, str | None], status: int, body: dict[str, str] | None
+) -> None:
+    """The stop route asks the turn's registry as the caller and maps each answer to its status.
+
+    Args:
+        monkeypatch: Replaces the subagent registry.
+        result: What the registry answers.
+        status: The expected HTTP status.
+        body: The expected body for a stop, or ``None``.
+    """
+    asked: list[tuple[str, str]] = []
+
+    class _Stops:
+        """Record the stop and give the chosen answer."""
+
+        def stop(self, call_id: str, owner: str) -> tuple[str, str | None]:
+            """Record the call.
+
+            Args:
+                call_id: The subagent call.
+                owner: The caller.
+
+            Returns:
+                The chosen answer.
+            """
+            asked.append((call_id, owner))
+            return result
+
+    monkeypatch.setattr(agent_mod, "get_subagent_stops", _Stops)
+    monkeypatch.setattr(settings, "local_mode", True)
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    response = TestClient(app).post("/optimizations/generalist-agent/subagent-stop", json={"call_id": "toolu_a"})
+    assert response.status_code == status
+    if body is not None:
+        assert response.json() == body
+    assert asked == [("toolu_a", TEST_USER.username)]
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/optimizations/generalist-agent/subagent-stop", {"call_id": "toolu_a"}),
+        ("/optimizations/generalist-agent/input", {"call_id": "abc123", "answers": {"q1": ["Postgres"]}}),
+    ],
+)
+def test_the_host_cli_routes_are_hidden_outside_the_mac_app(
+    monkeypatch: pytest.MonkeyPatch, path: str, body: dict[str, Any]
+) -> None:
+    """A hosted server answers the host CLI routes with 404, even for a live id; only the Mac app runs host CLIs.
+
+    Args:
+        monkeypatch: Turns local mode off and makes both registries answer.
+        path: The host CLI route.
+        body: A valid request body.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(
+        agent_mod, "get_subagent_stops", lambda: SimpleNamespace(stop=lambda *a: ("stopped", "completed"))
+    )
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: SimpleNamespace(resolve=lambda *a: "resolved"))
+    app = FastAPI()
+    app.include_router(agent_mod.create_generalist_agent_router())
+    bypass_auth(app)
+    response = TestClient(app).post(path, json=body)
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("trust_mode", [["auto"], {"mode": "auto"}, 3])
+def test_a_trust_mode_that_is_not_text_fails_validation(trust_mode: object) -> None:
+    """A list or dict trust mode is a validation error (HTTP 422), not a ``TypeError`` (HTTP 500).
+
+    Args:
+        trust_mode: A value that is not text.
+    """
+    with pytest.raises(ValidationError):
+        GeneralistAgentRequest.model_validate({"user_message": "hi", "trust_mode": trust_mode})
+
+
 class _BrokenStore:
     """A steer store whose database is down."""
 
@@ -589,7 +717,7 @@ async def test_an_allow_lets_the_safe_mutation_run_without_a_prompt() -> None:
     events: list[dict[str, Any]] = []
     flag = _TurnAuthoringFlag()
     flag.auto_review, prompts = _reviewer(_decision("allow", 0.9))
-    tool = _wrap("rename_job_optimizations", events, ApprovalRegistry(), flag, trust_mode="auto_safe")
+    tool = _wrap("rename_job_optimizations", events, ApprovalRegistry(), flag, trust_mode="auto")
     assert await tool.func._async_body() == "ran"
     assert not [e for e in events if e["event"] == "pending_approval"]
     assert len(prompts) == 1
@@ -602,7 +730,7 @@ async def test_a_deny_stops_the_call_until_the_user_approves_anyway() -> None:
     calls: list[dict[str, Any]] = []
     flag = _TurnAuthoringFlag()
     flag.auto_review, _ = _reviewer(_decision("deny", 0.8))
-    tool = _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto_safe", calls=calls)
+    tool = _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto", calls=calls)
     call = asyncio.create_task(tool.func._async_body())
     pending = await _pending(events)
     assert pending["auto_review"] == {"denied": True}
@@ -634,7 +762,7 @@ async def test_a_failed_review_asks_the_user_and_never_allows(reply: Any) -> Non
     flag = _TurnAuthoringFlag()
     flag.auto_review, _ = _reviewer(reply)
     call = asyncio.create_task(
-        _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto_safe").func._async_body()
+        _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto").func._async_body()
     )
     pending = await _pending(events)
     assert "auto_review" not in pending
@@ -671,9 +799,9 @@ async def test_the_review_runs_only_where_auto_safe_skips_the_prompt() -> None:
     flag.auto_review, prompts = _reviewer(_decision())
     events: list[dict[str, Any]] = []
     registry = ApprovalRegistry()
-    assert await _wrap("list_jobs_optimizations", events, registry, flag, trust_mode="auto_safe").func._async_body()
+    assert await _wrap("list_jobs_optimizations", events, registry, flag, trust_mode="auto").func._async_body()
     call = asyncio.create_task(
-        _wrap("delete_job_optimizations", events, registry, flag, trust_mode="auto_safe").func._async_body()
+        _wrap("delete_job_optimizations", events, registry, flag, trust_mode="auto").func._async_body()
     )
     pending = await _pending(events)
     registry.resolve(approval_key(pending["id"], "alice"), False)
@@ -723,7 +851,7 @@ async def test_a_call_too_long_to_review_asks_the_user_with_no_paid_call() -> No
     calls: list[dict[str, Any]] = []
     flag = _TurnAuthoringFlag()
     flag.auto_review, prompts = _reviewer(_decision("allow", 0.99))
-    tool = _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto_safe", calls=calls)
+    tool = _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto", calls=calls)
     call = asyncio.create_task(tool.func._async_body(new_name="n" * 5000))
     pending = await _pending(events)
     assert "auto_review" not in pending
@@ -915,9 +1043,7 @@ async def test_an_empty_wallet_skips_the_review_and_asks_the_user(wallet: Any, m
     )
     calls: list[dict[str, Any]] = []
     call = asyncio.create_task(
-        _wrap(
-            "rename_job_optimizations", events, registry, flag, trust_mode="auto_safe", calls=calls
-        ).func._async_body()
+        _wrap("rename_job_optimizations", events, registry, flag, trust_mode="auto", calls=calls).func._async_body()
     )
     pending = await _pending(events)
     assert "auto_review" not in pending

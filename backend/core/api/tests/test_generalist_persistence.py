@@ -51,6 +51,7 @@ from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_
 from .. import auth as auth_mod
 from .. import model_catalog
 from ..routers import generalist_agent as agent_mod
+from ..routers.agent_history import conversation_detail
 from ..routers.generalist_agent import (
     ChatToolCall,
     ChatTurn,
@@ -1012,6 +1013,66 @@ async def test_turn_thinking_rows_are_saved_with_their_summaries(wrapper_engine:
         ("Now ask for data.", 1, "Asked for data"),
     ]
     assert all(t["startedAt"] <= t["endedAt"] for t in thinking)
+
+
+async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_engine: Engine) -> None:
+    """Each ``provider_notice`` is saved with ``at``, as T3 saves its notices, also one after ``done``."""
+
+    async def _notice_turn() -> AsyncIterator[dict[str, Any]]:
+        """Retry, call a tool, reply, then warn after the end."""
+        yield {"event": "provider_notice", "data": {"level": "warning", "kind": "retry", "message": "Retrying"}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "command", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": "ok"}}
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+        yield {"event": "provider_notice", "data": {"level": "info", "kind": "", "message": "Late"}}
+
+    await _drain(_notice_turn(), wrapper_engine)
+
+    rows = _assistant_rows(wrapper_engine)
+    notices = (rows[0].router_metadata or {})["notices"]
+    assert [(n["level"], n["kind"], n["message"]) for n in notices] == [
+        ("warning", "retry", "Retrying"),
+        ("info", "", "Late"),
+    ]
+    started = (rows[0].tool_calls or [])[0]["startedAt"]
+    assert notices[0]["at"] <= started <= notices[1]["at"]
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        detail = conversation_detail(session, conversation)
+    assert detail.messages[-1].notices == notices
+
+
+async def test_the_cli_session_turn_index_is_saved_on_the_user_row_and_not_sent(wrapper_engine: Engine) -> None:
+    """A fork counts the CLI session's turns from the user rows, so the index goes on the turn's user row."""
+    with Session(wrapper_engine) as session:
+        user_row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="hi", router_metadata={"x": 1})
+        session.add(user_row)
+        session.commit()
+        user_id = user_row.id
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Reply, then report the session's turn index."""
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "cli_session", "data": {"session": "k-1", "turns": 3}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _cli_turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        user_message_id=user_id,
+    )
+    events = [event async for event in wrapped]
+
+    assert "cli_session" not in [e["event"] for e in events]
+    with Session(wrapper_engine) as session:
+        saved = session.get(AgentMessageModel, user_id)
+        assert saved is not None
+        assert saved.router_metadata == {"x": 1, "cli_session": {"session": "k-1", "turns": 3}}
 
 
 async def test_a_label_written_after_done_reaches_the_saved_turn(wrapper_engine: Engine) -> None:

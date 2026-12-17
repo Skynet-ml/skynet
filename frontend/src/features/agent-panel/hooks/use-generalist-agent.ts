@@ -3,6 +3,7 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 import {
+  hostCliCapabilities,
   localAgentEffort,
   localAgentModel,
   localModelRefusalMessage,
@@ -39,6 +40,8 @@ import {
   confirmGeneralistApproval,
   streamCompaction,
   streamGeneralistAgent,
+  submitUserInput,
+  type GeneralistAgentRequest,
   type ReconnectProgress,
 } from "../lib/stream";
 import {
@@ -59,15 +62,20 @@ import {
   shiftPastDropped,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode } from "../lib/edit-turn";
+import { editMode, retryMode, rollbackTurnsFrom } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
 import type {
   ApprovalChoice,
+  ChatMode,
   ChatTurn,
+  ContextUsage,
+  GoalUpdate,
+  InteractionMode,
   PendingApprovalPayload,
+  ProviderNotice,
   ToolEndPayload,
   ToolStartPayload,
-  TrustMode,
+  UserInputRequestPayload,
   WizardState,
 } from "../lib/types";
 
@@ -94,7 +102,16 @@ export interface GeneralistAgentState {
   capacityFailures: number;
   /** The stream's reconnect attempt while it cannot connect, else null. */
   reconnect: ReconnectProgress | null;
-  pendingApproval: PendingApprovalPayload | null;
+  /** The approvals that wait for the user, oldest first; each is answered on its own. */
+  pendingApprovals: PendingApprovalPayload[];
+  /** A local CLI's questions that wait for the user's answers, oldest first. */
+  pendingInputs: UserInputRequestPayload[];
+  /** The local CLI's latest token use in this chat, or null. */
+  contextUsage: ContextUsage | null;
+  /** Prompts the local CLI suggests for the next turn. */
+  promptSuggestions: string[];
+  /** The Codex goal of this chat, or null. */
+  goal: GoalUpdate | null;
   conversationId: string | null;
   /** The open chat's local key. A new chat keeps it when it gets its id. */
   sessionKey: string;
@@ -110,6 +127,11 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
+  /** Plan mode for the next turns on a local CLI model with `plan_mode`. */
+  interactionMode: InteractionMode;
+  setInteractionMode: (mode: InteractionMode) => void;
+  /** Answer the local CLI's question request `requestId`; empty answers decline it. */
+  answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
    *  Returns false when the chat refuses the turn and the caller keeps its draft. */
   send: (
@@ -123,8 +145,15 @@ export interface GeneralistAgentState {
   editAndResend: (messageIndex: number, content: string) => void;
   retry: () => void;
   stop: () => void;
-  /** Answer the pending approval; `choice` carries the chat scope or a decline note. */
-  confirmApproval: (approved: boolean, choice?: ApprovalChoice) => Promise<void>;
+  /** Answer the pending approval `callId`; `choice` carries the chat scope or a decline note. */
+  confirmApproval: (callId: string, approved: boolean, choice?: ApprovalChoice) => Promise<void>;
+  /** T3 Code's "Cancel turn" answer: decline the approval `callId`, then stop the turn. */
+  cancelApproval: (callId: string) => Promise<void>;
+  /**
+   * Stop the running subagent call `callId`. The CLIs give no per-subagent
+   * interrupt to the backend yet, so this stops the whole turn.
+   */
+  stopSubagent: (callId: string) => void;
   /** Start a fresh empty chat; every other chat keeps streaming untouched. */
   newSession: () => void;
   /**
@@ -167,7 +196,7 @@ export interface ChatCompacting {
 
 export interface UseGeneralistAgentArgs {
   wizardState: WizardState;
-  trustMode: TrustMode;
+  trustMode: ChatMode;
   /** The repository or folder a new chat's first turn binds it to. */
   workspace?: ChatWorkspace | null;
   onToolStart?: (ev: ToolStartPayload, ctx: SessionEventContext) => void;
@@ -225,7 +254,11 @@ interface SessionView {
   errorCode: string | null;
   capacityFailures: number;
   reconnect: ReconnectProgress | null;
-  pendingApproval: PendingApprovalPayload | null;
+  pendingApprovals: PendingApprovalPayload[];
+  pendingInputs: UserInputRequestPayload[];
+  contextUsage: ContextUsage | null;
+  promptSuggestions: string[];
+  goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
 }
 
@@ -240,7 +273,7 @@ interface PendingRun {
   /** The index of this turn's user message. */
   userIndex: number;
   wizardState: WizardState;
-  trustMode: TrustMode;
+  trustMode: ChatMode;
   regenerate: boolean;
   /** User turn this message edits; the backend drops its stored copy and every later row. */
   editUserTurn: { text: string; occurrence: number } | null;
@@ -250,6 +283,8 @@ interface PendingRun {
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
   workspace: ChatWorkspace | null;
+  /** How many of the local CLI's last turns an edit or retry replaces. */
+  rollbackTurns: number;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -314,6 +349,35 @@ function withoutLiveOutput(payload: Record<string, unknown> | undefined): Record
   return rest;
 }
 
+/** Drop the last `count` UTF-16 units of `text`, the earlier text a replacing patch replaces. */
+function cutTail(text: string, count: number): string {
+  return count > 0 ? text.slice(0, Math.max(0, text.length - count)) : text;
+}
+
+/** Fast mode for a turn: OpenRouter's, or a local CLI's that declares `fast_mode`. */
+function turnFastMode(fast: boolean, sent: string | null): boolean {
+  return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
+}
+
+/**
+ * The plan-mode and rollback fields of a turn, sent only to a local CLI;
+ * another model would refuse them. Plan mode needs the `plan_mode`
+ * capability. Every local CLI gets the rollback: one without `rollback`
+ * starts a new session that replays the kept turns, as T3's ACP adapter does.
+ * A new fork's first CLI turn needs no field: the server marks the copied session.
+ */
+export function cliTurnOptions(
+  sent: string | null,
+  mode: InteractionMode,
+  rollbackTurns: number,
+): Pick<GeneralistAgentRequest, "interaction_mode" | "rollback_turns"> {
+  const caps = hostCliCapabilities(sent);
+  return {
+    ...(mode === "plan" && caps?.has("plan_mode") ? { interaction_mode: "plan" as const } : {}),
+    ...(rollbackTurns > 0 && caps ? { rollback_turns: rollbackTurns } : {}),
+  };
+}
+
 function blankSession(key: string): SessionView {
   return {
     key,
@@ -325,7 +389,11 @@ function blankSession(key: string): SessionView {
     errorCode: null,
     capacityFailures: 0,
     reconnect: null,
-    pendingApproval: null,
+    pendingApprovals: [],
+    pendingInputs: [],
+    contextUsage: null,
+    promptSuggestions: [],
+    goal: null,
     compacting: null,
   };
 }
@@ -436,6 +504,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     ultrafastRef.current = next;
     setUltrafastModeState(next);
   }, []);
+  const [interactionMode, setInteractionModeState] = React.useState<InteractionMode>("default");
+  const interactionRef = React.useRef<InteractionMode>("default");
+  const setInteractionMode = React.useCallback((next: InteractionMode) => {
+    interactionRef.current = next;
+    setInteractionModeState(next);
+  }, []);
 
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
@@ -504,6 +578,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [commit],
   );
 
+  const patchApprovals = React.useCallback(
+    (key: string, updater: (prev: PendingApprovalPayload[]) => PendingApprovalPayload[]) => {
+      commit((draft) => {
+        const cur = draft.get(key);
+        if (cur) draft.set(key, { ...cur, pendingApprovals: updater(cur.pendingApprovals) });
+      });
+    },
+    [commit],
+  );
+
   const patchMessages = React.useCallback(
     (key: string, updater: (prev: AgentMessage[]) => AgentMessage[]) => {
       commit((draft) => {
@@ -531,12 +615,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   }, []);
 
   const appendReply = React.useCallback(
-    (key: string, chunk: string) => {
+    (key: string, chunk: string, replace = 0) => {
       patchMessages(key, (prev) => {
         const last = prev[prev.length - 1];
         if (!last || last.role !== "assistant") return prev;
         const next = prev.slice();
-        next[next.length - 1] = { ...last, content: last.content + chunk };
+        next[next.length - 1] = { ...last, content: cutTail(last.content, replace) + chunk };
         return next;
       });
     },
@@ -586,7 +670,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const finishToolCall = React.useCallback(
-    (key: string, id: string, nextStatus: "done" | "error", result?: unknown) => {
+    (
+      key: string,
+      id: string,
+      nextStatus: "done" | "error",
+      result?: unknown,
+      extra?: Record<string, unknown>,
+    ) => {
       patchMessages(key, (prev) => {
         const last = prev[prev.length - 1];
         if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
@@ -600,7 +690,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   status: nextStatus,
                   endedAt: Date.now(),
                   // The final result replaces the live output, as in the Codex app.
-                  payload: { ...withoutLiveOutput(t.payload), result },
+                  payload: { ...withoutLiveOutput(t.payload), ...extra, result },
                 }
               : t,
           ),
@@ -736,9 +826,23 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
         error: null,
         errorCode: null,
-        pendingApproval: null,
+        pendingApprovals: [],
+        pendingInputs: [],
       });
       patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
+      const patchLast = (fn: (last: AgentMessage) => AgentMessage) =>
+        patchMessages(key, (prev) => {
+          const last = prev[prev.length - 1];
+          if (!last || last.role !== "assistant") return prev;
+          const next = prev.slice();
+          next[next.length - 1] = fn(last);
+          return next;
+        });
+      const pushNotice = (notice: ProviderNotice) =>
+        patchLast((last) => ({
+          ...last,
+          notices: [...(last.notices ?? []), { ...notice, at: Date.now() }],
+        }));
 
       const releaseSlot = () => {
         rt.controller = null;
@@ -799,8 +903,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // into the live view.
       const hosted = source === "hosted";
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
-      void localAgentModel(modelRef.current, hosted).then((sentModel) =>
-        streamGeneralistAgent(
+      void localAgentModel(modelRef.current, hosted).then((sentModel) => {
+        // The mode this turn runs in; a later toggle changes only the next turn.
+        const turnOptions = cliTurnOptions(sentModel, interactionRef.current, run.rollbackTurns);
+        return streamGeneralistAgent(
           {
             user_message: run.message,
             chat_history: run.chatHistory,
@@ -813,10 +919,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             locale: getActiveLocale(),
             model: sentModel ?? undefined,
             reasoning_effort:
-              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
-              undefined,
-            fast_mode: sentFastMode(fastRef.current, sentModel) || undefined,
+              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
+            fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
+            ...turnOptions,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -896,10 +1002,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ev.cut_title,
               );
             },
-            onReasoningPatch: (chunk) => {
+            onReasoningPatch: (chunk, replace) => {
               if (ended()) return;
               patchThinking(key, (segments, toolCount, since) =>
-                appendReasoning(segments, chunk, Date.now(), toolCount, since),
+                appendReasoning(segments, chunk, Date.now(), toolCount, since, replace),
               );
             },
             onThinkingSummary: ({ index, text }) => {
@@ -908,13 +1014,61 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onPlan: (text) => {
               if (ended()) return;
-              patchMessages(key, (prev) => {
-                const last = prev[prev.length - 1];
-                if (!last || last.role !== "assistant") return prev;
-                const next = prev.slice();
-                next[next.length - 1] = { ...last, plan: text };
-                return next;
+              // A plan-mode turn's plan is a proposal the user can run.
+              const proposed = turnOptions.interaction_mode === "plan";
+              patchLast((last) => ({
+                ...last,
+                plan: text,
+                ...(proposed ? { proposedPlan: true } : {}),
+              }));
+            },
+            onUserInputRequest: (ev) => {
+              if (ended()) return;
+              patchSession(key, {
+                pendingInputs: [
+                  ...(sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
+                    (r) => r.requestId !== ev.requestId,
+                  ),
+                  ev,
+                ],
               });
+            },
+            onUserInputResolved: (requestId) => {
+              if (ended()) return;
+              patchSession(key, {
+                pendingInputs: (sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
+                  (r) => r.requestId !== requestId,
+                ),
+              });
+            },
+            onTodoUpdate: (todos) => {
+              if (ended()) return;
+              patchLast((last) => ({ ...last, todos }));
+            },
+            onContextUsage: (usage) => {
+              if (ended()) return;
+              patchSession(key, { contextUsage: usage });
+            },
+            onCliCompaction: () => {
+              if (ended()) return;
+              pushNotice({
+                level: "info",
+                kind: "compaction",
+                message: msg("agent.cli.compacted"),
+                retryInS: null,
+              });
+            },
+            onProviderNotice: (notice) => {
+              if (ended()) return;
+              pushNotice(notice);
+            },
+            onPromptSuggestions: (suggestions) => {
+              if (ended()) return;
+              patchSession(key, { promptSuggestions: suggestions });
+            },
+            onGoalUpdate: (goal) => {
+              if (ended()) return;
+              patchSession(key, { goal });
             },
             onToolPending: ({ tool, index }) => {
               if (ended()) return;
@@ -960,13 +1114,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 status: "running",
                 startedAt: Date.now(),
                 endedAt: null,
-                payload: { arguments: ev.arguments },
+                payload: {
+                  arguments: ev.arguments,
+                  ...(ev.kind ? { kind: ev.kind } : {}),
+                  ...(ev.parentId ? { parentId: ev.parentId } : {}),
+                },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
             },
             onToolEnd: (ev) => {
               if (ended()) return;
-              finishToolCall(key, ev.id, ev.status === "ok" ? "done" : "error", ev.result);
+              finishToolCall(key, ev.id, ev.status === "ok" ? "done" : "error", ev.result, {
+                ...(ev.changes ? { changes: ev.changes } : {}),
+                ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+              });
               patchSession(key, {
                 statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
               });
@@ -987,8 +1148,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onPendingApproval: (ev) => {
               if (ended()) return;
               if (ev.auto_review) markAutoReviewDenied(key, ev.id, true);
+              // A CLI can ask several approvals at once; a repeat of one id replaces it.
+              patchApprovals(key, (prev) => [...prev.filter((pa) => pa.id !== ev.id), ev]);
               patchSession(key, {
-                pendingApproval: ev,
                 statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2"),
               });
             },
@@ -997,13 +1159,27 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ev.approved && ev.scope === "conversation") rt.chatAllowedTools.add(ev.tool);
               // "Approve anyway" runs the call, so it no longer counts as denied.
               patchMessages(key, (prev) => withApprovalResolved(prev, ev));
+              patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== ev.id));
               patchSession(key, {
-                pendingApproval: null,
                 statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3"),
               });
             },
-            onMessagePatch: (chunk) => {
+            onMessagePatch: (chunk, meta) => {
               if (ended()) return;
+              // A subagent's text streams into its call's card, not the reply.
+              if (meta?.parentId) {
+                appendToolOutput(key, meta.parentId, chunk, false);
+                return;
+              }
+              // Commentary is the CLI's progress text; it stays apart from the answer.
+              const replace = meta?.replace ?? 0;
+              if (meta?.phase === "commentary") {
+                patchLast((last) => ({
+                  ...last,
+                  commentary: cutTail(last.commentary ?? "", replace) + chunk,
+                }));
+                return;
+              }
               if (rt.replyBuf === "") {
                 patchSession(key, {
                   statusLabel: msg(
@@ -1012,8 +1188,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 });
                 patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               }
-              rt.replyBuf += chunk;
-              appendReply(key, chunk);
+              rt.replyBuf = cutTail(rt.replyBuf, replace) + chunk;
+              appendReply(key, chunk, replace);
             },
             onMessageReset: () => {
               if (ended()) return;
@@ -1037,6 +1213,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 status: "done",
                 statusLabel: "",
                 capacityFailures: 0,
+                pendingInputs: [],
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchMessages(key, (prev) => {
@@ -1114,7 +1291,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     : 0,
                 reconnect: null,
                 // The stream that would act on the decision is gone.
-                pendingApproval: null,
+                pendingApprovals: [],
+                pendingInputs: [],
                 compacting: null,
               });
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -1149,8 +1327,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           if (titleWait && !unmountedRef.current) {
             callbacksRef.current.onConversationTitleMissed?.(titleWait.id, titleWait.cutTitle);
           }
-        }),
-      );
+        });
+      });
     },
     [
       appendReply,
@@ -1160,6 +1338,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       finishToolCall,
       getRuntime,
       markAutoReviewDenied,
+      patchApprovals,
       patchMessages,
       patchSession,
       patchThinking,
@@ -1231,6 +1410,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn: { text: string; occurrence: number } | null = null,
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
+      rollbackTurns = 0,
     ) => {
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
@@ -1281,6 +1461,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
         workspace: ws0,
+        rollbackTurns,
       };
 
       commit((draft) => {
@@ -1291,7 +1472,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           messages: [...history, userTurn, { role: "assistant", content: "", toolCalls: [] }],
           error: null,
           errorCode: null,
-          pendingApproval: null,
+          pendingApprovals: [],
+          pendingInputs: [],
+          promptSuggestions: [],
           compacting: null,
         });
       });
@@ -1412,6 +1595,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
+        rollbackTurnsFrom(current, messageIndex),
       );
       if (rt && held) rt.afterCompact = held;
     },
@@ -1449,6 +1633,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
+      1,
     );
   }, [requestRun, steerQueueFor]);
 
@@ -1530,8 +1715,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               conversation_id: saved?.id ?? null,
               model: sentModel ?? undefined,
               reasoning_effort:
-                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
-              fast_mode: sentFastMode(fastRef.current, sentModel) || undefined,
+                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
+                undefined,
+              fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
               ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             },
             {
@@ -1760,20 +1946,65 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   );
 
   const confirmApproval = React.useCallback(
-    async (approved: boolean, choice?: ApprovalChoice) => {
+    async (callId: string, approved: boolean, choice?: ApprovalChoice) => {
       const key = activeKeyRef.current;
-      const pa = sessionsRef.current.get(key)?.pendingApproval;
+      const pa = sessionsRef.current.get(key)?.pendingApprovals.find((p) => p.id === callId);
       if (!pa) return;
-      patchSession(key, { pendingApproval: null });
+      patchApprovals(key, (prev) => prev.filter((p) => p.id !== callId));
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging
         // with no feedback. Restore the card so the user can retry.
-        patchSession(key, { pendingApproval: pa });
+        patchApprovals(key, (prev) => (prev.some((p) => p.id === pa.id) ? prev : [...prev, pa]));
         toast.error(msg("agent.approval.confirm_failed"));
       }
+    },
+    [patchApprovals],
+  );
+
+  const cancelApproval = React.useCallback(
+    async (callId: string) => {
+      // The user may switch chats while the decline is in flight; stop the approval's own chat.
+      const key = activeKeyRef.current;
+      await confirmApproval(callId, false);
+      stopSession(key);
+    },
+    [confirmApproval, stopSession],
+  );
+
+  const stopSubagent = React.useCallback(
+    (callId: string) => {
+      const key = activeKeyRef.current;
+      const last = sessionsRef.current.get(key)?.messages.at(-1);
+      if (last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) stopSession(key);
+    },
+    [stopSession],
+  );
+
+  const answerInput = React.useCallback(
+    async (requestId: string, answers: Record<string, string[]>) => {
+      const key = activeKeyRef.current;
+      const inputs = sessionsRef.current.get(key)?.pendingInputs ?? [];
+      const request = inputs.find((r) => r.requestId === requestId);
+      if (!request) return false;
+      const drop = () =>
+        patchSession(key, {
+          pendingInputs: (sessionsRef.current.get(key)?.pendingInputs ?? []).filter(
+            (r) => r.requestId !== requestId,
+          ),
+        });
+      drop();
+      const source = runtimesRef.current.get(key)?.source ?? "local";
+      if (await submitUserInput(requestId, answers, source)) return true;
+      // The answer never reached the CLI, so the card comes back for a retry.
+      const now = sessionsRef.current.get(key)?.pendingInputs ?? [];
+      if (!now.some((r) => r.requestId === requestId)) {
+        patchSession(key, { pendingInputs: [...now, request] });
+      }
+      toast.error(msg("agent.input.submit_failed"));
+      return false;
     },
     [patchSession],
   );
@@ -1790,7 +2021,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const out = new Set<string>();
     for (const session of sessions.values()) {
       const waits =
-        !!session.pendingApproval || (!isBusy(session) && askedQuestions(session.messages) !== null);
+        session.pendingApprovals.length > 0 ||
+        session.pendingInputs.length > 0 ||
+        (!isBusy(session) && askedQuestions(session.messages) !== null);
       if (waits && session.conversationId) out.add(session.conversationId);
     }
     return out;
@@ -1812,7 +2045,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     errorCode: active.errorCode,
     capacityFailures: active.capacityFailures,
     reconnect: active.reconnect,
-    pendingApproval: active.pendingApproval,
+    pendingApprovals: active.pendingApprovals,
+    pendingInputs: active.pendingInputs,
+    contextUsage: active.contextUsage,
+    promptSuggestions: active.promptSuggestions,
+    goal: active.goal,
     conversationId: active.conversationId,
     // Stays the same when a new chat gets its id from its first turn.
     sessionKey: activeKey,
@@ -1824,12 +2061,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
+    interactionMode,
+    setInteractionMode,
+    answerInput,
     send,
     midTurn,
     editAndResend,
     retry,
     stop,
     confirmApproval,
+    cancelApproval,
+    stopSubagent,
     newSession,
     activateConversation,
     openConversation,

@@ -1,0 +1,268 @@
+"use client";
+
+import * as React from "react";
+
+import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
+import { CaretDown, Check, X } from "@/shared/ui/icons";
+import { Kbd } from "@/shared/ui/kbd";
+import { Button } from "@/shared/ui/primitives/button";
+import type { AskAnswer } from "@/shared/ui/agent/types";
+
+import type { UserInputRequestPayload } from "../lib/types";
+import { advanceInput, inputAnswered, inputComplete, pickInputOption } from "../lib/user-input";
+
+/** A single-select pick shows its mark this long before the card moves on, as in T3 Code. */
+const AUTO_ADVANCE_MS = 200;
+
+/** Focus is in a text field, where a bare digit types. */
+function isEditable(target: EventTarget | null): boolean {
+  return (
+    target instanceof HTMLElement &&
+    (target.isContentEditable || target.closest("input, textarea, [contenteditable=true]") !== null)
+  );
+}
+
+/**
+ * A local CLI's questions, as T3 Code's pending user-input panel: one question
+ * at a time under its header and an "n/total" count, radio or checkbox rows
+ * with digit keys, Previous and Next, and one submit that sends every answer.
+ * The composer is the custom answer of the question on screen.
+ */
+export function UserInputCard({
+  request,
+  answers,
+  step,
+  onChange,
+  onSubmit,
+  onDecline,
+}: {
+  request: UserInputRequestPayload;
+  answers: AskAnswer[];
+  /** The question on screen. */
+  step: number;
+  onChange: (answers: AskAnswer[], step: number) => void;
+  onSubmit: (answers: AskAnswer[]) => void;
+  onDecline: () => void;
+}) {
+  const { questions } = request;
+  const index = Math.min(Math.max(step, 0), questions.length - 1);
+  const question = questions[index]!;
+  const answer = answers[index];
+  const several = questions.length > 1;
+  const isLast = index === questions.length - 1;
+  const complete = inputComplete(questions, answers);
+  const [collapsed, setCollapsed] = React.useState(false);
+  const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** The answers the pending auto-advance picked; any other change cancels it. */
+  const picked = React.useRef<AskAnswer[] | null>(null);
+  const questionId = React.useId();
+
+  const cancelAdvance = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    picked.current = null;
+  };
+
+  React.useEffect(() => cancelAdvance, []);
+  // A composer answer or a step change from outside replaces the pick the timer waits on.
+  React.useEffect(() => {
+    if (timer.current && answers !== picked.current) cancelAdvance();
+  }, [answers, index]);
+
+  const go = (all: AskAnswer[]) => {
+    cancelAdvance();
+    const next = advanceInput(questions, all, index);
+    if (next === "submit") onSubmit(all);
+    else onChange(all, next);
+  };
+  // The timer fires after a render; it reads the answers and step of that render.
+  const advance = React.useEffectEvent(() => go(answers));
+
+  const pick = (label: string) => {
+    const all = questions.map((_, i) =>
+      i === index ? pickInputOption(question, answer, label) : (answers[i] ?? { picks: [], other: "" }),
+    );
+    cancelAdvance();
+    onChange(all, index);
+    if (question.multiSelect) return;
+    picked.current = all;
+    timer.current = setTimeout(advance, AUTO_ADVANCE_MS);
+  };
+  const pickFromKey = React.useEffectEvent(pick);
+
+  // Digits pick an option from anywhere in the chat; in a text field, Alt or
+  // Option plus the digit does, so a bare digit still types, as in T3 Code.
+  const shortcuts = collapsed ? 0 : Math.min(question.options.length, 9);
+  React.useEffect(() => {
+    if (!shortcuts) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      let digit: number;
+      if (isEditable(event.target)) {
+        if (!event.altKey) return;
+        const match = /^Digit([1-9])$/.exec(event.code);
+        digit = match ? Number(match[1]) : Number.NaN;
+      } else {
+        if (event.altKey) return;
+        digit = Number.parseInt(event.key, 10);
+      }
+      if (!(digit >= 1 && digit <= shortcuts)) return;
+      event.preventDefault();
+      if (!event.repeat) pickFromKey(question.options[digit - 1]!.label);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [shortcuts, question]);
+
+  const primary = !isLast
+    ? msg("agent.input.next")
+    : several
+      ? msg("agent.input.submit_all")
+      : msg("agent.input.submit_one");
+
+  return (
+    <section
+      dir="auto"
+      aria-label={msg("agent.input.title")}
+      data-testid="user-input-card"
+      className="flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"
+    >
+      <div className="flex min-w-0 items-center">
+        <button
+          type="button"
+          aria-expanded={!collapsed}
+          title={collapsed ? msg("agent.input.show") : msg("agent.input.hide")}
+          onClick={() => setCollapsed((c) => !c)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-4 py-1.5 text-start text-xs"
+        >
+          <span
+            dir="auto"
+            className={cn("min-w-0 text-muted-foreground", collapsed ? "max-w-1/2 truncate" : "wrap-anywhere")}
+          >
+            {question.header || msg("agent.input.title")}
+          </span>
+          {collapsed && (
+            <>
+              <span aria-hidden className="text-muted-foreground/50">
+                ·
+              </span>
+              <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground/80">
+                {question.question}
+              </span>
+            </>
+          )}
+          <span className="ms-auto flex shrink-0 items-center gap-1.5 text-muted-foreground">
+            {several && (
+              <span className="tabular-nums" data-testid="user-input-count">
+                {index + 1}/{questions.length}
+              </span>
+            )}
+            <CaretDown
+              aria-hidden
+              className={cn("size-3 transition-transform", collapsed && "-rotate-90 rtl:rotate-90")}
+            />
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-label={msg("agent.input.dismiss")}
+          title={msg("agent.input.dismiss")}
+          onClick={() => {
+            cancelAdvance();
+            onDecline();
+          }}
+          className="me-2 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+        >
+          <X aria-hidden className="size-3.5" />
+        </button>
+      </div>
+      {!collapsed && (
+        <div key={index} className="flex flex-col gap-1.5 ps-5.5 pe-4 pb-2 wrap-anywhere">
+          <p id={questionId} dir="auto" className="whitespace-pre-wrap pt-0.5 text-sm text-foreground/85">
+            {question.question}
+          </p>
+          <div role="group" aria-labelledby={questionId} className="-ms-1.5">
+            {question.options.map((option, i) => {
+              const selected = !answer?.other.trim() && (answer?.picks.includes(option.label) ?? false);
+              return (
+                <button
+                  key={`${index}:${option.label}`}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => pick(option.label)}
+                  className={cn(
+                    "group flex w-full cursor-pointer items-start gap-2.5 rounded-md py-1.5 ps-1.5 text-start outline-none transition-colors duration-150",
+                    "focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary/25",
+                    selected ? "text-foreground" : "text-foreground/70 hover:bg-muted/30",
+                  )}
+                >
+                  <span className="pointer-events-none flex h-5 shrink-0 items-center">
+                    {question.multiSelect ? (
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "flex size-4 items-center justify-center rounded-[4px] border",
+                          selected ? "border-primary bg-primary text-primary-foreground" : "border-foreground/55 bg-background",
+                        )}
+                      >
+                        {selected && <Check className="size-3" />}
+                      </span>
+                    ) : (
+                      <span
+                        aria-hidden
+                        className="relative inline-flex size-4 items-center justify-center rounded-full border border-foreground/55 bg-background"
+                      >
+                        {selected && (
+                          <span className="absolute -inset-px flex items-center justify-center rounded-full bg-primary before:size-1.5 before:rounded-full before:bg-primary-foreground" />
+                        )}
+                      </span>
+                    )}
+                  </span>
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span dir="auto" className="text-sm font-medium">
+                      {option.label}
+                    </span>
+                    {option.description && option.description !== option.label && (
+                      <span dir="auto" className="text-xs text-muted-foreground">
+                        {option.description}
+                      </span>
+                    )}
+                  </span>
+                  {i < 9 && (
+                    <span className="flex h-5 min-w-6 shrink-0 items-center justify-end">
+                      <Kbd>{i + 1}</Kbd>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {answer?.other.trim() && (
+            <p dir="auto" className="text-xs text-muted-foreground" data-testid="user-input-custom">
+              {answer.other}
+            </p>
+          )}
+          <div className="flex items-center gap-2 pt-1">
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">{msg("agent.input.hint")}</p>
+            {index > 0 && (
+              <Button size="sm" variant="outline" onClick={() => {
+                  cancelAdvance();
+                  onChange(answers, index - 1);
+                }}>
+                {msg("agent.input.previous")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              disabled={isLast ? !complete : !inputAnswered(question, answer)}
+              onClick={() => go(answers)}
+            >
+              {primary}
+            </Button>
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}

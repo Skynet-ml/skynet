@@ -6,12 +6,13 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info() {}, error() {} };",
+  "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
-    "export const localAgentModel = async () => null;" +
+    "export const localAgentModel = async () => globalThis.cliModel ?? null;" +
     "export const localModelRefusalMessage = () => null;" +
-    "export const useLocalStatus = () => ({});",
+    "export const useLocalStatus = () => ({});" +
+    "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const rememberComposerPick = () => {};",
@@ -27,7 +28,10 @@ const stubs: Record<string, string> = {
     "export const streamGeneralistAgent = (req, handlers) => new Promise((resolve) =>" +
     " globalThis.agentTestCalls.push({ req, handlers, close: resolve }));" +
     "export const streamCompaction = async () => {};" +
-    "export const confirmGeneralistApproval = async () => true;",
+    "export const confirmGeneralistApproval = async (...args) => {" +
+    " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
+    " return globalThis.approvalOk ?? true; };" +
+    "export const submitUserInput = async () => true;",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
@@ -52,7 +56,9 @@ registerHooks({
   },
 });
 
-const { LIVE_OUTPUT_MAX_CHARS, tailOutput, useGeneralistAgent } = await import("./use-generalist-agent.ts");
+const { LIVE_OUTPUT_MAX_CHARS, cliTurnOptions, tailOutput, useGeneralistAgent } = await import(
+  "./use-generalist-agent.ts"
+);
 const { createRoot } = await import("react-dom/client");
 
 interface Call {
@@ -78,7 +84,7 @@ async function mount() {
   function Probe() {
     agent.current = useGeneralistAgent({
       wizardState: {} as never,
-      trustMode: "ask" as never,
+      trustMode: "supervised",
       onConversationTitle: (...args) => titles.push(args),
       onConversationTitleMissed: (...args) => missed.push(args),
     });
@@ -206,6 +212,36 @@ test("a late title event renames the row and leaves the next turn's edit, status
     await act(() => agent().retry());
     assert.equal(calls[2]!.req.edit_user_text, "one");
   } finally {
+    await unmount();
+  }
+});
+
+test("a CLI that cannot roll back refuses an edit or a retry of an earlier turn, as T3's Muse does", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { toastErrors?: string[] };
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
+  g.toastErrors = [];
+  const settle = () =>
+    React.act(async () => {
+      for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+    });
+  try {
+    await act(() => agent().send("one"));
+    await settle();
+    await act(() => calls[0]!.handlers.onDone!(done));
+    let kept: boolean | void = undefined;
+    await act(() => {
+      kept = agent().editAndResend(0, "one, edited");
+    });
+    assert.equal(kept, false, "the edit stays open");
+    await act(() => agent().retry());
+    await settle();
+    assert.equal(calls.length, 1, "no turn starts");
+    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable", "agent.cli.rollback_unavailable"]);
+    assert.equal(agent().messages.length, 2, "the history stays");
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    delete g.toastErrors;
     await unmount();
   }
 });
@@ -541,7 +577,7 @@ test("an override's undefined key drops an older sticky value, then lets the wiz
   Object.assign(globalThis, { agentTestCalls: calls });
   const agent: { current: Agent | null } = { current: null };
   function Probe({ wizardState }: { wizardState: Record<string, unknown> }) {
-    agent.current = useGeneralistAgent({ wizardState: wizardState as never, trustMode: "ask" as never });
+    agent.current = useGeneralistAgent({ wizardState: wizardState as never, trustMode: "supervised" });
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
@@ -565,5 +601,147 @@ test("an override's undefined key drops an older sticky value, then lets the wiz
     assert.equal(sent(2).staged_dataset_id, "sample-1");
   } finally {
     await React.act(async () => root.unmount());
+  }
+});
+
+test("several approvals wait at once, and each answer settles only its own call (SKY-1293)", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalOk?: boolean };
+  g.approvalCalls = [];
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    const ask = (id: string, kind: string) => ({ id, tool: "Bash", arguments: {}, kind, title: id });
+    await act(() => h.onPendingApproval!(ask("a1", "command")));
+    await act(() => h.onPendingApproval!(ask("a2", "file_change")));
+    await act(() => h.onPendingApproval!(ask("a2", "file_change")));
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1", "a2"]);
+
+    await act(() => void agent().confirmApproval("a2", true));
+    assert.deepEqual(g.approvalCalls[0]?.slice(0, 2), ["a2", true]);
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1"]);
+
+    // A failed answer puts its card back; the other cards stay.
+    await act(() => h.onPendingApproval!(ask("a3", "file_read")));
+    g.approvalOk = false;
+    await act(() => agent().confirmApproval("a1", false));
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id).sort(), ["a1", "a3"]);
+    g.approvalOk = true;
+
+    // The server's resolve removes only the call it names.
+    await act(() => h.onApprovalResolved!({ id: "a3", tool: "Bash", approved: true }));
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1"]);
+    await act(() => void agent().confirmApproval("missing", true));
+    assert.equal(g.approvalCalls.length, 2);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalOk;
+    await unmount();
+  }
+});
+
+test("Cancel turn declines the approval and stops the turn; a subagent stop stops only a running subagent's turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][] };
+  g.approvalCalls = [];
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    await act(() => void agent().cancelApproval("a1"));
+    assert.deepEqual(g.approvalCalls[0]?.slice(0, 2), ["a1", false]);
+    assert.equal(h.signal.aborted, true);
+
+    await act(() => agent().send("again"));
+    const h2 = calls[1]!.handlers;
+    await act(() => h2.onToolStart!({ id: "s1", tool: "Task", arguments: {}, kind: "subagent" }));
+    await act(() => agent().stopSubagent("missing"));
+    assert.equal(h2.signal.aborted, false);
+    await act(() => agent().stopSubagent("s1"));
+    assert.equal(h2.signal.aborted, true);
+  } finally {
+    delete g.approvalCalls;
+    await unmount();
+  }
+});
+
+test("Cancel turn stops the approval's own chat, even after a switch to another chat", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalGate?: Promise<void> };
+  g.approvalCalls = [];
+  let open!: () => void;
+  g.approvalGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    const a = calls[0]!.handlers;
+    await act(() => a.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    let cancelled!: Promise<void>;
+    await act(() => {
+      cancelled = agent().cancelApproval("a1");
+    });
+    await act(() => agent().newSession());
+    await act(() => agent().send("other chat"));
+    const b = calls[1]!.handlers;
+    open();
+    await React.act(async () => cancelled);
+    assert.equal(a.signal.aborted, true);
+    assert.equal(b.signal.aborted, false);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalGate;
+    await unmount();
+  }
+});
+
+test("a turn's plan is a proposal only when that turn was sent in plan mode", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });
+  try {
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().send("plan it"));
+    await React.act(async () => {
+      while (calls.length < 1) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[0]!.req.interaction_mode, "plan");
+    // The user leaves plan mode while the turn still runs.
+    await act(() => agent().setInteractionMode("default"));
+    await act(() => calls[0]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, true);
+    await act(() => {
+      calls[0]!.handlers.onDone!(done);
+      calls[0]!.close();
+    });
+
+    await act(() => agent().send("just do it"));
+    await React.act(async () => {
+      while (calls.length < 2) await new Promise((r) => setTimeout(r, 0));
+    });
+    assert.equal(calls[1]!.req.interaction_mode, undefined);
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => calls[1]!.handlers.onPlan!("1. Fix it"));
+    assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
+    await unmount();
+  }
+});
+
+test("a turn sends plan mode only to a CLI that declares it, and rollback to a CLI that can roll back", () => {
+  assert.deepEqual(cliTurnOptions(null, "plan", 3), {});
+  Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
+  try {
+    // T3's Muse: canRollbackThread is false, so no rollback goes to the CLI.
+    assert.deepEqual(cliTurnOptions("cli", "plan", 3), {});
+    // T3's ACP rollback: a CLI with no native rollback starts a new session that replays the kept turns.
+    Object.assign(globalThis, { cliCaps: new Set(["replay_rollback"]) });
+    assert.deepEqual(cliTurnOptions("cli", "plan", 3), { rollback_turns: 3 });
+    Object.assign(globalThis, { cliCaps: new Set(["rollback", "plan_mode"]) });
+    assert.deepEqual(cliTurnOptions("cli", "default", 0), {});
+    assert.deepEqual(cliTurnOptions("cli", "default", 1), { rollback_turns: 1 });
+    assert.deepEqual(cliTurnOptions("cli", "plan", 2), { interaction_mode: "plan", rollback_turns: 2 });
+  } finally {
+    Object.assign(globalThis, { cliCaps: undefined });
   }
 });

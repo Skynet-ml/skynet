@@ -6,6 +6,7 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import { Warning } from "@/shared/ui/icons";
 
 import type { ApprovalChoice } from "../lib/types";
 import { Spinner } from "@/shared/ui/spinner";
@@ -18,19 +19,37 @@ interface ApprovalChoicesProps {
   allowLabel: string;
   /** Show "Allow for this chat"; the backend says which tools it may cover. */
   chatRule: boolean;
+  /** The chat-scope answer's label; a local CLI's approval reads T3 Code's "Always allow this session". */
+  chatLabel?: string;
+  /** A warning on the chat-scope answer only (T3 Code's option ``warning``). */
+  chatWarning?: string;
   onResolve: (approved: boolean, choice?: ApprovalChoice) => void | Promise<void>;
+  /** T3 Code's "Cancel turn": decline and stop the turn. The option shows only with it. */
+  onCancel?: () => void | Promise<void>;
 }
 
-type Option = "once" | "conversation" | "decline";
+type Option = "once" | "conversation" | "decline" | "cancel";
 
 /**
  * The numbered answers of an approval prompt (SKY-706), after Codex: allow
- * once, allow this tool for the rest of the chat, or decline and tell the
- * agent what to do instead. Keys 1-3 pick, the arrow keys move and Escape
- * declines with no note.
+ * once, allow this tool for the rest of the chat, decline and tell the agent
+ * what to do instead, or cancel the turn. Keys 1-4 pick the shown rows, the
+ * arrow keys move and Escape declines with no note.
  */
-export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalChoicesProps) {
-  const options: Option[] = chatRule ? ["once", "conversation", "decline"] : ["once", "decline"];
+export function ApprovalChoices({
+  allowLabel,
+  chatRule,
+  chatLabel,
+  chatWarning,
+  onResolve,
+  onCancel,
+}: ApprovalChoicesProps) {
+  const options: Option[] = [
+    "once",
+    ...(chatRule ? (["conversation"] as const) : []),
+    "decline",
+    ...(onCancel ? (["cancel"] as const) : []),
+  ];
   const [focus, setFocus] = React.useState(0);
   const [note, setNote] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -46,6 +65,12 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
     }
   };
   const pick = (option: Option) => {
+    if (option === "cancel") {
+      if (busy || !onCancel) return;
+      setBusy(true);
+      void Promise.resolve(onCancel()).finally(() => setBusy(false));
+      return;
+    }
     if (option === "decline") {
       setNote((n) => n ?? "");
       return;
@@ -70,34 +95,52 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
   };
   const label: Record<Option, string> = {
     once: allowLabel,
-    conversation: msg("agent.approval.allow_chat"),
+    conversation: chatLabel ?? msg("agent.approval.allow_chat"),
     decline: msg("agent.approval.decline_with_note"),
+    cancel: msg("agent.approval.cancel_turn"),
   };
 
   return (
-    <div role="group" aria-label={msg("agent.approval.choices")} onKeyDown={onKey} className="flex flex-col gap-0.5">
-      {options.map((option, i) => (
-        <button
-          key={option}
-          ref={(el) => {
-            rows.current[i] = el;
-          }}
-          type="button"
-          data-option={option}
-          disabled={busy}
-          onFocus={() => setFocus(i)}
-          onClick={() => pick(option)}
-          className={cn(
-            "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none transition-colors disabled:cursor-default disabled:opacity-60",
-            focus === i ? "bg-accent text-foreground" : "text-foreground/85 hover:bg-accent/60",
-          )}
-        >
-          <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border font-sans text-[0.6875rem] tabular-nums text-muted-foreground">
-            {i + 1}
-          </kbd>
-          <span className="min-w-0 truncate">{label[option]}</span>
-        </button>
-      ))}
+    <div
+      role="group"
+      aria-label={msg("agent.approval.choices")}
+      onKeyDown={onKey}
+      className="flex flex-col gap-0.5"
+    >
+      {options.map((option, i) => {
+        const warning = option === "conversation" ? chatWarning : undefined;
+        return (
+          <button
+            key={option}
+            ref={(el) => {
+              rows.current[i] = el;
+            }}
+            type="button"
+            data-option={option}
+            title={warning}
+            aria-description={warning}
+            disabled={busy}
+            onFocus={() => setFocus(i)}
+            onClick={() => pick(option)}
+            className={cn(
+              "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none transition-colors disabled:cursor-default disabled:opacity-60",
+              focus === i ? "bg-accent text-foreground" : "text-foreground/85 hover:bg-accent/60",
+            )}
+          >
+            <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border font-sans text-[0.6875rem] tabular-nums text-muted-foreground">
+              {i + 1}
+            </kbd>
+            <span className="min-w-0 truncate">{label[option]}</span>
+            {warning && (
+              <Warning
+                aria-hidden
+                data-testid="approval-option-warning"
+                className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
+              />
+            )}
+          </button>
+        );
+      })}
       {note !== null && (
         <form
           className="flex items-center gap-1.5 pt-1.5 ps-9"
@@ -117,18 +160,14 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
               if (e.key !== "Escape") return;
               e.preventDefault();
               setNote(null);
-              rows.current[options.length - 1]?.focus();
+              rows.current[options.indexOf("decline")]?.focus();
             }}
             placeholder={msg("agent.approval.note_placeholder")}
             aria-label={msg("agent.approval.note_label")}
             className="h-8 min-w-0 flex-1 text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? (
-              <Spinner />
-            ) : (
-              msg("agent.approval.send_note")
-            )}
+            {busy ? <Spinner /> : msg("agent.approval.send_note")}
           </Button>
         </form>
       )}

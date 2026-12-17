@@ -39,6 +39,7 @@ import inspect
 import json
 import logging
 import re
+import tempfile
 import threading
 import time
 import uuid
@@ -46,6 +47,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any, Literal, TypedDict, cast
 
 import dspy
@@ -68,7 +70,8 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.host_cli import is_host_cli_model
+from ...local.chat_providers.base import ChatMode
+from ...local.chat_providers.registry import is_host_cli_model
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -100,7 +103,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
-from .cli_turn import run_host_cli_turn, turn_prompt
+from .cli_turn import CliTurnSettings, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -247,7 +250,30 @@ def _apply_interactive_timeout(config: ModelConfig) -> None:
     config.extra.setdefault("num_retries", 2)
 
 
-TrustMode = Literal["ask", "auto_safe", "yolo"]
+# T3 Code's runtime modes (``ChatMode``). One mode drives the Skynet tool approvals and a host CLI's own approvals.
+TrustMode = Literal["supervised", "auto_accept_edits", "auto", "full_access"]
+# The trust modes before the chat modes; a saved pref, an intake answer or an old client may still send one.
+LEGACY_TRUST_MODES: dict[str, TrustMode] = {
+    "ask": "supervised",
+    "auto_safe": "auto",
+    "yolo": "full_access",
+}
+
+
+def chat_mode_of(value: str) -> ChatMode:
+    """Read a chat mode, a legacy trust mode included.
+
+    Args:
+        value: A chat mode or a legacy trust mode.
+
+    Returns:
+        The chat mode.
+
+    Raises:
+        ValueError: When the value names no mode.
+    """
+    return ChatMode(LEGACY_TRUST_MODES.get(value, value))
+
 
 # Tools whose side-effects can destroy or create billing-bearing work, or
 # change who can see a run. Always require confirmation except in YOLO mode.
@@ -287,7 +313,7 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
 _ALWAYS_CONFIRM_TOOLS: frozenset[str] = frozenset({"change_protected_setting", SECRET_REQUEST_TOOL, USE_FOLDER_TOOL})
 
 # Safe mutations — metadata toggles, local-only operations.
-# Confirm in Ask mode; auto-approve in Auto-safe and YOLO.
+# Confirm in Supervised mode; auto-approve in the other modes.
 _SAFE_MUTATIONS: frozenset[str] = frozenset(
     {
         "rename_job_optimizations",
@@ -346,7 +372,17 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         SET_SECRET_HOSTS_TOOL,
     }
 )
-# Auto-safe runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
+# Auto-accept edits still asks for these: each runs a command on the Mac or changes a saved secret.
+_COMMAND_TOOLS: frozenset[str] = frozenset(
+    {
+        EXEC_COMMAND_TOOL,
+        WRITE_STDIN_TOOL,
+        SAVE_SECRET_FROM_COMMAND_TOOL,
+        DELETE_SAVED_SECRET_TOOL,
+        SET_SECRET_HOSTS_TOOL,
+    }
+)
+# Auto runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
 # Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
 # own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
 _ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
@@ -623,23 +659,26 @@ def get_approval_registry() -> ApprovalRegistry:
     return _global_registry
 
 
-def _needs_approval(tool_name: str, trust_mode: TrustMode) -> bool:
+def _needs_approval(tool_name: str, trust_mode: str) -> bool:
     """Decide whether a tool call must pause for user confirmation.
 
     Args:
         tool_name: The MCP tool's registered name.
-        trust_mode: The caller's selected trust level.
+        trust_mode: The chat mode.
 
     Returns:
         True when the call should be gated behind an approval prompt.
     """
+    mode = ChatMode(trust_mode)
     if tool_name in _ALWAYS_CONFIRM_TOOLS:
         return True
-    if trust_mode == "yolo":
+    if mode == ChatMode.FULL_ACCESS:
         return False
     if tool_name in _DESTRUCTIVE_TOOLS:
         return True
-    return trust_mode == "ask" and (
+    if mode == ChatMode.AUTO_ACCEPT_EDITS:
+        return tool_name in _COMMAND_TOOLS
+    return mode == ChatMode.SUPERVISED and (
         tool_name in _SAFE_MUTATIONS
         or tool_name in _ASK_FILE_TOOLS
         or tool_name in _ASK_SCREEN_MOVES
@@ -664,7 +703,7 @@ def chat_rule_allowed(tool_name: str) -> bool:
     """
     if tool_name in _ALWAYS_CONFIRM_TOOLS or tool_name in _NO_CHAT_RULE_TOOLS:
         return False
-    return _needs_approval(tool_name, "ask")
+    return _needs_approval(tool_name, "supervised")
 
 
 def chat_rules(tool_names: list[str] | None) -> set[str]:
@@ -752,6 +791,203 @@ def approval_key(call_id: str, owner: str | None) -> str:
     if not owner:
         return call_id
     return f"{call_id}.{hashlib.sha256(owner.encode()).hexdigest()[:32]}"
+
+
+async def _ask_native_approval(
+    registry: ApprovalRegistry, emit: Callable[[dict], None], owner: str | None, pending: dict[str, Any]
+) -> tuple[bool, str]:
+    """Ask the user about one approval request of a host CLI's own tool.
+
+    The card uses the same ``pending_approval`` / ``approval_resolved`` events and the
+    same confirm route as a Skynet tool, so several cards can wait at the same time.
+
+    Args:
+        registry: The approval registry.
+        emit: The SSE emitter.
+        owner: Username the approval is bound to.
+        pending: The card's ``id``, ``tool``, ``kind``, ``title``, ``detail`` and ``arguments``.
+
+    Returns:
+        Whether the user approved, and the scope: ``conversation`` lets the CLI
+        allow the same action for the rest of its session; ``cancel`` declines
+        and stops the CLI's turn.
+    """
+    call_id = pending["id"]
+    key = approval_key(call_id, owner)
+    fut = registry.register(key)
+    emit({"event": "pending_approval", "data": {**pending, "chat_rule": True, "native": True}})
+    try:
+        approved = await registry.wait_for_decision(key, fut)
+    except asyncio.CancelledError:
+        registry.cancel(key)
+        raise
+    choice = await asyncio.to_thread(take_approval_choice, owner, call_id)
+    if approved and choice.scope == "conversation":
+        scope = "conversation"
+    elif not approved and choice.scope == "cancel":
+        scope = "cancel"
+    else:
+        scope = "once"
+    resolved: dict[str, Any] = {"id": call_id, "tool": pending["tool"], "approved": approved, "scope": scope}
+    if not approved and choice.note:
+        resolved["note"] = choice.note
+    emit({"event": "approval_resolved", "data": resolved})
+    return approved, scope
+
+
+def _settle(fut: asyncio.Future[dict[str, list[str]]], answers: dict[str, list[str]]) -> None:
+    """Set a waiting question's answers, unless the turn already stopped waiting.
+
+    Args:
+        fut: The question's future.
+        answers: The user's answers.
+    """
+    if not fut.done():
+        fut.set_result(answers)
+
+
+class UserInputRegistry:
+    """The host CLI questions that wait for the user's answers, by the id the UI gets.
+
+    The Mac app runs one process, so unlike approvals there is no cross-replica handoff.
+    """
+
+    def __init__(self) -> None:
+        """Start with no waiting question."""
+        self._lock = threading.Lock()
+        self._pending: dict[
+            str, tuple[str | None, asyncio.AbstractEventLoop, asyncio.Future[dict[str, list[str]]]]
+        ] = {}
+
+    def register(self, call_id: str, owner: str | None) -> asyncio.Future[dict[str, list[str]]]:
+        """Register a question that waits on the running event loop.
+
+        Args:
+            call_id: The id the UI answers with.
+            owner: Username of the stream's caller; only this user can answer.
+
+        Returns:
+            The future that gets the answers.
+        """
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, list[str]]] = loop.create_future()
+        with self._lock:
+            self._pending[call_id] = (owner, loop, fut)
+        return fut
+
+    def resolve(
+        self, call_id: str, owner: str, answers: dict[str, list[str]]
+    ) -> Literal["resolved", "unknown", "forbidden"]:
+        """Give a waiting question its answers; safe from any thread.
+
+        Args:
+            call_id: The id from the ``user_input_request`` event.
+            owner: Username of the caller that answers.
+            answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            ``resolved``, ``unknown`` when no question waits under the id, or
+            ``forbidden`` when another user's turn asked it.
+        """
+        with self._lock:
+            entry = self._pending.get(call_id)
+            if entry is None:
+                return "unknown"
+            if entry[0] != owner:
+                return "forbidden"
+            del self._pending[call_id]
+        _owner, loop, fut = entry
+        loop.call_soon_threadsafe(_settle, fut, answers)
+        return "resolved"
+
+    def cancel(self, call_id: str) -> None:
+        """Forget a question the turn no longer waits for.
+
+        Args:
+            call_id: The question's id.
+        """
+        with self._lock:
+            self._pending.pop(call_id, None)
+
+
+_input_registry = UserInputRegistry()
+
+
+def get_user_input_registry() -> UserInputRegistry:
+    """Return the process-wide :class:`UserInputRegistry`.
+
+    Returns:
+        The shared registry of waiting host CLI questions.
+    """
+    return _input_registry
+
+
+async def _ask_user_input(
+    registry: UserInputRegistry, emit: Callable[[dict], None], owner: str | None, questions: list[dict[str, Any]]
+) -> dict[str, list[str]]:
+    """Ask the user a host CLI's questions and wait for the answers.
+
+    The UI answers through ``POST /optimizations/generalist-agent/input`` with the event's ``request_id``.
+
+    Args:
+        registry: The registry of waiting questions.
+        emit: The SSE emitter.
+        owner: Username the questions are bound to.
+        questions: The ``user_input_request`` event's questions.
+
+    Returns:
+        Question id to the picked labels or the typed text.
+    """
+    call_id = uuid.uuid4().hex[:12]
+    fut = registry.register(call_id, owner)
+    emit({"event": "user_input_request", "data": {"request_id": call_id, "questions": questions}})
+    try:
+        answers = await fut
+    finally:
+        registry.cancel(call_id)
+    emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
+    return answers
+
+
+# The chat's host CLI session id, in its workspace (``cli_turn.read_session_start``).
+_CLI_SESSION_FILE = "cli-session.json"
+
+
+def cli_scratch_folder(conversation_id: str) -> Path:
+    """Return the folder a stored chat's host CLI runs in when the user picked no folder.
+
+    Args:
+        conversation_id: The chat's id.
+
+    Returns:
+        The chat's scratch shell folder, resolved.
+    """
+    # The same scratch folder as the chat's scratch shell, so it persists between turns.
+    return (local_workspace(conversation_id) / "shell").resolve()
+
+
+def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tuple[Path | None, Path | None]:
+    """Pick the folder a host CLI turn runs in, and the file that keeps its session id.
+
+    Args:
+        wizard_state: The chat's wizard snapshot; it holds the chat's folder.
+        target: The stored chat, or ``None`` for a chat that is not stored.
+
+    Returns:
+        The picked folder, else the chat's scratch folder (``None`` for a chat that
+        is not stored), and the session file (``None`` for a chat that is not stored).
+    """
+    folder = (
+        str(wizard_state.get("repo_path") or "") if wizard_state.get("repo_provider") == LOCAL_REPO_PROVIDER else ""
+    )
+    # A folder the user did not pick must not open to the CLI's native tools.
+    picked = Path(folder).resolve() if folder and is_picked(folder, settings.local_state_dir) else None
+    if target is None:
+        return picked, None
+    if picked is None:
+        picked = cli_scratch_folder(target.conversation_id)
+        picked.mkdir(parents=True, exist_ok=True)
+    return picked, local_workspace(target.conversation_id) / _CLI_SESSION_FILE
 
 
 def _serialize_tool_result(v: Any) -> Any:
@@ -1152,9 +1388,9 @@ class _ApprovalGatedTool:
                     and (set_hosts_current is None or secret_hosts_added(set_hosts_current, kwargs))
                 )
                 or self._needs_approval(self._tool_name, self._trust_mode)
-                # With no auto-review, Auto-safe must not run a Mac command or a secret change unchecked.
+                # With no auto-review, Auto must not run a Mac command or a secret change unchecked.
                 or (
-                    self._trust_mode == "auto_safe"
+                    self._trust_mode in (ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO)
                     and self._authoring_flag.auto_review is None
                     and self._tool_name in self._authoring_flag.ask_without_review
                     and not poll
@@ -1171,7 +1407,7 @@ class _ApprovalGatedTool:
                 and self._authoring_flag.auto_review is not None
                 and not ("wizard_screen" in self._wizard_state and self._tool_name in _UNREVIEWED_SCREEN_TOOLS)
                 and not poll
-                and self._needs_approval(self._tool_name, "ask")
+                and self._needs_approval(self._tool_name, "supervised")
             ):
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
                 gated = verdict is None or not verdict.allowed
@@ -1366,7 +1602,7 @@ class _ApprovalGatedTool:
         return (
             chat_rule_allowed(self._tool_name)
             and self._tool_name not in self._authoring_flag.no_chat_rule
-            and not self._needs_approval(self._tool_name, "yolo")
+            and not self._needs_approval(self._tool_name, "full_access")
         )
 
     async def _secret_save_hosts(self, kwargs: dict[str, Any]) -> tuple[str, ...] | None:
@@ -5282,7 +5518,7 @@ async def _drive_generalist_agent(
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_model: str | None = None,
-    cli_effort: str | None = None,
+    cli_settings: CliTurnSettings | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5320,15 +5556,15 @@ async def _drive_generalist_agent(
             model sees as image input; ``None`` adds no image field.
         chat_allowed_tools: Tool names the user allowed earlier in this chat;
             :func:`chat_rules` drops every name a rule may not cover.
-        auto_review: Reviews the safe mutations that auto-safe mode would run
-            without a prompt, or ``None``.
+        auto_review: Reviews the safe mutations that the Auto and Auto-accept edits modes
+            would run without a prompt, or ``None``.
         file_tools: The chat's ``exec_command`` and ``write_stdin`` tools,
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
             binding for ``set_environment``; ``None`` leaves the tool out.
-        cli_model: A ``claude-code/<model>`` or ``codex-cli/<model>`` pick: the
-            turn runs on the user's own ``claude`` or ``codex`` CLI instead of Pi, and ``lm`` is unused.
-        cli_effort: The composer's effort for a ``cli_model`` turn.
+        cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
+            user's own coding CLI instead of Pi, and ``lm`` is unused.
+        cli_settings: The composer's options and files for a host CLI turn, or ``None``.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -5720,15 +5956,25 @@ async def _drive_generalist_agent(
             inputs[_IMAGES_FIELD] = [dspy.Image(url=uri) for uri in images]
         try:
             if cli_model:
-                # The CLI keeps no session and has no steering; the turn carries its own history.
-                fields = {k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")}
+                cwd, state_file = await asyncio.to_thread(_cli_folder, wizard_state, feedback_target)
+                if cwd is None:
+                    cwd = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="skynet-cli-")))
                 reply_text = await run_host_cli_turn(
                     react,
                     model=cli_model,
-                    effort=cli_effort,
+                    cwd=cwd,
+                    mode=ChatMode(trust_mode),
                     system_prompt=signature.instructions,
-                    prompt=turn_prompt(chat_history, fields),
+                    history=chat_history,
+                    fields={k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")},
+                    state_file=state_file,
                     emit=emit,
+                    approve=partial(_ask_native_approval, registry, emit, approval_owner),
+                    owner=approval_owner,
+                    ask_input=partial(_ask_user_input, get_user_input_registry(), emit, approval_owner),
+                    # A provider without the ``steer`` capability leaves the steer for the next turn.
+                    steer_inbox=inbox,
+                    turn_settings=cli_settings,
                 )
             else:
                 reply_text = await run_react_turn_on_pi(
@@ -5893,7 +6139,7 @@ async def run_generalist_agent(
     wizard_state: WizardState,
     chat_history: list[dict],
     user_message: str,
-    trust_mode: TrustMode = "ask",
+    trust_mode: str = "supervised",
     mcp_url: str | None = None,
     model_config: ModelConfig | None = None,
     approval_registry: ApprovalRegistry | None = None,
@@ -5910,6 +6156,7 @@ async def run_generalist_agent(
     auto_review_send: Callable[[dict[str, Any]], bytes] | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    cli_settings: CliTurnSettings | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -5942,7 +6189,8 @@ async def run_generalist_agent(
         wizard_state: Snapshot of the wizard the agent is driving.
         chat_history: Prior chat turns as ``{role, content}`` dicts.
         user_message: The user's latest message.
-        trust_mode: Trust level controlling which tool calls require approval.
+        trust_mode: The chat mode controlling which tool calls require approval; a legacy
+            trust mode (``ask``, ``auto_safe``, ``yolo``) is read as its chat mode.
         mcp_url: Optional override for the MCP server URL.
         model_config: Optional override for the model. It runs through the
             same pipeline as the default: platform ``base_url`` unless the
@@ -5973,12 +6221,14 @@ async def run_generalist_agent(
             only when the model accepts image input.
         chat_allowed_tools: Tool names the user allowed earlier in this chat.
         auto_review_send: Sends one paid TypeSafe Jev review through the
-            protected dispatch of a managed turn. When set in auto-safe mode,
-            Jev reviews each safe mutation before it runs. ``None`` turns the
+            protected dispatch of a managed turn. When set in the Auto or
+            Auto-accept edits mode, Jev reviews each safe mutation before it runs. ``None`` turns the
             review off.
         file_tools: The chat's tools that read its attached files, or ``None``.
         change_environment: Stores the chat's new binding for
             ``set_environment``, or ``None``.
+        cli_settings: The composer's options and files for a host CLI turn;
+            other turns ignore it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -5986,6 +6236,7 @@ async def run_generalist_agent(
     Raises:
         asyncio.CancelledError: Re-raised when the stream is cancelled.
     """
+    trust_mode = chat_mode_of(trust_mode).value
     url = mcp_url or settings.generalist_agent_mcp_url
     registry = approval_registry or get_approval_registry()
     model_name = model_config.name if model_config else agent_model_id(settings.generalist_agent_model)
@@ -6009,7 +6260,7 @@ async def run_generalist_agent(
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     reviewer = (
         AutoReviewer(send=auto_review_send, request=user_message)
-        if trust_mode == "auto_safe" and auto_review_send is not None
+        if trust_mode in (ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO) and auto_review_send is not None
         else None
     )
 
@@ -6036,7 +6287,7 @@ async def run_generalist_agent(
             file_tools=file_tools,
             change_environment=change_environment,
             cli_model=cli_model,
-            cli_effort=model_config.extra.get("reasoning_effort") if cli_model and model_config else None,
+            cli_settings=cli_settings,
         )
     )
     try:

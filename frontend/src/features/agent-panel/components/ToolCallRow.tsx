@@ -2,8 +2,8 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ArrowCounterClockwise, type Icon } from "@/shared/ui/icons";
-import { msg } from "@/shared/lib/messages";
+import { ArrowCounterClockwise, Square, type Icon } from "@/shared/ui/icons";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
@@ -11,11 +11,13 @@ import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import { isPlainObject } from "../lib/entry-format";
-import { getCallLabel, getToolMeta } from "../lib/tool-meta";
+import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
+import { diffStat, elapsedParts, subagentProgress } from "../lib/tool-row-stats";
 
 // The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
 const EXEC_COMMAND_TOOL = "exec_command";
 
+import { FileChangesList, fileChangesOf } from "./CliTurnParts";
 import { CommandBox, parseExecResult } from "./CommandBox";
 import { EntryRow } from "./EntryRow";
 import { OutputBox } from "./OutputBox";
@@ -43,6 +45,12 @@ interface ToolCallRowProps {
   customBody?: React.ReactNode;
   /** The call waits for the user's approval: the line reads "Awaiting approval" and shimmers. */
   awaitingApproval?: boolean;
+  /** A local CLI subagent's own calls, shown before its args and result. */
+  nested?: React.ReactNode;
+  /** A subagent's own calls: the line shows their settled/total count, as in T3 Code. */
+  subagentCalls?: readonly AgentToolCall[];
+  /** Stops a running subagent; the open row shows the action. */
+  onStop?: () => void;
 }
 
 /**
@@ -59,6 +67,9 @@ export function ToolCallRow({
   icon,
   customBody,
   awaitingApproval = false,
+  nested,
+  subagentCalls,
+  onStop,
 }: ToolCallRowProps) {
   const meta = getToolMeta(call.tool);
   const derivedTitle = title ?? getCallLabel(call, awaitingApproval);
@@ -83,22 +94,44 @@ export function ToolCallRow({
   const showReasonInBody = call.reason && call.reason !== triggerText;
 
   // A shell command opens to the Codex shell box, not to its args and result.
-  const command =
-    call.tool === EXEC_COMMAND_TOOL && typeof args.cmd === "string" ? args.cmd.trim() : "";
-  const exec = typeof result === "string" ? parseExecResult(result) : null;
+  // A local CLI's command item names its command and gives its exit code apart.
+  const cliCommand = payload.kind === "command";
+  const rawCommand =
+    call.tool === EXEC_COMMAND_TOOL ? args.cmd : cliCommand ? (args.command ?? args.cmd) : undefined;
+  const command = typeof rawCommand === "string" ? rawCommand.trim() : "";
+  const cliExitCode = typeof payload.exitCode === "number" ? payload.exitCode : null;
+  const exec =
+    typeof result === "string"
+      ? cliCommand
+        ? { output: result, exitCode: cliExitCode }
+        : parseExecResult(result)
+      : null;
   const commandBox = command && (!hasResult || exec) && (
     <CommandBox
       command={command}
       output={exec ? exec.output : liveOutput}
-      exitCode={exec?.exitCode ?? null}
+      exitCode={exec?.exitCode ?? cliExitCode}
       isError={isError}
     />
+  );
+  // A local CLI's file-change item opens to each file's diff.
+  const changes = fileChangesOf(payload);
+  const stat = diffStat(changes);
+  const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
+  const progress = subagentCalls?.length ? subagentProgress(subagentCalls) : null;
+  const elapsed = useElapsedMs(isSubagent ? call : null);
+  const canStop = isSubagent && call.status === "running" && Boolean(onStop);
+  const changesBody = customBody === undefined && changes.length > 0 && (
+    <FileChangesList changes={changes} />
   );
   // While the live box shows below the line, the open row adds nothing.
   const commandBody =
     customBody !== undefined || !commandBox ? undefined : liveOutput ? null : commandBox;
   const hasBody =
     customBody !== undefined ||
+    Boolean(nested) ||
+    canStop ||
+    Boolean(changesBody) ||
     showReasonInBody ||
     (commandBody !== undefined
       ? commandBody !== null
@@ -106,7 +139,7 @@ export function ToolCallRow({
 
   const row = (
     <StepRow
-      icon={icon ?? meta.icon}
+      icon={icon ?? kindIcon(payload.kind, call.tool) ?? meta.icon}
       label={derivedTitle}
       detail={triggerText && <span title={triggerText}>{triggerText}</span>}
       // Codex shows a call the user declined as a plain step, not as a failure.
@@ -119,17 +152,44 @@ export function ToolCallRow({
       }
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
-        isRetry && (
-          <ArrowCounterClockwise
-            className="size-3 shrink-0 opacity-60"
-            aria-label={msg("auto.features.agent.panel.components.toolcallrow.literal.2")}
-          />
-        )
+        <>
+          {stat && <DiffStat {...stat} />}
+          {progress && (
+            <span
+              className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70"
+              aria-label={formatMsg("agent.subagent.progress", { settled: progress.settled, total: progress.total })}
+            >
+              {progress.settled}/{progress.total}
+            </span>
+          )}
+          {elapsed !== null && (
+            <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
+          )}
+          {isRetry && (
+            <ArrowCounterClockwise
+              className="size-3 shrink-0 opacity-60"
+              aria-label={msg("auto.features.agent.panel.components.toolcallrow.literal.2")}
+            />
+          )}
+        </>
       }
     >
       {hasBody && (
         <>
+          {canStop && (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label={formatMsg("agent.subagent.stop_named", { title: derivedTitle })}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-[0.75rem] text-foreground/80 transition-colors hover:bg-accent"
+            >
+              <Square className="size-3" aria-hidden="true" />
+              {msg("agent.subagent.stop")}
+            </button>
+          )}
           {showReasonInBody && <div>{call.reason}</div>}
+          {nested && <div className="flex flex-col gap-0.5">{nested}</div>}
+          {changesBody}
           {customBody !== undefined || commandBody !== undefined ? (
             (customBody ?? commandBody)
           ) : (
@@ -179,6 +239,46 @@ export function ToolCallRow({
       </div>
     </>
   );
+}
+
+/** T3 Code's diff stat: "+N -N" in the added and removed colors, read out as words. */
+function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
+  return (
+    <span
+      role="group"
+      aria-label={formatMsg("agent.tool.diff_stat", { additions, deletions })}
+      className="inline-flex shrink-0 items-center gap-1 font-mono text-[0.6875rem] tabular-nums"
+      dir="ltr"
+    >
+      <span aria-hidden="true" className="text-[var(--diff-added-text)]">
+        +{additions}
+      </span>
+      <span aria-hidden="true" className="text-[var(--diff-removed-text)]">
+        -{deletions}
+      </span>
+    </span>
+  );
+}
+
+function formatElapsed(ms: number): string {
+  const p = elapsedParts(ms);
+  if (p.unit === "s") return formatMsg("agent.elapsed.seconds", { seconds: p.seconds });
+  if (p.unit === "m") return formatMsg("agent.elapsed.minutes", { minutes: p.minutes, seconds: p.seconds });
+  return formatMsg("agent.elapsed.hours", { hours: p.hours, minutes: p.minutes });
+}
+
+/** A call's elapsed time, ticking each second while it runs; null for no call. */
+function useElapsedMs(call: AgentToolCall | null): number | null {
+  const running = call?.status === "running";
+  const [now, setNow] = React.useState(() => Date.now());
+  React.useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [running]);
+  if (!call || !call.startedAt) return null;
+  const end = running ? Math.max(now, call.startedAt) : (call.endedAt ?? null);
+  return end === null ? null : end - call.startedAt;
 }
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {

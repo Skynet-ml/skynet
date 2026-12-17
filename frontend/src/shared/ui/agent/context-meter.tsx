@@ -1,9 +1,18 @@
 "use client";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
-import { CONTEXT_DOTS, CONTEXT_FULL_FROM, contextUsage, dotColor, litDots } from "./context-usage";
+import {
+  CONTEXT_DOTS,
+  CONTEXT_FULL_FROM,
+  breakdownLines,
+  contextUsage,
+  dotColor,
+  litDots,
+  type ContextBreakdown,
+} from "./context-usage";
 
 // A 4×4 dot matrix in a 16 px box. It fills row by row from the top start.
 // RTL keeps the LTR order: it is a gauge, not reading order.
@@ -17,9 +26,29 @@ const CELLS = Array.from({ length: CONTEXT_DOTS }, (_, i) => ({
  * is; its tooltip gives the numbers. It only draws: the caller works out the
  * tokens, so the look can change without the logic.
  */
-export function ContextMeter({ used, window }: { used: number | null; window: number | null }) {
+export function ContextMeter({
+  used,
+  window,
+  breakdown,
+}: {
+  used: number | null;
+  window: number | null;
+  /** A local CLI's own counts; the tooltip lists them under the summary, as T3 Code does. */
+  breakdown?: ContextBreakdown | null;
+}) {
   const u = contextUsage(used, window);
   if (!u) return null;
+  const locale = getActiveIntlLocale();
+  const count = (n: number) => n.toLocaleString(locale);
+  const usd = (n: number) =>
+    n.toLocaleString(locale, { style: "currency", currency: "USD", maximumFractionDigits: n < 1 ? 4 : 2 });
+  const lines = breakdownLines(breakdown).map((l) => {
+    if (l.line === "input") return formatMsg("shared.agent.context_input", { tokens: count(l.tokens) });
+    if (l.line === "input_cached")
+      return formatMsg("shared.agent.context_input_cached", { tokens: count(l.tokens), cached: count(l.cached) });
+    if (l.line === "output") return formatMsg("shared.agent.context_output", { tokens: count(l.tokens) });
+    return formatMsg("shared.agent.context_cost", { cost: usd(l.usd) });
+  });
   const full = u.usage >= CONTEXT_FULL_FROM;
   const lit = litDots(u.usage);
   const color = dotColor(u.usage);
@@ -37,6 +66,11 @@ export function ContextMeter({ used, window }: { used: number | null; window: nu
               window: u.windowK,
             })}
           </span>
+          {lines.map((line) => (
+            <span key={line} className="text-muted-foreground tabular-nums" data-testid="context-breakdown">
+              {line}
+            </span>
+          ))}
         </span>
       }
     >

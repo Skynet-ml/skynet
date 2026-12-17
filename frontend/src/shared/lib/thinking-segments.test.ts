@@ -40,6 +40,13 @@ test("reasoning, a tool, then reasoning makes two segments with the tool between
   );
 });
 
+test("a reasoning delta can replace the tail of the open segment", () => {
+  let segs: ThinkingSegment[] = [];
+  segs = appendReasoning(segs, "plan", 10, 0);
+  segs = appendReasoning(segs, "Plan B", 20, 0, null, 4);
+  assert.deepEqual(segs, [{ reasoning: "Plan B", startedAt: 10, endedAt: null, toolsBefore: 0 }]);
+});
+
 test("consecutive deltas merge into the open segment", () => {
   let segs: ThinkingSegment[] = [];
   segs = appendReasoning(segs, "a", 10, 0);

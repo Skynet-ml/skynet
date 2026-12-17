@@ -1,8 +1,13 @@
 import type { WorkflowSpec } from "@/shared/types/api";
 import type { DataMode, OptimizerChoice } from "@/shared/types/unified-run";
+import type { ProviderNotice, TodoList } from "@/shared/ui/agent/types";
 
-/** Trust mode — how much the agent must ask before acting. */
-export type TrustMode = "ask" | "auto_safe" | "yolo";
+export type { ProviderNotice, TodoList };
+
+export type { ChatMode } from "@/shared/lib/chat-mode";
+
+/** What a local CLI's own approval request asks for. */
+export type ApprovalKind = "command" | "file_change" | "file_read" | "mcp_tool" | "other";
 
 /** One prior turn sent with every generalist SSE request. */
 export interface ChatTurn {
@@ -116,6 +121,19 @@ export interface ToolStartPayload {
   tool: string;
   reason: string;
   arguments: Record<string, unknown>;
+  /** A local CLI item's kind, for example `command`, `file_change` or `subagent`. */
+  kind?: string;
+  /** The subagent call that ran this item. */
+  parentId?: string;
+}
+
+/** One file a local CLI item changed, with its unified diff. */
+export interface FileChange {
+  path: string;
+  change: string;
+  diff: string;
+  /** The source path of a moved or copied file. */
+  oldPath?: string;
 }
 
 export interface ToolEndPayload {
@@ -123,7 +141,52 @@ export interface ToolEndPayload {
   tool: string;
   status: string;
   result?: unknown;
+  /** The files a local CLI item changed. */
+  changes?: FileChange[];
+  /** The exit code of a local CLI command. */
+  exitCode?: number;
 }
+
+/** One choice of a local CLI question. */
+interface UserInputOption {
+  label: string;
+  description: string;
+}
+
+/** One question a local CLI asks the user. */
+export interface UserInputQuestion {
+  id: string;
+  question: string;
+  header: string;
+  options: UserInputOption[];
+  multiSelect: boolean;
+}
+
+/** A local CLI waits for the user's answers to these questions. */
+export interface UserInputRequestPayload {
+  requestId: string;
+  questions: UserInputQuestion[];
+}
+
+/** A local CLI's token use; null where the CLI did not say. */
+export interface ContextUsage {
+  usedTokens: number | null;
+  contextWindow: number | null;
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  outputTokens: number | null;
+  reasoningTokens: number | null;
+  costUsd: number | null;
+}
+
+/** A Codex goal and its state. */
+export interface GoalUpdate {
+  objective: string;
+  status: string;
+}
+
+/** How a local CLI runs the next turn: normally, or only to write a plan. */
+export type InteractionMode = "default" | "plan";
 
 /** How long an approval lasts: this call only, or this tool for the rest of the chat. */
 export type ApprovalScope = "once" | "conversation";
@@ -143,6 +206,16 @@ export interface PendingApprovalPayload {
   chat_rule?: boolean;
   /** The auto-review stopped this call; the user can approve it anyway. */
   auto_review?: { denied: true };
+  /** A local CLI's own approval: what it asks for, its one-line title and its detail. */
+  kind?: ApprovalKind;
+  title?: string;
+  detail?: string;
+  /** Why the local CLI asks. */
+  reason?: string;
+  /** False when the CLI cannot remember the choice for the chat. */
+  session_scope?: boolean;
+  /** A warning on the "for this session" answer only, as T3 Code's Antigravity gives it. */
+  session_warning?: string;
 }
 
 export interface ApprovalResolvedPayload {

@@ -1,0 +1,1867 @@
+"""Run a Mac app chat on the user's own ``pi`` CLI through ``pi --mode rpc``, as T3 Code does.
+
+Ported from T3 Code: ``packages/provider-pi/src/server/adapter.ts`` (RPC
+commands, ``extension_ui_request`` approvals and questions, Stop, steering,
+``agent_settled`` turn end, tool items, subagent tasks, usage, compaction,
+retries, extension errors, thinking level, service tier, image prompts, and the ``--fork`` /
+``fork`` rollback),
+``mcpInjection.ts`` (``piLaunch`` arguments and environment), ``status.ts``
+(``parseDiscoveredModels``) and ``mcpExtensionSource.ts``
+(``PI_T3_MCP_EXTENSION_SOURCE``, cut to the MCP bridge and the permission gate).
+
+Pi leaves permission policy to extensions. The bridge extension below gates
+every tool call by the runtime mode and asks through ``ctx.ui.confirm``, which
+Pi sends over RPC as an ``extension_ui_request``. It also registers Skynet's
+MCP tools: it calls the MCP server over HTTP with the bearer token from its
+environment, so the token is never in argv or in a file.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import re
+import shutil
+import signal
+import tempfile
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalKind,
+    ApprovalRequested,
+    Attachment,
+    ChatMode,
+    ContextCompacted,
+    FileChange,
+    InputOption,
+    InputQuestion,
+    Notice,
+    ProviderEvent,
+    ProviderModel,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolKind,
+    ToolOutputDelta,
+    ToolStarted,
+    TurnCompleted,
+    UsageUpdated,
+    UserInputRequested,
+)
+from core.local.claude_code import find_cli, search_path
+from core.local.cli_probe import cli_env
+
+PROVIDER_ID = "pi"
+# T3's PI_INHERIT_MODEL_SLUG: keep Pi's configured default model.
+DEFAULT_MODEL = "default"
+URL_ENV = "SKYNET_MCP_URL"
+TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN"
+NAME_ENV = "SKYNET_MCP_NAME"
+MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
+EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
+_EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
+_SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
+_REQUEST_TIMEOUT_SECONDS = 60.0
+# T3's PI_REQUEST_TIMEOUT_MS is 15 s; the first launch loads extensions and the MCP catalog.
+_STATE_TIMEOUT_SECONDS = 15.0
+_STOP_GRACE_SECONDS = 3.0
+_STDOUT_LIMIT = 16 * 1024 * 1024
+_STDERR_TAIL = 4000
+# T3's mcpInjection: `auto` maps to approval-required, because Pi has no auto reviewer.
+_RUNTIME_MODES = {
+    ChatMode.SUPERVISED: "approval-required",
+    ChatMode.AUTO_ACCEPT_EDITS: "auto-accept-edits",
+    ChatMode.AUTO: "approval-required",
+    ChatMode.FULL_ACCESS: "full-access",
+}
+_CONFIRM_TITLE = re.compile(r"^Allow (\S+)\?$")
+_QUESTION_DIALOGS = {"select", "input", "editor"}
+_SHELL_TOOLS = {"bash", "powershell"}
+_FILE_READ_TOOLS = {"read", "grep", "find", "ls"}
+# T3's PI_THINKING_LEVELS; Pi rejects any other `set_thinking_level` value.
+_THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+# T3's PI_STANDARD_SERVICE_TIER: Standard sends no tier.
+_STANDARD_TIER = "default"
+SERVICE_TIER_COMMAND = "skynet-service-tier"
+# T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
+_FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
+_EOF = object()
+_SETTLED = object()
+# T3 ``PI_UNSOLICITED_ACTIVITY_ERROR``, without T3's product name.
+UNSOLICITED_ACTIVITY_ERROR = (
+    "Pi started agent work outside an active turn. The session was stopped to prevent invisible tool execution."
+)
+
+EXTENSION_SOURCE = r"""
+import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import * as NodeURL from "node:url";
+import { Type } from "typebox";
+
+const URL_ENV = "SKYNET_MCP_URL";
+const TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN";
+const NAME_ENV = "SKYNET_MCP_NAME";
+const RUNTIME_MODE_ENV = "SKYNET_PI_RUNTIME_MODE";
+const EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH";
+const PROTOCOL = "2025-06-18";
+const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
+const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
+const SERVICE_TIER_COMMAND = "skynet-service-tier";
+const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
+
+type RuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
+
+type JsonRpcResponse = {
+  readonly id?: number | string;
+  readonly result?: unknown;
+  readonly error?: { readonly message?: string };
+};
+
+type McpTool = {
+  readonly name: string;
+  readonly description?: string;
+  readonly inputSchema?: Record<string, unknown>;
+  readonly annotations?: { readonly readOnlyHint?: boolean };
+};
+
+function env(name: string): string | undefined {
+  const value = process.env[name];
+  return value && value.length > 0 ? value : undefined;
+}
+
+const SERVER_NAME = env(NAME_ENV) ?? "skynet";
+
+function runtimeMode(): RuntimeMode {
+  const value = env(RUNTIME_MODE_ENV);
+  return value === "approval-required" || value === "auto-accept-edits" || value === "full-access"
+    ? value
+    : "full-access";
+}
+
+function isInside(root: string, target: string): boolean {
+  return target.startsWith(root.endsWith(NodePath.sep) ? root : root + NodePath.sep) && target !== root;
+}
+
+// Pi's built-in edit/write normalize these forms before resolving against cwd.
+function resolveEditPath(input: string, cwd: string): string | undefined {
+  let path = input.replace(/[  -   　]/g, " ");
+  if (path.startsWith("@")) path = path.slice(1);
+  if (path === "~") path = NodeOS.homedir();
+  else if (path.startsWith("~/")) path = NodePath.join(NodeOS.homedir(), path.slice(2));
+  if (path.startsWith("file://")) path = NodeURL.fileURLToPath(path);
+  if (path.length === 0 || path.includes("\0")) return;
+  return NodePath.resolve(cwd, path);
+}
+
+async function isWorkspaceEdit(toolName: string, input: unknown, cwd: string): Promise<boolean> {
+  if (typeof input !== "object" || input === null || !("path" in input) ||
+    typeof input.path !== "string" || typeof cwd !== "string" || !NodePath.isAbsolute(cwd)) return false;
+  try {
+    const launchCwd = process.cwd();
+    const root = await NodeFSP.realpath(launchCwd);
+    if (cwd !== launchCwd && await NodeFSP.realpath(cwd) !== root) return false;
+    const target = resolveEditPath(input.path, cwd);
+    if (target === undefined || (!isInside(cwd, target) && !isInside(root, target))) return false;
+    let candidate = target;
+    for (;;) {
+      const real = await NodeFSP.realpath(candidate).catch((error: NodeJS.ErrnoException) => {
+        if (toolName === "write" && error.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (real !== undefined) {
+        if (candidate === target) {
+          if (!isInside(root, real)) return false;
+          const file = await NodeFSP.stat(real);
+          return file.isFile() && file.nlink === 1;
+        }
+        return (real === root || isInside(root, real)) && (await NodeFSP.stat(real)).isDirectory();
+      }
+      // A dangling symlink is an existing entry even though realpath returned ENOENT.
+      const exists = await NodeFSP.lstat(candidate).then(() => true, (error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return false;
+        throw error;
+      });
+      const parent = NodePath.dirname(candidate);
+      if (exists || parent === candidate) return false;
+      candidate = parent;
+    }
+  } catch {
+    return false;
+  }
+}
+
+// Skynet keys "accept for session" on this text, so a cut summary ends with the
+// full input's hash: calls that differ only past the cut get separate grants.
+function toolInputSummary(input: unknown): string {
+  let text: string;
+  try {
+    text = JSON.stringify(input, null, 2) ?? String(input);
+  } catch {
+    text = String(input);
+  }
+  if (text.length <= 4_000) return text;
+  const hash = NodeCrypto.createHash("sha256").update(text, "utf16le").digest("hex");
+  return text.slice(0, 4_000) + "\n... " + (text.length - 4_000) + " more characters not shown (sha256 " + hash + ")";
+}
+
+function parseSseOrJson(body: string, contentType: string): JsonRpcResponse {
+  if (contentType.includes("text/event-stream")) {
+    for (const line of body.split("\n")) {
+      const trimmed = line.startsWith("data:") ? line.slice(5).trim() : "";
+      if (trimmed.length === 0) continue;
+      const parsed = JSON.parse(trimmed) as JsonRpcResponse;
+      if (parsed.id !== undefined || parsed.result !== undefined || parsed.error !== undefined) return parsed;
+    }
+    throw new Error("MCP SSE response had no JSON-RPC payload.");
+  }
+  return JSON.parse(body) as JsonRpcResponse;
+}
+
+function jsonSchemaToTypebox(schema: Record<string, unknown> | undefined) {
+  const unsafe = (Type as { Unsafe?: (value: unknown) => unknown }).Unsafe;
+  if (typeof unsafe === "function" && schema !== undefined) {
+    // Zero-argument MCP tools may omit "properties", which some OpenAI-compatible servers reject.
+    return unsafe({
+      ...schema,
+      type: schema.type ?? "object",
+      ...(schema.properties === undefined ? { properties: {} } : {}),
+    });
+  }
+  return Type.Object({}, { additionalProperties: true });
+}
+
+type ModelContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
+
+function mcpModelContent(result: unknown): ModelContent[] {
+  if (result === null || result === undefined) return [];
+  if (typeof result !== "object") return [{ type: "text", text: String(result) }];
+  const record = result as {
+    readonly content?: ReadonlyArray<{ type?: string; text?: string; data?: string; mimeType?: string }>;
+    readonly structuredContent?: unknown;
+  };
+  const content: ModelContent[] = [];
+  if (Array.isArray(record.content)) {
+    for (const part of record.content) {
+      if (part?.type === "text" && typeof part.text === "string") {
+        content.push({ type: "text", text: part.text });
+      } else if (part?.type === "image" && typeof part.data === "string" && typeof part.mimeType === "string") {
+        content.push({ type: "image", data: part.data, mimeType: part.mimeType });
+      }
+    }
+  }
+  // Structured output is model text only when the server supplied no model-facing blocks.
+  if (content.length === 0) content.push({ type: "text", text: JSON.stringify(record.structuredContent ?? result) });
+  return content;
+}
+
+function isMcpToolError(result: unknown): boolean {
+  return typeof result === "object" && result !== null && "isError" in result && result.isError === true;
+}
+
+function createMcpClient(endpoint: string, token: string) {
+  let nextId = 1;
+  let sessionId: string | undefined;
+
+  const headers = (): Record<string, string> => {
+    const next: Record<string, string> = {
+      accept: "application/json, text/event-stream",
+      authorization: token.startsWith("Bearer ") ? token : `Bearer ${token}`,
+      "content-type": "application/json",
+      "mcp-protocol-version": PROTOCOL,
+    };
+    if (sessionId !== undefined) next["mcp-session-id"] = sessionId;
+    return next;
+  };
+
+  const request = async (method: string, params?: unknown, signal?: AbortSignal) => {
+    const id = nextId++;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
+      signal,
+    });
+    const nextSession = response.headers.get("mcp-session-id");
+    if (nextSession) sessionId = nextSession;
+    const body = await response.text();
+    if (!response.ok) throw new Error(`MCP ${method} failed (${response.status}): ${body.slice(0, 400)}`);
+    if (body.length === 0) return undefined;
+    const parsed = parseSseOrJson(body, response.headers.get("content-type") ?? "");
+    if (parsed.error) throw new Error(parsed.error.message ?? `MCP ${method} returned an error`);
+    return parsed.result;
+  };
+
+  const notify = async (method: string, params?: unknown, signal?: AbortSignal) => {
+    await fetch(endpoint, {
+      method: "POST",
+      headers: headers(),
+      body: JSON.stringify({ jsonrpc: "2.0", method, params }),
+      signal,
+    });
+  };
+
+  return {
+    async connect(signal?: AbortSignal) {
+      await request(
+        "initialize",
+        { protocolVersion: PROTOCOL, capabilities: {}, clientInfo: { name: "skynet-pi-mcp", version: "1.0.0" } },
+        signal,
+      );
+      await notify("notifications/initialized", {}, signal).catch(() => undefined);
+    },
+    async listTools(signal?: AbortSignal) {
+      const tools: McpTool[] = [];
+      let cursor: string | undefined;
+      do {
+        const result = (await request("tools/list", cursor === undefined ? {} : { cursor }, signal)) as
+          | { tools?: McpTool[]; nextCursor?: string }
+          | undefined;
+        tools.push(...(result?.tools ?? []));
+        cursor = result?.nextCursor;
+      } while (cursor);
+      return tools;
+    },
+    async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+      return request("tools/call", { name, arguments: args }, signal);
+    },
+  };
+}
+
+export default async function skynetMcpExtension(pi: ExtensionAPI) {
+  const isBuiltinTool = (name: string) =>
+    (pi.getAllTools?.() ?? []).some((tool) => tool.name === name && tool.sourceInfo?.source === "builtin" &&
+      (tool.sourceInfo.path === "builtin:" + name || tool.sourceInfo.path === "<builtin:" + name + ">"));
+
+  const readOnlyMcpTools = new Set<string>();
+  const isReadOnlyMcpTool = (name: string) => {
+    const extensionPath = env(EXTENSION_PATH_ENV);
+    if (extensionPath === undefined || !readOnlyMcpTools.has(name) || typeof pi.getAllTools !== "function") return false;
+    // A user extension may own the same name; only this bridge inherits the read-only annotation.
+    return pi.getAllTools().some((tool) => tool.name === name &&
+      typeof tool.sourceInfo?.path === "string" &&
+      NodePath.resolve(tool.sourceInfo.path) === NodePath.resolve(extensionPath));
+  };
+
+  pi.on("tool_call", async (event, ctx) => {
+    const mode = runtimeMode();
+    if (mode === "full-access") return;
+    const { toolName, input } = event;
+    if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
+    if (isReadOnlyMcpTool(toolName)) return;
+    if (
+      mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
+      isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
+    ) return;
+    const approved = await ctx.ui.confirm(`Allow ${toolName}?`, toolInputSummary(input), { signal: ctx.signal });
+    if (!approved) return { block: true, reason: `${toolName} was declined in Skynet.` };
+  });
+
+  // Pi has no service tier setting, so Skynet sets one through this command before each turn.
+  // Only a tier the active model offers is sent; Standard sends none.
+  let serviceTier: string | undefined;
+  pi.registerCommand(SERVICE_TIER_COMMAND, {
+    description: "Set the service tier Skynet sends with provider requests",
+    handler: async (args) => {
+      serviceTier = args.trim() || undefined;
+    },
+  });
+
+  pi.on("before_provider_request", (event, ctx) => {
+    const payload = event.payload;
+    if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return;
+    const replacement = { ...payload } as Record<string, unknown>;
+    const tiers = (ctx.model as { serviceTiers?: unknown } | undefined)?.serviceTiers;
+    const advertised =
+      serviceTier !== undefined &&
+      Array.isArray(tiers) &&
+      tiers.some((tier) => tier?.id === serviceTier);
+    // Anthropic's fast mode is the `speed` field; its `service_tier` means Priority Tier.
+    if (serviceTier === "fast" && ctx.model?.api === "anthropic-messages") {
+      if (advertised || (tiers == null && ANTHROPIC_FAST_MODE_MODELS.has(ctx.model.id))) {
+        replacement.speed = "fast";
+        return replacement;
+      }
+    } else if (advertised) {
+      replacement.service_tier = serviceTier;
+      return replacement;
+    }
+  });
+
+  const endpoint = env(URL_ENV);
+  const token = env(TOKEN_ENV);
+  if (endpoint === undefined || token === undefined) {
+    pi.on("session_start", async (_event, ctx) => {
+      ctx.ui.notify(`${SERVER_NAME} MCP unavailable: ${URL_ENV} or ${TOKEN_ENV} is missing.`, "warning");
+    });
+    return;
+  }
+
+  const client = createMcpClient(endpoint, token);
+  let catalog: ReadonlyArray<McpTool> = [];
+  let started: Promise<void> | undefined;
+
+  const registerTools = () => {
+    readOnlyMcpTools.clear();
+    for (const tool of catalog) {
+      const name = tool.name;
+      const toolName = `mcp__${SERVER_NAME}__${name}`;
+      if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
+      pi.registerTool({
+        name: toolName,
+        label: name,
+        description: tool.description ?? name,
+        parameters: jsonSchemaToTypebox(tool.inputSchema),
+        async execute(_toolCallId, params, signal) {
+          const result = await client.callTool(name, (params ?? {}) as Record<string, unknown>, signal);
+          const content = mcpModelContent(result);
+          if (isMcpToolError(result) && !content.some((part) => part.type === "text" && part.text.length > 0)) {
+            content.push({ type: "text", text: `MCP tool ${SERVER_NAME}/${name} returned an error` });
+          }
+          return {
+            content,
+            details: { server: SERVER_NAME, tool: name },
+            ...(isMcpToolError(result) ? { isError: true } : {}),
+          };
+        },
+      });
+    }
+  };
+
+  const ensureStarted = () => {
+    if (started !== undefined) return started;
+    const attempt = (async () => {
+      const signal = AbortSignal.timeout(10_000);
+      await client.connect(signal);
+      catalog = await client.listTools(signal);
+      registerTools();
+    })();
+    started = attempt;
+    void attempt.catch(() => {
+      if (started === attempt) started = undefined;
+    });
+    return attempt;
+  };
+
+  // Pi keeps the first registration of a tool name, so register at load; retry at session_start.
+  await ensureStarted().catch(() => undefined);
+
+  pi.on("session_start", async (_event, ctx) => {
+    try {
+      await ensureStarted();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      ctx.ui.notify(`${SERVER_NAME} MCP unavailable: ${message}`, "warning");
+    }
+  });
+}
+"""
+
+
+class PiRpcError(RuntimeError):
+    """Pi answered a command with an error, or went away."""
+
+
+class PiResumeError(PiRpcError):
+    """Pi could not open, fork or roll back the session file."""
+
+
+def _env() -> dict[str, str]:
+    """Return the allow-listed environment for ``pi``.
+
+    Returns:
+        The environment, with the usual CLI install folders on PATH.
+    """
+    return {**cli_env(), "PATH": search_path()}
+
+
+def launch_args(config: SessionConfig, folder: Path, session_file: str | None) -> list[str]:
+    """Build the ``pi`` arguments (T3 ``piLaunch``).
+
+    Args:
+        config: The session config.
+        folder: The session's temporary folder with the extension and prompt files.
+        session_file: The Pi session file to resume, if any.
+
+    Returns:
+        The arguments after the binary.
+    """
+    args = ["--mode", "rpc"]
+    if session_file:
+        args += ["--session", session_file]
+    if config.system_prompt:
+        args += ["--append-system-prompt", str(folder / _SYSTEM_PROMPT_FILE)]
+    return [*args, "--extension", str(folder / _EXTENSION_FILE)]
+
+
+def launch_env(config: SessionConfig, folder: Path) -> dict[str, str]:
+    """Build the ``pi`` environment (T3 ``piLaunch``).
+
+    Args:
+        config: The session config.
+        folder: The session's temporary folder.
+
+    Returns:
+        The environment.
+    """
+    return {
+        **_env(),
+        EXTENSION_PATH_ENV: str(folder / _EXTENSION_FILE),
+        MODE_ENV: _RUNTIME_MODES[config.mode],
+        URL_ENV: config.mcp.url,
+        TOKEN_ENV: config.mcp.token,
+        NAME_ENV: config.mcp.name,
+        **config.env,
+    }
+
+
+def _approval_kind(title: str) -> ApprovalKind:
+    """Classify a bridge confirm dialog by its tool name.
+
+    Args:
+        title: The dialog title, ``Allow <tool>?``.
+
+    Returns:
+        The approval kind.
+    """
+    match = _CONFIRM_TITLE.match(title)
+    tool = match.group(1) if match else ""
+    if tool in ("edit", "write"):
+        return "file_change"
+    if tool.startswith("mcp__"):
+        return "mcp_tool"
+    return "command" if match else "other"
+
+
+def _tool_output(result: Any) -> str:
+    """Read the text of a finished tool's result.
+
+    Args:
+        result: ``tool_execution_end.result``.
+
+    Returns:
+        The text parts, joined.
+    """
+    if not isinstance(result, dict):
+        return "" if result is None else str(result)
+    parts = result.get("content") or []
+    return "\n".join(str(part.get("text")) for part in parts if isinstance(part, dict) and part.get("type") == "text")
+
+
+def tool_kind(name: str) -> ToolKind:
+    """Classify a Pi tool for the chat screen (T3 ``emitToolItem``).
+
+    Args:
+        name: The Pi tool name.
+
+    Returns:
+        The tool kind.
+    """
+    if name in _SHELL_TOOLS:
+        return "command"
+    if name in ("edit", "write"):
+        return "file_change"
+    if name in _FILE_READ_TOOLS:
+        return "file_read"
+    return "mcp_tool" if name.startswith("mcp__") else "other"
+
+
+def _int(record: Any, key: str) -> int | None:
+    """Read a non-negative whole number from a record (T3 ``nonNegativeInteger``).
+
+    Args:
+        record: The record.
+        key: The field.
+
+    Returns:
+        The number, or ``None`` when the field is not a number.
+    """
+    value = record.get(key) if isinstance(record, dict) else None
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return max(0, int(value))
+
+
+def usage_event(usage: Any, context_window: int | None) -> UsageUpdated | None:
+    """Read one message's cumulative usage (T3 ``reportLiveUsage`` and ``piMessageTokenUsage``).
+
+    Pi counts uncached input, cache reads and cache writes separately; input is all three.
+
+    Args:
+        usage: The message's ``usage``.
+        context_window: The model's context window.
+
+    Returns:
+        The usage event, or ``None`` without a total or a context window.
+    """
+    used = _int(usage, "totalTokens")
+    if not used or not context_window:
+        return None
+    uncached = _int(usage, "input")
+    cached = _int(usage, "cacheRead")
+    return UsageUpdated(
+        used,
+        context_window,
+        None if uncached is None else uncached + (cached or 0) + (_int(usage, "cacheWrite") or 0),
+        cached,
+        _int(usage, "output"),
+    )
+
+
+def question(dialog_id: str, method: str, title: str, event: dict[str, Any]) -> tuple[InputQuestion, dict[str, str]]:
+    """Build the question of a select, input or editor dialog (T3 ``piQuestion``).
+
+    Args:
+        dialog_id: The dialog id, also the question id.
+        method: ``select``, ``input`` or ``editor``.
+        title: The dialog title.
+        event: The ``extension_ui_request``.
+
+    Returns:
+        The question, and the value each option label answers with.
+    """
+    values: dict[str, str] = {}
+    options: list[InputOption] = []
+    if method == "select":
+        for option in event.get("options") or []:
+            if isinstance(option, str):
+                label = option or "Empty value"
+                values[label] = option
+                options.append(InputOption(label, label))
+    elif method == "input":
+        values["Submit empty value"] = ""
+        options.append(InputOption("Submit empty value", "Send an empty string to the extension."))
+    # Pi's select and editor dialogs carry only a title, so show it once, as the question.
+    detail = next(
+        (text for text in (event.get("message"), event.get("placeholder")) if isinstance(text, str) and text.strip()),
+        None,
+    )
+    question_title = title if title.strip() else "Question"
+    header = "Question" if detail is None else question_title
+    return InputQuestion(dialog_id, detail or question_title, header, tuple(options)), values
+
+
+def dialog_deadline(event: dict[str, Any], now: float) -> float | None:
+    """Return when a dialog expires (T3 ``expiresAt``); Pi treats 0 as no timeout and a negative one as now.
+
+    Args:
+        event: The ``extension_ui_request``.
+        now: The current loop time, in seconds.
+
+    Returns:
+        The loop time of the expiry, or ``None`` without a timeout.
+    """
+    timeout = event.get("timeout")
+    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout == 0:
+        return None
+    return now + max(0, timeout) / 1000
+
+
+@dataclass(frozen=True)
+class CustomAnswerRoute:
+    """How a typed answer reaches an rpiv question (T3 ``PiCustomAnswerRoute``)."""
+
+    option_lines: tuple[str, ...]
+    sentinel: str
+    follow_up_prefix: str
+
+
+def _rpiv_field(value: Any, key: str) -> str | None:
+    """Read a question field as the extension does: CRLF becomes LF, and a lone CR goes.
+
+    Args:
+        value: The question or option record.
+        key: The field name.
+
+    Returns:
+        The field, or ``None`` when it is not text.
+    """
+    field = value.get(key) if isinstance(value, dict) else None
+    return field.replace("\r\n", "\n").replace("\r", "") if isinstance(field, str) else None
+
+
+def _rpiv_option_line(option: Any, index: int) -> str:
+    """Build the select line the extension shows for one option.
+
+    Args:
+        option: The option record.
+        index: The option's position.
+
+    Returns:
+        ``N. label — description``.
+    """
+    return f"{index + 1}. {_rpiv_field(option, 'label')} \u2014 {_rpiv_field(option, 'description')}"
+
+
+def _rpiv_previews(options: list[Any]) -> str:
+    """Build the option previews the extension folds into the select title.
+
+    Args:
+        options: The option records.
+
+    Returns:
+        The preview blocks, or an empty string.
+    """
+    blocks = [
+        f"--- {index + 1}. {_rpiv_field(option, 'label')} preview ---\n{preview[:600]}"
+        for index, option in enumerate(options)
+        if (preview := _rpiv_field(option, "preview"))
+    ]
+    return "\n\n" + "\n\n".join(blocks) if blocks else ""
+
+
+def _rpiv_decoded(value: Any, shape: Callable[[Any], bool]) -> Any:
+    """Decode a JSON-encoded argument when it has the expected shape (the extension's ``prepareQuestionArguments``).
+
+    Args:
+        value: The argument.
+        shape: Whether a decoded value has the expected shape.
+
+    Returns:
+        The decoded value, or ``value`` as it is.
+    """
+    if not isinstance(value, str):
+        return value
+    try:
+        parsed = json.loads(value)
+    except ValueError:
+        return value
+    return parsed if shape(parsed) else value
+
+
+def _is_list(value: Any) -> bool:
+    """Return whether ``value`` is a list.
+
+    Args:
+        value: Any value.
+
+    Returns:
+        Whether it is a list.
+    """
+    return isinstance(value, list)
+
+
+def _is_dict(value: Any) -> bool:
+    """Return whether ``value`` is a dict.
+
+    Args:
+        value: Any value.
+
+    Returns:
+        Whether it is a dict.
+    """
+    return isinstance(value, dict)
+
+
+def rpiv_question(
+    dialog_id: str, title: str, event: dict[str, Any], tool_args: dict[str, Any]
+) -> tuple[InputQuestion, dict[str, str], CustomAnswerRoute] | None:
+    """Rebuild an rpiv-ask-user-question select from its tool call (T3 ``piAskUserSingleSelectQuestion``).
+
+    The extension asks a single-select question as ``N. label — description`` lines and a last
+    "Type something." line. Each option answers with its original line.
+
+    Args:
+        dialog_id: The dialog id, also the question id.
+        title: The dialog title.
+        event: The ``extension_ui_request``.
+        tool_args: The arguments of the turn's tool calls.
+
+    Returns:
+        The question, the value each option label answers with, and the route of a typed answer;
+        ``None`` when no tool call matches the dialog.
+    """
+    lines = event.get("options")
+    if not isinstance(lines, list) or len(lines) < 2 or not isinstance(lines[-1], str):
+        return None
+    for args in tool_args.values():
+        questions = _rpiv_decoded(args.get("questions") if isinstance(args, dict) else None, _is_list)
+        if not isinstance(questions, list):
+            continue
+        for entry in questions:
+            asked = _rpiv_decoded(entry, _is_dict)
+            text = _rpiv_field(asked, "question")
+            header = _rpiv_field(asked, "header")
+            if not isinstance(asked, dict) or asked.get("multiSelect") is True or not text or not text.strip():
+                continue
+            prefix = f"[{header}] " if header else ""
+            if not title.startswith(f"{prefix}{text}"):
+                continue
+            encoded = _rpiv_decoded(asked.get("options"), _is_list)
+            if not isinstance(encoded, list) or len(encoded) != len(lines) - 1:
+                continue
+            options = [_rpiv_decoded(option, _is_dict) for option in encoded]
+            body = f"{text}{_rpiv_previews(options)}"
+            if title != f"{prefix}{body}":
+                continue
+            if any(lines[index] != _rpiv_option_line(option, index) for index, option in enumerate(options)):
+                continue
+            values: dict[str, str] = {}
+            choices: list[InputOption] = []
+            for index, option in enumerate(options):
+                label = (_rpiv_field(option, "label") or "").strip() or f"Option {index + 1}"
+                values[label] = _rpiv_option_line(option, index)
+                choices.append(InputOption(label, (_rpiv_field(option, "description") or "").strip() or label))
+            option_lines = tuple(lines[:-1])
+            follow_up = prefix + text + "\n\n" + "\n".join(option_lines) + "\n\n"
+            route = CustomAnswerRoute(option_lines, lines[-1], follow_up)
+            question = InputQuestion(dialog_id, body.strip(), (header or "").strip() or "Question", tuple(choices))
+            return question, values, route
+    return None
+
+
+def prompt_message(prompt: str, attachments: tuple[Attachment, ...]) -> tuple[str, list[dict[str, str]]]:
+    """Build the prompt text and images (T3 ``resolvePromptPayload``).
+
+    The text names every attachment's path; images also go as base64 content.
+
+    Args:
+        prompt: The user's message.
+        attachments: The turn's attachments.
+
+    Returns:
+        The message text and the ``images`` list.
+    """
+    images: list[dict[str, str]] = []
+    for attachment in attachments:
+        kind = "image" if attachment.mime_type.startswith("image/") else "file"
+        context = f'[Attached {kind} "{attachment.name}" is saved at: {attachment.path}]'
+        prompt = f"{prompt}\n\n{context}" if prompt else context
+        if kind == "image":
+            data = base64.b64encode(attachment.path.read_bytes()).decode()
+            images.append({"type": "image", "data": data, "mimeType": attachment.mime_type})
+    return prompt, images
+
+
+def _subagent_output(result: dict[str, Any]) -> str:
+    """Read a subagent's answer, or its failure (T3 ``piSubagentOutput``).
+
+    Args:
+        result: One entry of the ``subagent`` tool's ``details.results``.
+
+    Returns:
+        The last assistant text, or the error text of a failed run.
+    """
+    if (_int(result, "exitCode") or 0) != 0 or result.get("stopReason") in ("error", "aborted"):
+        failure = result.get("errorMessage") or result.get("stderr")
+        if isinstance(failure, str) and failure:
+            return failure
+    for message in reversed(result.get("messages") or []):
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            text = _tool_output(message)
+            if text:
+                return text
+    return ""
+
+
+def _user_entries(listing: Any) -> list[str]:
+    """List the user message entries on the current branch, newest first (T3 ``walkPiBranch``).
+
+    Args:
+        listing: The ``get_entries`` data, ``{leafId, entries}``.
+
+    Returns:
+        The entry ids.
+    """
+    entries = listing.get("entries") if isinstance(listing, dict) else None
+    by_id = {
+        entry["id"]: entry for entry in entries or [] if isinstance(entry, dict) and isinstance(entry.get("id"), str)
+    }
+    users: list[str] = []
+    seen: set[str] = set()
+    current = listing.get("leafId") if isinstance(listing, dict) else None
+    while isinstance(current, str) and current in by_id and current not in seen:
+        seen.add(current)
+        entry = by_id[current]
+        message = entry.get("message")
+        if entry.get("type") == "message" and isinstance(message, dict) and message.get("role") == "user":
+            users.append(current)
+        current = entry.get("parentId")
+    return users
+
+
+def extension_error_notice(event: dict[str, Any]) -> Notice:
+    """Describe a Pi ``extension_error`` as an error notice (T3 ``emitExtensionError``).
+
+    Args:
+        event: The ``extension_error`` event: ``extensionPath``, ``event`` and ``error``.
+
+    Returns:
+        The notice, for example ``"lint failed during tool_call.\\n\\n<error>"``.
+    """
+    path = event.get("extensionPath")
+    segments = [part for part in path.replace("\\", "/").split("/") if part] if isinstance(path, str) else []
+    file_name = re.sub(r"\.[^.]+$", "", segments[-1]) if segments else ""
+    # Pi loads a directory extension from its index file; the folder names it.
+    name = segments[-2] if file_name == "index" and len(segments) > 1 else file_name
+    during = event.get("event")
+    headline = f"{name or 'Pi extension'} failed{f' during {during}' if isinstance(during, str) else ''}."
+    error = event.get("error")
+    detail = error.strip() if isinstance(error, str) else ""
+    return Notice("error", f"{headline}\n\n{detail[:2000]}" if detail else headline)
+
+
+def _file_changes(args: Any, result: Any) -> tuple[FileChange, ...]:
+    """Read the file an ``edit`` or ``write`` changed, with Pi's patch (T3 ``emitToolItem``).
+
+    Args:
+        args: The tool's arguments.
+        result: ``tool_execution_end.result``.
+
+    Returns:
+        The change, or nothing without a path.
+    """
+    raw = (args.get("path") or args.get("file_path")) if isinstance(args, dict) else None
+    if not isinstance(raw, str) or not raw.removeprefix("@").strip():
+        return ()
+    path = raw.removeprefix("@")
+    details = result.get("details") if isinstance(result, dict) else None
+    patch = details.get("patch") if isinstance(details, dict) else None
+    diff = patch if isinstance(patch, str) else ""
+    # Pi strips one leading @ before it opens the file, but keeps it in both patch headers.
+    header = f"--- {raw}\n+++ {raw}\n"
+    if raw != path and diff.startswith(header):
+        diff = f"--- {path}\n+++ {path}\n{diff[len(header) :]}"
+    return (FileChange(path, "modify", diff),)
+
+
+@dataclass
+class _Pending:
+    """One confirm dialog that waits for the user."""
+
+    dialog_id: str
+    allow_key: str
+
+
+@dataclass
+class _StreamItem:
+    """One text or thinking block of an assistant message (T3 ``PiStreamItemState``)."""
+
+    reasoning: bool
+    text: str = ""
+    # The text the chat shows for this block.
+    sent: str = ""
+    completed: bool = False
+
+
+class PiChatSession:
+    """One chat session on ``pi --mode rpc``. See ``base.ChatProvider``."""
+
+    provider_id = PROVIDER_ID
+
+    def __init__(self, binary: str | None = None) -> None:
+        """Prepare the session; the process starts on the first turn.
+
+        Args:
+            binary: The ``pi`` binary; ``None`` finds it on this host.
+        """
+        self._binary = binary
+        self._proc: asyncio.subprocess.Process | None = None
+        self._tasks: list[asyncio.Task[None]] = []
+        self._folder: str | None = None
+        self._session_file: str | None = None
+        # Set when Pi started work outside a turn; that process is stopped (T3 ``unsolicitedActivityDetected``).
+        self._unsolicited = False
+        self._reset()
+
+    def _reset(self) -> None:
+        """Clear the state of an earlier process before a new one starts."""
+        self._stderr = bytearray()
+        self._write_lock = asyncio.Lock()
+        self._next_id = 0
+        self._waiters: dict[str, asyncio.Future[Any]] = {}
+        self._events: asyncio.Queue[Any] = asyncio.Queue()
+        self._pending: dict[str, _Pending] = {}
+        # T3's sessionApprovals: confirm dialogs the user accepted for the session.
+        self._allowed: set[str] = set()
+        # Question dialog id -> the value each option label answers with.
+        self._questions: dict[str, dict[str, str]] = {}
+        # Dialog id -> its expiry loop time and the task that cancels it then.
+        self._deadlines: dict[str, tuple[float, asyncio.Task[None]]] = {}
+        # rpiv question dialog id -> where a typed answer goes.
+        self._routes: dict[str, CustomAnswerRoute] = {}
+        # Follow-up title prefix -> typed answers for the extension's next input dialog.
+        self._follow_ups: dict[str, list[str]] = {}
+        # Every tool call's arguments in the turn (T3 ``turn.toolArgs``).
+        self._turn_args: dict[str, Any] = {}
+        # Content index -> the current assistant message's text and thinking blocks.
+        self._items: dict[int, _StreamItem] = {}
+        self._mode: ChatMode | None = None
+        self._model: str | None = None
+        self._thinking: str | None = None
+        self._tier_may_be_set = False
+        self._context_window: int | None = None
+        self._last_used: int | None = None
+        self._tool_args: dict[str, Any] = {}
+        self._output_bytes: dict[str, int] = {}
+        # Subagent tool call id -> the native ids of its tasks that still run.
+        self._subagents: dict[str, set[str]] = {}
+        self._subagents_done: set[str] = set()
+        self._compaction_reason: str | None = None
+        self._extension_errors: list[Notice] = []
+        self._in_turn = False
+        self._interrupting = False
+        self._stop_reason: str | None = None
+        self._error: str | None = None
+
+    async def _start(self, args: list[str], cwd: Path, env: dict[str, str]) -> None:
+        """Start ``pi`` with its readers.
+
+        Args:
+            args: The arguments after the binary.
+            cwd: The process's working folder.
+            env: The process environment.
+
+        Raises:
+            PiRpcError: When the binary is missing.
+        """
+        binary = self._binary or find_cli("pi")
+        if binary is None:
+            raise PiRpcError("the pi CLI is not installed")
+        self._proc = await asyncio.create_subprocess_exec(
+            binary,
+            *args,
+            cwd=str(cwd),
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=_STDOUT_LIMIT,
+        )
+        self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        """Write one command to Pi.
+
+        Args:
+            message: The RPC command.
+
+        Raises:
+            PiRpcError: When the process is gone.
+        """
+        if self._proc is None or self._proc.stdin is None or self._proc.returncode is not None:
+            raise PiRpcError("pi is not running")
+        async with self._write_lock:
+            try:
+                self._proc.stdin.write(json.dumps(message).encode() + b"\n")
+                await self._proc.stdin.drain()
+            except (ConnectionError, RuntimeError) as exc:
+                raise PiRpcError("pi closed its input") from exc
+
+    async def _request(self, command: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS) -> Any:
+        """Send a command and wait for its ``response``.
+
+        Args:
+            command: The command without ``id``.
+            wait: Seconds to wait.
+
+        Returns:
+            The response's ``data``.
+
+        Raises:
+            PiRpcError: On a failed response or when the process ends.
+        """
+        self._next_id += 1
+        rpc_id = f"skynet-{self._next_id}"
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._waiters[rpc_id] = future
+        try:
+            await self._send({**command, "id": rpc_id})
+            return await asyncio.wait_for(future, wait)
+        except TimeoutError as exc:
+            raise PiRpcError(f"{command['type']} timed out") from exc
+        finally:
+            self._waiters.pop(rpc_id, None)
+
+    async def _read_stdout(self) -> None:
+        """Route every Pi line until the process closes stdout."""
+        assert self._proc is not None
+        assert self._proc.stdout is not None
+        try:
+            async for line in self._proc.stdout:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    await self._route(message)
+        finally:
+            for future in self._waiters.values():
+                if not future.done():
+                    future.set_exception(PiRpcError("pi stopped"))
+            self._events.put_nowait(_EOF)
+
+    async def _read_stderr(self) -> None:
+        """Keep the tail of stderr for the error message."""
+        assert self._proc is not None
+        assert self._proc.stderr is not None
+        async for line in self._proc.stderr:
+            self._stderr += line
+            del self._stderr[:-_STDERR_TAIL]
+
+    async def _route(self, message: dict[str, Any]) -> None:
+        """Dispatch one Pi line: a response or an event.
+
+        Args:
+            message: The parsed line.
+        """
+        kind = message.get("type")
+        if kind == "response":
+            future = self._waiters.get(str(message.get("id")))
+            if future is not None and not future.done():
+                if message.get("success") is False:
+                    future.set_exception(PiRpcError(str(message.get("error") or f"{message.get('command')} failed")))
+                else:
+                    future.set_result(message.get("data"))
+        elif kind == "extension_ui_request":
+            await self._on_dialog(message)
+        elif kind == "extension_error":
+            # T3 holds errors that arrive between turns and shows them in the next turn.
+            notice = extension_error_notice(message)
+            if self._in_turn:
+                self._events.put_nowait(notice)
+            else:
+                self._extension_errors.append(notice)
+        elif self._in_turn:
+            self._on_event(str(kind), message)
+        elif kind == "agent_start":
+            self._stop_unsolicited()
+
+    def _stop_unsolicited(self) -> None:
+        """Stop Pi when it starts agent work outside a turn, so no tool runs unseen (T3 ``agent_start``)."""
+        self._unsolicited = True
+        if self._proc is not None and self._proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(self._proc.pid, signal.SIGTERM)
+
+    def _on_event(self, kind: str, event: dict[str, Any]) -> None:
+        """Turn a Pi event of the current turn into chat events.
+
+        Args:
+            kind: The event type.
+            event: The event.
+        """
+        if kind == "message_update":
+            self._on_usage(event.get("usage"))
+            update = event.get("assistantMessageEvent") or {}
+            self._on_stream(str(update.get("type")), update)
+        elif kind == "message_start":
+            if (event.get("message") or {}).get("role") == "assistant":
+                self._items = {}
+        elif kind == "message_end":
+            message = event.get("message") or {}
+            if message.get("role") == "assistant":
+                for item in self._items.values():
+                    self._complete(item)
+                self._stop_reason = message.get("stopReason")
+                self._error = message.get("errorMessage") or None
+            elif message.get("role") == "custom" and message.get("display") is True:
+                # pi.sendMessage({display: true}) records, which Pi's own UI shows.
+                text = _tool_output(message)
+                if text:
+                    self._events.put_nowait(Notice("info", text))
+        elif kind in ("tool_execution_start", "tool_execution_update", "tool_execution_end"):
+            self._on_tool(kind.removeprefix("tool_execution_"), event)
+        elif kind in ("compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end"):
+            self._on_recovery(kind, event)
+        elif kind == "agent_settled":
+            # The turn ends here, not when the reader of the queue sees it, so a later agent_start is unsolicited.
+            self._in_turn = False
+            self._events.put_nowait(_SETTLED)
+
+    def _on_stream(self, kind: str, update: dict[str, Any]) -> None:
+        """Track a text or thinking block like T3's Pi stream items.
+
+        A restarted block drops its earlier text; ``*_end`` replaces it with Pi's final content.
+
+        Args:
+            kind: The ``assistantMessageEvent`` type.
+            update: The ``assistantMessageEvent``.
+        """
+        index = _int(update, "contentIndex") or 0
+        if kind in ("text_start", "thinking_start"):
+            restarted = self._items.get(index)
+            if restarted is not None and not restarted.completed:
+                restarted.text = ""
+            return
+        if kind not in ("text_delta", "thinking_delta", "text_end", "thinking_end"):
+            return
+        item = self._items.setdefault(index, _StreamItem(kind.startswith("thinking")))
+        if kind.endswith("_end"):
+            content = update.get("content")
+            if not isinstance(content, str):
+                content = update.get("thinking")
+            self._complete(item, content if isinstance(content, str) else None)
+            return
+        if item.completed:
+            return
+        delta = update.get("delta")
+        item.text += delta if isinstance(delta, str) else ""
+        # Some models send an empty or "\n\n" text part on tool-use steps; T3 does not show it.
+        if item.text.strip():
+            self._publish(item)
+
+    def _complete(self, item: _StreamItem, content: str | None = None) -> None:
+        """End a block, with Pi's final content when it has one (T3 ``completeStreamItem``).
+
+        Args:
+            item: The block.
+            content: The final text from ``text_end`` or ``thinking_end``.
+        """
+        if item.completed:
+            return
+        item.completed = True
+        if content:
+            item.text = content
+        # A block that was shown and then started again empty still replaces what it showed.
+        if item.text.strip() or item.sent:
+            self._publish(item)
+
+    def _publish(self, item: _StreamItem) -> None:
+        """Send the change from the text the chat shows to the block's text.
+
+        Args:
+            item: The block.
+        """
+        if item.text == item.sent:
+            return
+        same_start = item.text.startswith(item.sent)
+        text = item.text[len(item.sent) :] if same_start else item.text
+        replaces = "" if same_start else item.sent
+        item.sent = item.text
+        event = ReasoningDelta(text, replaces) if item.reasoning else TextDelta(text, replaces=replaces)
+        self._events.put_nowait(event)
+
+    def _on_usage(self, usage: Any) -> None:
+        """Report a message's usage when it changed (T3 ``reportLiveUsage``).
+
+        Args:
+            usage: The ``message_update``'s ``usage``.
+        """
+        event = usage_event(usage, self._context_window)
+        if event is not None and event.used_tokens != self._last_used:
+            self._last_used = event.used_tokens
+            self._events.put_nowait(event)
+
+    def _on_tool(self, phase: str, event: dict[str, Any]) -> None:
+        """Turn one tool phase into chat events (T3 ``emitToolItem``).
+
+        Args:
+            phase: ``start``, ``update`` or ``end``.
+            event: The ``tool_execution_*`` event.
+        """
+        call_id = event.get("toolCallId")
+        if not isinstance(call_id, str):
+            return
+        name = str(event.get("toolName") or "tool")
+        parent = event.get("parentToolCallId") if isinstance(event.get("parentToolCallId"), str) else None
+        if phase == "start":
+            args = value if isinstance(value := event.get("args"), dict) else {}
+            self._tool_args[call_id] = args
+            self._turn_args[call_id] = args
+            self._events.put_nowait(ToolStarted(call_id, name, name, args, tool_kind(name), parent))
+            return
+        if phase == "update":
+            result = event.get("partialResult")
+            if name in _SHELL_TOOLS:
+                self._on_command_output(call_id, result)
+            elif name == "subagent":
+                self._on_subagents(call_id, result, completed=False)
+            return
+        result = event.get("result")
+        is_error = event.get("isError") is True
+        output = _tool_output(result)
+        args = self._tool_args.pop(call_id, {})
+        self._output_bytes.pop(call_id, None)
+        if name == "subagent":
+            self._on_subagents(call_id, result, completed=True)
+            for native_id in self._subagents.pop(call_id, set()):
+                self._events.put_nowait(ToolFinished(native_id, output if is_error else "", is_error))
+        exit_code = None
+        changes: tuple[FileChange, ...] = ()
+        if name in _SHELL_TOOLS and isinstance(result, dict):
+            exit_code = _int(result.get("structuredContent"), "exit_code")
+            if exit_code is None:
+                exit_code = _int(result.get("details"), "exitCode")
+        elif name in ("edit", "write") and not is_error:
+            changes = _file_changes(args, result)
+        self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code))
+
+    def _on_command_output(self, call_id: str, result: Any) -> None:
+        """Stream only the new bytes of a shell's output (T3 ``emitCommandOutputDelta``).
+
+        Pi sends the tail of the whole output each time, with the full size in ``details.truncation``.
+
+        Args:
+            call_id: The tool call id.
+            result: The ``partialResult``.
+        """
+        tail = _tool_output(result).encode()
+        details = result.get("details") if isinstance(result, dict) else None
+        total = _int(details.get("truncation") if isinstance(details, dict) else None, "totalBytes")
+        total = len(tail) if total is None else total
+        previous = self._output_bytes.get(call_id, 0)
+        self._output_bytes[call_id] = total
+        if total <= previous:
+            return
+        start = max(0, len(tail) - (total - previous))
+        while start < len(tail) and tail[start] & 0xC0 == 0x80:
+            start += 1
+        chunk = tail[start:].decode(errors="replace")
+        if chunk:
+            self._events.put_nowait(ToolOutputDelta(call_id, chunk))
+
+    def _on_subagents(self, call_id: str, result: Any, *, completed: bool) -> None:
+        """Show each task of Pi's ``subagent`` tool as a subagent item (T3 ``emitSubagentTasks``).
+
+        Args:
+            call_id: The ``subagent`` tool call id.
+            result: The tool's partial or final result.
+            completed: Whether the tool call ended.
+        """
+        details = result.get("details") if isinstance(result, dict) else None
+        results = details.get("results") if isinstance(details, dict) else None
+        if not isinstance(results, list):
+            return
+        running = self._subagents.setdefault(call_id, set())
+        for index, task in enumerate(results):
+            if not isinstance(task, dict):
+                continue
+            agent, prompt = task.get("agent"), task.get("task")
+            if not isinstance(agent, str) or not isinstance(prompt, str):
+                continue
+            step = _int(task, "step")
+            native_id = f"{call_id}:subagent:{index if step is None else step}"
+            if native_id in self._subagents_done:
+                continue
+            if native_id not in running:
+                running.add(native_id)
+                model = task.get("model") if isinstance(task.get("model"), str) else None
+                self._events.put_nowait(
+                    ToolStarted(native_id, agent, agent, {"task": prompt, "model": model}, "subagent", call_id)
+                )
+            if completed or task.get("finished") is True:
+                running.discard(native_id)
+                self._subagents_done.add(native_id)
+                failed = (_int(task, "exitCode") or 0) != 0 or task.get("stopReason") in ("error", "aborted")
+                self._events.put_nowait(ToolFinished(native_id, _subagent_output(task), failed))
+
+    def _on_recovery(self, kind: str, event: dict[str, Any]) -> None:
+        """Report compaction and provider retries (T3 ``compaction_*`` and ``auto_retry_*``).
+
+        Args:
+            kind: The event type.
+            event: The event.
+        """
+        if kind == "compaction_start":
+            self._compaction_reason = event.get("reason") if isinstance(event.get("reason"), str) else None
+        elif kind == "compaction_end":
+            reason, self._compaction_reason = self._compaction_reason, None
+            result = event.get("result")
+            if isinstance(result, dict):
+                summary = result.get("summary") if isinstance(result.get("summary"), str) else ""
+                self._events.put_nowait(ContextCompacted("manual" if reason == "manual" else "auto", summary))
+            elif event.get("aborted") is not True:
+                message = event.get("errorMessage") or "Pi context compaction failed."
+                self._events.put_nowait(Notice("error", str(message)[:1000]))
+        elif kind == "auto_retry_start":
+            delay = _int(event, "delayMs")
+            message = event.get("errorMessage") or "Pi provider request failed."
+            self._events.put_nowait(Notice("warning", str(message), "retry", None if delay is None else delay / 1000))
+        elif event.get("success") is False:
+            self._events.put_nowait(Notice("error", str(event.get("finalError") or "Pi auto-retry failed.")))
+
+    async def _on_dialog(self, event: dict[str, Any]) -> None:
+        """Answer an extension dialog, or ask the user (T3 ``handleExtensionUiRequest``).
+
+        Args:
+            event: The ``extension_ui_request``.
+        """
+        method = event.get("method")
+        dialog_id = str(event.get("id"))
+        if method == "notify":
+            message = event.get("message")
+            if self._in_turn and isinstance(message, str) and message:
+                level = event.get("notifyType")
+                self._events.put_nowait(Notice(level if level in ("warning", "error") else "info", message))
+            return
+        if method not in _QUESTION_DIALOGS and method != "confirm":
+            return
+        title = str(event.get("title") or "")
+        # The extension's follow-up input for a typed rpiv answer has an empty placeholder.
+        if method == "input" and event.get("placeholder") == "":
+            prefix = max((key for key in self._follow_ups if title.startswith(key)), key=len, default=None)
+            if prefix is not None:
+                queued = self._follow_ups[prefix]
+                value = queued.pop(0) if queued else ""
+                if not queued:
+                    del self._follow_ups[prefix]
+                await self._reply(dialog_id, {"value": value})
+                return
+        detail = str(event.get("message") or "")
+        allow_key = f"{len(title)}:{title}{detail}"
+        if method == "confirm" and allow_key in self._allowed:
+            await self._reply(dialog_id, {"confirmed": True})
+            return
+        self._watch_deadline(dialog_id, event)
+        if method in _QUESTION_DIALOGS:
+            routed = rpiv_question(dialog_id, title, event, self._turn_args) if method == "select" else None
+            if routed is not None and self._in_turn:
+                asked, self._questions[dialog_id], self._routes[dialog_id] = routed
+            else:
+                asked, self._questions[dialog_id] = question(dialog_id, str(method), title, event)
+            self._events.put_nowait(UserInputRequested(dialog_id, (asked,)))
+            return
+        try:
+            parsed = json.loads(detail)
+        except ValueError:
+            parsed = None
+        self._pending[dialog_id] = _Pending(dialog_id, allow_key)
+        self._events.put_nowait(
+            ApprovalRequested(
+                dialog_id, _approval_kind(title), title, detail, parsed if isinstance(parsed, dict) else {}
+            )
+        )
+
+    def _watch_deadline(self, dialog_id: str, event: dict[str, Any]) -> None:
+        """Cancel the dialog when its ``timeout`` passes (T3 ``expirationFiber``).
+
+        Args:
+            dialog_id: The dialog id.
+            event: The ``extension_ui_request``.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = dialog_deadline(event, loop.time())
+        if deadline is not None:
+            task = asyncio.create_task(self._expire(dialog_id, deadline))
+            self._deadlines[dialog_id] = (deadline, task)
+            self._tasks.append(task)
+
+    async def _expire(self, dialog_id: str, deadline: float) -> None:
+        """Wait for a dialog's expiry, then cancel it.
+
+        Args:
+            dialog_id: The dialog id.
+            deadline: The loop time of the expiry.
+        """
+        await asyncio.sleep(max(0.0, deadline - asyncio.get_running_loop().time()))
+        self._deadlines.pop(dialog_id, None)
+        await self._cancel_dialog(dialog_id)
+
+    async def _cancel_dialog(self, dialog_id: str) -> None:
+        """Answer a dialog that still waits with ``cancelled`` (T3 ``cancelPrompt``).
+
+        Args:
+            dialog_id: The dialog id.
+        """
+        self._routes.pop(dialog_id, None)
+        if self._pending.pop(dialog_id, None) is not None or self._questions.pop(dialog_id, None) is not None:
+            await self._reply(dialog_id, {"cancelled": True})
+
+    async def _answerable(self, dialog_id: str) -> bool:
+        """Stop a dialog's expiry timer; cancel the dialog instead when it expired (T3 ``respondToRuntimeRequest``).
+
+        Args:
+            dialog_id: The dialog id.
+
+        Returns:
+            Whether the user's answer can still go to Pi.
+        """
+        deadline, task = self._deadlines.pop(dialog_id, (None, None))
+        if task is not None:
+            task.cancel()
+        if deadline is not None and asyncio.get_running_loop().time() >= deadline:
+            await self._cancel_dialog(dialog_id)
+            return False
+        return True
+
+    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> None:
+        """Answer an extension dialog.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: ``confirmed``, ``cancelled`` or ``value``.
+        """
+        with contextlib.suppress(PiRpcError):
+            await self._send({"type": "extension_ui_response", "id": dialog_id, **answer})
+
+    async def _ensure_process(self, config: SessionConfig) -> None:
+        """Start Pi, or reuse it while the runtime mode is the same.
+
+        The mode lives in Pi's environment, so a new mode restarts Pi on the same session file.
+
+        Args:
+            config: The session config.
+        """
+        alive = self._proc is not None and self._proc.returncode is None and not self._unsolicited
+        if alive and self._mode is config.mode:
+            return
+        session_file = self._session_file or config.resume_id
+        await self.close()
+        self._reset()
+        self._mode = config.mode
+        self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
+        folder = Path(self._folder)
+        (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
+        if config.system_prompt:
+            (folder / _SYSTEM_PROMPT_FILE).write_text(config.system_prompt, encoding="utf-8")
+        await self._start(launch_args(config, folder, session_file), config.cwd, launch_env(config, folder))
+        state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
+        if isinstance(state, dict):
+            self._context_window = _int(state.get("model"), "contextWindow") or None
+
+    async def _branch(self, config: SessionConfig) -> None:
+        """Fork the session into a new file, cut before the last ``rollback_turns`` turns (T3 ``forkSessionIntoCwd``).
+
+        A short-lived Pi opens the source with ``--fork``, so the source file stays as it is.
+        The next turn then starts Pi on the new file.
+
+        Args:
+            config: The session config.
+
+        Raises:
+            PiRpcError: When there is nothing to roll back, or Pi does not fork.
+        """
+        source = self._session_file or config.resume_id
+        if not source:
+            if config.rollback_turns > 0:
+                raise PiRpcError("there is no Pi session to roll back")
+            return
+        helper = PiChatSession(self._binary)
+        try:
+            await helper._start(["--mode", "rpc", "--fork", source, *_FORK_ARGS], config.cwd, {**_env(), **config.env})
+            if config.rollback_turns > 0:
+                users = _user_entries(await helper._request({"type": "get_entries"}))
+                if len(users) < config.rollback_turns:
+                    raise PiRpcError(f"the Pi session has fewer than {config.rollback_turns} turns")
+                result = await helper._request({"type": "fork", "entryId": users[config.rollback_turns - 1]})
+                if isinstance(result, dict) and result.get("cancelled") is True:
+                    raise PiRpcError("A Pi extension cancelled the session fork")
+            state = await helper._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
+        finally:
+            await helper.close()
+        branch = state.get("sessionFile") if isinstance(state, dict) else None
+        if not isinstance(branch, str) or not branch or branch == source:
+            raise PiRpcError("Pi fork did not create a distinct session file")
+        await self.close()
+        self._session_file = branch
+
+    async def _apply_options(self, config: SessionConfig) -> None:
+        """Set the thinking level and the service tier before the prompt (T3 ``applyTurnSelections``).
+
+        Args:
+            config: The session config.
+
+        Raises:
+            PiRpcError: When Pi rejects a setting.
+        """
+        thinking = config.options.effort
+        if thinking in _THINKING_LEVELS and thinking != self._thinking:
+            await self._request({"type": "set_thinking_level", "level": thinking})
+            self._thinking = thinking
+        tier = config.options.service_tier or ("fast" if config.options.fast_mode else None)
+        tier = None if tier == _STANDARD_TIER else tier
+        if tier is None and not self._tier_may_be_set:
+            return
+        self._tier_may_be_set = True
+        result = await self._request({"type": "prompt", "message": f"/{SERVICE_TIER_COMMAND} {tier or ''}".rstrip()})
+        # Pi before 0.99 answers a handled extension command without a disposition.
+        disposition = result.get("disposition") if isinstance(result, dict) else None
+        if disposition is not None and disposition != "handled":
+            raise PiRpcError("Skynet's Pi extension did not apply the service tier")
+        self._tier_may_be_set = tier is not None
+
+    async def _select_model(self, model: str) -> None:
+        """Select the turn's model; ``default`` keeps Pi's own (T3 ``PI_INHERIT_MODEL_SLUG``).
+
+        Args:
+            model: ``default`` or ``<provider>/<model id>``.
+
+        Raises:
+            PiRpcError: When the id is malformed or Pi rejects it.
+        """
+        if not model or model == DEFAULT_MODEL or model == self._model:
+            return
+        provider, _, model_id = model.partition("/")
+        if not provider or not model_id:
+            raise PiRpcError(f"unknown pi model {model}")
+        selected = await self._request({"type": "set_model", "provider": provider, "modelId": model_id})
+        self._model = model
+        # Pi resets thinking to the new model's default on set_model.
+        self._thinking = None
+        self._context_window = _int(selected, "contextWindow") or self._context_window
+
+    async def _resume(self, config: SessionConfig) -> None:
+        """Fork or roll back the session when the turn asks.
+
+        Args:
+            config: The session config.
+
+        Raises:
+            PiResumeError: When the fork or rollback fails.
+        """
+        if config.fork or config.rollback_turns > 0:
+            try:
+                await self._branch(config)
+            except (PiRpcError, OSError) as exc:
+                raise PiResumeError(str(exc)) from exc
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Send one user message and stream the turn's events.
+
+        Args:
+            config: The session config.
+            prompt: The user's message.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
+        try:
+            await self._resume(config)
+            await self._ensure_process(config)
+            await self._select_model(config.model)
+            await self._apply_options(config)
+            message, images = prompt_message(prompt, config.attachments)
+            self._stop_reason = None
+            self._error = None
+            self._last_used = None
+            self._items = {}
+            self._turn_args = {}
+            self._follow_ups.clear()
+            self._in_turn = True
+            if self._unsolicited:
+                self._unsolicited = False
+                self._events.put_nowait(Notice("error", UNSOLICITED_ACTIVITY_ERROR))
+            for notice in self._extension_errors:
+                self._events.put_nowait(notice)
+            self._extension_errors.clear()
+            # T3 sends every prompt as `steer`, so one sent while Pi still streams joins that run.
+            command = {"type": "prompt", "message": message, "streamingBehavior": "steer"}
+            await self._request({**command, "images": images} if images else command)
+            if self._interrupting:
+                await self._abort()
+        except (PiRpcError, OSError) as exc:
+            self._in_turn = False
+            failed = isinstance(exc, PiResumeError)
+            resume_id = None if failed else self._session_file or config.resume_id
+            yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            return
+        while True:
+            event = await self._events.get()
+            if event is _EOF:
+                self._in_turn = False
+                await self._wait_exit()
+                yield TurnCompleted(self._session_file or config.resume_id, "error", self._failure("pi stopped"))
+                return
+            if event is _SETTLED:
+                yield await self._settle(config)
+                return
+            yield event
+
+    async def _settle(self, config: SessionConfig) -> TurnCompleted:
+        """End the turn after ``agent_settled`` and read the session file (T3 ``adoptLiveSessionFile``).
+
+        Args:
+            config: The session config.
+
+        Returns:
+            The turn's ``TurnCompleted``.
+        """
+        self._in_turn = False
+        with contextlib.suppress(PiRpcError):
+            state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
+            if isinstance(state, dict) and state.get("sessionFile"):
+                self._session_file = str(state["sessionFile"])
+        resume_id = self._session_file or config.resume_id
+        interrupted, self._interrupting = self._interrupting, False
+        if interrupted or self._stop_reason == "aborted":
+            return TurnCompleted(resume_id, "interrupted")
+        if self._stop_reason == "error":
+            return TurnCompleted(resume_id, "error", self._error or "the turn failed")
+        return TurnCompleted(resume_id)
+
+    def _failure(self, reason: str) -> str:
+        """Add the stderr tail to a failure reason.
+
+        Args:
+            reason: The failure.
+
+        Returns:
+            The reason, with the last stderr line when there is one.
+        """
+        tail = self._stderr.decode(errors="replace").strip().splitlines()
+        return f"{reason}: {tail[-1]}" if tail else reason
+
+    async def _wait_exit(self) -> None:
+        """Give a dying process a moment to exit so its stderr is read."""
+        if self._proc is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._proc.wait(), _STOP_GRACE_SECONDS)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.gather(*self._tasks[1:], return_exceptions=True), _STOP_GRACE_SECONDS)
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Answer an ``ApprovalRequested`` event; ``CANCEL`` also interrupts the turn.
+
+        Args:
+            request_id: The event's request id.
+            decision: The user's answer.
+        """
+        if request_id not in self._pending or not await self._answerable(request_id):
+            return
+        pending = self._pending.pop(request_id)
+        if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+            self._allowed.add(pending.allow_key)
+        if decision is ApprovalDecision.CANCEL:
+            await self._reply(pending.dialog_id, {"cancelled": True})
+            await self.interrupt()
+            return
+        accepted = decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION)
+        await self._reply(pending.dialog_id, {"confirmed": accepted})
+
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+        """Answer a ``UserInputRequested`` event (T3 ``piUiResponse``); no answer cancels the dialog.
+
+        Args:
+            request_id: The event's request id, also its question id.
+            answers: The answers per question id; an option label maps back to its value.
+        """
+        if request_id not in self._questions or not await self._answerable(request_id):
+            return
+        values = self._questions.pop(request_id)
+        route = self._routes.pop(request_id, None)
+        answer = next(iter(answers.get(request_id) or []), None)
+        if answer is None:
+            await self._reply(request_id, {"cancelled": True})
+            return
+        value = values.get(answer, answer)
+        # A typed rpiv answer picks the "Type something." line, then fills the extension's follow-up input.
+        if route is not None and value.strip() and value not in route.option_lines:
+            self._follow_ups.setdefault(route.follow_up_prefix, []).append(value)
+            value = route.sentinel
+        await self._reply(request_id, {"value": value})
+
+    async def steer(self, text: str) -> bool:
+        """Send a message into the running turn (T3 ``streamingBehavior: "steer"``).
+
+        Args:
+            text: The user's message.
+
+        Returns:
+            Whether Pi took the message.
+        """
+        if not self._in_turn:
+            return False
+        try:
+            await self._request({"type": "prompt", "message": text, "streamingBehavior": "steer"})
+        except PiRpcError:
+            return False
+        return True
+
+    async def _abort(self) -> None:
+        """Clear Pi's queued messages, then abort the turn (T3 ``clearNativeQueue``, Stop)."""
+        with contextlib.suppress(PiRpcError):
+            await self._request({"type": "clear_queue"}, _STATE_TIMEOUT_SECONDS)
+        with contextlib.suppress(PiRpcError):
+            await self._request({"type": "abort"})
+
+    async def interrupt(self) -> None:
+        """Stop the current turn with ``clear_queue`` and ``abort``."""
+        self._interrupting = True
+        if self._in_turn:
+            await self._abort()
+
+    async def close(self) -> None:
+        """Kill Pi's process group and remove the session's temporary folder. Safe to call twice."""
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                await proc.wait()
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks = []
+        folder, self._folder = self._folder, None
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Read Pi's models with ``get_available_models`` (T3 ``status.ts``).
+
+        T3 runs this host ``--offline`` and ``--no-session``: a stop during Pi's
+        catalog refresh would lose a renewed OAuth token.
+
+        Returns:
+            ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
+        """
+        models = [ProviderModel(DEFAULT_MODEL, "Pi default")]
+        seen: set[str] = set()
+        try:
+            with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
+                await self._start(["--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                data = await self._request({"type": "get_available_models"})
+                for row in data.get("models") or []:
+                    slug = f"{row['provider']}/{row['id']}"
+                    if slug not in seen:
+                        seen.add(slug)
+                        models.append(ProviderModel(slug, str(row.get("name") or slug)))
+        except (PiRpcError, OSError, KeyError, TypeError, AttributeError):
+            return []
+        finally:
+            await self.close()
+        return models
+
+
+class _PiFactory:
+    """The ``pi`` provider module hooks."""
+
+    provider_id = PROVIDER_ID
+    label = "Pi"
+    binary = "pi"
+    capabilities = frozenset(
+        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "user_input"}
+    )
+
+    def available(self) -> bool:
+        """Return whether ``pi`` is on this host.
+
+        Returns:
+            Whether the binary was found.
+        """
+        return find_cli("pi") is not None
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Return Pi's models from ``get_available_models``.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        return await PiChatSession().list_models()
+
+    def create(self) -> PiChatSession:
+        """Return a new session.
+
+        Returns:
+            The session.
+        """
+        return PiChatSession()
+
+
+PROVIDER = _PiFactory()

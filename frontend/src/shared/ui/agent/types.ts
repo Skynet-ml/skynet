@@ -55,6 +55,36 @@ export interface AgentMessage {
   id?: number;
   /** US cents of summary calls that stored no compaction, counted on this message. */
   sideCents?: number;
+  /** A local CLI's progress text in the turn; it is not the reply. */
+  commentary?: string;
+  /** The local CLI's latest to-do list in the turn. */
+  todos?: TodoList;
+  /** The local CLI's retry, rate-limit and other notices in the turn, oldest first. */
+  notices?: readonly ProviderNotice[];
+  /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
+  proposedPlan?: boolean;
+}
+
+/** One step of a local CLI's to-do list. */
+export interface TodoStep {
+  step: string;
+  status: "pending" | "in_progress" | "completed";
+}
+
+/** A local CLI's whole to-do list; each update replaces the last one. */
+export interface TodoList {
+  explanation: string;
+  steps: TodoStep[];
+}
+
+/** A local CLI's notice in the turn, for example a retry or a rate limit. */
+export interface ProviderNotice {
+  level: "info" | "warning" | "error";
+  kind: string;
+  message: string;
+  retryInS: number | null;
+  /** When the notice arrived (ms); it places the notice among the turn's calls. */
+  at?: number;
 }
 
 /** One condensing of a chat's older messages into a summary, as the backend reported it. */
@@ -107,6 +137,8 @@ export interface QuestionChoice {
   description: string;
   /** An HTML fragment that shows the option; drawn sanitized while the option has focus. */
   preview?: string;
+  /** A CSS color for the label, as the chat's permission modes have. */
+  hue?: string;
 }
 
 /** One question of an `ask_user` call: a short header, the question, and its answers. */

@@ -302,9 +302,10 @@
   --tree-winner-badge-ink: #ffffff;
   --tree-ghost-fill: #e8e1d8;
   --tree-grid: oklch(0.91 0.006 50);
-  --trust-ask: #3d6db0;
-  --trust-auto-safe: #2e7d4f;
-  --trust-yolo: #c03a3a;
+  --mode-supervised: #3d6db0;
+  --mode-auto-accept-edits: #2e7d4f;
+  --mode-auto: #9a6510;
+  --mode-full-access: #c03a3a;
 
   --chart-1: #b4521f;
   --chart-2: #cf7a3a;
@@ -438,9 +439,10 @@
   --tree-winner-badge-ink: #2a1f08;
   --tree-ghost-fill: #382f28;
   --tree-grid: rgba(255, 255, 255, 0.07);
-  --trust-ask: #7ba3dd;
-  --trust-auto-safe: #7fbf8e;
-  --trust-yolo: #e8706a;
+  --mode-supervised: #7ba3dd;
+  --mode-auto-accept-edits: #7fbf8e;
+  --mode-auto: #e0b25c;
+  --mode-full-access: #e8706a;
 
   --chart-1: #e0935a;
   --chart-2: #f0b98a;

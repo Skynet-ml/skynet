@@ -5,6 +5,12 @@ import { AnimatePresence, motion, useReducedMotion, type Transition } from "moti
 import { usePathname, useRouter } from "next/navigation";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
+import {
+  CHAT_MODES,
+  CHAT_MODE_DESCRIPTION,
+  CHAT_MODE_HUE,
+  CHAT_MODE_LABEL,
+} from "@/shared/lib/chat-mode";
 import { CliTerminal } from "@/features/local-usage";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
@@ -49,7 +55,6 @@ import {
   type IntakeAnswers,
   type IntakeDraft,
   type IntakeLlmPhase,
-  type IntakeTrustMode,
 } from "../lib/intake";
 import {
   SETUP_SETTING_EVENT,
@@ -90,28 +95,6 @@ const PRIVACY_OPTIONS: ReadonlyArray<{
     value: "zdr",
     label: "settings.model_privacy.zdr.label",
     description: "settings.model_privacy.zdr.description",
-  },
-];
-
-const TRUST_OPTIONS: ReadonlyArray<{
-  value: IntakeTrustMode;
-  label: MessageKey;
-  description: MessageKey;
-}> = [
-  {
-    value: "ask",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.1",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.4",
-  },
-  {
-    value: "auto_safe",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.2",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.5",
-  },
-  {
-    value: "yolo",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.3",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.6",
   },
 ];
 
@@ -535,17 +518,22 @@ function IntakeSurface() {
         );
       }
       case "trust": {
-        const options: InterviewOption[] = TRUST_OPTIONS.map((o) => ({
-          label: msg(o.label),
-          description: msg(o.description),
+        // The composer's permission modes, with its names and colors.
+        const options = CHAT_MODES.map((m) => ({
+          label: CHAT_MODE_LABEL[m](),
+          description: CHAT_MODE_DESCRIPTION[m](),
+          hue: CHAT_MODE_HUE[m],
         }));
-        const current = TRUST_OPTIONS.find((o) => o.value === answers.trust);
         const chooseTrust = (index: number) =>
-          answer("trust", { trust: TRUST_OPTIONS[index]?.value ?? null });
+          answer("trust", { trust: CHAT_MODES[index] ?? null });
         return (
           <Choices
             options={options}
-            selected={draft.answered.includes("trust") && current ? msg(current.label) : []}
+            selected={
+              draft.answered.includes("trust") && answers.trust
+                ? CHAT_MODE_LABEL[answers.trust]()
+                : []
+            }
             ariaLabel={msg("experience.intake.trust.title")}
             onSelect={(_, index) => chooseTrust(index)}
             onConfirm={(_, index) => {

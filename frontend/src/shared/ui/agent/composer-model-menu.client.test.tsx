@@ -695,20 +695,6 @@ void test("a pick keeps fast mode on an OpenRouter model with priority support",
   }
 });
 
-void test("the right-side reset returns effort to the model default", async () => {
-  const m = await mount("high");
-  try {
-    const reset = byLabel("Reset to the model default");
-    assert.ok(reset);
-    assert.equal(reset.getAttribute("aria-disabled"), "false");
-    assert.ok(byLabel("Fast mode"));
-    await click(reset);
-    assert.deepEqual(m.calls.effort, [null]);
-  } finally {
-    await m.unmount();
-  }
-});
-
 void test("Enter from model search keeps the shared slider", async () => {
   const m = await mount();
   try {

@@ -1,8 +1,135 @@
 import type { GeneralistAgentHandlers } from "./stream";
+import type {
+  ApprovalKind,
+  ContextUsage,
+  FileChange,
+  ProviderNotice,
+  UserInputQuestion,
+} from "./types";
+import type { TodoStep } from "@/shared/ui/agent/types";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
   return typeof value === "object" && value !== null && (value as { denied?: unknown }).denied === true;
+}
+
+const APPROVAL_KINDS: readonly string[] = [
+  "command",
+  "file_change",
+  "file_read",
+  "mcp_tool",
+  "other",
+];
+
+/** True when `value` names what a local CLI's approval asks for. */
+function isApprovalKind(value: unknown): value is ApprovalKind {
+  return typeof value === "string" && APPROVAL_KINDS.includes(value);
+}
+
+/** A non-empty string, else undefined. */
+function text(value: unknown): string | undefined {
+  return typeof value === "string" && value ? value : undefined;
+}
+
+/** A finite number, else null. */
+function num(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** A positive whole number, else 0. */
+function count(value: unknown): number {
+  return Number.isInteger(value) && (value as number) > 0 ? (value as number) : 0;
+}
+
+/** The array in `value`, or an empty one. */
+function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+/** The object in `value`, or an empty one. */
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+}
+
+/** The files a `tool_end` changed; entries without a path drop out. */
+function fileChanges(value: unknown): FileChange[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const path = text(item.path);
+    if (!path) return [];
+    const oldPath = text(item.old_path);
+    return [
+      {
+        path,
+        change: String(item.change ?? "update"),
+        diff: String(item.diff ?? ""),
+        ...(oldPath ? { oldPath } : {}),
+      },
+    ];
+  });
+}
+
+/** The questions of a `user_input_request`; a question without an id or text drops out. */
+function inputQuestions(value: unknown): UserInputQuestion[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const id = text(item.id);
+    const question = text(item.question);
+    if (!id || !question) return [];
+    const options = list(item.options).flatMap((opt) => {
+      const o = record(opt);
+      const label = text(o.label);
+      return label ? [{ label, description: String(o.description ?? "") }] : [];
+    });
+    return [
+      {
+        id,
+        question,
+        header: String(item.header ?? ""),
+        options,
+        multiSelect: item.multi_select === true,
+      },
+    ];
+  });
+}
+
+const TODO_STATUSES: readonly string[] = ["pending", "in_progress", "completed"];
+
+/** The steps of a `todo_update`; an unknown status reads as pending. */
+function todoSteps(value: unknown): TodoStep[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const step = text(item.step);
+    if (!step) return [];
+    const status = TODO_STATUSES.includes(String(item.status))
+      ? (item.status as TodoStep["status"])
+      : "pending";
+    return [{ step, status }];
+  });
+}
+
+/** A `context_usage` event's numbers. */
+function contextUsage(data: Record<string, unknown>): ContextUsage {
+  return {
+    usedTokens: num(data.used_tokens),
+    contextWindow: num(data.context_window),
+    inputTokens: num(data.input_tokens),
+    cachedInputTokens: num(data.cached_input_tokens),
+    outputTokens: num(data.output_tokens),
+    reasoningTokens: num(data.reasoning_tokens),
+    costUsd: num(data.cost_usd),
+  };
+}
+
+/** A `provider_notice`; an unknown level reads as info. */
+function providerNotice(data: Record<string, unknown>): ProviderNotice {
+  const level = data.level === "warning" || data.level === "error" ? data.level : "info";
+  return {
+    level,
+    kind: String(data.kind ?? ""),
+    message: String(data.message ?? ""),
+    retryInS: num(data.retry_in_s),
+  };
 }
 
 /**
@@ -17,9 +144,12 @@ export function dispatchGeneralistEvent(
   unknownError: () => string,
 ): void {
   switch (event) {
-    case "reasoning_patch":
-      handlers.onReasoningPatch?.(String(data.chunk ?? ""));
+    case "reasoning_patch": {
+      const replace = count(data.replace);
+      if (replace) handlers.onReasoningPatch?.(String(data.chunk ?? ""), replace);
+      else handlers.onReasoningPatch?.(String(data.chunk ?? ""));
       break;
+    }
     case "thinking_summary": {
       const text = String(data.text ?? "").trim();
       if (typeof data.index === "number" && text)
@@ -46,22 +176,32 @@ export function dispatchGeneralistEvent(
     case "tool_pending_clear":
       handlers.onToolPendingClear?.();
       break;
-    case "tool_start":
+    case "tool_start": {
+      const kind = text(data.kind);
+      const parentId = text(data.parent_id);
       handlers.onToolStart?.({
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
         reason: String(data.reason ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
+        ...(kind ? { kind } : {}),
+        ...(parentId ? { parentId } : {}),
       });
       break;
-    case "tool_end":
+    }
+    case "tool_end": {
+      const changes = fileChanges(data.changes);
+      const exitCode = num(data.exit_code);
       handlers.onToolEnd?.({
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
         status: String(data.status ?? "ok"),
         result: data.result,
+        ...(changes.length ? { changes } : {}),
+        ...(exitCode !== null ? { exitCode } : {}),
       });
       break;
+    }
     case "tool_output": {
       const id = String(data.id ?? "");
       const chunk = String(data.chunk ?? "");
@@ -78,9 +218,13 @@ export function dispatchGeneralistEvent(
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
-        ...(isDenial(data.auto_review)
-          ? { auto_review: { denied: true as const } }
-          : {}),
+        ...(isDenial(data.auto_review) ? { auto_review: { denied: true as const } } : {}),
+        ...(isApprovalKind(data.kind) ? { kind: data.kind } : {}),
+        ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
+        ...(typeof data.detail === "string" && data.detail ? { detail: data.detail } : {}),
+        ...(text(data.reason) ? { reason: text(data.reason) } : {}),
+        ...(data.session_scope === false ? { session_scope: false } : {}),
+        ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
       });
       break;
     case "approval_resolved":
@@ -93,9 +237,58 @@ export function dispatchGeneralistEvent(
         ...(data.auto_review_denied === true ? { auto_review_denied: true } : {}),
       });
       break;
-    case "message_patch":
-      handlers.onMessagePatch?.(String(data.chunk ?? ""));
+    case "message_patch": {
+      const phase = data.phase === "commentary" || data.phase === "final" ? data.phase : undefined;
+      const parentId = text(data.parent_id);
+      const chunk = String(data.chunk ?? "");
+      const replace = count(data.replace);
+      if (phase || parentId || replace)
+        handlers.onMessagePatch?.(chunk, {
+          ...(phase ? { phase } : {}),
+          ...(parentId ? { parentId } : {}),
+          ...(replace ? { replace } : {}),
+        });
+      else handlers.onMessagePatch?.(chunk);
       break;
+    }
+    case "user_input_request": {
+      const requestId = text(data.request_id);
+      const questions = inputQuestions(data.questions);
+      if (requestId && questions.length) handlers.onUserInputRequest?.({ requestId, questions });
+      break;
+    }
+    case "user_input_resolved": {
+      const requestId = text(data.request_id);
+      if (requestId) handlers.onUserInputResolved?.(requestId);
+      break;
+    }
+    case "todo_update":
+      handlers.onTodoUpdate?.({
+        explanation: String(data.explanation ?? ""),
+        steps: todoSteps(data.steps),
+      });
+      break;
+    case "context_usage":
+      handlers.onContextUsage?.(contextUsage(data));
+      break;
+    case "provider_notice": {
+      const notice = providerNotice(data);
+      if (notice.message) handlers.onProviderNotice?.(notice);
+      break;
+    }
+    case "prompt_suggestions": {
+      const suggestions = list(data.suggestions).flatMap((s) => {
+        const value = text(s)?.trim();
+        return value ? [value] : [];
+      });
+      handlers.onPromptSuggestions?.(suggestions);
+      break;
+    }
+    case "goal_update": {
+      const objective = text(data.objective);
+      if (objective) handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
+      break;
+    }
     case "message_reset":
       handlers.onMessageReset?.();
       break;
@@ -146,7 +339,13 @@ export function dispatchGeneralistEvent(
       });
       break;
     case "compaction":
-      handlers.onCompaction?.(data);
+      // A local CLI condensed its own context: no Skynet summary entry to store.
+      if (data.source === "cli")
+        handlers.onCliCompaction?.({
+          trigger: String(data.trigger ?? ""),
+          summary: String(data.summary ?? ""),
+        });
+      else handlers.onCompaction?.(data);
       break;
     case "compaction_error":
       handlers.onCompactionError?.({

@@ -12,7 +12,7 @@ refuses a session for an account that does not exist.
 ``wizard_state_after``) so the agent progresses through the wizard naturally.
 
 CLI (one conversation): ``.venv/bin/python -m scripts.agent_driver \
-  --user sampler1@skynet.local --messages-json '["hi","..."]' --trust yolo``
+  --user sampler1@skynet.local --messages-json '["hi","..."]' --trust full_access``
 """
 
 from __future__ import annotations
@@ -186,7 +186,8 @@ def drive_turn(
         user_message: The user's message for this turn.
         chat_history: Prior ``{role, content}`` turns.
         wizard_state: The wizard snapshot to expose tools for this turn.
-        trust_mode: ``"yolo"`` (auto-approve), ``"auto_safe"``, or ``"ask"``.
+        trust_mode: The chat mode: ``"supervised"``, ``"auto_accept_edits"``, ``"auto"``
+            or ``"full_access"`` (never asks).
         conversation_id: Existing conversation id, or ``None`` to start one.
         token: A bearer session token from :func:`mint_token`.
         timeout: Per-turn HTTP timeout.
@@ -232,7 +233,7 @@ def drive_conversation(
     *,
     user: str,
     wizard_state: dict[str, Any] | None = None,
-    trust_mode: str = "yolo",
+    trust_mode: str = "full_access",
 ) -> dict[str, Any]:
     """Drive a full multi-turn conversation, threading state from the DB.
 
@@ -286,7 +287,9 @@ def main() -> int:
     parser.add_argument("--user", default="sampler@skynet.local")
     parser.add_argument("--messages-json", required=True, help="JSON array of user messages.")
     parser.add_argument("--wizard-state-json", default="{}")
-    parser.add_argument("--trust", default="yolo", choices=["yolo", "auto_safe", "ask"])
+    parser.add_argument(
+        "--trust", default="full_access", choices=["supervised", "auto_accept_edits", "auto", "full_access"]
+    )
     args = parser.parse_args()
     summary = drive_conversation(
         json.loads(args.messages_json),

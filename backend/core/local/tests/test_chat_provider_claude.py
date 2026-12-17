@@ -1,0 +1,1001 @@
+"""Tests for the Claude Code chat provider against a fake ``claude`` that speaks stream-json."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.local.chat_providers import claude
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
+    Attachment,
+    ChatMode,
+    ContextCompacted,
+    FileChange,
+    InputOption,
+    InputQuestion,
+    McpEndpoint,
+    Notice,
+    PlanStep,
+    PlanUpdated,
+    PromptSuggestions,
+    ProposedPlan,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolOutputDelta,
+    ToolStarted,
+    TurnCompleted,
+    TurnOptions,
+    UsageLimitsUpdated,
+    UsageUpdated,
+    UsageWindow,
+    UserInputRequested,
+)
+
+# The fake replays the CLI's wire format. FAKE_SCENARIO picks the turn; it records
+# argv, the MCP config and every stdin line to FAKE_LOG so tests can check them.
+FAKE_CLI = r"""
+import json, os, sys, time
+
+log_path = os.environ["FAKE_LOG"]
+scenario = os.environ.get("FAKE_SCENARIO", "text")
+args = sys.argv[1:]
+mcp = json.load(open(args[args.index("--mcp-config") + 1]))
+
+def log(kind, value):
+    with open(log_path, "a") as handle:
+        handle.write(json.dumps({"kind": kind, "value": value}) + "\n")
+
+def out(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    message = json.loads(line)
+    log("stdin", message)
+    return message
+
+log("argv", args)
+log("mcp", mcp)
+log("pid", os.getpid())
+init = read()
+out({"type": "control_response", "response": {"subtype": "success", "request_id": init["request_id"], "response": {}}})
+probe = read()
+scoped = json.loads(os.environ.get("FAKE_MODEL_SCOPED", "[]"))
+out({"type": "control_response", "response": {"subtype": "success", "request_id": probe["request_id"],
+     "response": {"rate_limits_available": True, "rate_limits": {"model_scoped": scoped}}}})
+_first_message = read()
+out({"type": "system", "subtype": "init", "session_id": "sess-1"})
+
+def delta(kind, key, text, parent=None):
+    out({"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": parent,
+         "event": {"type": "content_block_delta", "index": 0, "delta": {"type": kind, key: text}}})
+
+def result(subtype="success", is_error=False, text="done", **extra):
+    out({"type": "result", "subtype": subtype, "is_error": is_error, "result": text, "session_id": "sess-1", **extra})
+
+def finish():
+    # The real CLI sends prompt_suggestion after its result and exits when stdin closes.
+    out({"type": "prompt_suggestion", "suggestion": "  Run the tests  "})
+    out({"type": "prompt_suggestion", "suggestion": "..."})
+    out({"type": "prompt_suggestion", "suggestion": "Update on pull request #12: merged"})
+    while sys.stdin.readline():
+        pass
+    log("stdin_closed", True)
+
+def assistant(content, parent=None):
+    out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": parent,
+         "message": {"role": "assistant", "content": content}})
+
+def tool_result(call_id, text, parent=None, detail=None, is_error=False):
+    record = {"type": "user", "session_id": "sess-1", "parent_tool_use_id": parent, "message": {"role": "user",
+              "content": [{"type": "tool_result", "tool_use_id": call_id, "content": text, "is_error": is_error}]}}
+    if detail is not None:
+        record["tool_use_result"] = detail
+    out(record)
+
+def ask(tool, tool_input, call_id):
+    assistant([{"type": "tool_use", "id": call_id, "name": tool, "input": tool_input}])
+    out({"type": "control_request", "request_id": "req-" + call_id, "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "input": tool_input, "tool_use_id": call_id}})
+    while True:
+        answer = read()
+        if answer.get("type") == "control_response":
+            return answer["response"]["response"]
+
+if scenario == "text":
+    delta("thinking_delta", "thinking", "hmm")
+    delta("text_delta", "text", "Hel")
+    delta("text_delta", "text", "ignored", parent="toolu_x")
+    delta("text_delta", "text", "lo")
+    result()
+    finish()
+elif scenario == "rich":
+    usage = {"input_tokens": 10, "cache_creation_input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 1}
+    out({"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": None,
+         "event": {"type": "message_start", "message": {"usage": usage}}})
+    out({"type": "stream_event", "session_id": "sess-1", "parent_tool_use_id": None,
+         "event": {"type": "message_delta", "usage": {"output_tokens": 20}}})
+    todos = [{"content": "Read", "status": "completed"}, {"content": "Fix", "status": "in_progress"},
+             {"content": "Ship", "status": "pending"}, {"content": " ", "status": "pending"}]
+    assistant([{"type": "tool_use", "id": "toolu_todo", "name": "TodoWrite", "input": {"todos": todos}}])
+    assistant([{"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"prompt": "look"}}])
+    assistant([{"type": "text", "text": "child says"},
+               {"type": "tool_use", "id": "toolu_child", "name": "Read", "input": {"file_path": "a.py"}}],
+              parent="toolu_agent")
+    tool_result("toolu_child", "contents", parent="toolu_agent")
+    tool_result("toolu_agent", "agent done")
+    assistant([{"type": "tool_use", "id": "toolu_write", "name": "Write",
+                "input": {"file_path": "/w/new.txt", "content": "a\nb\n"}}])
+    tool_result("toolu_write", "created", detail={"type": "create", "filePath": "/w/new.txt",
+                                                  "content": "a\nb\n", "structuredPatch": []})
+    assistant([{"type": "tool_use", "id": "toolu_edit", "name": "Edit", "input": {"file_path": "/w/old.txt"}}])
+    tool_result("toolu_edit", "edited", detail={"filePath": "/w/old.txt", "structuredPatch": [
+        {"oldStart": 1, "oldLines": 1, "newStart": 1, "newLines": 1, "lines": ["-x", "+y"]}]})
+    assistant([{"type": "tool_use", "id": "toolu_bash", "name": "Bash", "input": {"command": "make"}}])
+    tool_result("toolu_bash", "ignored", detail={"stdout": "built", "stderr": "warn", "interrupted": False})
+    assistant([{"type": "tool_use", "id": "toolu_web", "name": "WebSearch", "input": {"query": "q"}}])
+    out({"type": "system", "subtype": "compact_boundary", "session_id": "sess-1",
+         "compact_metadata": {"trigger": "manual", "pre_tokens": 900, "post_tokens": 300}})
+    out({"type": "system", "subtype": "status", "session_id": "sess-1", "status": None,
+         "compact_result": "failed", "compact_error": "too big"})
+    out({"type": "system", "subtype": "api_retry", "session_id": "sess-1", "attempt": 1, "max_retries": 10,
+         "retry_delay_ms": 1500, "error": "rate_limit"})
+    blocked = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": 4102444800}
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": blocked})
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": blocked})
+    out({"type": "rate_limit_event", "session_id": "sess-1",
+         "rate_limit_info": {**blocked, "rateLimitType": "seven_day", "overageStatus": "allowed"}})
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": {
+         "status": "allowed", "rateLimitType": "seven_day", "utilization": 0.5, "resetsAt": 4102444800}})
+    out({"type": "rate_limit_event", "session_id": "sess-1",
+         "rate_limit_info": {"status": "allowed", "rateLimitType": "seven_day_opus", "utilization": 0.9}})
+    out({"type": "system", "subtype": "informational", "session_id": "sess-1", "level": "warning",
+         "content": "Model is deprecated"})
+    out({"type": "system", "subtype": "informational", "session_id": "sess-1", "level": "warning",
+         "content": "Stop says: keep going"})
+    result(total_cost_usd=0.25, modelUsage={"claude-opus-5-5": {"contextWindow": 200000}})
+    finish()
+elif scenario == "overage":
+    info = {"status": "allowed", "rateLimitType": "seven_day_overage_included", "utilization": 0.7,
+            "resetsAt": 4102444800}
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": info})
+    out({"type": "rate_limit_event", "session_id": "sess-1", "rate_limit_info": {**info, "status": "rejected"}})
+    result()
+    finish()
+elif scenario == "ask":
+    questions = [{"question": "Which db?", "header": "DB", "multiSelect": False,
+                  "options": [{"label": "Postgres", "description": "Relational"}, {"label": "Mongo"}]},
+                 {"question": "Extras?", "multiSelect": True, "options": [{"label": " "}]},
+                 {"question": "  "}]
+    body = ask("AskUserQuestion", {"questions": questions}, "toolu_q")
+    log("answer", body)
+    tool_result("toolu_q", "answered")
+    result()
+    finish()
+elif scenario == "ask_interrupt":
+    body = ask("AskUserQuestion", {"questions": [{"question": "Which db?"}]}, "toolu_q")
+    log("answer", body)
+    while read().get("request", {}).get("subtype") != "interrupt":
+        pass
+    result(subtype="error_during_execution", is_error=True, text="")
+elif scenario == "plan":
+    body = ask("ExitPlanMode", {"plan": "  # Plan\n1. Do it  "}, "toolu_plan")
+    log("answer", body)
+    tool_result("toolu_plan", body["message"], is_error=True)
+    result()
+    finish()
+elif scenario == "steer":
+    first = _first_message["uuid"]
+    delta("text_delta", "text", "working")
+    steer = read()
+    result(user_message_uuids=[first])
+    state = os.environ.get("FAKE_STEER_STATE", "started")
+    out({"type": "command_lifecycle", "session_id": "sess-1", "command_uuid": steer["uuid"], "state": state})
+    if state == "started":
+        delta("text_delta", "text", "steered")
+        result(user_message_uuids=[steer["uuid"]])
+    finish()
+elif scenario == "tail":
+    assistant([{"type": "tool_use", "id": "toolu_b", "name": "Bash", "input": {"command": "make"}}])
+    folder = os.path.join(os.environ["CLAUDE_CODE_TMPDIR"], "claude-%d" % os.getuid(), "proj", "sess-1", "tasks")
+    os.makedirs(folder)
+    out({"type": "system", "subtype": "task_started", "session_id": "sess-1", "task_id": "t1",
+         "task_type": "local_bash", "tool_use_id": "toolu_b"})
+    with open(os.path.join(folder, "t1.output"), "a") as handle:
+        handle.write("line1\n")
+    time.sleep(0.6)
+    with open(os.path.join(folder, "t1.output"), "a") as handle:
+        handle.write("line2\n")
+    time.sleep(0.6)
+    with open(os.path.join(folder, "t1.output"), "a") as handle:
+        handle.write("line3\n")
+    tool_result("toolu_b", "line1\nline2\nline3\n", detail={"stdout": "line1\nline2\nline3\n", "stderr": ""})
+    result()
+    finish()
+elif scenario == "stop_task":
+    assistant([{"type": "tool_use", "id": "toolu_agent", "name": "Agent", "input": {"prompt": "look"}}])
+    out({"type": "system", "subtype": "task_started", "session_id": "sess-1", "task_id": "t9",
+         "task_type": "local_agent", "tool_use_id": "toolu_agent"})
+    delta("text_delta", "text", "running")
+    while True:
+        message = read()
+        if message.get("request", {}).get("subtype") == "stop_task":
+            break
+    out({"type": "control_response", "response": {"subtype": "success",
+         "request_id": message["request_id"], "response": {}}})
+    out({"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "t9",
+         "status": "stopped"})
+    tool_result("toolu_agent", "stopped", is_error=True)
+    result()
+    finish()
+elif scenario == "tool":
+    tool_input = {"command": "ls -la"}
+    out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": None, "message": {"role": "assistant",
+         "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": tool_input}]}})
+    out({"type": "control_request", "request_id": "perm-1", "request": {
+        "subtype": "can_use_tool", "tool_name": "Bash", "input": tool_input, "tool_use_id": "toolu_1",
+        "decision_reason": "Needs approval",
+        "permission_suggestions": [{"type": "addRules", "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}],
+                                     "behavior": "allow", "destination": "localSettings"}]}})
+    while True:
+        answer = read()
+        if answer.get("type") == "control_response":
+            break
+    body = answer["response"]["response"]
+    if body["behavior"] == "allow":
+        out({"type": "user", "session_id": "sess-1", "parent_tool_use_id": None, "message": {"role": "user",
+             "content": [{"type": "tool_result", "tool_use_id": "toolu_1",
+                          "content": [{"type": "text", "text": "file.txt"}]}]}})
+    else:
+        out({"type": "user", "session_id": "sess-1", "parent_tool_use_id": None, "message": {"role": "user",
+             "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": body["message"],
+                          "is_error": True}]}})
+    if body.get("interrupt"):
+        while read().get("request", {}).get("subtype") != "interrupt":
+            pass
+        result(subtype="error_during_execution", is_error=True, text="")
+    else:
+        result()
+        finish()
+elif scenario == "hang":
+    delta("text_delta", "text", "working")
+    while True:
+        message = read()
+        if message.get("request", {}).get("subtype") == "interrupt":
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {}}})
+            result(subtype="error_during_execution", is_error=True, text="")
+            break
+elif scenario == "sleep":
+    delta("text_delta", "text", "working")
+    time.sleep(600)
+elif scenario == "crash":
+    sys.stderr.write("fatal: boom\n")
+    sys.stderr.flush()
+    os._exit(3)
+"""
+
+
+@pytest.fixture
+def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Install the fake ``claude`` and point the provider at it.
+
+    Args:
+        tmp_path: The test's temp folder.
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The log file the fake writes.
+    """
+    script = tmp_path / "fake_claude.py"
+    script.write_text(FAKE_CLI)
+    binary = tmp_path / "claude"
+    binary.write_text(f'#!/bin/sh\nexec {sys.executable} {script} "$@"\n')
+    binary.chmod(binary.stat().st_mode | stat.S_IEXEC)
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setattr(claude, "find_claude", lambda: str(binary))
+    # The test's own config folder, so no test reads the user's Claude Code sessions.
+    env = {"PATH": os.environ["PATH"], "FAKE_LOG": str(log), "CLAUDE_CONFIG_DIR": str(tmp_path / "cfg")}
+    monkeypatch.setattr(claude, "claude_env", lambda: env)
+    return log
+
+
+def _config(tmp_path: Path, scenario: str, **changes: Any) -> SessionConfig:
+    """Build a session config for one fake scenario.
+
+    Args:
+        tmp_path: The working folder.
+        scenario: The fake CLI's scenario.
+        **changes: Fields to override.
+
+    Returns:
+        The config.
+    """
+    values: dict[str, Any] = {
+        "model": "claude-opus-5-5",
+        "cwd": tmp_path,
+        "mode": ChatMode.SUPERVISED,
+        "mcp": McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-secret"),
+        "env": {"FAKE_SCENARIO": scenario},
+    }
+    values.update(changes)
+    return SessionConfig(**values)
+
+
+def _log(path: Path, kind: str) -> list[Any]:
+    """Read the fake's log entries of one kind.
+
+    Args:
+        path: The log file.
+        kind: ``argv``, ``mcp``, ``pid`` or ``stdin``.
+
+    Returns:
+        The logged values.
+    """
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    return [row["value"] for row in rows if row["kind"] == kind]
+
+
+async def _collect(session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None) -> list[Any]:
+    """Run one turn and collect its events.
+
+    Args:
+        session: The session.
+        config: The session config.
+        on_approval: A coroutine function called with each approval request.
+
+    Returns:
+        The events.
+    """
+    events = []
+    async for event in session.run_turn(config, "hi"):
+        events.append(event)
+        if isinstance(event, ApprovalRequested) and on_approval is not None:
+            await on_approval(event)
+    return events
+
+
+@pytest.mark.parametrize(
+    ("mode", "flag", "bypass"),
+    [
+        (ChatMode.SUPERVISED, "default", False),
+        (ChatMode.AUTO_ACCEPT_EDITS, "acceptEdits", False),
+        (ChatMode.AUTO, "auto", False),
+        (ChatMode.FULL_ACCESS, "bypassPermissions", True),
+    ],
+)
+async def test_launch_args_per_mode(fake_cli: Path, tmp_path: Path, mode: ChatMode, flag: str, bypass: bool) -> None:
+    """Each mode maps to T3's permission mode, and the MCP token stays off argv."""
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text", mode=mode, system_prompt="Be brief."))
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--permission-mode") + 1] == flag
+    assert ("--allow-dangerously-skip-permissions" in argv) is bypass
+    assert argv[argv.index("--model") + 1] == "claude-opus-5-5"
+    assert argv[argv.index("--append-system-prompt") + 1] == "Be brief."
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__skynet__*"
+    assert "--permission-prompt-tool=stdio" in argv
+    assert "--include-partial-messages" in argv
+    assert argv[argv.index("--prompt-suggestions") + 1] == "true"
+    assert "--thinking=adaptive" in argv
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"showThinkingSummaries": True}
+    assert "--effort" not in argv
+    assert "--resume" not in argv
+    assert not any("tok-secret" in arg for arg in argv)
+    server = _log(fake_cli, "mcp")[0]["mcpServers"]["skynet"]
+    assert server["type"] == "http"
+    assert server["url"] == "http://127.0.0.1:9/mcp"
+    assert server["headers"] == {"Authorization": "Bearer tok-secret"}
+    stdin = _log(fake_cli, "stdin")
+    assert stdin[0]["request"] == {"subtype": "initialize"}
+    assert stdin[1]["request"] == {"subtype": "get_usage", "skip_behaviors": True}
+    assert stdin[2]["message"]["content"] == [{"type": "text", "text": "hi"}]
+    assert stdin[2]["uuid"]
+    assert isinstance(events[-1], TurnCompleted)
+
+
+async def test_text_and_reasoning(fake_cli: Path, tmp_path: Path) -> None:
+    """Root deltas stream as text and reasoning; subagent deltas are dropped."""
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text"))
+    await session.close()
+    assert events == [
+        ReasoningDelta(text="hmm"),
+        TextDelta(text="Hel"),
+        TextDelta(text="lo"),
+        PromptSuggestions(suggestions=("Run the tests",)),
+        TurnCompleted(resume_id="sess-1", stop_reason="end_turn"),
+    ]
+    assert _log(fake_cli, "stdin_closed") == [True]
+
+
+@pytest.mark.parametrize("decision", [ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION])
+async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: ApprovalDecision) -> None:
+    """An accepted tool runs, and accept-for-session adds session rules as T3 does."""
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, decision)
+    )
+    await session.close()
+    started, approval, finished, _suggestions, done = events
+    assert started == ToolStarted(
+        call_id="toolu_1", name="Bash", title="Bash: ls -la", input={"command": "ls -la"}, kind="command"
+    )
+    assert approval == ApprovalRequested(
+        request_id="perm-1",
+        kind="command",
+        title="ls -la",
+        detail="Needs approval",
+        input={"command": "ls -la"},
+        reason="Needs approval",
+    )
+    assert finished == ToolFinished(call_id="toolu_1", output="file.txt")
+    assert done == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    response = _log(fake_cli, "stdin")[3]["response"]
+    assert response["request_id"] == "perm-1"
+    body = response["response"]
+    assert body["behavior"] == "allow"
+    assert body["updatedInput"] == {"command": "ls -la"}
+    assert body["toolUseID"] == "toolu_1"
+    if decision is ApprovalDecision.ACCEPT:
+        assert body["decisionClassification"] == "user_temporary"
+        assert "updatedPermissions" not in body
+    else:
+        assert body["decisionClassification"] == "user_permanent"
+        assert body["updatedPermissions"] == [
+            {
+                "type": "addRules",
+                "rules": [{"toolName": "Bash", "ruleContent": "ls:*"}],
+                "behavior": "allow",
+                "destination": "session",
+            }
+        ]
+
+
+async def test_approval_decline(fake_cli: Path, tmp_path: Path) -> None:
+    """A declined tool gets T3's deny message and the turn continues."""
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, ApprovalDecision.DECLINE)
+    )
+    await session.close()
+    assert events[2] == ToolFinished(call_id="toolu_1", output="User declined tool execution.", is_error=True)
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    body = _log(fake_cli, "stdin")[3]["response"]["response"]
+    assert body == {
+        "behavior": "deny",
+        "message": "User declined tool execution.",
+        "toolUseID": "toolu_1",
+        "decisionClassification": "user_reject",
+    }
+
+
+async def test_approval_cancel_interrupts(fake_cli: Path, tmp_path: Path) -> None:
+    """Cancel denies with interrupt and also sends the interrupt control request."""
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, ApprovalDecision.CANCEL)
+    )
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="interrupted")
+    stdin = _log(fake_cli, "stdin")
+    assert stdin[3]["response"]["response"]["interrupt"] is True
+    assert stdin[3]["response"]["response"]["message"] == "User cancelled tool execution."
+    assert stdin[4]["request"] == {"subtype": "interrupt"}
+
+
+async def test_interrupt(fake_cli: Path, tmp_path: Path) -> None:
+    """interrupt() sends the SDK interrupt and the turn ends as interrupted."""
+    session = claude.PROVIDER.create()
+    events = []
+    async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
+        events.append(event)
+        if isinstance(event, TextDelta):
+            await session.interrupt()
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="interrupted")
+    assert _log(fake_cli, "stdin")[3]["request"] == {"subtype": "interrupt"}
+
+
+async def test_close_kills_process(fake_cli: Path, tmp_path: Path) -> None:
+    """close() stops the CLI's process group, removes the MCP file and is safe to call twice."""
+    session = claude.PROVIDER.create()
+    turn: Any = session.run_turn(_config(tmp_path, "sleep"), "hi")
+    assert await anext(turn) == TextDelta(text="working")
+    pid = _log(fake_cli, "pid")[0]
+    argv = _log(fake_cli, "argv")[0]
+    mcp_path = argv[argv.index("--mcp-config") + 1]
+    assert await asyncio.to_thread(Path(mcp_path).exists)
+    await session.close()
+    await session.close()
+    await turn.aclose()
+    await asyncio.sleep(0.1)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+    assert not await asyncio.to_thread(Path(mcp_path).exists)
+
+
+async def test_crash_gives_error(fake_cli: Path, tmp_path: Path) -> None:
+    """A CLI that exits before its result ends the turn with an error and stderr."""
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "crash"))
+    await session.close()
+    assert len(events) == 1
+    assert events[0].stop_reason == "error"
+    assert "boom" in (events[0].error or "")
+
+
+async def test_resume_id(fake_cli: Path, tmp_path: Path) -> None:
+    """A resume id goes to --resume and the CLI's session id comes back."""
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess"))
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--resume") + 1] == "old-sess"
+    assert events[-1].resume_id == "sess-1"
+
+
+async def test_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """No installed CLI gives one error TurnCompleted."""
+    monkeypatch.setattr(claude, "find_claude", lambda: None)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text"))
+    await session.close()
+    assert [type(event) for event in events] == [TurnCompleted]
+    assert events[0].stop_reason == "error"
+
+
+async def test_list_models_match_host_cli_ids() -> None:
+    """Models use the Claude Code CLI ids that a ``claude-code/<model>`` composer pick names."""
+    models = await claude.PROVIDER.list_models()
+    assert models[0].id == "claude-opus-5-5"
+    assert models[0].label == "Opus 5.5"
+    assert claude.PROVIDER.provider_id == "claude-code"
+
+
+def test_tool_classification() -> None:
+    """Tool kinds follow T3's classification table."""
+    assert claude.approval_kind("Write") == "file_change"
+    assert claude.approval_kind("multi_edit") == "file_change"
+    assert claude.approval_kind("Grep") == "file_read"
+    assert claude.approval_kind("WebFetch") == "command"
+    assert claude.approval_kind("mcp__skynet__runs") == "mcp_tool"
+
+
+def test_capabilities_declared() -> None:
+    """The factory declares every optional feature this adapter implements."""
+    assert claude.PROVIDER.capabilities == frozenset(
+        {
+            "attachments",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "plan_mode",
+            "rollback",
+            "steer",
+            "stop_subagent",
+            "user_input",
+        }
+    )
+
+
+async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> None:
+    """Effort, fast mode, thinking off and plan mode map to T3's flags and settings."""
+    options = TurnOptions(effort="xhigh", thinking=False, fast_mode=True)
+    session = claude.PROVIDER.create()
+    await _collect(
+        session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, options=options, interaction_mode="plan")
+    )
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--effort") + 1] == "xhigh"
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"alwaysThinkingEnabled": False, "fastMode": True}
+    assert "--thinking=adaptive" not in argv
+    assert argv[argv.index("--permission-mode") + 1] == "plan"
+    assert "--allow-dangerously-skip-permissions" not in argv
+
+
+@pytest.mark.parametrize("scoped", [[], [{"display_name": "Fable", "utilization": 40, "resets_at": None}]])
+async def test_overage_included_window(fake_cli: Path, tmp_path: Path, scoped: list[dict[str, Any]]) -> None:
+    """The 7-day model window takes the probed model's name, and drops without one (T3 ``claudeUsageLimits``)."""
+    session = claude.PROVIDER.create()
+    events = await _collect(
+        session, _config(tmp_path, "overage", env={"FAKE_SCENARIO": "overage", "FAKE_MODEL_SCOPED": json.dumps(scoped)})
+    )
+    await session.close()
+    limits = [event for event in events if isinstance(event, UsageLimitsUpdated)]
+    notice = next(event for event in events if isinstance(event, Notice))
+    if scoped:
+        row = UsageWindow("seven_day_fable", "weekly", "Fable", 70.0, "2100-01-01T00:00:00.000Z", 10080)
+        assert limits == [UsageLimitsUpdated((row,)), UsageLimitsUpdated((row,))]
+        assert "until the 7-day Fable limit resets" in notice.message
+    else:
+        assert limits == []
+        assert "until the 7-day model limit resets" in notice.message
+
+
+async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
+    """Usage, to-dos, subagents, file changes, command output, compaction and notices map as T3 maps them."""
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "rich"))
+    await session.close()
+    assert events[0] == UsageUpdated(used_tokens=116, input_tokens=115, cached_input_tokens=100, output_tokens=1)
+    assert events[1] == UsageUpdated(used_tokens=135, input_tokens=115, cached_input_tokens=100, output_tokens=20)
+    assert (
+        PlanUpdated(
+            steps=(
+                PlanStep(step="Read", status="completed"),
+                PlanStep(step="Fix", status="in_progress"),
+                PlanStep(step="Ship", status="pending"),
+            )
+        )
+        in events
+    )
+    started = {event.call_id: event for event in events if isinstance(event, ToolStarted)}
+    assert started["toolu_todo"].kind == "other"
+    assert started["toolu_agent"].kind == "subagent"
+    assert started["toolu_child"].kind == "file_read"
+    assert started["toolu_child"].parent_call_id == "toolu_agent"
+    assert started["toolu_write"].kind == "file_change"
+    assert started["toolu_bash"].kind == "command"
+    assert started["toolu_web"].kind == "web_search"
+    assert TextDelta(text="child says", parent_call_id="toolu_agent") in events
+    finished = {event.call_id: event for event in events if isinstance(event, ToolFinished)}
+    assert finished["toolu_write"].changes == (
+        FileChange(path="/w/new.txt", change="add", diff="--- /dev/null\n+++ b//w/new.txt\n@@ -0,0 +1,2 @@\n+a\n+b\n"),
+    )
+    assert finished["toolu_edit"].changes == (
+        FileChange(
+            path="/w/old.txt", change="modify", diff="--- a//w/old.txt\n+++ b//w/old.txt\n@@ -1,1 +1,1 @@\n-x\n+y\n"
+        ),
+    )
+    assert finished["toolu_bash"].output == "built\nwarn"
+    assert finished["toolu_bash"].exit_code is None
+    assert ContextCompacted(trigger="manual") in events
+    assert UsageUpdated(used_tokens=300) in events
+    notices = [event for event in events if isinstance(event, Notice)]
+    assert notices[0] == Notice(level="error", message="too big")
+    assert notices[1] == Notice(
+        level="warning", message="Claude API rate limit. Retry 1 of 10.", kind="retry", retry_in_s=1.5
+    )
+    assert notices[2].kind == "rate_limit"
+    assert notices[2].message.startswith("Claude usage limit reached. This turn is paused until the 5-hour limit")
+    assert notices[3] == Notice(level="warning", message="Model is deprecated")
+    assert len(notices) == 4
+    limits = [event for event in events if isinstance(event, UsageLimitsUpdated)]
+    assert limits == [
+        UsageLimitsUpdated((UsageWindow("seven_day", "weekly", "Weekly", 50.0, "2100-01-01T00:00:00.000Z", 10080),))
+    ]
+    assert events[-3] == UsageUpdated(
+        used_tokens=135,
+        context_window=200000,
+        input_tokens=115,
+        cached_input_tokens=100,
+        output_tokens=20,
+        cost_usd=0.25,
+    )
+    assert events[-2] == PromptSuggestions(suggestions=("Run the tests",))
+    assert events[-1] == TurnCompleted(resume_id="sess-1")
+
+
+async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
+    """AskUserQuestion becomes a user-input request, and the answers go back as T3 sends them."""
+    session = claude.PROVIDER.create()
+    events = []
+    async for event in session.run_turn(_config(tmp_path, "ask"), "hi"):
+        events.append(event)
+        if isinstance(event, UserInputRequested):
+            await session.respond_input("unknown", {"x": ["y"]})
+            await session.respond_input(event.request_id, {"Which db?": ["Postgres"], "Extras?": ["a", "b"]})
+    await session.close()
+    request = next(event for event in events if isinstance(event, UserInputRequested))
+    assert request.request_id == "req-toolu_q"
+    assert request.questions == (
+        InputQuestion(
+            id="Which db?",
+            question="Which db?",
+            header="DB",
+            options=(
+                InputOption(label="Postgres", description="Relational"),
+                InputOption(label="Mongo", description="Mongo"),
+            ),
+        ),
+        InputQuestion(id="Extras?", question="Extras?", header="Question 2", multi_select=True),
+    )
+    answer = _log(fake_cli, "answer")[0]
+    assert answer["behavior"] == "allow"
+    assert answer["toolUseID"] == "toolu_q"
+    assert answer["updatedInput"]["answers"] == {"Which db?": "Postgres", "Extras?": "a, b"}
+    assert len(answer["updatedInput"]["questions"]) == 3
+    assert events[-1] == TurnCompleted(resume_id="sess-1")
+
+
+async def test_user_input_interrupt(fake_cli: Path, tmp_path: Path) -> None:
+    """An interrupt cancels an open question with T3's message."""
+    session = claude.PROVIDER.create()
+    events = []
+    async for event in session.run_turn(_config(tmp_path, "ask_interrupt"), "hi"):
+        events.append(event)
+        if isinstance(event, UserInputRequested):
+            await session.interrupt()
+    await session.close()
+    assert _log(fake_cli, "answer")[0] == {
+        "behavior": "deny",
+        "message": "User cancelled tool execution.",
+        "toolUseID": "toolu_q",
+    }
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="interrupted")
+
+
+async def test_plan_mode_proposed_plan(fake_cli: Path, tmp_path: Path) -> None:
+    """ExitPlanMode gives the proposed plan and is denied with T3's message."""
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "plan", interaction_mode="plan"))
+    await session.close()
+    assert ProposedPlan(markdown="# Plan\n1. Do it") in events
+    assert not any(isinstance(event, ApprovalRequested) for event in events)
+    answer = _log(fake_cli, "answer")[0]
+    assert answer["behavior"] == "deny"
+    assert answer["message"].startswith("The client captured your proposed plan.")
+    assert events[-1] == TurnCompleted(resume_id="sess-1")
+
+
+@pytest.mark.parametrize("state", ["started", "discarded"])
+async def test_steer(fake_cli: Path, tmp_path: Path, state: str) -> None:
+    """A steer goes in with priority next; the turn ends after the CLI answers or drops it."""
+    session = claude.PROVIDER.create()
+    events = []
+    config = _config(tmp_path, "steer", env={"FAKE_SCENARIO": "steer", "FAKE_STEER_STATE": state})
+    async for event in session.run_turn(config, "hi"):
+        events.append(event)
+        if event == TextDelta(text="working"):
+            assert await session.steer("more") is True
+    assert await session.steer("late") is False
+    await session.close()
+    steer = _log(fake_cli, "stdin")[3]
+    assert steer["priority"] == "next"
+    assert steer["message"]["content"] == [{"type": "text", "text": "more"}]
+    assert [type(event) for event in events].count(TurnCompleted) == 1
+    assert events[-1] == TurnCompleted(resume_id="sess-1")
+    assert (TextDelta(text="steered") in events) is (state == "started")
+
+
+async def test_task_output_tail(fake_cli: Path, tmp_path: Path) -> None:
+    """A foreground Bash task's output file streams as tool output, as T3's tail does."""
+    tmpdir = tmp_path / "ctmp"
+    tmpdir.mkdir()
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "tail", env={"FAKE_SCENARIO": "tail", "CLAUDE_CODE_TMPDIR": str(tmpdir)})
+    events = await _collect(session, config)
+    await session.close()
+    deltas = [event for event in events if isinstance(event, ToolOutputDelta)]
+    assert len(deltas) >= 2
+    assert all(delta.call_id == "toolu_b" for delta in deltas)
+    assert "".join(delta.text for delta in deltas) == "line1\nline2\nline3\n"
+    finished = next(event for event in events if isinstance(event, ToolFinished))
+    assert events.index(deltas[-1]) < events.index(finished)
+
+
+async def test_stop_subagent(fake_cli: Path, tmp_path: Path) -> None:
+    """A subagent stop sends T3's ``stop_task`` and returns the task's native outcome."""
+    session = claude.PROVIDER.create()
+    assert await session.stop_subagent("toolu_agent") is None
+    stops = [
+        asyncio.create_task(session.stop_subagent("toolu_agent"))
+        async for event in session.run_turn(_config(tmp_path, "stop_task"), "hi")
+        if event == TextDelta(text="running")
+    ]
+    assert await stops[0] == "cancelled"
+    assert await session.stop_subagent("toolu_agent") == "cancelled"
+    assert await session.stop_subagent("toolu_other") is None
+    await session.close()
+    sent = [m["request"] for m in _log(fake_cli, "stdin") if m.get("request", {}).get("subtype") == "stop_task"]
+    assert sent == [{"subtype": "stop_task", "task_id": "t9"}]
+
+
+async def test_attachments(fake_cli: Path, tmp_path: Path) -> None:
+    """Images and PDFs go as base64 blocks, and every attachment's path goes in the text."""
+    png = tmp_path / "a.png"
+    png.write_bytes(b"PNG")
+    pdf = tmp_path / "b.pdf"
+    pdf.write_bytes(b"PDF")
+    txt = tmp_path / "c.txt"
+    txt.write_text("text")
+    attachments = (
+        Attachment(path=png, name="a.png", mime_type="image/png"),
+        Attachment(path=pdf, name="b.pdf", mime_type="application/pdf"),
+        Attachment(path=txt, name="c.txt", mime_type="text/plain"),
+    )
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", attachments=attachments))
+    await session.close()
+    content = _log(fake_cli, "stdin")[2]["message"]["content"]
+    assert content[0] == {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "UE5H"}}
+    assert content[1] == {
+        "type": "document",
+        "source": {"type": "base64", "media_type": "application/pdf", "data": "UERG"},
+    }
+    assert content[2] == {
+        "type": "text",
+        "text": (
+            f'hi\n\n[Attached image "a.png" is saved at: {png}]\n\n'
+            f'[Attached file "b.pdf" is saved at: {pdf}]\n\n[Attached file "c.txt" is saved at: {txt}]'
+        ),
+    }
+
+
+def _transcript_row(uid: str, parent: str | None, kind: str, content: Any, **extra: Any) -> dict[str, Any]:
+    """Build one transcript line.
+
+    Args:
+        uid: The message uuid.
+        parent: The parent uuid.
+        kind: ``user`` or ``assistant``.
+        content: The message content.
+        **extra: Extra row fields.
+
+    Returns:
+        The row.
+    """
+    return {"uuid": uid, "parentUuid": parent, "type": kind, "message": {"role": kind, "content": content}, **extra}
+
+
+_TRANSCRIPT = [
+    _transcript_row("u1", None, "user", "first"),
+    _transcript_row("a1", "u1", "assistant", [{"type": "text", "text": "one"}]),
+    _transcript_row("u2", "a1", "user", [{"type": "text", "text": "second"}]),
+    _transcript_row("a2", "u2", "assistant", [{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]),
+    _transcript_row("r2", "a2", "user", [{"type": "tool_result", "tool_use_id": "t", "content": "ok"}]),
+    _transcript_row("a3", "r2", "assistant", [{"type": "text", "text": "two"}]),
+    _transcript_row("s1", "a3", "user", "side", isSidechain=True),
+    _transcript_row("u3", "a3", "user", "third"),
+    _transcript_row("a4", "u3", "assistant", [{"type": "text", "text": "three"}]),
+]
+
+
+def test_rollback_cursor() -> None:
+    """The cursor is the last message before the Nth-from-last prompt, without trailing interrupt rows."""
+    assert claude.rollback_cursor(_TRANSCRIPT, 1) == "a3"
+    assert claude.rollback_cursor(_TRANSCRIPT, 2) == "a1"
+    assert claude.rollback_cursor(_TRANSCRIPT, 3) is None
+    assert claude.rollback_cursor(_TRANSCRIPT, 4) is None
+    interrupted = [
+        *_TRANSCRIPT[:4],
+        _transcript_row("i1", "a2", "user", [{"type": "text", "text": "[Request interrupted by user]"}]),
+        _transcript_row("u4", "i1", "user", "again"),
+        _transcript_row("a5", "u4", "assistant", [{"type": "text", "text": "four"}]),
+    ]
+    assert claude.rollback_cursor(interrupted, 1) == "a2"
+
+
+def _save_transcript(tmp_path: Path, folder: str) -> Path:
+    """Write the ``old-sess`` transcript into one project folder of the test's config folder.
+
+    Args:
+        tmp_path: The test's temp folder; it holds the config folder.
+        folder: The project folder's name.
+
+    Returns:
+        The transcript file.
+    """
+    project = tmp_path / "cfg" / "projects" / folder
+    project.mkdir(parents=True)
+    transcript = project / "old-sess.jsonl"
+    transcript.write_text("\n".join(json.dumps(row) for row in _TRANSCRIPT) + "\nnot json\n")
+    return transcript
+
+
+@pytest.mark.parametrize(("turns", "fork", "resume_at"), [(1, False, "a3"), (2, True, "a1")])
+async def test_rollback_and_fork_argv(
+    fake_cli: Path, tmp_path: Path, turns: int, fork: bool, resume_at: str | None
+) -> None:
+    """Rollback resumes at the cursor from the CLI's transcript."""
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    config = _config(tmp_path, "text", resume_id="old-sess", rollback_turns=turns, fork=fork)
+    session = claude.PROVIDER.create()
+    await _collect(session, config)
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--resume") + 1] == "old-sess"
+    assert (argv[argv.index("--resume-session-at") + 1] if "--resume-session-at" in argv else None) == resume_at
+    assert ("--fork-session" in argv) is fork
+
+
+@pytest.mark.parametrize(
+    ("saved", "turns"), [(True, 3), (True, 4), (False, 0)], ids=["every-turn", "past-history", "no-transcript"]
+)
+async def test_a_session_that_cannot_resume_fails_before_the_cli_starts(
+    fake_cli: Path, tmp_path: Path, saved: bool, turns: int
+) -> None:
+    """A missing transcript, or a rollback with nothing left, ends the turn as a failed resume.
+
+    Args:
+        fake_cli: The fake CLI's log.
+        tmp_path: The chat's folder.
+        saved: Whether the transcript exists.
+        turns: How many turns to roll back.
+    """
+    if saved:
+        _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess", rollback_turns=turns))
+    await session.close()
+    assert [type(event) for event in events] == [TurnCompleted]
+    assert (events[0].stop_reason, events[0].resume_failed, events[0].resume_id) == ("error", True, None)
+    # The fake CLI writes its log only when it starts.
+    with pytest.raises(FileNotFoundError):
+        _log(fake_cli, "argv")
+
+
+async def test_a_fork_in_another_folder_copies_the_transcript_into_its_own_project(
+    fake_cli: Path, tmp_path: Path
+) -> None:
+    """A fork that runs in its own folder resumes a copy there; the source's transcript stays as it is.
+
+    Args:
+        fake_cli: The fake CLI's log.
+        tmp_path: The fork's folder.
+    """
+    source = _save_transcript(tmp_path, "-parent-shell")
+    before = source.read_bytes()
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess", rollback_turns=1, fork=True))
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--resume") + 1] == "old-sess"
+    assert argv[argv.index("--resume-session-at") + 1] == "a3"
+    assert "--fork-session" in argv
+    copy = tmp_path / "cfg" / "projects" / claude.project_folder_name(tmp_path) / "old-sess.jsonl"
+    assert copy.read_bytes() == before
+    assert source.read_bytes() == before
+    assert events[-1].resume_id == "sess-1"
+
+
+async def test_fork_argv(fake_cli: Path, tmp_path: Path) -> None:
+    """Fork adds --fork-session next to --resume."""
+    _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", resume_id="old-sess", fork=True))
+    await session.close()
+    argv = _log(fake_cli, "argv")[0]
+    assert argv[argv.index("--resume") + 1] == "old-sess"
+    assert "--fork-session" in argv
+    assert "--resume-session-at" not in argv
+
+
+def test_offerable_suggestion() -> None:
+    """Suggestions follow T3's filter."""
+    assert claude.offerable_suggestion(" Ship it ", "hi", False) == "Ship it"
+    assert claude.offerable_suggestion("—", "hi", False) is None
+    assert claude.offerable_suggestion("Delegated task done", "hi", False) is None
+    assert claude.offerable_suggestion("update on pull request #3 (x)", "hi", False) is None
+    assert claude.offerable_suggestion("hi", "hi", True) is None
+
+
+def test_usage_limit_notice() -> None:
+    """The usage-limit text and wait match T3's describeClaudeUsageLimit."""
+    info = {"rateLimitType": "seven_day", "resetsAt": 1000 + 2 * 3600 + 5 * 60}
+    assert claude._usage_limit_notice(info, 1000) == (
+        "Claude usage limit reached. This turn is paused until the 7-day limit resets in 2h 5m."
+    )
+    assert (
+        claude._usage_limit_notice({}, 1000)
+        == "Claude usage limit reached. This turn is paused until the limit resets."
+    )

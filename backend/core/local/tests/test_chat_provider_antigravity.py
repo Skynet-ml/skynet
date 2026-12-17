@@ -1,0 +1,116 @@
+"""Test the Antigravity flavor hooks that T3 Code's ``antigravityAcp.ts`` defines, without a CLI."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+
+import pytest
+
+from core.local.chat_providers import antigravity
+from core.local.chat_providers.acp import AcpChatProvider
+from core.local.chat_providers.base import Attachment, InputOption, PlanStep, UsageUpdated
+
+
+def _provider(prompt_capabilities: dict[str, bool] | None = None) -> antigravity.AntigravityChatProvider:
+    """Build an agy provider that has seen an ``initialize`` answer.
+
+    Args:
+        prompt_capabilities: The agent's ``promptCapabilities``.
+
+    Returns:
+        The provider.
+    """
+    provider = antigravity.AntigravityChatProvider()
+    provider._init = {"agentCapabilities": {"promptCapabilities": prompt_capabilities or {}}}
+    provider._session_id = "11111111-1111-1111-1111-111111111111"
+    return provider
+
+
+def test_capabilities() -> None:
+    """agy adds effort and steer to the ACP base capabilities."""
+    assert antigravity.PROVIDER.capabilities == AcpChatProvider.capabilities | {"effort", "steer"}
+
+
+def test_update_steps_is_the_plan_and_subagent_titles() -> None:
+    """``Run update_steps`` is the plan; a child session's call and an MCP subagent title are not."""
+    provider = _provider()
+    raw = {"steps": [{"title": "Read", "status": "done"}, {"title": "Fix", "status": "in_progress"}, {"x": 1}]}
+    tool = {"toolCallId": "u1", "title": "Run update_steps", "kind": "other", "rawInput": raw}
+    assert provider.tool_plan(tool) == (PlanStep("Read", "completed"), PlanStep("Fix", "in_progress"))
+    assert provider.tool_plan({**tool, "rawInput": {}}) == ()
+    child = {**tool, "toolCallId": "22222222-2222-2222-2222-222222222222:u1"}
+    assert provider.tool_plan(child) is None
+    assert provider.tool_plan({**tool, "kind": "execute"}) is None
+    title = next(iter(antigravity._SUBAGENT_TITLES))
+    assert provider.tool_kind({"title": title, "kind": "other"}) == "subagent"
+    assert provider.tool_kind({"title": title, "kind": "other", "_meta": {"is_mcp_tool_call": True}}) == "other"
+
+
+def test_interaction_question_and_security_warning() -> None:
+    """An ``interaction_`` permission request is a question; Allow Always carries its warning on that answer."""
+    provider = _provider()
+    options = [{"optionId": "a", "name": "Yes"}, {"optionId": "b", "name": "No"}]
+    params = {"toolCall": {"toolCallId": "interaction_1", "title": "Go on?"}, "options": options}
+    form = provider.permission_question(params, options)
+    assert form is not None
+    assert form.questions[0].question == "Go on?"
+    assert form.questions[0].options == (InputOption("Yes", "Yes"), InputOption("No", "No"))
+    assert form.respond({"interaction_1": ["No"]}) == {"outcome": {"outcome": "selected", "optionId": "b"}}
+    assert form.respond({"interaction_1": ["Maybe"]}) == {"outcome": {"outcome": "cancelled"}}
+    assert provider.permission_question({"toolCall": {"toolCallId": "t1"}}, options) is None
+    warning = {"agy.security.warning": {"message": "x" * 600}}
+    always = provider.session_warning([{"optionId": "w", "kind": "allow_always", "_meta": warning}])
+    assert len(always) == 512
+    assert always.endswith("...")
+    assert provider.session_warning([{"optionId": "o", "kind": "allow_once"}]) == ""
+
+
+def test_prompt_usage_adds_cached_reads() -> None:
+    """agy reports cached reads apart from the input tokens (T3 ``geminiPromptUsage``)."""
+    usage = {"inputTokens": 10, "cachedReadTokens": 4, "outputTokens": 6, "thoughtTokens": 2}
+    assert _provider().turn_usage({"usage": usage}) == UsageUpdated(
+        20, input_tokens=14, cached_input_tokens=4, output_tokens=6, reasoning_tokens=2
+    )
+    assert _provider().turn_usage({}) is None
+
+
+def test_attachment_blocks(tmp_path: Path) -> None:
+    """Images, PDFs and text files become native blocks when the agent takes them (T3 ``buildAntigravityPrompt``)."""
+    image, pdf, text, binary = (tmp_path / name for name in ("a.png", "b.pdf", "c.py", "d.bin"))
+    image.write_bytes(b"png")
+    pdf.write_bytes(b"%PDF")
+    text.write_text("print(1)\n")
+    binary.write_bytes(b"\x00\x01")
+    attachments = (
+        Attachment(image, "a.png", "image/png"),
+        Attachment(pdf, "b.pdf", "application/pdf"),
+        Attachment(text, "c.py", "text/x-python"),
+        Attachment(binary, "d.bin", "application/octet-stream"),
+    )
+    blocks = _provider({"image": True, "embeddedContext": True}).attachment_prompt("hi", attachments)
+    assert blocks[0]["text"].startswith('hi\n\nAttached image "a.png"')
+    assert blocks[1:] == [
+        {"type": "image", "data": base64.b64encode(b"png").decode(), "mimeType": "image/png"},
+        {
+            "type": "resource_link",
+            "uri": pdf.resolve().as_uri(),
+            "name": "b.pdf",
+            "mimeType": "application/pdf",
+            "size": 4,
+        },
+        {
+            "type": "resource",
+            "resource": {"uri": text.resolve().as_uri(), "mimeType": "text/x-python", "text": "print(1)\n"},
+        },
+    ]
+    assert len(_provider().attachment_prompt("hi", attachments)) == 1
+
+
+def test_oversize_image_fails_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An image over the total limit stops the turn, as T3 rejects it."""
+    image = tmp_path / "a.png"
+    image.write_bytes(b"png")
+    monkeypatch.setattr(antigravity, "_MAX_TOTAL_ATTACHMENT_BYTES", 2)
+    with pytest.raises(OSError, match="too large"):
+        _provider({"image": True}).attachment_prompt("hi", (Attachment(image, "a.png", "image/png"),))

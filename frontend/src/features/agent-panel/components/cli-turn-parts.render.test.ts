@@ -6,11 +6,11 @@ import { fileURLToPath } from "node:url";
 
 const frontend = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
-// node --test only loads .ts, so the .tsx TrustToggle test runs in a jiti child.
-void it("TrustToggle client tests pass", () => {
+// node --test only loads .ts, so the .tsx CliTurnParts test runs in a jiti child.
+void it("CliTurnParts client tests pass", () => {
   const result = spawnSync(
     path.join(frontend, "node_modules/.bin/jiti"),
-    ["src/features/agent-panel/components/trust-toggle.client.test.tsx"],
+    ["src/features/agent-panel/components/cli-turn-parts.client.test.tsx"],
     {
       cwd: frontend,
       encoding: "utf8",

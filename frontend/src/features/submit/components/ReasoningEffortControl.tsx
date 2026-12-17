@@ -32,7 +32,6 @@ export function ReasoningEffortControl({
         defaultLevel={defaultLevel}
         // The dialog picks the model in its own list above, so no model line shows.
         hintFor={effortHint}
-        showReset={false}
       />
     </div>
   );

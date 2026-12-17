@@ -1,29 +1,45 @@
-"""Tests for a chat turn on the host ``claude`` CLI (SKY-1286).
+"""Tests for a chat turn on a host CLI provider.
 
-A fake ``claude`` script stands in for the CLI. It reads the argv and the
-stdin prompt like the real one, calls the turn's MCP server with the MCP
-client, and prints stream-json records. The prompt picks its behavior.
+A fake provider stands in for the CLI adapters in ``chat_providers``. It
+records the session config and plays a scripted list of provider events, so
+the tests cover the mapping to chat events, the approvals, the resume file and
+the turn's MCP server without a real CLI.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-import sys
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import dspy
+import httpx
 import pytest
+from mcp import ClientSession, types
+from mcp.client.streamable_http import streamable_http_client
 
 from core.exceptions import ServiceError
-from core.local import claude_code
-from core.local.claude_code import ClaudeStream, claude_argv, is_claude_code_model
+from core.local.chat_providers import registry
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
+    ChatMode,
+    ProviderEvent,
+    ProviderModel,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolStarted,
+    TurnCompleted,
+)
 from core.models import ModelConfig
 from core.service_gateway.agents import cli_turn, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents.approval_choices import ApprovalChoice
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     _TurnAuthoringFlag,
@@ -31,74 +47,140 @@ from core.service_gateway.agents.generalist import (
     approval_key,
 )
 
-_FAKE_CLI = """\
-import asyncio, json, os, subprocess, sys
-
-import httpx
-from mcp import ClientSession
-from mcp.client.streamable_http import streamable_http_client
-
-argv = sys.argv
-server = json.load(open(argv[argv.index("--mcp-config") + 1]))["mcpServers"]["skynet"]
-prompt = json.loads(sys.stdin.readline())["message"]["content"]
+# A script gets the session config and the provider, and yields the turn's events.
+Script = Callable[[SessionConfig, "_FakeProvider"], AsyncIterator[ProviderEvent]]
 
 
-def out(record):
-    print(json.dumps(record), flush=True)
+class _FakeProvider:
+    """A provider session that plays one script."""
+
+    def __init__(self, script: Script) -> None:
+        """Bind the session to its script.
+
+        Args:
+            script: The turn's events.
+        """
+        self.script = script
+        self.configs: list[SessionConfig] = []
+        self.prompts: list[str] = []
+        self.answers: dict[str, ApprovalDecision] = {}
+        self.answered = asyncio.Event()
+        self.closed = False
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Record the turn and play the script.
+
+        Args:
+            config: The session config.
+            prompt: The user message.
+
+        Yields:
+            The script's events.
+        """
+        self.configs.append(config)
+        self.prompts.append(prompt)
+        async for event in self.script(config, self):
+            yield event
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Record an approval answer.
+
+        Args:
+            request_id: The request.
+            decision: The answer.
+        """
+        self.answers[request_id] = decision
+        self.answered.set()
+
+    async def interrupt(self) -> None:
+        """Do nothing; the tests stop a turn by cancelling it."""
+
+    async def close(self) -> None:
+        """Record the close."""
+        self.closed = True
 
 
-def text(chunk):
-    out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": chunk}}})
+class _FakeFactory:
+    """A provider factory that hands out one fake session per turn."""
+
+    provider_id = "fake"
+    label = "Fake CLI"
+    binary = "fake"
+    capabilities: frozenset[str] = frozenset()
+
+    def __init__(self, script: Script) -> None:
+        """Bind the factory to the script every session plays.
+
+        Args:
+            script: The turn's events.
+        """
+        self.script = script
+        self.sessions: list[_FakeProvider] = []
+
+    def available(self) -> bool:
+        """Report the fake as installed.
+
+        Returns:
+            True.
+        """
+        return True
+
+    async def list_models(self) -> list[ProviderModel]:
+        """List one model.
+
+        Returns:
+            The model.
+        """
+        return [ProviderModel(id="m1", label="Model One")]
+
+    def create(self) -> _FakeProvider:
+        """Start a session.
+
+        Returns:
+            The session.
+        """
+        self.sessions.append(_FakeProvider(self.script))
+        return self.sessions[-1]
 
 
-async def call(tool):
-    async with httpx.AsyncClient(headers=server["headers"], timeout=60) as client:
-        refused = (await httpx.AsyncClient().post(server["url"], json={}, headers={"Authorization": "Bearer x"})).status_code
-        async with streamable_http_client(server["url"], http_client=client) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                names = [t.name for t in (await session.list_tools()).tools]
-                result = await session.call_tool(tool, {})
-                return {"refused": refused, "names": names, "text": result.content[0].text, "error": result.isError}
-
-
-if "MODE:tool" in prompt:
-    text("Let me check.")
-    out({"type": "stream_event", "event": {"type": "content_block_start", "content_block": {"type": "tool_use"}}})
-    seen = asyncio.run(call(prompt.split("TOOL:")[1].split()[0]))
-    seen["argv"] = argv[1:]
-    seen["leaked"] = "OPENROUTER_API_KEY" in os.environ
-    out({"type": "result", "subtype": "success", "is_error": False, "result": json.dumps(seen)})
-elif "MODE:hang" in prompt:
-    child = subprocess.Popen(["sleep", "600"])
-    open(prompt.split("PIDFILE:")[1].split()[0], "w").write(f"{os.getpid()} {child.pid}")
-    text("working")
-    child.wait()
-elif "MODE:fail" in prompt:
-    print("not signed in", file=sys.stderr)
-    sys.exit(1)
-else:
-    out({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "hm"}}})
-    text("Hi")
-    out({"type": "result", "subtype": "success", "is_error": False, "result": "Hi"})
-"""
-
-
-@pytest.fixture
-def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Install the fake ``claude`` script as the host CLI.
+def _install(monkeypatch: pytest.MonkeyPatch, script: Script) -> _FakeFactory:
+    """Register a fake provider as the only host CLI provider.
 
     Args:
-        tmp_path: Pytest's temporary directory.
-        monkeypatch: Points the binary search at the script.
+        monkeypatch: Replaces the registry's providers.
+        script: The turn's events.
 
     Returns:
-        The script path.
+        The factory.
     """
-    script = tmp_path / "claude"
-    script.write_text(f"#!{sys.executable}\n{_FAKE_CLI}", encoding="utf-8")
-    script.chmod(0o755)
-    monkeypatch.setattr(cli_turn, "find_claude", lambda: str(script))
+    factory = _FakeFactory(script)
+    monkeypatch.setattr(registry, "PROVIDERS", {factory.provider_id: factory})
+    return factory
+
+
+def _events(*events: ProviderEvent) -> Script:
+    """Build a script that yields fixed events.
+
+    Args:
+        *events: The events.
+
+    Returns:
+        The script.
+    """
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Yield the fixed events.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The events.
+        """
+        for event in events:
+            yield event
+
     return script
 
 
@@ -115,132 +197,327 @@ def _program(*tools: dspy.Tool) -> Any:
     return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)})
 
 
-async def _turn(react: Any, prompt: str, events: list[dict[str, Any]]) -> str:
-    """Run one turn on the fake CLI.
+def _tool(name: str) -> dspy.Tool:
+    """Build a tool that returns its name.
+
+    Args:
+        name: The tool name.
+
+    Returns:
+        The tool.
+    """
+    return dspy.Tool(func=lambda: name, name=name, desc="d", args={}, arg_types={}, arg_desc={})
+
+
+async def _never(_pending: dict[str, Any]) -> tuple[bool, str]:
+    """Fail like a user question that must not happen.
+
+    Args:
+        _pending: Unused.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("the turn must not ask the user")
+
+
+async def _turn(
+    react: Any,
+    tmp_path: Path,
+    events: list[dict[str, Any]],
+    *,
+    approve: cli_turn.Approve = _never,
+    cwd: Path | None = None,
+    history: list[dict] | None = None,
+    mode: ChatMode = ChatMode.SUPERVISED,
+) -> str:
+    """Run one turn on the fake provider.
 
     Args:
         react: The program double.
-        prompt: The turn's prompt; it picks the fake's behavior.
+        tmp_path: Holds the chat's session file.
         events: Receives the emitted events.
+        approve: Answers native approvals.
+        cwd: The turn's folder; ``tmp_path`` by default.
+        history: The earlier turns.
+        mode: The chat mode.
 
     Returns:
         The reply.
     """
-    return await cli_turn.run_claude_code_turn(
+    return await cli_turn.run_host_cli_turn(
         react,
-        model="claude-code/claude-haiku-5-5",
-        effort=None,
+        model="fake/m1",
+        cwd=cwd or tmp_path,
+        mode=mode,
         system_prompt="Be brief.",
-        prompt=prompt,
+        history=history or [],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
         emit=events.append,
+        approve=approve,
     )
 
 
-def test_the_stream_parser_maps_records_to_chat_events() -> None:
-    """Text streams as patches, a tool call resets the plan text, and the result is the reply."""
+async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Text, reasoning and native tools stream as chat events; Skynet's own tools do not.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(
+        monkeypatch,
+        _events(
+            ReasoningDelta("hm"),
+            TextDelta("Let me look."),
+            ToolStarted("c1", "Bash", "ls -la", {"command": "ls -la"}),
+            ToolFinished("c1", "a.txt", False),
+            ToolStarted("c2", "mcp__skynet__list_jobs", "skynet: list_jobs", {}),
+            ToolFinished("c2", "[]", False),
+            ToolStarted("c3", "Read", "x.py", {"path": "x.py"}),
+            ToolFinished("c3", "missing", True),
+            TextDelta("Done."),
+            TurnCompleted(resume_id="s-1", stop_reason="end_turn"),
+            TextDelta("after the end"),
+        ),
+    )
     events: list[dict[str, Any]] = []
-    stream = ClaudeStream(events.append)
-    for record in (
-        b"not json",
-        b'{"type":"system","subtype":"init"}',
-        b'{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"t"}}}',
-        b'{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"plan"}}}',
-        b'{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}',
-        b'{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}',
-        b'{"type":"result","subtype":"success","is_error":false,"result":"done"}',
-    ):
-        stream.feed(record)
-    assert events == [
-        {"event": "reasoning_patch", "data": {"chunk": "t"}},
-        {"event": "message_patch", "data": {"chunk": "plan"}},
-        {"event": "message_reset", "data": {}},
-    ]
-    assert (stream.reply, stream.error) == ("done", None)
-
-
-def test_an_error_result_is_an_error_not_a_reply() -> None:
-    """A failed result and an assistant error both end with no reply."""
-    stream = ClaudeStream(lambda _event: None)
-    stream.feed(b'{"type":"assistant","error":"rate_limit"}')
-    stream.feed(b'{"type":"result","subtype":"error_during_execution","is_error":true}')
-    assert (stream.reply, stream.error) == (None, "rate_limit")
-
-
-def test_the_argv_gives_the_cli_only_the_skynet_tools() -> None:
-    """The CLI gets no built-in tools, no settings, and only Skynet's MCP server."""
-    argv = claude_argv("/bin/claude", "claude-code/claude-haiku-5-5", "high", Path("/t/mcp.json"), Path("/t/system.md"))
-    assert argv[argv.index("--model") + 1] == "claude-haiku-5-5"
-    assert argv[argv.index("--effort") + 1] == "high"
-    assert "--effort" not in claude_argv("c", "claude-code/m", "ultracode", Path("m"), Path("s"))
-    assert argv[argv.index("--tools") + 1] == ""
-    assert argv[argv.index("--setting-sources") + 1] == ""
-    assert argv[argv.index("--allowedTools") + 1] == "mcp__skynet"
-    assert {"--strict-mcp-config", "--no-session-persistence", "--disable-slash-commands"} <= set(argv)
-    assert is_claude_code_model(" claude-code/x")
-    assert not is_claude_code_model("openrouter/anthropic/claude")
-
-
-def test_the_model_rows_need_a_signed_in_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No CLI or no sign-in gives no rows; a signed-in CLI gives ``claude-code/`` rows."""
-    monkeypatch.setattr(claude_code, "find_claude", lambda: None)
-    assert claude_code.claude_code_models() == []
-    monkeypatch.setattr(claude_code, "find_claude", lambda: "/bin/claude")
-    monkeypatch.setattr(claude_code, "claude_signed_in", lambda binary: False)
-    assert claude_code.claude_code_models() == []
-    monkeypatch.setattr(claude_code, "claude_signed_in", lambda binary: True)
-    rows = claude_code.claude_code_models()
-    assert rows
-    assert all(row["value"].startswith("claude-code/") and row["label"] for row in rows)
-    assert all(row["reasoning_efforts"] for row in rows)
-
-
-async def test_a_plain_turn_streams_and_returns_the_reply(fake_cli: Path) -> None:
-    """The fake's text and thinking stream as events, and its result is the reply."""
-    events: list[dict[str, Any]] = []
-    assert await _turn(_program(), "hello", events) == "Hi"
-    assert events == [
+    reply = await _turn(_program(_tool("list_jobs")), tmp_path, events, mode=ChatMode.AUTO)
+    assert reply == "Done."
+    assert [e for e in events if e["event"] != "cli_session"] == [
         {"event": "reasoning_patch", "data": {"chunk": "hm"}},
-        {"event": "message_patch", "data": {"chunk": "Hi"}},
+        {"event": "message_patch", "data": {"chunk": "Let me look."}},
+        {"event": "message_reset", "data": {}},
+        {
+            "event": "tool_start",
+            "data": {
+                "id": "c1",
+                "tool": "Bash",
+                "title": "ls -la",
+                "arguments": {"command": "ls -la"},
+                "reason": "",
+                "native": True,
+                "kind": "other",
+            },
+        },
+        {"event": "tool_end", "data": {"id": "c1", "tool": "Bash", "status": "ok", "result": "a.txt"}},
+        {
+            "event": "tool_start",
+            "data": {
+                "id": "c3",
+                "tool": "Read",
+                "title": "x.py",
+                "arguments": {"path": "x.py"},
+                "reason": "",
+                "native": True,
+                "kind": "other",
+            },
+        },
+        {"event": "tool_end", "data": {"id": "c3", "tool": "Read", "status": "error", "result": "missing"}},
+        {"event": "message_patch", "data": {"chunk": "Done."}},
     ]
+    session = factory.sessions[0]
+    config = session.configs[0]
+    assert (config.model, config.cwd, config.mode, config.system_prompt, config.resume_id) == (
+        "m1",
+        tmp_path,
+        ChatMode.AUTO,
+        "Be brief.",
+        None,
+    )
+    assert config.mcp is not None
+    assert config.mcp.name == "skynet"
+    assert config.mcp.url.startswith("http://127.0.0.1:")
+    assert session.closed
+    stored = json.loads((tmp_path / "cli-session.json").read_text())
+    assert stored == {
+        "provider": "fake",
+        "cwd": str(tmp_path),
+        "resume_id": "s-1",
+        "session": stored["session"],
+        "turns": 1,
+    }
+    assert {"event": "cli_session", "data": {"session": stored["session"], "turns": 1}} in events
+
+
+async def test_the_next_turn_resumes_the_session_in_the_same_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stored session id resumes without the history; another folder starts a new session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TextDelta("ok"), TurnCompleted(resume_id="s-1", stop_reason="end_turn")))
+    history = [{"role": "user", "content": "earlier"}]
+    await _turn(_program(), tmp_path, [], history=history)
+    await _turn(_program(), tmp_path, [], history=history)
+    other = tmp_path / "other"
+    await _turn(_program(), tmp_path, [], history=history, cwd=other)
+    first, second, third = factory.sessions
+    assert (first.configs[0].resume_id, second.configs[0].resume_id, third.configs[0].resume_id) == (None, "s-1", None)
+    assert "earlier" in first.prompts[0]
+    assert "earlier" not in second.prompts[0]
+    assert "earlier" in third.prompts[0]
+
+
+async def test_a_failed_turn_raises_and_forgets_the_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A turn that ends with an error raises, and the next turn starts a new session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    (tmp_path / "cli-session.json").write_text(json.dumps({"provider": "fake", "cwd": str(tmp_path), "resume_id": "s"}))
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id=None, stop_reason="error", error="not signed in")))
+    with pytest.raises(ServiceError, match="Fake CLI could not answer: not signed in"):
+        await _turn(_program(), tmp_path, [])
+    assert not (tmp_path / "cli-session.json").exists()
+    assert factory.sessions[0].closed
+
+
+async def test_a_turn_with_no_end_event_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A provider that stops with no ``TurnCompleted`` is a failed turn.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(monkeypatch, _events(TextDelta("partial")))
+    with pytest.raises(ServiceError, match="ended with no answer"):
+        await _turn(_program(), tmp_path, [])
+
+
+async def test_a_model_with_no_provider_raises(tmp_path: Path) -> None:
+    """A pick that no registered provider runs raises before any CLI starts.
+
+    Args:
+        tmp_path: The chat's folder.
+    """
+    with pytest.raises(ServiceError, match="No CLI"):
+        await cli_turn.run_host_cli_turn(
+            _program(),
+            model="nobody/m",
+            cwd=tmp_path,
+            mode=ChatMode.SUPERVISED,
+            system_prompt="",
+            history=[],
+            fields={},
+            state_file=None,
+            emit=lambda _event: None,
+            approve=_never,
+        )
+
+
+async def test_native_approvals_wait_together_and_map_the_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Several native approvals wait at once, and each answer maps to its decision.
+
+    A Skynet MCP tool approval is accepted with no question, because Skynet's own
+    wrapper gates that call.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[dict[str, Any]] = []
+    gate = asyncio.Event()
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask four approvals, then wait for all the answers.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answers.
+
+        Yields:
+            The approval requests, then the end of the turn.
+        """
+        yield ApprovalRequested("r1", "command", "rm -rf build", "in the chat folder", {"command": "rm -rf build"})
+        yield ApprovalRequested(
+            "r2", "file_change", "edit a.py", "", {"path": "a.py"}, options=(ApprovalDecision.ACCEPT_FOR_SESSION,)
+        )
+        yield ApprovalRequested("r3", "file_read", "read .env", "", {})
+        yield ApprovalRequested("r4", "mcp_tool", "skynet: list_jobs", "", {"tool_name": "mcp__skynet__list_jobs"})
+        while len(provider.answers) < 4:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Hold every question until all three wait, then answer by title.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            The answer.
+        """
+        asked.append(pending)
+        if len(asked) == 3:
+            gate.set()
+        await gate.wait()
+        return {"rm -rf build": (True, "once"), "edit a.py": (True, "conversation")}.get(
+            pending["title"], (False, "once")
+        )
+
+    factory = _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(_tool("list_jobs")), tmp_path, [], approve=approve), 10)
+    assert factory.sessions[0].answers == {
+        "r1": ApprovalDecision.ACCEPT,
+        "r2": ApprovalDecision.ACCEPT_FOR_SESSION,
+        "r3": ApprovalDecision.DECLINE,
+        "r4": ApprovalDecision.ACCEPT,
+    }
+    assert len({pending["id"] for pending in asked}) == len(asked)
+    assert asked[0] == {
+        "id": asked[0]["id"],
+        "tool": "command",
+        "kind": "command",
+        "title": "rm -rf build",
+        "detail": "in the chat folder",
+        "arguments": {"command": "rm -rf build"},
+        "reason": "",
+        "session_scope": True,
+        "options": ["accept", "accept_for_session", "decline", "cancel"],
+        "session_warning": "",
+    }
+    assert asked[1]["options"] == ["accept_for_session"]
+    assert len(asked) == 3
 
 
 @pytest.mark.parametrize("token", ["setup-token", None], ids=["skynet_sign_in", "mac_sign_in"])
-async def test_the_turn_uses_the_claude_account_signed_in_to_skynet(
-    fake_cli: Path, monkeypatch: pytest.MonkeyPatch, token: str | None
+async def test_a_claude_turn_uses_the_claude_account_signed_in_to_skynet(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None
 ) -> None:
-    """The turn runs on Skynet's Claude Code token when there is one, like the plan-use read."""
-    seen: dict[str, str] = {}
-
-    async def run_cli(argv: list[str], env: dict[str, str], *_args: Any) -> tuple[int, str]:
-        seen.update(env)
-        return 1, "stop"
-
-    monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: token)
-    monkeypatch.setattr(cli_turn, "_run_cli", run_cli)
-    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
-    with pytest.raises(ServiceError):
-        await _turn(_program(), "hello", [])
-    assert seen.get("CLAUDE_CODE_OAUTH_TOKEN") == token
-
-
-async def test_a_failed_cli_raises_with_its_stderr(fake_cli: Path) -> None:
-    """A CLI that exits with no result raises with the tail of its stderr."""
-    with pytest.raises(ServiceError, match="not signed in"):
-        await _turn(_program(), "MODE:fail", [])
-
-
-async def test_a_tool_call_waits_for_approval_over_mcp(fake_cli: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A gated tool asks the user, runs after the approval, and its result goes back to the CLI.
-
-    The MCP server refuses a wrong token, does not list ``submit``, and the
-    CLI gets no provider key from Skynet's environment.
+    """The Claude CLI runs on Skynet's Claude Code token when there is one, like the plan-use read.
 
     Args:
-        fake_cli: The fake CLI.
-        monkeypatch: Puts a provider key in Skynet's environment.
+        monkeypatch: Installs the fake provider and the login token.
+        tmp_path: The chat's folder.
+        token: The stored login token.
     """
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id=None, stop_reason="end_turn")))
+    monkeypatch.setattr(factory, "binary", "claude")
+    monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: token)
+    await _turn(_program(), tmp_path, [])
+    assert factory.sessions[0].configs[0].env.get("CLAUDE_CODE_OAUTH_TOKEN") == token
+
+
+async def test_a_skynet_tool_call_over_mcp_waits_for_approval(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A gated Skynet tool asks the user, runs after the approval, and its result goes back to the CLI.
+
+    The turn's MCP server refuses a wrong token and does not list ``submit``.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
     calls: list[dict[str, Any]] = []
+    seen: dict[str, Any] = {}
 
     async def delete_job_optimizations(**kwargs: Any) -> str:
         """Record the call.
@@ -254,18 +531,51 @@ async def test_a_tool_call_waits_for_approval_over_mcp(fake_cli: Path, monkeypat
         calls.append(kwargs)
         return "deleted"
 
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Call the tool over the turn's MCP server like a CLI would.
+
+        Args:
+            config: Holds the MCP endpoint.
+            _provider: Unused.
+
+        Yields:
+            The tool call's events and the end of the turn.
+        """
+        assert config.mcp is not None
+        yield ToolStarted("c1", "mcp__skynet__delete_job_optimizations", "skynet: delete", {})
+        async with httpx.AsyncClient() as anonymous:
+            seen["refused"] = (
+                await anonymous.post(config.mcp.url, json={}, headers={"Authorization": "Bearer x"})
+            ).status_code
+        headers = {"Authorization": f"Bearer {config.mcp.token}"}
+        async with (
+            httpx.AsyncClient(headers=headers, timeout=60) as client,
+            streamable_http_client(config.mcp.url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            seen["names"] = [tool.name for tool in (await session.list_tools()).tools]
+            result = await session.call_tool("delete_job_optimizations", {})
+            content = result.content[0]
+            assert isinstance(content, types.TextContent)
+            seen["text"], seen["error"] = content.text, result.isError
+        yield ToolFinished("c1", seen["text"], False)
+        yield TextDelta("Deleted.")
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    _install(monkeypatch, script)
     events: list[dict[str, Any]] = []
-    registry = ApprovalRegistry()
+    approvals = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         dspy.Tool(func=delete_job_optimizations, name="delete_job_optimizations", desc="d", args={}, arg_types={}),
-        trust_mode="ask",
-        registry=registry,
+        trust_mode="supervised",
+        registry=approvals,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
         authoring_flag=_TurnAuthoringFlag(),
         approval_owner="alice",
     )
-    turn = asyncio.create_task(_turn(_program(tool), "MODE:tool TOOL:delete_job_optimizations", events))
+    turn = asyncio.create_task(_turn(_program(tool), tmp_path, events))
     for _ in range(1000):
         pending = [e["data"] for e in events if e["event"] == "pending_approval"]
         if pending:
@@ -274,39 +584,70 @@ async def test_a_tool_call_waits_for_approval_over_mcp(fake_cli: Path, monkeypat
     else:
         raise AssertionError("no pending_approval event")
     assert calls == []
-    registry.resolve(approval_key(pending[0]["id"], "alice"), True)
-    seen = json.loads(await asyncio.wait_for(turn, 60))
+    approvals.resolve(approval_key(pending[0]["id"], "alice"), True)
+    assert await asyncio.wait_for(turn, 60) == "Deleted."
     assert calls == [{}]
-    assert (seen["text"], seen["error"], seen["refused"]) == ("deleted", False, 401)
-    assert seen["names"] == ["delete_job_optimizations"]
-    assert seen["leaked"] is False
-    assert {"event": "message_reset", "data": {}} in events
+    assert seen == {"refused": 401, "names": ["delete_job_optimizations"], "text": "deleted", "error": False}
+    assert not [e for e in events if e["event"] in ("tool_start", "tool_end") and e["data"]["id"] == "c1"]
 
 
-async def test_an_unknown_tool_is_an_error_result(fake_cli: Path) -> None:
-    """A call to a tool the program does not have returns an error, not a crash."""
-    seen = json.loads(await _turn(_program(), "MODE:tool TOOL:submit", []))
-    assert seen["error"] is True
-    assert seen["text"].startswith("Unknown tool: submit.")
+async def test_a_native_approval_card_resolves_through_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The chat's native approval emits a card, waits for the confirm route, and reports the scope.
+
+    Args:
+        monkeypatch: Replaces the stored approval choice.
+    """
+    monkeypatch.setattr(
+        generalist, "take_approval_choice", lambda _owner, _call_id: ApprovalChoice(scope="conversation")
+    )
+    approvals = ApprovalRegistry()
+    events: list[dict[str, Any]] = []
+    carded = asyncio.Event()
+
+    def emit(event: dict[str, Any]) -> None:
+        """Record an event and wake the test.
+
+        Args:
+            event: The event.
+        """
+        events.append(event)
+        carded.set()
+
+    pending = {"id": "card1", "tool": "command", "kind": "command", "title": "ls", "detail": "", "arguments": {}}
+    ask = asyncio.create_task(generalist._ask_native_approval(approvals, emit, "alice", pending))
+    await asyncio.wait_for(carded.wait(), 5)
+    card = events[0]
+    assert card["event"] == "pending_approval"
+    assert card["data"] == {**pending, "chat_rule": True, "native": True}
+    approvals.resolve(approval_key("card1", "alice"), True)
+    assert await asyncio.wait_for(ask, 5) == (True, "conversation")
+    assert events[1] == {
+        "event": "approval_resolved",
+        "data": {"id": "card1", "tool": "command", "approved": True, "scope": "conversation"},
+    }
 
 
-async def test_a_stop_kills_the_cli_process_group(fake_cli: Path, tmp_path: Path) -> None:
-    """Cancelling the turn ends the CLI and the process it started."""
-    pidfile = tmp_path / "pids"
-    turn = asyncio.create_task(_turn(_program(), f"MODE:hang PIDFILE:{pidfile}", []))
-    for _ in range(1000):
-        if pidfile.exists() and pidfile.read_text():
+async def test_a_native_approval_cancel_reaches_the_cli_as_cancel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A decline with T3's ``cancel`` scope maps to the provider's ``cancel`` decision.
+
+    Args:
+        monkeypatch: Replaces the stored approval choice.
+    """
+    monkeypatch.setattr(generalist, "take_approval_choice", lambda _owner, _call_id: ApprovalChoice(scope="cancel"))
+    approvals = ApprovalRegistry()
+    events: list[dict[str, Any]] = []
+    pending = {"id": "card2", "tool": "command", "kind": "command", "title": "rm", "detail": "", "arguments": {}}
+    ask = asyncio.create_task(generalist._ask_native_approval(approvals, events.append, "alice", pending))
+    for _ in range(500):
+        if events:
             break
         await asyncio.sleep(0.01)
-    else:
-        raise AssertionError("the fake CLI did not start")
-    pids = [int(pid) for pid in pidfile.read_text().split()]
-    turn.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await turn
-    for pid in pids:
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+    approvals.resolve(approval_key("card2", "alice"), False)
+    answer = await asyncio.wait_for(ask, 5)
+    assert answer == (False, "cancel")
+    assert events[1]["data"]["scope"] == "cancel"
+    assert cli_turn._decision(*answer) is ApprovalDecision.CANCEL
+    assert cli_turn._decision(False, "once") is ApprovalDecision.DECLINE
 
 
 def test_the_turn_prompt_carries_the_history_and_fields() -> None:
@@ -322,7 +663,7 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
 
 
-async def test_a_claude_code_turn_builds_no_lm_and_meters_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_host_cli_turn_builds_no_lm_and_meters_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     """The turn builds no Skynet model, so its usage sink stays empty.
 
     Args:
@@ -338,7 +679,7 @@ async def test_a_claude_code_turn_builds_no_lm_and_meters_nothing(monkeypatch: p
         Raises:
             AssertionError: Always.
         """
-        raise AssertionError("a Claude Code turn must not build a Skynet LM")
+        raise AssertionError("a host CLI turn must not build a Skynet LM")
 
     driven: list[dict[str, Any]] = []
 
@@ -351,11 +692,12 @@ async def test_a_claude_code_turn_builds_no_lm_and_meters_nothing(monkeypatch: p
         Returns:
             The reply.
         """
-        driven.append({"lm": kwargs["lm"], "cli_model": kwargs["cli_model"], "cli_effort": kwargs["cli_effort"]})
+        driven.append({"lm": kwargs["lm"], "cli_model": kwargs["cli_model"], "trust_mode": kwargs["trust_mode"]})
         return "ok"
 
     monkeypatch.setattr(generalist, "build_turn_lm", no_lm)
     monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    _install(monkeypatch, _events())
     sink: list[Any] = []
     events = [
         event
@@ -363,25 +705,61 @@ async def test_a_claude_code_turn_builds_no_lm_and_meters_nothing(monkeypatch: p
             wizard_state={},
             chat_history=[],
             user_message="hi",
-            model_config=ModelConfig(name="claude-code/claude-haiku-5-5", extra={"reasoning_effort": "low"}),
+            model_config=ModelConfig(name="fake/m1"),
             usage_sink=sink,
+            trust_mode="yolo",
         )
     ]
     assert sink == []
-    assert driven == [{"lm": None, "cli_model": "claude-code/claude-haiku-5-5", "cli_effort": "low"}]
+    assert driven == [{"lm": None, "cli_model": "fake/m1", "trust_mode": "full_access"}]
     assert events[-1]["event"] == "done"
 
 
-def test_an_early_exit_keeps_the_clis_own_error(tmp_path: Path) -> None:
-    """A CLI that exits before it reads a large prompt still reports its stderr and exit code.
+async def test_the_registry_lists_installed_providers_with_their_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The model menu lists each installed provider's models under ``<provider_id>/``.
 
     Args:
-        tmp_path: The CLI's work folder.
+        monkeypatch: Installs the fake provider.
     """
+    _install(monkeypatch, _events())
+    assert await registry.host_cli_models() == [
+        {
+            "value": "fake/m1",
+            "label": "Model One",
+            "provider": "fake",
+            "provider_label": "Fake CLI",
+            "reasoning_efforts": [],
+            "capabilities": [],
+        }
+    ]
+    assert registry.is_host_cli_model("fake/m1")
+    assert not registry.is_host_cli_model("fake/")
+    assert not registry.is_host_cli_model("openrouter/openai/gpt-5")
 
-    returncode, stderr = asyncio.run(
-        cli_turn._run_cli(
-            ["/bin/sh", "-c", "echo bad flag >&2; exit 2"], {}, tmp_path, b"x" * (2 * 1024 * 1024), ClaudeStream(lambda _: None)
-        )
-    )
-    assert (returncode, stderr) == (2, "bad flag")
+
+@pytest.mark.parametrize(
+    ("mode", "rename", "exec_command", "delete", "protected"),
+    [
+        ("supervised", True, True, True, True),
+        ("auto_accept_edits", False, True, True, True),
+        ("auto", False, False, True, True),
+        ("full_access", False, False, False, True),
+    ],
+)
+def test_one_chat_mode_gates_skynet_tools(
+    mode: str, rename: bool, exec_command: bool, delete: bool, protected: bool
+) -> None:
+    """Each chat mode asks for the expected Skynet tools.
+
+    Args:
+        mode: The chat mode.
+        rename: Whether a safe mutation asks.
+        exec_command: Whether a Mac command asks.
+        delete: Whether a destructive tool asks.
+        protected: Whether an always-confirm tool asks.
+    """
+    asks = [
+        generalist._needs_approval(tool, mode)
+        for tool in ("rename_job_optimizations", "exec_command", "delete_job_optimizations", "change_protected_setting")
+    ]
+    assert asks == [rename, exec_command, delete, protected]

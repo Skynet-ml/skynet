@@ -57,12 +57,12 @@ export function webMenuModels(
   pick: string | null,
   openRouterOnly = false,
 ): { models: CatalogModel[]; allModels: CatalogModel[] } {
-  // The composer drops rows with no effort slider, so the shortlist does too:
+  // The composer drops rows it does not list, so the shortlist does too:
   // otherwise the request could send a row the chip never names.
   const allModels = (catalog ?? []).filter(
     (row) =>
       row.available &&
-      supportsEffortSlider(row) &&
+      menuListable(row) &&
       (!openRouterOnly || isOpenRouterModelId(row.value) || isHostCliModelId(row.value)),
   );
   const featured = allModels.filter((row) => row.featured || row.is_default);
@@ -92,12 +92,42 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
-/**
- * Whether `model` is a `claude-code/<model>` or `codex-cli/<model>` id, which
- * the Mac's own `claude` or `codex` CLI runs.
- */
+// The Mac's own agent CLIs that the local backend can chat through
+// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
+// The backend also lists each public ACP registry agent as `acp:<id>`; those
+// are not known ahead, so their label comes from the backend's row.
+export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
+  "claude-code": "Claude Code",
+  "codex-cli": "Codex",
+  antigravity: "Antigravity",
+  "gemini-cli": "Gemini CLI",
+  kiro: "Kiro",
+  copilot: "GitHub Copilot",
+  opencode: "OpenCode",
+  pi: "Pi",
+  muse: "Muse",
+  fx: "fx",
+};
+
+/** The host CLI provider id of a `<provider id>/<model>` id, else null. */
+export function hostCliProvider(model: string | null | undefined): string | null {
+  const slash = model?.indexOf("/") ?? -1;
+  if (!model || slash < 1 || slash === model.length - 1) return null;
+  const id = model.slice(0, slash);
+  return Object.hasOwn(HOST_CLI_PROVIDERS, id) || /^acp:./.test(id) ? id : null;
+}
+
+/** Whether `model` is a `<provider id>/<model>` id that one of the Mac's own CLIs runs. */
 export function isHostCliModelId(model: string | null | undefined): boolean {
-  return !!model && (model.startsWith("claude-code/") || model.startsWith("codex-cli/"));
+  return hostCliProvider(model) !== null;
+}
+
+/**
+ * Whether the composer menu lists a row: one that takes the effort slider, or
+ * a local CLI's, whose CLI may take no effort level.
+ */
+export function menuListable(row: CatalogModel): boolean {
+  return supportsEffortSlider(row) || isHostCliModelId(row.value);
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
@@ -105,23 +135,50 @@ export interface HostCliModel {
   value: string;
   label: string;
   provider: string;
+  /** The CLI's own name; absent from an older backend. */
+  provider_label?: string;
   reasoning_efforts: string[];
+  /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
+  capabilities?: string[];
 }
 
-/** The host CLI's models as menu rows, all in the shortlist; the first is the side's default. */
+/**
+ * The capabilities of each host CLI model that declares them. A model with no
+ * list is absent, so its controls keep their old behavior.
+ */
+export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, ReadonlySet<string>> {
+  return new Map(
+    rows.flatMap((row) => (Array.isArray(row.capabilities) ? [[row.value, new Set(row.capabilities)]] : [])),
+  );
+}
+
+/**
+ * The host CLIs' models as menu rows, all in the shortlist; the first is the
+ * side's default. Two CLIs can offer one model, so a repeated label names its CLI.
+ */
 export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
-  return rows.map((row, index) => ({
-    value: row.value,
-    label: row.label,
-    display_name: row.label,
-    provider: row.provider,
-    supports_thinking: row.reasoning_efforts.length > 0,
-    reasoning_efforts: row.reasoning_efforts,
-    supports_vision: false,
-    available: true,
-    featured: true,
-    is_default: index === 0,
-  }));
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+  return rows.map((row, index) => {
+    const cli = row.provider_label || HOST_CLI_PROVIDERS[hostCliProvider(row.value) ?? ""];
+    const label = (counts.get(row.label) ?? 0) > 1 && cli ? `${row.label} · ${cli}` : row.label;
+    const caps = Array.isArray(row.capabilities) ? row.capabilities : null;
+    // A CLI that declares its capabilities but not `effort` takes no effort level.
+    const efforts = caps && !caps.includes("effort") ? [] : row.reasoning_efforts;
+    return {
+      value: row.value,
+      label,
+      display_name: label,
+      provider: row.provider,
+      supports_thinking: efforts.length > 0,
+      reasoning_efforts: efforts,
+      ...(caps ? { supports_fast: caps.includes("fast_mode") } : {}),
+      supports_vision: false,
+      available: true,
+      featured: true,
+      is_default: index === 0,
+    };
+  });
 }
 
 /** Whether `model` is an `openrouter/<vendor>/<model>` id. */

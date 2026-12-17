@@ -280,10 +280,10 @@ def test_approval_follows_the_connection_record(hosted: list[_FakeBroker], monke
     """``auto`` runs unasked; ``prompt`` and ``approve`` ask in every trust mode, YOLO included."""
     toolset = _toolset([_view("linear", approvals={"list_issues": "auto", "create_issue": "approve"})], monkeypatch)
 
-    assert not toolset.needs_approval("linear__list_issues", "ask")
-    assert toolset.needs_approval("linear__create_issue", "yolo")
+    assert not toolset.needs_approval("linear__list_issues", "supervised")
+    assert toolset.needs_approval("linear__create_issue", "full_access")
     unset = _toolset([_view("linear")], monkeypatch)
-    assert unset.needs_approval("linear__list_issues", "yolo")
+    assert unset.needs_approval("linear__list_issues", "full_access")
 
 
 async def _gated_call(tool: Any, events: list[dict], registry: ApprovalRegistry, approve: bool) -> Any:
@@ -321,7 +321,7 @@ async def test_a_gated_connector_tool_asks_in_yolo_and_runs_after_approval(
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         toolset.tools[1],
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -344,7 +344,7 @@ async def test_a_declined_connector_call_returns_the_declined_result(
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         toolset.tools[1],
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -419,7 +419,7 @@ def test_a_connection_that_needs_auth_gets_one_authenticate_tool(
 
     assert [tool.name for tool in toolset.tools] == ["linear__authenticate"]
     assert hosted == []
-    assert not toolset.needs_approval("linear__authenticate", "ask")
+    assert not toolset.needs_approval("linear__authenticate", "supervised")
     message = asyncio.run(toolset.tools[0].func())
     assert "https://app.example/?settings=connectors&connection=id-linear" in message
 
@@ -590,7 +590,7 @@ def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pyt
 
     toolset = asyncio.run(module.account_connector_tools(None, "bob"))
 
-    assert not toolset.needs_approval("linear__create_issue", "ask")
+    assert not toolset.needs_approval("linear__create_issue", "supervised")
     with pytest.raises(RuntimeError, match="auto") as raised:
         asyncio.run(toolset.tools[1].func(title="Bug"))
     assert "approval_required" in str(raised.value)
@@ -629,10 +629,10 @@ def test_the_connection_default_sets_the_mode_of_a_tool_with_no_saved_mode(
     """The chat reads the row default ``*`` as runs do, so a new connection's safe tools run unasked (SKY-1253)."""
     toolset = _toolset([_view("linear", approvals={"*": "auto", "create_issue": "prompt"})], monkeypatch)
 
-    assert not toolset.needs_approval("linear__list_issues", "yolo")
-    assert toolset.needs_approval("linear__create_issue", "yolo")
+    assert not toolset.needs_approval("linear__list_issues", "full_access")
+    assert toolset.needs_approval("linear__create_issue", "full_access")
     strict = _toolset([_view("linear", approvals={"*": "prompt"})], monkeypatch)
-    assert strict.needs_approval("linear__list_issues", "yolo")
+    assert strict.needs_approval("linear__list_issues", "full_access")
 
 
 def test_an_auto_tool_that_its_server_does_not_mark_as_safe_asks(
@@ -643,10 +643,10 @@ def test_an_auto_tool_that_its_server_does_not_mark_as_safe_asks(
         _FakeBroker, "listing", [{"name": "drop_all", "inputSchema": {"type": "object", "properties": {}}}]
     )
     toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
-    assert toolset.needs_approval("linear__drop_all", "yolo")
+    assert toolset.needs_approval("linear__drop_all", "full_access")
 
     mac = _mac_toolset(monkeypatch, {"*": "auto"})
-    assert not mac.needs_approval("linear__drop_all", "ask")
+    assert not mac.needs_approval("linear__drop_all", "supervised")
     with pytest.raises(RuntimeError, match="does not mark it as safe"):
         asyncio.run(mac.tools[0].func())
     assert _calls(_FakeBroker.made) == []
@@ -761,8 +761,8 @@ def test_the_approval_gate_reads_no_database(hosted: list[_FakeBroker], monkeypa
         raise AssertionError("the gate must not read the database")
 
     monkeypatch.setattr(module, "list_connections", no_read)
-    assert not toolset.needs_approval("linear__list_issues", "yolo")
-    assert toolset.needs_approval("linear__create_issue", "yolo")
+    assert not toolset.needs_approval("linear__list_issues", "full_access")
+    assert toolset.needs_approval("linear__create_issue", "full_access")
 
 
 @pytest.mark.parametrize("now", [[], [_view("linear", enabled=False)]], ids=["deleted", "disabled"])
@@ -778,7 +778,7 @@ async def test_a_connection_gone_after_the_listing_refuses_at_once_without_a_car
     events: list[dict] = []
     tool: Any = _wrap_tool_with_approval(
         toolset.tools[0],
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -797,7 +797,7 @@ def test_a_tool_changed_from_auto_asks_before_it_runs(
 ) -> None:
     """A mode the user changes after the listing applies to the next call, as the proxy does."""
     toolset = _toolset([_view("linear", approvals={"create_issue": "auto"})], monkeypatch)
-    assert not toolset.needs_approval("linear__create_issue", "yolo")
+    assert not toolset.needs_approval("linear__create_issue", "full_access")
     monkeypatch.setattr(
         module, "list_connections", lambda username: [_view("linear", approvals={"create_issue": "prompt"})]
     )
@@ -806,7 +806,7 @@ def test_a_tool_changed_from_auto_asks_before_it_runs(
         asyncio.run(toolset.tools[1].func(title="Bug"))
 
     assert _calls(hosted) == []
-    assert toolset.needs_approval("linear__create_issue", "yolo")
+    assert toolset.needs_approval("linear__create_issue", "full_access")
 
 
 async def test_one_account_cannot_take_every_connector_thread(
@@ -1039,7 +1039,7 @@ def test_a_linked_provider_gets_in_process_tools_whatever_its_connection_state(
 
     assert _VAULT_TOOLS | {"huggingface_import"} <= set(tools)
     # A provider with no connection row runs its read-only tools unasked; a row with no stored mode asks.
-    assert toolset.needs_approval("huggingface__dataset_read", "yolo") is bool(views)
+    assert toolset.needs_approval("huggingface__dataset_read", "full_access") is bool(views)
     assert asyncio.run(tools["huggingface__dataset_read"].func(ref="o/s", offset=0)) == "vault dataset_read"
     assert asyncio.run(tools["huggingface_import"].func(ref="o/s")) == {"status": "queued"}
     assert vault["calls"] == [(None, "bob", "huggingface", "dataset_read", {"ref": "o/s", "offset": 0})]
@@ -1106,14 +1106,14 @@ def test_in_process_dataset_tools_follow_the_stored_mode_and_ask_without_one(
 ) -> None:
     """An ``auto`` mode runs unasked and the import asks only in Ask mode; a missing or other mode asks."""
     auto = _toolset([_hf(dict.fromkeys(("dataset_browse", "dataset_preview", "dataset_read"), "auto"))], monkeypatch)
-    assert not auto.needs_approval("huggingface__dataset_browse", "ask")
-    assert not auto.needs_approval("huggingface__dataset_preview", "ask")
-    assert auto.needs_approval("huggingface_import", "ask")
-    assert not auto.needs_approval("huggingface_import", "yolo")
+    assert not auto.needs_approval("huggingface__dataset_browse", "supervised")
+    assert not auto.needs_approval("huggingface__dataset_preview", "supervised")
+    assert auto.needs_approval("huggingface_import", "supervised")
+    assert not auto.needs_approval("huggingface_import", "full_access")
 
     unset = _toolset([_hf()], monkeypatch)
-    assert unset.needs_approval("huggingface__dataset_browse", "yolo")
-    assert unset.needs_approval("huggingface_import", "yolo")
+    assert unset.needs_approval("huggingface__dataset_browse", "full_access")
+    assert unset.needs_approval("huggingface_import", "full_access")
 
     stored = _toolset(
         [
@@ -1122,9 +1122,9 @@ def test_in_process_dataset_tools_follow_the_stored_mode_and_ask_without_one(
         ],
         monkeypatch,
     )
-    assert stored.needs_approval("huggingface__dataset_browse", "yolo")
-    assert stored.needs_approval("huggingface__dataset_read", "yolo")
-    assert stored.needs_approval("huggingface_import", "yolo")
+    assert stored.needs_approval("huggingface__dataset_browse", "full_access")
+    assert stored.needs_approval("huggingface__dataset_read", "full_access")
+    assert stored.needs_approval("huggingface_import", "full_access")
 
 
 def test_an_unlinked_dataset_connection_asks_for_a_read_with_no_stored_mode(
@@ -1138,7 +1138,7 @@ def test_an_unlinked_dataset_connection_asks_for_a_read_with_no_stored_mode(
     toolset = _toolset([_hf()], monkeypatch)
 
     assert {str(tool.name) for tool in toolset.tools} == {"huggingface__dataset_browse", "huggingface__dataset_read"}
-    assert toolset.needs_approval("huggingface__dataset_browse", "yolo")
+    assert toolset.needs_approval("huggingface__dataset_browse", "full_access")
 
 
 @pytest.fixture
@@ -1177,9 +1177,9 @@ def test_a_new_link_runs_the_reads_unasked_and_a_mode_set_to_ask_asks(
 
     toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
 
-    assert toolset.needs_approval("huggingface__dataset_browse", "yolo")
-    assert not toolset.needs_approval("huggingface__dataset_read", "yolo")
-    assert not toolset.needs_approval("huggingface_import", "yolo")
+    assert toolset.needs_approval("huggingface__dataset_browse", "full_access")
+    assert not toolset.needs_approval("huggingface__dataset_read", "full_access")
+    assert not toolset.needs_approval("huggingface_import", "full_access")
 
 
 @pytest.mark.parametrize("tool", ["huggingface__dataset_read", "huggingface_import"])
@@ -1190,13 +1190,13 @@ def test_an_in_process_call_reads_the_mode_again_before_it_runs(
     connection_id = _linked_hf(app_db)
     toolset = asyncio.run(module.account_connector_tools(app_db, "bob"))
     func = {str(item.name): item for item in toolset.tools}[tool].func
-    assert not toolset.needs_approval(tool, "yolo")
+    assert not toolset.needs_approval(tool, "full_access")
 
     set_tool_approval("bob", connection_id, "dataset_read", "prompt")
 
     with pytest.raises(RuntimeError, match="approval_required"):
         asyncio.run(func(ref="o/s"))
-    assert toolset.needs_approval(tool, "yolo")
+    assert toolset.needs_approval(tool, "full_access")
     assert vault["calls"] == vault["imports"] == []
 
 
@@ -1351,7 +1351,9 @@ def test_the_mac_asks_for_in_process_tools_when_the_hosted_modes_are_unknown(
     tools = _mac_tools()
 
     assert _VAULT_TOOLS | {"huggingface_import"} <= set(tools)
-    assert all(tools["set"].needs_approval(name, "yolo") is asks for name in _VAULT_TOOLS | {"huggingface_import"})
+    assert all(
+        tools["set"].needs_approval(name, "full_access") is asks for name in _VAULT_TOOLS | {"huggingface_import"}
+    )
     assert not tools["set"].refused
 
 
@@ -1423,8 +1425,8 @@ def test_the_mac_does_not_ask_for_an_import_it_refuses_at_once(mac: dict[str, An
     mac["rows"] = [_row("huggingface", approvals={"dataset_read": "prompt"})]
     tools = _mac_tools()
 
-    assert not tools["set"].needs_approval("huggingface_import", "ask")
-    assert not tools["set"].needs_approval("huggingface__dataset_read", "ask")
+    assert not tools["set"].needs_approval("huggingface_import", "supervised")
+    assert not tools["set"].needs_approval("huggingface__dataset_read", "supervised")
     with pytest.raises(RuntimeError, match="approval_required"):
         asyncio.run(tools["huggingface_import"].func(ref="x"))
     assert _calls(_FakeBroker.made) == []

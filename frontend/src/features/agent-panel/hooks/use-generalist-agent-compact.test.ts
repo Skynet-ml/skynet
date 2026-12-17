@@ -11,7 +11,8 @@ const stubs: Record<string, string> = {
     "export const localAgentEffort = () => null;" +
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
-    "export const useLocalStatus = () => ({});",
+    "export const useLocalStatus = () => ({});" +
+    "export const hostCliCapabilities = () => null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const rememberComposerPick = () => {};",
@@ -28,7 +29,8 @@ const stubs: Record<string, string> = {
     " globalThis.agentTestCalls.push({ req, handlers, close: resolve }));" +
     "export const streamCompaction = (req, handlers) => new Promise((resolve) =>" +
     " globalThis.compactTestCalls.push({ req, handlers, close: resolve }));" +
-    "export const confirmGeneralistApproval = async () => true;",
+    "export const confirmGeneralistApproval = async () => true;" +
+    "export const submitUserInput = async () => true;",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",
   "../lib/conversation-api":
@@ -88,7 +90,7 @@ async function mountChat() {
   Object.assign(globalThis, { agentTestCalls: calls, compactTestCalls: compacts });
   const agent: { current: Agent | null } = { current: null };
   function Probe() {
-    agent.current = useGeneralistAgent({ wizardState: {} as never, trustMode: "ask" as never });
+    agent.current = useGeneralistAgent({ wizardState: {} as never, trustMode: "supervised" });
     return null;
   }
   const root = createRoot(document.getElementById("root")!);

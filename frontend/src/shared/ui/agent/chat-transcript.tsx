@@ -40,8 +40,12 @@ interface ChatTranscriptProps {
   allowLink?: (href: string) => boolean;
   /** What an agent message shows after its text once its turn ends, such as the files it edited. */
   renderAfterContent?: (msg: AgentMessage) => React.ReactNode;
+  /** What an agent message shows before its answer, while it streams too. */
+  renderBeforeAnswer?: (msg: AgentMessage) => React.ReactNode;
   animatePairs?: boolean;
   trailing?: (state: ChatTranscriptState) => React.ReactNode;
+  /** Told when an edit of an earlier message opens or closes, for UI outside the transcript. */
+  onEditingChange?: (editing: boolean) => void;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
@@ -76,8 +80,10 @@ export function ChatTranscript({
   toolCallsBeforeContent,
   allowLink,
   renderAfterContent,
+  renderBeforeAnswer,
   animatePairs,
   trailing,
+  onEditingChange,
   onFork,
   renderCompaction,
   compacting,
@@ -87,6 +93,12 @@ export function ChatTranscript({
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState("");
   const isEditingAny = editingIndex !== null;
+
+  React.useEffect(() => {
+    if (!isEditingAny || !onEditingChange) return;
+    onEditingChange(true);
+    return () => onEditingChange(false);
+  }, [isEditingAny, onEditingChange]);
 
   const pairs = React.useMemo(() => pairMessages(messages), [messages]);
 
@@ -264,6 +276,7 @@ export function ChatTranscript({
                 toolCallsBeforeContent={toolCallsBeforeContent}
                 allowLink={allowLink}
                 afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
+                beforeAnswer={renderBeforeAnswer?.(agentMsg)}
                 className="max-w-full"
               />
               {showActions && (

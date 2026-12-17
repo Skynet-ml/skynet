@@ -165,8 +165,8 @@ class ConnectorToolset:
         # at once instead of asking for a call that must fail.
         if tool_name in self.refused:
             return False
-        # An import saves a dataset, so it also asks in Ask mode, as a safe mutation does (SKY-1151).
-        if tool_name in DATASET_IMPORT_TOOLS and trust_mode == "ask":
+        # An import saves a dataset, so it also asks in Supervised mode, as a safe mutation does (SKY-1151).
+        if tool_name in DATASET_IMPORT_TOOLS and trust_mode == "supervised":
             return True
         # The gate runs on the event loop, so it reads only the turn's listing, never the database.
         return self.approvals.get(tool_name, _AUTO) != _AUTO

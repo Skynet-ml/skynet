@@ -1,6 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildExperiencePatch, emptyIntake, parseIntakeAnswers, profileSoFar } from "./intake.ts";
+import { registerHooks } from "node:module";
+
+// intake.ts reads chat modes through the "@/" alias, which node cannot resolve alone.
+const chatModeUrl = new URL("../../../shared/lib/chat-mode.ts", import.meta.url).href;
+const messagesStub = `data:text/javascript,${encodeURIComponent("export const msg = (k) => k;")}`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@/shared/lib/chat-mode") return { shortCircuit: true, url: chatModeUrl };
+    if (specifier === "@/shared/lib/messages") return { shortCircuit: true, url: messagesStub };
+    return nextResolve(specifier, context);
+  },
+});
+
+const { buildExperiencePatch, emptyIntake, parseIntakeAnswers, profileSoFar } = await import(
+  "./intake.ts"
+);
 
 test("buildExperiencePatch finishes the setup with the chosen level and the answers", () => {
   const answers = { ...emptyIntake(), billing: "byok" as const, level: "expert" as const };
@@ -26,6 +41,18 @@ test("parseIntakeAnswers round-trips stored answers and ignores a retired email 
   assert.equal(older && "notifications" in older, false);
   assert.equal(parseIntakeAnswers(null), null);
   assert.equal(parseIntakeAnswers([1]), null);
+});
+
+test("a trust answer from the old three-mode question reads as its chat mode", () => {
+  assert.equal(parseIntakeAnswers({ trust: "ask" })?.trust, "supervised");
+  assert.equal(parseIntakeAnswers({ trust: "auto_safe" })?.trust, "auto");
+  assert.equal(parseIntakeAnswers({ trust: "yolo" })?.trust, "full_access");
+  assert.equal(parseIntakeAnswers({ trust: "auto_accept_edits" })?.trust, "auto_accept_edits");
+  assert.equal(parseIntakeAnswers({})?.trust, null);
+  // An unknown or empty value is no answer, so the setup does not save Supervised as the user's pick.
+  for (const bad of ["", "FULL_ACCESS", "toString", "unknown"]) {
+    assert.equal(parseIntakeAnswers({ trust: bad })?.trust, null, bad);
+  }
 });
 
 test("a stored billing answer other than an own key reads back as platform", () => {

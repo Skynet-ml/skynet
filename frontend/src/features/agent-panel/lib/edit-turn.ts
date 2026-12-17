@@ -52,3 +52,15 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
     ? { regenerate: true, editUserTurn: unsavedEdit }
     : { regenerate: true, editUserTurn: null };
 }
+
+/**
+ * How many of the chat's user turns an edit or retry from `messageIndex`
+ * replaces: the turns a local CLI takes back from its own
+ * session. The backend accepts 0 to 50.
+ */
+export function rollbackTurnsFrom(
+  messages: ReadonlyArray<{ role: string; hidden?: boolean }>,
+  messageIndex: number,
+): number {
+  return Math.min(50, messages.slice(messageIndex).filter((m) => m.role === "user").length);
+}

@@ -1,0 +1,1854 @@
+"""Run a Mac app chat on the user's own ``codex`` CLI through ``codex app-server``, as T3 Code does.
+
+Ported from T3 Code: ``apps/server/src/provider/CodexProvider.ts`` (initialize
+params, ``model/list``), ``codexLaunchArgs.ts`` (``codexAppServerArgs``),
+``CodexMcpElicitation.ts`` (``toMcpElicitationResponse``),
+``CodexThreadRevert.ts`` (``revertCodexThread``), ``codexModelOptions.ts``
+(service tier) and ``orchestration-v2/Adapters/CodexAdapter.ts`` (runtime mode
+map, thread config, turn params, approval handlers and prompts, legacy review
+decisions, item events, user input, plan mode, subagents, compaction, goals,
+steering, fork and rollback).
+
+The app-server speaks JSON-RPC without the ``jsonrpc`` field, one JSON object
+per line on stdio. The CLI keeps its native tools, sandbox and approvals, and
+reads its own sign-in from its own home. Skynet's MCP server joins the thread
+through thread config; the CLI reads the bearer token from an environment
+variable, so the token is never in argv or in the thread config Codex stores.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import math
+import os
+import re
+import signal
+import tempfile
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalKind,
+    ApprovalRequested,
+    Attachment,
+    ChatMode,
+    ContextCompacted,
+    FileChange,
+    GoalUpdated,
+    InputOption,
+    InputQuestion,
+    Notice,
+    PlanStep,
+    PlanUpdated,
+    ProposedPlan,
+    ProviderEvent,
+    ProviderModel,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolKind,
+    ToolOutputDelta,
+    ToolStarted,
+    TurnCompleted,
+    UsageLimitsUpdated,
+    UsageUpdated,
+    UsageWindow,
+    UserInputRequested,
+    usage_window,
+)
+from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
+
+PROVIDER_ID = "codex-cli"
+_CLIENT_NAME = "skynet"
+_REQUEST_TIMEOUT_SECONDS = 60.0
+# T3: "Initialize normally answers in under a second; leave room for a slow first launch."
+_INITIALIZE_TIMEOUT_SECONDS = 30.0
+_STOP_GRACE_SECONDS = 3.0
+_STDOUT_LIMIT = 16 * 1024 * 1024
+_STDERR_TAIL = 4000
+# T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
+_MCP_TOOL_TIMEOUT_SECONDS = 65 * 60
+# T3's CODEX_THREAD_CONFIG.
+_THREAD_CONFIG: dict[str, Any] = {
+    "tools.update_plan.enabled": True,
+    "mcp_optional_startup_grace_ms": 10_000,
+    "features.concurrent_reasoning_summaries": True,
+}
+_TOOL_ITEMS = {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}
+_TOOL_KINDS: dict[str, ToolKind] = {
+    "commandExecution": "command",
+    "fileChange": "file_change",
+    "mcpToolCall": "mcp_tool",
+    "webSearch": "web_search",
+}
+_ONCE_OPTION = re.compile(
+    r"^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$", re.IGNORECASE
+)
+_V2_DECISIONS = {
+    ApprovalDecision.ACCEPT: "accept",
+    ApprovalDecision.ACCEPT_FOR_SESSION: "acceptForSession",
+    ApprovalDecision.DECLINE: "decline",
+    ApprovalDecision.CANCEL: "cancel",
+}
+_LEGACY_DECISIONS: dict[ApprovalDecision, Any] = {
+    ApprovalDecision.ACCEPT: "approved",
+    ApprovalDecision.ACCEPT_FOR_SESSION: "approved_for_session",
+    ApprovalDecision.DECLINE: {"denied": {"rejection": "User declined the request."}},
+    ApprovalDecision.CANCEL: "abort",
+}
+# T3's isProviderSendTurnSupportedImageMimeType: the images Codex takes inline.
+_NATIVE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
+# T3's MAX_THREAD_GOAL_OBJECTIVE_CHARS.
+_MAX_GOAL_CHARS = 4000
+# T3's CODEX_GOAL_STATUSES.
+_GOAL_STATUSES = {
+    "active": "active",
+    "paused": "paused",
+    "blocked": "blocked",
+    "usageLimited": "usage_limited",
+    "budgetLimited": "budget_limited",
+    "complete": "complete",
+}
+_NO_GOAL = ("", "cleared")
+_GOAL_COMMAND = re.compile(r"^/goal(?:\s+([\s\S]*))?$")
+_PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
+    "pending": "pending",
+    "inProgress": "in_progress",
+    "completed": "completed",
+}
+_SUBAGENT_DONE = {"interrupted", "completed", "errored", "shutdown", "notFound"}
+# T3's fallback window lengths when Codex omits ``windowDurationMins``.
+_SESSION_MINS = 5 * 60
+_WEEK_MINS = 7 * 24 * 60
+_MONTH_MINS = 30 * 24 * 60
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+# T3's quoteGitPatchPath escapes.
+_PATCH_ESCAPES = {
+    '"': '\\"',
+    "\\": "\\\\",
+    "\a": "\\a",
+    "\b": "\\b",
+    "\t": "\\t",
+    "\n": "\\n",
+    "\v": "\\v",
+    "\f": "\\f",
+    "\r": "\\r",
+}
+_PATCH_NEEDS_QUOTES = re.compile(r'["\\\x00-\x1f\x7f]')
+_EOF = object()
+
+
+class CodexRpcError(RuntimeError):
+    """The app-server answered a request with a JSON-RPC error, or went away."""
+
+
+class CodexResumeError(CodexRpcError):
+    """The app-server could not resume, fork or roll back the thread."""
+
+
+def turn_permissions(mode: ChatMode) -> dict[str, Any]:
+    """Map a runtime mode to Codex turn permissions (T3 ``codexRuntimeModeTurnDefaults``).
+
+    Args:
+        mode: The chat's runtime mode.
+
+    Returns:
+        ``approvalPolicy``, ``approvalsReviewer`` and ``sandboxPolicy`` for ``turn/start``.
+    """
+    if mode is ChatMode.SUPERVISED:
+        return {"approvalPolicy": "untrusted", "approvalsReviewer": "user", "sandboxPolicy": {"type": "readOnly"}}
+    if mode is ChatMode.AUTO_ACCEPT_EDITS:
+        return {
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
+            "sandboxPolicy": {"type": "workspaceWrite"},
+        }
+    if mode is ChatMode.AUTO:
+        return {
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": {"type": "workspaceWrite"},
+        }
+    # T3: "`never` also rejects browser and app access prompts before the client sees them."
+    return {
+        "approvalPolicy": {
+            "granular": {
+                "mcp_elicitations": True,
+                "request_permissions": False,
+                "rules": False,
+                "sandbox_approval": False,
+                "skill_approval": False,
+            }
+        },
+        "approvalsReviewer": "user",
+        "sandboxPolicy": {"type": "dangerFullAccess"},
+    }
+
+
+def load_permissions(mode: ChatMode) -> dict[str, Any]:
+    """Map a runtime mode to ``thread/resume`` permissions (T3 ``codexLoadPermissions``).
+
+    A load takes a sandbox mode only, so any sandbox but full access loads
+    read-only: a turn Codex starts on load never gets more than the run's turn.
+
+    Args:
+        mode: The chat's runtime mode.
+
+    Returns:
+        ``approvalPolicy``, ``approvalsReviewer`` and ``sandbox``.
+    """
+    turn = turn_permissions(mode)
+    sandbox = "danger-full-access" if turn["sandboxPolicy"]["type"] == "dangerFullAccess" else "read-only"
+    return {
+        "approvalPolicy": turn["approvalPolicy"],
+        "approvalsReviewer": turn["approvalsReviewer"],
+        "sandbox": sandbox,
+    }
+
+
+def thread_config(config: SessionConfig) -> dict[str, Any]:
+    """Build the thread config with Skynet's MCP server (T3 ``codexThreadRuntimeParams``).
+
+    T3 sends the Authorization header in ``http_headers``; Skynet names the
+    variable that holds the token instead, because Codex records thread
+    config in the session files under the user's home.
+
+    Args:
+        config: The session config.
+
+    Returns:
+        The ``config`` object for ``thread/start`` and ``thread/resume``.
+    """
+    return {
+        **_THREAD_CONFIG,
+        f"mcp_servers.{config.mcp.name}": {
+            "url": config.mcp.url,
+            "bearer_token_env_var": TOKEN_ENV,
+            "tool_timeout_sec": _MCP_TOOL_TIMEOUT_SECONDS,
+        },
+    }
+
+
+def turn_input(text: str, attachments: Sequence[Attachment] = ()) -> list[dict[str, Any]]:
+    """Build Codex user input (T3 ``toCodexInput``, ``providerMessageTextWithAttachmentPaths``).
+
+    Every attachment's path goes into the text, so the model always knows the
+    file exists. Images Codex can read also go inline as data URLs.
+
+    Args:
+        text: The user's message.
+        attachments: The turn's files.
+
+    Returns:
+        The ``input`` items for ``turn/start`` and ``turn/steer``.
+    """
+    for attachment in attachments:
+        kind = "image" if attachment.mime_type.startswith("image/") else "file"
+        context = f'[Attached {kind} "{attachment.name}" is saved at: {attachment.path}]'
+        text = f"{text}\n\n{context}" if text else context
+    items: list[dict[str, Any]] = [{"type": "text", "text": text, "text_elements": []}] if text else []
+    for attachment in attachments:
+        if attachment.mime_type in _NATIVE_IMAGE_TYPES:
+            data = base64.b64encode(attachment.path.read_bytes()).decode()
+            items.append({"type": "image", "url": f"data:{attachment.mime_type};base64,{data}"})
+    return items
+
+
+def goal_command(prompt: str, attachments: Sequence[Attachment] = ()) -> tuple[str, str] | None:
+    """Read a ``/goal`` control message (T3 ``parseGoalCommand``).
+
+    Args:
+        prompt: The user's message.
+        attachments: The turn's files; a message with files is an ordinary prompt.
+
+    Returns:
+        ``(command, objective)`` with command ``show``, ``clear``, ``pause``, ``resume`` or ``set``;
+        ``None`` for an ordinary prompt.
+    """
+    match = None if attachments else _GOAL_COMMAND.match(prompt.strip())
+    if match is None:
+        return None
+    argument = (match.group(1) or "").strip()
+    command = {"": "show", "edit": "show", "clear": "clear", "pause": "pause", "resume": "resume"}
+    return command.get(argument.lower(), "set"), argument
+
+
+def _goal_of(goal: Any) -> tuple[str, str] | None:
+    """Read a Codex goal (T3 ``providerGoalFromCodex``).
+
+    Args:
+        goal: The ``goal`` object, or ``None``.
+
+    Returns:
+        ``(objective, status)``, or ``None`` when no goal is set.
+    """
+    if not isinstance(goal, dict) or not str(goal.get("objective") or "").strip():
+        return None
+    status = str(goal.get("status") or "")
+    return str(goal["objective"]).strip(), _GOAL_STATUSES.get(status, status)
+
+
+def _quote_patch_path(path: str) -> str:
+    """Quote a patch path the way Git does (T3 ``quoteGitPatchPath``).
+
+    Args:
+        path: The path, with its ``a/`` or ``b/`` prefix.
+
+    Returns:
+        The path as is, or quoted and escaped when it has quotes, backslashes or control characters.
+    """
+    if not _PATCH_NEEDS_QUOTES.search(path):
+        return path
+    body = "".join(
+        _PATCH_ESCAPES.get(char) or (f"\\{ord(char):03o}" if ord(char) < 0x20 or ord(char) == 0x7F else char)
+        for char in path
+    )
+    return f'"{body}"'
+
+
+def _always_quoted(path: str) -> str:
+    """Quote a patch path, so whitespace stays inside its token (T3 ``quotedPatchPath``).
+
+    Args:
+        path: The path, with its prefix.
+
+    Returns:
+        The quoted path.
+    """
+    quoted = _quote_patch_path(path)
+    return quoted if quoted.startswith('"') else f'"{quoted}"'
+
+
+def file_change_patch(path: str, kind: dict[str, Any], diff: str) -> str:
+    """Build one file's Git patch from a Codex file change (T3 ``codexFileChangePatch``).
+
+    Args:
+        path: The changed path.
+        kind: The change kind: ``{"type": "add" | "delete" | "update", "move_path"?}``.
+        diff: Codex's diff, or the raw contents for an added or deleted file.
+
+    Returns:
+        The patch section, ending with a newline.
+    """
+    change = kind.get("type")
+    new_path = (change == "update" and kind.get("move_path")) or path
+    rename = (
+        ""
+        if new_path == path
+        else f"similarity index {0 if re.search(r'^@@', diff, re.MULTILINE) else 100}%\n"
+        f"rename from {_quote_patch_path(path)}\nrename to {_quote_patch_path(new_path)}\n"
+    )
+    git = f"diff --git {_always_quoted(f'a/{path}')} {_always_quoted(f'b/{new_path}')}\n{rename}"
+    if change == "update" and diff.startswith("diff --git "):
+        section = diff
+    elif change == "update" and diff.startswith("--- "):
+        section = f"{git}{diff}"
+    else:
+        hunks = diff
+        # T3: Codex records added and deleted files as their raw contents; Git gives an empty one no hunk.
+        if change != "update" and diff:
+            lines = diff.split("\n")
+            final_newline = diff.endswith("\n")
+            if final_newline:
+                lines.pop()
+            added = change == "add"
+            span = f"1,{len(lines)}"
+            sign = "+" if added else "-"
+            body = "\n".join(f"{sign}{line}" for line in lines)
+            hunks = (
+                f"@@ -{'0,0' if added else span} +{span if added else '0,0'} @@\n{body}\n"
+                f"{'' if final_newline else chr(92) + ' No newline at end of file' + chr(10)}"
+            )
+        before = "/dev/null" if change == "add" else _always_quoted(f"a/{path}")
+        after = "/dev/null" if change == "delete" else _always_quoted(f"b/{new_path}")
+        mode = "" if change == "update" else f"{'new' if change == 'add' else 'deleted'} file mode 100644\n"
+        section = f"{git}{mode}--- {before}\n+++ {after}\n{hunks}"
+    return section if section.endswith("\n") else f"{section}\n"
+
+
+def _file_changes(item: dict[str, Any]) -> tuple[FileChange, ...]:
+    """Read a finished ``fileChange`` item's changes with their patches.
+
+    Args:
+        item: The completed item.
+
+    Returns:
+        One ``FileChange`` per changed file.
+    """
+    names: dict[Any, Literal["add", "modify", "delete"]] = {"add": "add", "delete": "delete"}
+    changes = []
+    for entry in item.get("changes") or []:
+        kind = entry.get("kind") if isinstance(entry.get("kind"), dict) else {"type": entry.get("kind")}
+        path = str(entry.get("path") or "")
+        diff = file_change_patch(path, kind, str(entry.get("diff") or ""))
+        move_path = str((kind.get("type") == "update" and kind.get("move_path")) or "")
+        # T3 keeps a renamed update's operation and adds the source as ``oldPath``.
+        old_path = path if move_path else ""
+        changes.append(FileChange(move_path or path, names.get(kind.get("type"), "modify"), diff, old_path))
+    return tuple(changes)
+
+
+def _command_prompt(params: dict[str, Any]) -> str:
+    """Describe a command approval (T3 ``codexCommandApprovalPrompt``).
+
+    Args:
+        params: The approval request params.
+
+    Returns:
+        The command, its folder and its network target, one per line.
+    """
+    command = params.get("command")
+    command = " ".join(command) if isinstance(command, list) else str(command or "")
+    cwd = str(params.get("cwd") or "")
+    network = params.get("networkApprovalContext")
+    lines = [command] if command.strip() else []
+    lines += [f"cwd {cwd}"] if cwd.strip() else []
+    if isinstance(network, dict):
+        lines.append(f"network {network.get('protocol')} {network.get('host')}")
+    return "\n".join(lines)
+
+
+def _file_change_prompt(kinds: dict[str, Any], grant_root: str) -> str:
+    """Describe a file-change approval (T3 ``codexFileChangeApprovalPrompt``).
+
+    Args:
+        kinds: The item's change kinds, by path.
+        grant_root: The folder Codex asks write access to, or ``""``.
+
+    Returns:
+        One ``<type> <path>`` line per file, then ``write <root>``.
+    """
+    lines = []
+    for path, kind in sorted(kinds.items()):
+        change = kind if isinstance(kind, dict) else {"type": kind}
+        move = change.get("move_path") if change.get("type") == "update" else None
+        lines.append(f"{change.get('type')} {path} -> {move}" if move else f"{change.get('type')} {path}")
+    if grant_root.strip():
+        lines.append(f"write {grant_root.strip()}")
+    return "\n".join(lines)
+
+
+def _path_label(path: dict[str, Any]) -> str:
+    """Name a permissions path (T3 ``codexFileSystemPathLabel``).
+
+    Args:
+        path: The ``path``, ``glob_pattern`` or special path entry.
+
+    Returns:
+        A short label.
+    """
+    if path.get("type") == "path":
+        return str(path.get("path"))
+    if path.get("type") == "glob_pattern":
+        return str(path.get("pattern"))
+    special = path.get("value") or {}
+    names = {
+        "root": "/ (entire filesystem)",
+        "slash_tmp": "/tmp",
+        "tmpdir": "temporary directory",
+        "minimal": "minimal system paths",
+    }
+    kind = special.get("kind")
+    if kind in names:
+        return names[kind]
+    if kind == "project_roots":
+        return "/".join(part for part in ("project roots", special.get("subpath")) if part)
+    return "/".join(part for part in (special.get("path"), special.get("subpath")) if part) or "unknown path"
+
+
+def _permissions_prompt(permissions: dict[str, Any]) -> str:
+    """Describe a permissions approval (T3 ``codexPermissionsApprovalPrompt``).
+
+    Args:
+        permissions: The requested permission profile.
+
+    Returns:
+        One ``<access> <path>`` line per path, then ``network`` when asked.
+    """
+    file_system = permissions.get("fileSystem") or {}
+    lines = [f"{access} {path}" for access in ("read", "write") for path in file_system.get(access) or []]
+    lines += [
+        f"{entry.get('access')} {_path_label(entry.get('path') or {})}" for entry in file_system.get("entries") or []
+    ]
+    if (permissions.get("network") or {}).get("enabled"):
+        lines.append("network")
+    return "\n".join(dict.fromkeys(lines))
+
+
+def _error_code(info: Any) -> str | None:
+    """Read the code of a ``codexErrorInfo`` (T3 ``codexErrorInfoCode``).
+
+    Args:
+        info: A code string, or an object keyed by the code.
+
+    Returns:
+        The code, or ``None``.
+    """
+    if isinstance(info, str):
+        return info
+    return next(iter(info), None) if isinstance(info, dict) else None
+
+
+def _rate_limit_windows(snapshot: dict[str, Any] | None) -> list[UsageWindow]:
+    """Read a rate-limit snapshot's account windows (T3 ``codexRateLimitsToWindows``).
+
+    Args:
+        snapshot: The ``rateLimits`` snapshot, or ``None``.
+
+    Returns:
+        The primary, secondary and individual-credit windows that the snapshot has.
+    """
+    # T3 keeps model-specific limits out of the main allowance; older CLIs omit the limit id.
+    if not snapshot or snapshot.get("limitId") not in (None, "", "codex"):
+        return []
+    monthly_plan = snapshot.get("planType") in ("free", "go")
+    windows = []
+    for window_id, fallback in (("primary", _MONTH_MINS if monthly_plan else _SESSION_MINS), ("secondary", _WEEK_MINS)):
+        window = snapshot.get(window_id)
+        if not isinstance(window, dict):
+            continue
+        used = window.get("usedPercent")
+        if not isinstance(used, int | float) or isinstance(used, bool) or not math.isfinite(used):
+            continue
+        duration = window.get("windowDurationMins")
+        mins = duration if isinstance(duration, int) and not isinstance(duration, bool) else fallback
+        kind = "monthly" if mins >= _MONTH_MINS else "weekly" if mins >= _WEEK_MINS else "session"
+        windows.append(usage_window(window_id, kind, kind.capitalize(), used, window.get("resetsAt"), mins))
+    individual = snapshot.get("individualLimit")
+    remaining = individual.get("remainingPercent") if isinstance(individual, dict) else None
+    if (
+        isinstance(individual, dict)
+        and isinstance(remaining, int | float)
+        and not isinstance(remaining, bool)
+        and math.isfinite(remaining)
+    ):
+        windows.append(
+            usage_window("individual", "monthly", "Monthly credit limit", 100 - remaining, individual.get("resetsAt"))
+        )
+    return windows
+
+
+def _merge_rate_limits(previous: dict[str, Any] | None, update: dict[str, Any]) -> dict[str, Any] | None:
+    """Merge a partial rate-limit update into the session's snapshot (T3 ``mergeCodexRateLimits``).
+
+    Args:
+        previous: The snapshot so far, or ``None``.
+        update: The ``rateLimits`` of the new notification; omitted fields keep earlier values.
+
+    Returns:
+        The merged snapshot. A model-specific update leaves the snapshot as it was.
+    """
+    if update.get("limitId") not in (None, "", "codex"):
+        return previous
+    return {**(previous or {}), **update}
+
+
+def _retry_notice(error: dict[str, Any]) -> Notice:
+    """Describe a retry Codex makes (T3's ``error`` handler with ``willRetry``).
+
+    Args:
+        error: The notification's ``error``.
+
+    Returns:
+        A warning, ``rate_limit`` for a usage or rate limit, else ``retry``.
+    """
+    info = error.get("codexErrorInfo")
+    exhausted = info.get("responseTooManyFailedAttempts") if isinstance(info, dict) else None
+    limited = _error_code(info) in ("usageLimitExceeded", "rateLimitExceeded") or (
+        isinstance(exhausted, dict) and exhausted.get("httpStatusCode") == 429
+    )
+    message = str(error.get("message") or "")
+    details = str(error.get("additionalDetails") or "").strip()
+    return Notice("warning", details or message, "rate_limit" if limited else "retry")
+
+
+def _questions(questions: list[Any]) -> tuple[tuple[InputQuestion, ...], dict[str, str]]:
+    """Read Codex questions (T3 ``buildUserInputRequestArtifacts``).
+
+    Args:
+        questions: The ``item/tool/requestUserInput`` questions.
+
+    Returns:
+        The questions, and the native question id for each question id.
+    """
+    parsed = []
+    native: dict[str, str] = {}
+    for index, question in enumerate(item for item in questions if isinstance(item, dict)):
+        question_id = str(question.get("id") or "").strip() or f"question-{index + 1}"
+        native[question_id] = str(question.get("id") or "")
+        options = tuple(
+            InputOption(
+                str(option.get("label") or "").strip() or f"Option {number + 1}",
+                str(option.get("description") or "").strip() or str(option.get("label") or ""),
+            )
+            for number, option in enumerate(question.get("options") or [])
+        )
+        parsed.append(
+            InputQuestion(
+                question_id,
+                str(question.get("question") or "").strip() or "Choose an answer.",
+                str(question.get("header") or "").strip() or "Question",
+                options,
+            )
+        )
+    return tuple(parsed), native
+
+
+def _persistence(value: str) -> ApprovalDecision | None:
+    """Read a persistence choice from an elicitation option (T3 ``mcpElicitationPersistenceDecision``).
+
+    Args:
+        value: An option value, key, title or description.
+
+    Returns:
+        ``ACCEPT_FOR_SESSION`` for a session option, else ``None``. Skynet has no "always" answer.
+    """
+    return ApprovalDecision.ACCEPT_FOR_SESSION if "session" in value.lower() else None
+
+
+def _is_always_field(key: str, field: dict[str, Any]) -> bool:
+    """Tell whether a form field asks to persist the answer (T3 ``isMcpElicitationPersistenceField``).
+
+    Args:
+        key: The field name.
+        field: The field schema.
+
+    Returns:
+        Whether the field is a persistence switch.
+    """
+    words = (key, str(field.get("title") or ""), str(field.get("description") or ""))
+    persistent = ("session", "always", "permanent", "forever", "persistent")
+    return key.lower() == "persist" or any(word in text.lower() for text in words for word in persistent)
+
+
+def elicitation_response(params: dict[str, Any], decision: ApprovalDecision) -> dict[str, Any]:
+    """Answer an MCP elicitation (T3 ``toMcpElicitationResponse``).
+
+    Args:
+        params: The ``mcpServer/elicitation/request`` params.
+        decision: The user's answer.
+
+    Returns:
+        The elicitation result.
+    """
+    if decision in (ApprovalDecision.DECLINE, ApprovalDecision.CANCEL):
+        return {"action": decision.value}
+    # T3: a URL elicitation cannot be answered here; `cancel` leaves no saved decision.
+    if params.get("mode") == "url":
+        return {"action": "cancel"}
+    schema = params.get("requestedSchema")
+    form = schema if isinstance(schema, dict) else None
+    persist = "session" if decision is ApprovalDecision.ACCEPT_FOR_SESSION else None
+    content: dict[str, Any] = {}
+    properties = (form or {}).get("properties") or {}
+    for key, field in properties.items() if isinstance(properties, dict) else ():
+        if not isinstance(field, dict):
+            continue
+        options = [str(option.get("const")) for option in field.get("oneOf") or [] if isinstance(option, dict)]
+        options = options or [str(value) for value in field.get("enum") or []]
+        chosen = next(
+            (
+                option
+                for option in options
+                if (_persistence(option) is decision if persist else _ONCE_OPTION.match(option.strip()))
+                and (persist or _persistence(option) is None)
+            ),
+            None,
+        )
+        if chosen is not None:
+            content[key] = chosen
+        elif field.get("type") == "boolean" and _is_always_field(key, field):
+            content[key] = False
+        elif field.get("default") is not None:
+            content[key] = field["default"]
+    if any(key not in content for key in (form or {}).get("required") or []):
+        return {"action": "cancel"}
+    return {
+        "action": "accept",
+        **({"_meta": {"persist": persist}} if persist else {}),
+        **({"content": content} if form is not None else {}),
+    }
+
+
+def _permissions_kind(permissions: dict[str, Any]) -> ApprovalKind:
+    """Classify a permissions request (T3 ``providerRequestKindFromPermissions``).
+
+    Args:
+        permissions: The requested permission profile.
+
+    Returns:
+        ``file_change`` for writes, ``file_read`` for reads, else ``command``.
+    """
+    file_system = permissions.get("fileSystem") or {}
+
+    def asks(access: str) -> bool:
+        """Tell whether the request asks for one access level.
+
+        Args:
+            access: ``read`` or ``write``.
+
+        Returns:
+            Whether any path asks for it.
+        """
+        entries = file_system.get("entries") or []
+        return bool(file_system.get(access)) or any(entry.get("access") == access for entry in entries)
+
+    return "file_change" if asks("write") else "file_read" if asks("read") else "command"
+
+
+def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
+    """Read a finished tool item's output.
+
+    Args:
+        item: The completed thread item.
+
+    Returns:
+        The output text and whether the call failed.
+    """
+    kind = item.get("type")
+    failed = item.get("status") in ("failed", "declined")
+    if kind == "commandExecution":
+        exit_code = item.get("exitCode")
+        return str(item.get("aggregatedOutput") or ""), failed or (exit_code is not None and exit_code != 0)
+    if kind == "fileChange":
+        return "\n".join(str(change.get("path")) for change in item.get("changes") or []), failed
+    if kind == "mcpToolCall":
+        error = item.get("error") or {}
+        if error:
+            return str(error.get("message") or error), True
+        content = (item.get("result") or {}).get("content") or []
+        texts = [str(part.get("text")) for part in content if isinstance(part, dict) and part.get("type") == "text"]
+        return "\n".join(texts), failed
+    if kind == "dynamicToolCall":
+        parts = item.get("contentItems") or []
+        texts = [str(part.get("text")) for part in parts if isinstance(part, dict) and part.get("text")]
+        return "\n".join(texts), failed or item.get("success") is False
+    return "", failed
+
+
+def _tool_started(item: dict[str, Any], parent: str | None = None) -> ToolStarted:
+    """Turn a started tool item into a ``ToolStarted`` event.
+
+    Args:
+        item: The started thread item.
+        parent: The subagent call that runs this tool, or ``None`` on the root thread.
+
+    Returns:
+        The event.
+    """
+    kind = str(item.get("type"))
+    call_id = str(item.get("id"))
+    tool_kind = _TOOL_KINDS.get(kind, "other")
+    if kind == "commandExecution":
+        command = str(item.get("command") or "")
+        return ToolStarted(call_id, kind, command, {"command": command, "cwd": item.get("cwd")}, tool_kind, parent)
+    if kind == "fileChange":
+        changes = [{"path": change.get("path"), "kind": change.get("kind")} for change in item.get("changes") or []]
+        title = "Edit " + ", ".join(str(c["path"]) for c in changes)
+        return ToolStarted(call_id, kind, title, {"changes": changes}, tool_kind, parent)
+    if kind == "webSearch":
+        return ToolStarted(call_id, kind, str(item.get("query") or ""), {"query": item.get("query")}, tool_kind, parent)
+    arguments = item.get("arguments")
+    tool = str(item.get("tool") or kind)
+    server = item.get("server")
+    title = f"{server}: {tool}" if server else tool
+    return ToolStarted(call_id, tool, title, arguments if isinstance(arguments, dict) else {}, tool_kind, parent)
+
+
+def _text_phase(phase: str | None) -> Literal["commentary", "final"]:
+    """Map Codex's message phase to the text phase.
+
+    T3 treats an untagged message as a final answer, because non-OpenAI
+    models never tag their messages.
+
+    Args:
+        phase: ``commentary``, ``partial_answer``, ``final_answer`` or ``None``.
+
+    Returns:
+        ``commentary`` or ``final``.
+    """
+    return "commentary" if phase == "commentary" else "final"
+
+
+@dataclass
+class _Pending:
+    """One approval request that waits for the user."""
+
+    rpc_id: Any
+    method: str
+    params: dict[str, Any]
+    allow_key: str | None
+
+
+@dataclass
+class _PendingInput:
+    """One user-input request that waits for the user."""
+
+    rpc_id: Any
+    native_ids: dict[str, str]
+
+
+class CodexChatSession:
+    """One chat session on ``codex app-server``. See ``base.ChatProvider``."""
+
+    provider_id = PROVIDER_ID
+
+    def __init__(self, binary: str | None = None) -> None:
+        """Prepare the session; the process starts on the first turn.
+
+        Args:
+            binary: The ``codex`` binary; ``None`` finds it on this host.
+        """
+        self._binary = binary
+        self._proc: asyncio.subprocess.Process | None = None
+        self._tasks: list[asyncio.Task[None]] = []
+        self._reset()
+
+    def _reset(self) -> None:
+        """Clear the state of an earlier process before a new one starts."""
+        self._stderr = bytearray()
+        self._write_lock = asyncio.Lock()
+        self._next_id = 0
+        self._waiters: dict[int, asyncio.Future[Any]] = {}
+        self._events: asyncio.Queue[Any] = asyncio.Queue()
+        self._pending: dict[str, _Pending] = {}
+        self._inputs: dict[str, _PendingInput] = {}
+        # T3's per-thread session allowance: kinds the user accepted for the session.
+        self._allowed: set[str] = set()
+        self._mode = ChatMode.SUPERVISED
+        self._thread_id: str | None = None
+        self._turn_id: str | None = None
+        self._interrupting = False
+        self._compacting = False
+        self._error: str | None = None
+        # Child thread id to the subagent call that started it.
+        self._children: dict[str, str] = {}
+        self._open_subagents: set[str] = set()
+        self._phases: dict[str, str] = {}
+        self._buffers: dict[str, str] = {}
+        self._streamed: dict[str, str] = {}
+        self._final_items: list[str] = []
+        self._final_texts: set[str] = set()
+        self._plans: dict[str, str] = {}
+        self._file_kinds: dict[str, dict[str, Any]] = {}
+        self._denials: dict[str, str] = {}
+        self._goal: tuple[str, str] = _NO_GOAL
+        self._rate_limits: dict[str, Any] | None = None
+        self._mcp_name = ""
+        self._mcp_failed: set[str] = set()
+        self._background: set[asyncio.Task[None]] = set()
+
+    async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+        """Start ``codex app-server`` and initialize it (T3 ``codexAppServerArgs``, ``buildCodexInitializeParams``).
+
+        Args:
+            cwd: The process's working folder.
+            env: The process environment.
+
+        Raises:
+            CodexRpcError: When the binary is missing or initialize fails.
+        """
+        binary = self._binary or find_codex()
+        if binary is None:
+            raise CodexRpcError("the codex CLI is not installed")
+        self._proc = await asyncio.create_subprocess_exec(
+            binary,
+            "app-server",
+            "-c",
+            "thread_unload_delay_secs=0",
+            cwd=str(cwd),
+            env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            start_new_session=True,
+            limit=_STDOUT_LIMIT,
+        )
+        self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
+        await self._request(
+            "initialize",
+            {
+                "clientInfo": {"name": _CLIENT_NAME, "title": _CLIENT_NAME, "version": "1"},
+                "capabilities": {"experimentalApi": True},
+            },
+            _INITIALIZE_TIMEOUT_SECONDS,
+        )
+        await self._send({"method": "initialized"})
+
+    async def _send(self, message: dict[str, Any]) -> None:
+        """Write one message to the app-server.
+
+        Args:
+            message: The JSON-RPC message.
+
+        Raises:
+            CodexRpcError: When the process is gone.
+        """
+        if self._proc is None or self._proc.stdin is None or self._proc.returncode is not None:
+            raise CodexRpcError("the codex app-server is not running")
+        async with self._write_lock:
+            try:
+                self._proc.stdin.write(json.dumps(message).encode() + b"\n")
+                await self._proc.stdin.drain()
+            except (ConnectionError, RuntimeError) as exc:
+                raise CodexRpcError("the codex app-server closed its input") from exc
+
+    async def _request(self, method: str, params: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS) -> Any:
+        """Send a request and wait for its result.
+
+        Args:
+            method: The method.
+            params: The params.
+            wait: Seconds to wait.
+
+        Returns:
+            The result.
+
+        Raises:
+            CodexRpcError: On an error answer or when the process ends.
+        """
+        self._next_id += 1
+        rpc_id = self._next_id
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._waiters[rpc_id] = future
+        try:
+            await self._send({"id": rpc_id, "method": method, "params": params})
+            return await asyncio.wait_for(future, wait)
+        except TimeoutError as exc:
+            raise CodexRpcError(f"{method} timed out") from exc
+        finally:
+            self._waiters.pop(rpc_id, None)
+
+    async def _read_stdout(self) -> None:
+        """Route every app-server line until the process closes stdout."""
+        assert self._proc is not None
+        assert self._proc.stdout is not None
+        try:
+            async for line in self._proc.stdout:
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(message, dict):
+                    await self._route(message)
+        finally:
+            for future in self._waiters.values():
+                if not future.done():
+                    future.set_exception(CodexRpcError("the codex app-server stopped"))
+            self._events.put_nowait(_EOF)
+
+    async def _read_stderr(self) -> None:
+        """Keep the tail of stderr for the error message."""
+        assert self._proc is not None
+        assert self._proc.stderr is not None
+        async for line in self._proc.stderr:
+            self._stderr += line
+            del self._stderr[:-_STDERR_TAIL]
+
+    async def _route(self, message: dict[str, Any]) -> None:
+        """Dispatch one message: a response, a server request or a notification.
+
+        Args:
+            message: The parsed message.
+        """
+        method = message.get("method")
+        raw_params = message.get("params")
+        params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
+        if method is None:
+            future = self._waiters.get(message.get("id"))  # type: ignore[arg-type]
+            if future is not None and not future.done():
+                if "error" in message:
+                    error = message["error"] or {}
+                    future.set_exception(CodexRpcError(str(error.get("message") or error)))
+                else:
+                    future.set_result(message.get("result"))
+        elif "id" in message:
+            await self._on_server_request(message["id"], str(method), params)
+        else:
+            self._on_notification(str(method), params)
+
+    def _emit(self, event: ProviderEvent) -> None:
+        """Queue one event for ``run_turn``.
+
+        Args:
+            event: The event.
+        """
+        self._events.put_nowait(event)
+
+    def _on_notification(self, method: str, params: dict[str, Any]) -> None:
+        """Turn a notification into chat events.
+
+        A subagent's child thread reports on its own thread id; its events
+        carry the spawning call as ``parent_call_id`` and never end the turn.
+
+        Args:
+            method: The notification method.
+            params: Its params.
+        """
+        thread = params.get("threadId")
+        parent = self._children.get(thread) if isinstance(thread, str) else None
+        if thread not in (None, self._thread_id) and parent is None:
+            return
+        raw_item = params.get("item")
+        item: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
+        if method == "item/agentMessage/delta" and params.get("delta"):
+            self._on_text_delta(str(params.get("itemId")), str(params["delta"]), parent)
+        elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta") and params.get("delta"):
+            # ReasoningDelta has no parent field, so a child's reasoning would mix into the root's.
+            if parent is None:
+                self._emit(ReasoningDelta(str(params["delta"])))
+        elif method == "item/commandExecution/outputDelta" and params.get("delta"):
+            self._emit(ToolOutputDelta(str(params.get("itemId")), str(params["delta"])))
+        elif method == "item/plan/delta" and parent is None:
+            item_id = str(params.get("itemId"))
+            self._plans[item_id] = self._plans.get(item_id, "") + str(params.get("delta") or "")
+        elif method == "item/started":
+            self._on_item_started(item, parent)
+        elif method == "item/completed":
+            self._on_item_completed(item, parent)
+        elif method == "item/autoApprovalReview/completed":
+            review = params.get("review") or {}
+            rationale = str(review.get("rationale") or "").strip()
+            if review.get("status") == "denied" and params.get("targetItemId") and rationale:
+                self._denials[str(params["targetItemId"])] = f"Auto-review denied this command: {rationale}"
+        elif parent is not None:
+            if method == "turn/completed":
+                status = (params.get("turn") or {}).get("status")
+                self._finish_subagent(parent, "", status == "failed")
+        else:
+            self._on_root_notification(method, params)
+
+    def _on_root_notification(self, method: str, params: dict[str, Any]) -> None:
+        """Handle a root-thread notification that is not about one item.
+
+        Args:
+            method: The notification method.
+            params: Its params.
+        """
+        if method == "turn/plan/updated":
+            steps = tuple(
+                PlanStep(
+                    str(step.get("step") or "").strip() or f"Step {index + 1}",
+                    _PLAN_STATUSES.get(str(step.get("status")), "pending"),
+                )
+                for index, step in enumerate(params.get("plan") or [])
+            )
+            self._emit(PlanUpdated(steps, str(params.get("explanation") or "")))
+        elif method == "thread/tokenUsage/updated":
+            usage = params.get("tokenUsage") or {}
+            last = usage.get("last") or {}
+            self._emit(
+                UsageUpdated(
+                    max(0, int(last.get("totalTokens") or 0)),
+                    usage.get("modelContextWindow"),
+                    max(0, int(last.get("inputTokens") or 0)),
+                    max(0, int(last.get("cachedInputTokens") or 0)),
+                    max(0, int(last.get("outputTokens") or 0)),
+                    max(0, int(last.get("reasoningOutputTokens") or 0)),
+                )
+            )
+        elif method == "error":
+            error = params.get("error") or {}
+            if params.get("willRetry"):
+                self._emit(_retry_notice(error))
+            else:
+                details = str(error.get("additionalDetails") or "").strip()
+                self._error = details or str(error.get("message") or "the turn failed")
+        elif method == "hook/completed" and params.get("turnId") is not None:
+            self._on_hook(params.get("run") or {})
+        elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
+            name = str(params.get("name") or "")
+            # T3 skips process-wide reports (no thread) and its own server; Codex repeats a failure per
+            # thread load, so each server reports once.
+            if params.get("threadId") is not None and name and name not in (self._mcp_name, *self._mcp_failed):
+                self._mcp_failed.add(name)
+                error = str(params.get("error") or "").strip()
+                self._emit(Notice("warning", f"MCP server {name} failed to start" + (f": {error}" if error else ".")))
+        elif method == "account/rateLimits/updated" and isinstance(params.get("rateLimits"), dict):
+            self._on_rate_limits(params["rateLimits"])
+        elif method == "thread/goal/updated":
+            for event in self._goal_change(_goal_of(params.get("goal"))):
+                self._emit(event)
+        elif method == "thread/goal/cleared":
+            for event in self._goal_change(None):
+                self._emit(event)
+        elif method == "turn/started":
+            turn_id = (params.get("turn") or {}).get("id")
+            # T3 adopts the turn `thread/compact/start` opens, which its response does not name.
+            if self._compacting and self._turn_id is None and turn_id:
+                self._turn_id = str(turn_id)
+                if self._interrupting:
+                    self._spawn(self._send_interrupt(self._turn_id))
+        elif method == "turn/completed":
+            self._on_turn_completed(params.get("turn") or {})
+
+    def _on_rate_limits(self, update: dict[str, Any]) -> None:
+        """Report the account windows that a rate-limit update changed (T3 ``codexRateLimitsToUpdate``).
+
+        Args:
+            update: The notification's ``rateLimits``.
+        """
+        previous = _rate_limit_windows(self._rate_limits)
+        self._rate_limits = _merge_rate_limits(self._rate_limits, update)
+        # Token ticks repeat the cached limits, so only a changed window is news.
+        windows = tuple(window for window in _rate_limit_windows(update) if window not in previous)
+        if windows:
+            self._emit(UsageLimitsUpdated(windows))
+
+    def _on_hook(self, run: dict[str, Any]) -> None:
+        """Report a hook's warnings and its stop reason (T3's ``hook/completed`` handler).
+
+        Args:
+            run: The hook run.
+        """
+
+        def text(kind: str) -> str:
+            """Join the run's entries of one kind.
+
+            Args:
+                kind: ``warning`` or ``stop``.
+
+            Returns:
+                The plain entry texts, one per line.
+            """
+            entries = [_ANSI.sub("", str(entry.get("text") or "")).strip() for entry in run.get("entries") or []]
+            kinds = [entry.get("kind") for entry in run.get("entries") or []]
+            return "\n".join(
+                entry for entry, entry_kind in zip(entries, kinds, strict=True) if entry_kind == kind and entry
+            )
+
+        source = f" ({run['source']})" if run.get("source") is not None else ""
+        label = f"{run.get('eventName')} hook{source}"
+        if warning := text("warning"):
+            self._emit(Notice("warning", f"{label}: {warning}"))
+        if run.get("status") == "stopped" and (reason := text("stop")):
+            self._emit(Notice("info", f"{label}: {reason}"))
+
+    def _on_text_delta(self, item_id: str, delta: str, parent: str | None) -> None:
+        """Stream assistant text (T3's ``item/agentMessage/delta`` handler).
+
+        Args:
+            item_id: The message item.
+            delta: The new text.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        phase = self._phases.get(item_id)
+        self._buffers[item_id] = self._buffers.get(item_id, "") + delta
+        # T3: after a retry, a tagged final answer may repeat one already shown, so it waits for completion.
+        first = self._final_items[0] if self._final_items else item_id
+        if parent is None and phase == "final_answer" and (self._final_texts or first != item_id):
+            return
+        self._streamed[item_id] = self._streamed.get(item_id, "") + delta
+        self._emit(TextDelta(delta, _text_phase(phase), parent))
+
+    def _on_item_started(self, item: dict[str, Any], parent: str | None) -> None:
+        """Handle ``item/started``.
+
+        Args:
+            item: The started item.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        kind = item.get("type")
+        item_id = str(item.get("id"))
+        if kind == "agentMessage":
+            if item.get("phase") is not None:
+                self._phases[item_id] = str(item["phase"])
+            if parent is None and item.get("phase") in (None, "final_answer") and item_id not in self._final_items:
+                self._final_items.append(item_id)
+        elif kind == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+            prompt = str(item.get("prompt") or "")
+            title = prompt or "Subagent"
+            self._open_subagents.add(item_id)
+            self._emit(
+                ToolStarted(
+                    item_id, "spawnAgent", title, {"prompt": prompt, "model": item.get("model")}, "subagent", parent
+                )
+            )
+        elif kind == "subAgentActivity":
+            self._on_subagent_activity(item, parent)
+        elif kind in _TOOL_ITEMS:
+            if kind == "fileChange":
+                self._file_kinds[item_id] = {
+                    str(change.get("path")): change.get("kind") for change in item.get("changes") or []
+                }
+            self._emit(_tool_started(item, parent))
+
+    def _on_item_completed(self, item: dict[str, Any], parent: str | None) -> None:
+        """Handle ``item/completed``.
+
+        Args:
+            item: The completed item.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        kind = item.get("type")
+        item_id = str(item.get("id"))
+        if kind == "agentMessage":
+            self._on_text_completed(item, parent)
+        elif kind == "plan" and parent is None:
+            text = str(item.get("text") or self._plans.pop(item_id, ""))
+            if text.strip():
+                self._emit(ProposedPlan(text))
+        elif kind == "contextCompaction" and parent is None:
+            self._emit(ContextCompacted("manual" if self._compacting else "auto"))
+        elif kind == "collabAgentToolCall":
+            self._on_collab_completed(item, parent)
+        elif kind == "subAgentActivity":
+            self._on_subagent_activity(item, parent)
+        elif kind in _TOOL_ITEMS:
+            output, is_error = _tool_output(item)
+            denial = self._denials.pop(item_id, None)
+            if item.get("status") == "declined" and denial and not output:
+                output = denial
+            changes = _file_changes(item) if kind == "fileChange" else ()
+            exit_code = item.get("exitCode") if isinstance(item.get("exitCode"), int) else None
+            self._emit(ToolFinished(item_id, output, is_error, changes, exit_code))
+
+    def _on_text_completed(self, item: dict[str, Any], parent: str | None) -> None:
+        """Finish an assistant message (T3's ``agentMessage`` completion and retry dedupe).
+
+        Text Codex sent only in the completed item, or held back as a possible
+        retry, goes out here. A tagged final answer that repeats one already
+        shown is dropped.
+
+        Args:
+            item: The completed ``agentMessage`` item.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        item_id = str(item.get("id"))
+        if item.get("phase") is not None:
+            self._phases[item_id] = str(item["phase"])
+        phase = self._phases.get(item_id)
+        buffered = self._buffers.pop(item_id, "")
+        streamed = self._streamed.pop(item_id, "")
+        text = str(item.get("text") or buffered)
+        if parent is None and phase in (None, "final_answer"):
+            if item_id in self._final_items:
+                self._final_items.remove(item_id)
+            duplicate = bool(self._final_texts) and (
+                not text or (phase == "final_answer" and text in self._final_texts)
+            )
+            if text:
+                self._final_texts.add(text)
+            if duplicate:
+                return
+        rest = text[len(streamed) :] if text.startswith(streamed) else ""
+        if rest:
+            self._emit(TextDelta(rest, _text_phase(phase), parent))
+
+    def _on_collab_completed(self, item: dict[str, Any], parent: str | None) -> None:
+        """Track subagents from a finished ``collabAgentToolCall`` (T3 ``registerSubagentThread``, ``updateSubagentStates``).
+
+        Args:
+            item: The completed item.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        item_id = str(item.get("id"))
+        if item.get("tool") == "spawnAgent":
+            receivers = [str(thread) for thread in item.get("receiverThreadIds") or []]
+            for thread in receivers:
+                self._children[thread] = item_id
+            if not receivers:
+                self._finish_subagent(item_id, "", item.get("status") == "failed")
+        states = item.get("agentsStates") or {}
+        for thread, state in states.items() if isinstance(states, dict) else ():
+            call_id = self._children.get(thread)
+            status = (state or {}).get("status")
+            if call_id is not None and status in _SUBAGENT_DONE:
+                message = str((state or {}).get("message") or "")
+                self._finish_subagent(call_id, message, status in ("errored", "notFound"))
+
+    def _on_subagent_activity(self, item: dict[str, Any], parent: str | None) -> None:
+        """Track a subagent Codex reports as activity (T3 ``registerSubagentActivity``).
+
+        Args:
+            item: The ``subAgentActivity`` item.
+            parent: The subagent call, or ``None`` on the root thread.
+        """
+        thread = str(item.get("agentThreadId") or "")
+        kind = item.get("kind")
+        # T3: a fresh session sees an existing child only as interacted; a child can message its root.
+        resumed = kind == "interacted" and thread not in self._children and thread != self._thread_id
+        if kind == "started" or resumed:
+            if thread in self._children:
+                return
+            call_id = str(item.get("id"))
+            self._children[thread] = call_id
+            self._open_subagents.add(call_id)
+            path = str(item.get("agentPath") or "Subagent")
+            self._emit(ToolStarted(call_id, "subAgent", path, {"agentPath": path}, "subagent", parent))
+        elif kind in ("completed", "interrupted") and thread in self._children:
+            self._finish_subagent(self._children[thread], "", kind == "interrupted")
+
+    def _finish_subagent(self, call_id: str, output: str, is_error: bool) -> None:
+        """End a subagent call once.
+
+        Args:
+            call_id: The call that started the subagent.
+            output: The subagent's result text.
+            is_error: Whether it failed or stopped.
+        """
+        if call_id in self._open_subagents:
+            self._open_subagents.discard(call_id)
+            self._emit(ToolFinished(call_id, output, is_error))
+
+    def _goal_change(self, goal: tuple[str, str] | None) -> list[GoalUpdated]:
+        """Record the thread's goal.
+
+        Args:
+            goal: ``(objective, status)``, or ``None`` when no goal is set.
+
+        Returns:
+            One ``GoalUpdated`` when the goal changed, else nothing.
+        """
+        value = goal or _NO_GOAL
+        if value == self._goal:
+            return []
+        self._goal = value
+        return [GoalUpdated(*value)]
+
+    def _spawn(self, coroutine: Any) -> None:
+        """Run a request outside the stdout reader, which must stay free to read its answer.
+
+        Args:
+            coroutine: The coroutine to run.
+        """
+        task = asyncio.create_task(coroutine)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    def _on_turn_completed(self, turn: dict[str, Any]) -> None:
+        """End the turn (T3's ``turn/completed`` handler).
+
+        Args:
+            turn: The finished turn.
+        """
+        if self._turn_id is not None and turn.get("id") != self._turn_id:
+            return
+        if self._turn_id is None and self._compacting:
+            return
+        status = turn.get("status")
+        message = (turn.get("error") or {}).get("message") or self._error
+        if status == "interrupted" or (status == "completed" and self._interrupting):
+            event = TurnCompleted(self._thread_id, "interrupted")
+        elif status == "failed":
+            event = TurnCompleted(self._thread_id, "error", str(message or "the turn failed"))
+        else:
+            event = TurnCompleted(self._thread_id)
+        self._turn_id = None
+        self._interrupting = False
+        self._compacting = False
+        self._error = None
+        self._emit(event)
+
+    async def _on_server_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
+        """Answer at once, or ask the user (T3's ``handleServerRequest`` handlers).
+
+        Args:
+            rpc_id: The request id.
+            method: The request method.
+            params: Its params.
+        """
+        full_access = self._mode is ChatMode.FULL_ACCESS
+        reason = str(params.get("reason") or "")
+        if method in ("item/commandExecution/requestApproval", "execCommandApproval"):
+            # T3: under the granular Full access policy Codex still asks before commands it deems
+            # dangerous; network asks enforce the user's allowlist, so they still ask.
+            no_network = not params.get("networkApprovalContext") and not params.get("proposedNetworkPolicyAmendments")
+            if method == "item/commandExecution/requestApproval" and full_access and no_network:
+                await self._answer(rpc_id, {"decision": "accept"})
+                return
+            detail = _command_prompt(params)
+            await self._ask(rpc_id, method, params, "command", "Run a command", detail, reason, "command")
+        elif method in ("item/fileChange/requestApproval", "applyPatchApproval"):
+            kinds = self._file_kinds.get(str(params.get("itemId")))
+            legacy = params.get("fileChanges")
+            kinds = kinds if kinds is not None else legacy if isinstance(legacy, dict) else {}
+            detail = _file_change_prompt(kinds, str(params.get("grantRoot") or ""))
+            await self._ask(rpc_id, method, params, "file_change", "Change files", detail, reason, "file_change")
+        elif method == "item/permissions/requestApproval":
+            permissions = params.get("permissions") or {}
+            kind = _permissions_kind(permissions)
+            detail = _permissions_prompt(permissions)
+            await self._ask(rpc_id, method, params, kind, "Grant permissions", detail, reason, None)
+        elif method == "mcpServer/elicitation/request":
+            acceptance = elicitation_response(params, ApprovalDecision.ACCEPT)
+            if acceptance["action"] != "accept":
+                await self._answer(rpc_id, {"action": "cancel"})
+            elif full_access:
+                await self._answer(rpc_id, acceptance)
+            else:
+                title = f"Allow {params.get('serverName')}"
+                await self._ask(rpc_id, method, params, "mcp_tool", title, str(params.get("message") or ""), "", None)
+        elif method == "item/tool/requestUserInput":
+            questions, native = _questions(params.get("questions") or [])
+            request_id = str(rpc_id)
+            self._inputs[request_id] = _PendingInput(rpc_id, native)
+            self._emit(UserInputRequested(request_id, questions))
+        else:
+            await self._send({"id": rpc_id, "error": {"code": -32601, "message": f"{method} is not supported"}})
+
+    async def _ask(
+        self,
+        rpc_id: Any,
+        method: str,
+        params: dict[str, Any],
+        kind: ApprovalKind,
+        title: str,
+        detail: str,
+        reason: str,
+        allow_key: str | None,
+    ) -> None:
+        """Answer from the session allowance, or emit ``ApprovalRequested``.
+
+        Args:
+            rpc_id: The request id.
+            method: The request method.
+            params: Its params.
+            kind: The approval kind.
+            title: A short label.
+            detail: What the user approves: the command, the paths or the permissions.
+            reason: Codex's reason for the request.
+            allow_key: The session-allowance kind, or ``None`` when the request has none.
+        """
+        if allow_key is not None and allow_key in self._allowed:
+            await self._answer(rpc_id, self._response(method, params, ApprovalDecision.ACCEPT_FOR_SESSION))
+            return
+        request_id = str(rpc_id)
+        self._pending[request_id] = _Pending(rpc_id, method, params, allow_key)
+        self._emit(ApprovalRequested(request_id, kind, title, detail, params, reason))
+
+    @staticmethod
+    def _response(method: str, params: dict[str, Any], decision: ApprovalDecision) -> dict[str, Any]:
+        """Build the answer to an approval request.
+
+        Args:
+            method: The request method.
+            params: Its params.
+            decision: The user's answer.
+
+        Returns:
+            The JSON-RPC result.
+        """
+        if method in ("execCommandApproval", "applyPatchApproval"):
+            return {"decision": _LEGACY_DECISIONS[decision]}
+        if method == "mcpServer/elicitation/request":
+            return elicitation_response(params, decision)
+        if method == "item/permissions/requestApproval":
+            granted = decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION)
+            scope = "session" if decision is ApprovalDecision.ACCEPT_FOR_SESSION else "turn"
+            return {"permissions": params.get("permissions") if granted else {}, "scope": scope if granted else "turn"}
+        return {"decision": _V2_DECISIONS[decision]}
+
+    async def _answer(self, rpc_id: Any, result: dict[str, Any]) -> None:
+        """Send the result of a server request.
+
+        Args:
+            rpc_id: The request id.
+            result: The result.
+        """
+        await self._send({"id": rpc_id, "result": result})
+
+    async def _ensure_thread(self, config: SessionConfig) -> None:
+        """Start the process and open, resume or fork the thread, then roll it back.
+
+        A fork copies ``resume_id`` without its turns (T3 ``forkThread``), so
+        the old thread stays as it is; the rollback then runs on the fork.
+
+        Args:
+            config: The session config.
+        """
+        if self._proc is not None and self._proc.returncode is None and self._thread_id is not None:
+            return
+        await self.close()
+        self._reset()
+        self._mode = config.mode
+        self._mcp_name = config.mcp.name
+        env = {**codex_env(config.mcp.token), **config.env}
+        await self._start(config.cwd, env)
+        params: dict[str, Any] = {
+            "cwd": str(config.cwd),
+            "model": config.model,
+            "config": thread_config(config),
+            **({"developerInstructions": config.system_prompt} if config.system_prompt else {}),
+        }
+        if not config.resume_id:
+            result = await self._request("thread/start", {**params, "threadSource": "user"})
+            self._thread_id = str(result["thread"]["id"])
+            return
+        try:
+            if config.fork:
+                source = {"threadId": config.resume_id, "excludeTurns": True}
+                result = await self._request("thread/fork", {**source, **params, **load_permissions(config.mode)})
+            else:
+                result = await self._request(
+                    "thread/resume", {"threadId": config.resume_id, **params, **load_permissions(config.mode)}
+                )
+            self._thread_id = str(result["thread"]["id"])
+            if config.rollback_turns > 0:
+                await self._revert(config.rollback_turns)
+        except CodexRpcError as exc:
+            raise CodexResumeError(str(exc)) from exc
+
+    async def _revert(self, turns: int) -> None:
+        """Drop the thread's last turns (T3 ``revertCodexThread``).
+
+        Args:
+            turns: How many of the newest turns to drop.
+
+        Raises:
+            CodexRpcError: When the history pages repeat a cursor, or the thread has fewer turns.
+        """
+        remaining = turns
+        before: str | None = None
+        cursor: str | None = None
+        seen: set[str | None] = set()
+        while remaining > 0:
+            if cursor in seen:
+                raise CodexRpcError("Thread history pagination repeated a cursor.")
+            seen.add(cursor)
+            page = await self._request(
+                "thread/turns/list",
+                {
+                    "threadId": self._thread_id,
+                    "cursor": cursor,
+                    "limit": min(remaining, 100),
+                    "sortDirection": "desc",
+                    "itemsView": "summary",
+                },
+            )
+            for turn in page.get("data") or []:
+                before = str(turn["id"])
+                remaining -= 1
+                if remaining == 0:
+                    break
+            cursor = page.get("nextCursor")
+            if cursor is None:
+                break
+        if remaining > 0 or before is None:
+            raise CodexRpcError(f"The thread has fewer than {turns} turns.")
+        result = await self._request("thread/revert", {"threadId": self._thread_id, "beforeTurnId": before})
+        thread = (result or {}).get("thread") or {}
+        self._thread_id = str(thread.get("id") or self._thread_id)
+
+    def _turn_params(self, config: SessionConfig, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """Build ``turn/start`` params (T3 ``buildCodexTurnStartParams``).
+
+        Args:
+            config: The session config.
+            items: The user input.
+
+        Returns:
+            The params.
+        """
+        effort = config.options.effort
+        tier = config.options.service_tier or ("fast" if config.options.fast_mode else None)
+        return {
+            "threadId": self._thread_id,
+            "input": items,
+            "cwd": str(config.cwd),
+            "model": config.model,
+            # T3: some providers reject `detailed`; `auto` is safe everywhere.
+            "summary": "auto",
+            **turn_permissions(config.mode),
+            **({"effort": effort} if effort else {}),
+            **({"serviceTier": tier} if tier else {}),
+            # T3: Codex supplies its own mode instructions; send both modes to clear Plan on exit.
+            "collaborationMode": {
+                "mode": config.interaction_mode,
+                "settings": {"model": config.model, **({"reasoning_effort": effort} if effort else {})},
+            },
+        }
+
+    async def _start_turn(self, config: SessionConfig, items: list[dict[str, Any]]) -> None:
+        """Start a turn and remember its id.
+
+        Args:
+            config: The session config.
+            items: The user input.
+        """
+        result = await self._request("turn/start", self._turn_params(config, items))
+        self._turn_id = str(result["turn"]["id"])
+        # An interrupt can arrive before Codex names the turn.
+        if self._interrupting:
+            await self._send_interrupt(self._turn_id)
+
+    async def _goal_turn(
+        self, command: str, objective: str
+    ) -> tuple[list[GoalUpdated], str | None, list[dict[str, Any]] | None]:
+        """Run a ``/goal`` command (T3 ``runGoalCommand``).
+
+        The goal events go back to ``run_turn`` and not to the queue, so they
+        come before the events of the turn the command starts.
+
+        Args:
+            command: ``show``, ``clear``, ``pause``, ``resume`` or ``set``.
+            objective: The new objective for ``set``.
+
+        Returns:
+            The goal events, the reply text, and the input of the turn to start;
+            ``None`` input means the command needs no turn.
+
+        Raises:
+            CodexRpcError: When the objective is too long or a goal request fails.
+        """
+        if command == "set" and len(objective) > _MAX_GOAL_CHARS:
+            raise CodexRpcError(f"the goal has {len(objective)} characters; the limit is {_MAX_GOAL_CHARS}")
+        thread = {"threadId": self._thread_id}
+        current = _goal_of((await self._request("thread/goal/get", thread) or {}).get("goal"))
+        events = self._goal_change(current)
+        if command == "show":
+            if current is None:
+                return events, "No goal is set.", None
+            return events, f"Goal {current[1].replace('_', ' ')}: {current[0]}", None
+        if command == "clear":
+            cleared = (await self._request("thread/goal/clear", thread) or {}).get("cleared")
+            return events + self._goal_change(None), (None if cleared else "No goal is set."), None
+        if current is None and command != "set":
+            return events, "No goal is set.", None
+        if command == "pause":
+            result = await self._request("thread/goal/set", {**thread, "status": "paused"})
+            return events + self._goal_change(_goal_of((result or {}).get("goal"))), None, None
+        if command == "set":
+            if current is not None:
+                await self._request("thread/goal/clear", thread)
+            # T3: keep it paused until our turn starts, so Codex cannot start one first.
+            result = await self._request("thread/goal/set", {**thread, "objective": objective, "status": "paused"})
+            events += self._goal_change(_goal_of((result or {}).get("goal")))
+            # T3: a bare objective gets echoed back, and Codex rejects a create_goal for a goal that exists.
+            text = f"This thread's goal is already set. Do not call create_goal. Start working on it now: {objective}"
+            return events, None, turn_input(text)
+        return events, None, []
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Send one user message and stream the turn's events.
+
+        ``/compact`` compacts the thread and ``/goal`` runs a goal command, as in T3.
+
+        Args:
+            config: The session config.
+            prompt: The user's message.
+
+        Yields:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
+        try:
+            await self._ensure_thread(config)
+            self._mode = config.mode
+            self._final_items.clear()
+            self._final_texts.clear()
+            goal = goal_command(prompt, config.attachments)
+            if goal is not None:
+                goal_events, reply, items = await self._goal_turn(*goal)
+                if items is None:
+                    for event in goal_events:
+                        yield event
+                    if reply:
+                        yield TextDelta(reply, "final")
+                    yield TurnCompleted(self._thread_id)
+                    return
+                await self._start_turn(config, items)
+                result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
+                for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
+                    yield event
+            elif not config.attachments and prompt.strip().lower() == "/compact":
+                self._compacting = True
+                await self._request("thread/compact/start", {"threadId": self._thread_id})
+            else:
+                await self._start_turn(config, turn_input(prompt, config.attachments))
+        except (CodexRpcError, OSError, KeyError, TypeError) as exc:
+            failed = isinstance(exc, CodexResumeError)
+            resume_id = None if failed else self._thread_id or config.resume_id
+            yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            return
+        while True:
+            event = await self._events.get()
+            if event is _EOF:
+                await self._wait_exit()
+                yield TurnCompleted(self._thread_id, "error", self._failure("the codex app-server stopped"))
+                return
+            yield event
+            if isinstance(event, TurnCompleted):
+                return
+
+    def _failure(self, reason: str) -> str:
+        """Add the stderr tail to a failure reason.
+
+        Args:
+            reason: The failure.
+
+        Returns:
+            The reason, with the last stderr line when there is one.
+        """
+        tail = self._stderr.decode(errors="replace").strip().splitlines()
+        return f"{reason}: {tail[-1]}" if tail else reason
+
+    async def _wait_exit(self) -> None:
+        """Give a dying process a moment to exit so its stderr is read."""
+        if self._proc is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._proc.wait(), _STOP_GRACE_SECONDS)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.gather(*self._tasks[1:], return_exceptions=True), _STOP_GRACE_SECONDS)
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Answer an ``ApprovalRequested`` event; ``CANCEL`` also interrupts the turn.
+
+        Args:
+            request_id: The event's request id.
+            decision: The user's answer.
+        """
+        pending = self._pending.pop(request_id, None)
+        if pending is None:
+            return
+        if decision is ApprovalDecision.ACCEPT_FOR_SESSION and pending.allow_key is not None:
+            self._allowed.add(pending.allow_key)
+        with contextlib.suppress(CodexRpcError):
+            await self._answer(pending.rpc_id, self._response(pending.method, pending.params, decision))
+        if decision is ApprovalDecision.CANCEL:
+            await self.interrupt()
+
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+        """Answer a ``UserInputRequested`` event (T3 ``toCodexUserInputAnswers``).
+
+        Args:
+            request_id: The event's request id.
+            answers: Question id to the picked labels or the typed text.
+        """
+        pending = self._inputs.pop(request_id, None)
+        if pending is None:
+            return
+        native = {
+            pending.native_ids[question]: {"answers": [str(value) for value in values]}
+            for question, values in answers.items()
+            if question in pending.native_ids
+        }
+        with contextlib.suppress(CodexRpcError):
+            await self._answer(pending.rpc_id, {"answers": native})
+
+    async def steer(self, text: str) -> bool:
+        """Add a user message to the running turn with ``turn/steer`` (T3 ``steerTurn``).
+
+        Args:
+            text: The message.
+
+        Returns:
+            Whether Codex took it; ``False`` when no turn runs.
+        """
+        if self._turn_id is None or self._thread_id is None or self._compacting:
+            return False
+        params = {
+            "threadId": self._thread_id,
+            "expectedTurnId": self._turn_id,
+            "clientUserMessageId": str(uuid.uuid4()),
+            "input": turn_input(text),
+        }
+        try:
+            await self._request("turn/steer", params)
+        except CodexRpcError:
+            return False
+        return True
+
+    async def _send_interrupt(self, turn_id: str) -> None:
+        """Ask Codex to stop a turn.
+
+        Args:
+            turn_id: The turn.
+        """
+        with contextlib.suppress(CodexRpcError):
+            await self._request("turn/interrupt", {"threadId": self._thread_id, "turnId": turn_id})
+
+    async def interrupt(self) -> None:
+        """Stop the current turn with ``turn/interrupt``."""
+        self._interrupting = True
+        if self._turn_id is not None:
+            await self._send_interrupt(self._turn_id)
+
+    async def close(self) -> None:
+        """Kill the app-server's process group. Safe to call twice."""
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGTERM)
+            try:
+                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                await proc.wait()
+        tasks = [*self._tasks, *self._background]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks = []
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
+
+        Returns:
+            The models, or ``[]`` when the CLI is missing or fails.
+        """
+        models: list[ProviderModel] = []
+        try:
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
+                await self._start(Path(folder), codex_env())
+                cursor: str | None = None
+                while True:
+                    result = await self._request("model/list", {"cursor": cursor} if cursor else {})
+                    models.extend(
+                        ProviderModel(str(row["model"]), str(row.get("displayName") or row["model"]))
+                        for row in result.get("data") or []
+                    )
+                    cursor = result.get("nextCursor")
+                    if not cursor:
+                        break
+        except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
+            return []
+        finally:
+            await self.close()
+        return models
+
+
+class _CodexFactory:
+    """The ``codex-cli`` provider module hooks."""
+
+    provider_id = PROVIDER_ID
+    label = "Codex"
+    binary = "codex"
+    capabilities = frozenset(
+        {"attachments", "effort", "fast_mode", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
+    )
+
+    def available(self) -> bool:
+        """Return whether ``codex`` is on this host.
+
+        Returns:
+            Whether the binary was found.
+        """
+        return find_codex() is not None
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Return the CLI's models from ``model/list``.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        return await CodexChatSession().list_models()
+
+    def create(self) -> CodexChatSession:
+        """Return a new session.
+
+        Returns:
+            The session.
+        """
+        return CodexChatSession()
+
+
+PROVIDER = _CodexFactory()

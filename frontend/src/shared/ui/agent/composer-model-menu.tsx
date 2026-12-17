@@ -4,6 +4,8 @@ import * as React from "react";
 import { Collapsible } from "radix-ui";
 import {
   MENU_GROUP_LABELS,
+  isHostCliModelId,
+  menuListable,
   menuModelGroup,
   menuPickState,
   RETIRED_AUTO_MODEL,
@@ -166,14 +168,14 @@ export function ComposerModelMenu({
   }, []);
 
   const available = React.useMemo(
-    () => (allModels ?? models)?.filter((m) => m.available !== false && supportsEffortSlider(m)) ??
-      (catalog?.models ?? []).filter((m) => m.available && supportsEffortSlider(m)),
+    () => (allModels ?? models)?.filter((m) => m.available !== false && menuListable(m)) ??
+      (catalog?.models ?? []).filter((m) => m.available && menuListable(m)),
     [allModels, models, catalog],
   );
   const sourceModels = allModels ?? models ?? catalog?.models;
-  const listed = sourceModels?.filter(supportsEffortSlider);
+  const listed = sourceModels?.filter(menuListable);
   const savedModel = sourceModels?.find((m) => m.value === savedValue);
-  const unsupported = !!savedModel && !supportsEffortSlider(savedModel);
+  const unsupported = !!savedModel && !menuListable(savedModel);
   // A saved pick the live catalog no longer lists (a withdrawn model) would
   // name a dead id on the chip. Only judged against a loaded, non-empty
   // catalog so a gateway outage never wipes a valid pick. A pick from the
@@ -191,7 +193,7 @@ export function ComposerModelMenu({
   // metadata. A gateway that flags none falls back to the plain list rather
   // than an empty menu.
   const featured = React.useMemo(() => {
-    if (models) return models.filter((m) => m.available !== false && supportsEffortSlider(m));
+    if (models) return models.filter((m) => m.available !== false && menuListable(m));
     const rows = available.filter((m) => m.featured);
     return rows.length ? rows : available.slice(0, FALLBACK_LIST_CAP);
   }, [models, available]);
@@ -244,7 +246,11 @@ export function ComposerModelMenu({
       cancelled = true;
     };
   }, [effective, hasFastControl]);
-  const fastShown = !!onFastChange && fastCheck?.model === effective && fastCheck.supported;
+  // A local CLI row says itself whether its CLI takes fast mode.
+  const fastShown =
+    !!onFastChange &&
+    ((isHostCliModelId(effective) && current?.supports_fast === true) ||
+      (fastCheck?.model === effective && fastCheck.supported));
   // OpenRouter rows carry no fast flag; the async check decides once it answers for this model.
   const fastRefused = fastCheck?.model === effective && !fastCheck.supported;
   React.useEffect(() => {
@@ -293,7 +299,11 @@ export function ComposerModelMenu({
     ) {
       onEffortChange(null);
     }
-    if (fast && !target?.startsWith("openrouter/")) onFastChange?.(false);
+    const targetRow = available.find((m) => m.value === target);
+    const keepsFast =
+      isHostCliModelId(target) && targetRow?.supports_fast === true;
+    if (fast && !target?.startsWith("openrouter/") && !keepsFast)
+      onFastChange?.(false);
     if (ultrafast && !target?.startsWith("openrouter/")) onUltrafastChange?.(false);
   };
 

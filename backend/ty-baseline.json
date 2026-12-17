@@ -3641,19 +3641,19 @@
       {
         "rule": "missing-attribute",
         "startColumn": 8,
-        "endColumn": 106,
+        "endColumn": 101,
         "lineCount": 1
       },
       {
         "rule": "missing-attribute",
         "startColumn": 17,
-        "endColumn": 114,
+        "endColumn": 109,
         "lineCount": 1
       },
       {
         "rule": "missing-attribute",
         "startColumn": 8,
-        "endColumn": 106,
+        "endColumn": 101,
         "lineCount": 1
       },
       {
@@ -3677,8 +3677,8 @@
       {
         "rule": "missing-attribute",
         "startColumn": 8,
-        "endColumn": 26,
-        "lineCount": 3
+        "endColumn": 114,
+        "lineCount": 1
       }
     ],
     "core/api/tests/test_generalist_persistence.py": [

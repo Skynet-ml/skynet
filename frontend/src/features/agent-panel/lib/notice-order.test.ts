@@ -1,0 +1,58 @@
+/** Tests for where a CLI's notices show in a turn, and when a retry reads as recovered. */
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import type { AgentMessage, AgentToolCall, ProviderNotice } from "@/shared/ui/agent/types";
+
+const { noticeRecovered, noticesBeforeCalls, trailingNotices } = await import("./notice-order.ts");
+
+const call = (id: string, startedAt: number, payload?: Record<string, unknown>): AgentToolCall => ({
+  id,
+  tool: "Bash",
+  reason: "",
+  status: "done",
+  startedAt,
+  endedAt: startedAt + 1,
+  payload,
+});
+const notice = (kind: string, at: number | undefined, level: ProviderNotice["level"] = "warning"): ProviderNotice => ({
+  level,
+  kind,
+  message: kind,
+  retryInS: null,
+  at,
+});
+
+test("a notice goes before the first top-level call that started after it", () => {
+  const early = notice("retry", 150);
+  const late = notice("rate_limit", 500);
+  const unknown = notice("retry", undefined);
+  const message: AgentMessage = {
+    role: "assistant",
+    content: "",
+    toolCalls: [call("a", 100), call("child", 200, { parentId: "b" }), call("b", 300)],
+    notices: [early, late, unknown],
+  };
+  const before = noticesBeforeCalls([message]);
+  // The subagent's own call never takes a notice; its parent does.
+  assert.deepEqual([...before.keys()], ["b"]);
+  assert.deepEqual(before.get("b"), [early]);
+  assert.deepEqual(trailingNotices(message), [late, unknown]);
+});
+
+test("a retry reads as recovered once the turn goes on, but not after a later error", () => {
+  const retry = notice("retry", 100);
+  const base: AgentMessage = { role: "assistant", content: "", notices: [retry] };
+  assert.equal(noticeRecovered(retry, base, true), false);
+  assert.equal(noticeRecovered(retry, { ...base, toolCalls: [call("a", 120)] }, true), true);
+  assert.equal(noticeRecovered(retry, { ...base, content: "Done." }, false), true);
+  assert.equal(noticeRecovered(retry, { ...base, content: "Done." }, true), false);
+  const failed = { ...base, content: "Done.", notices: [retry, notice("error", 130, "error")] };
+  assert.equal(noticeRecovered(retry, failed, false), false);
+  const again = { ...base, toolCalls: [call("a", 120)], notices: [retry, notice("retry", 110)] };
+  assert.equal(noticeRecovered(retry, again, false), false);
+  // Only a retry can recover.
+  const limit = notice("rate_limit", 100);
+  assert.equal(noticeRecovered(limit, { ...base, notices: [limit], content: "Done." }, false), false);
+});

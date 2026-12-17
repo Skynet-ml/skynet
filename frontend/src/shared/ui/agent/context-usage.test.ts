@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CONTEXT_DOTS, contextUsage, dotColor, litDots } from "./context-usage.ts";
+import { CONTEXT_DOTS, breakdownLines, contextUsage, dotColor, litDots } from "./context-usage.ts";
 
 test("contextUsage rounds percent and thousands", () => {
   assert.deepEqual(contextUsage(84_400, 200_000), { usage: 42, usedK: 84, windowK: 200 });
@@ -35,4 +35,17 @@ test("dotColor steps to warning at 80% and to destructive at 95%", () => {
   assert.equal(dotColor(94), "var(--warning)");
   assert.equal(dotColor(95), "var(--destructive)");
   assert.equal(dotColor(100), "var(--destructive)");
+});
+
+test("breakdownLines lists input (with the cached part), output and cost, and skips unknown counts", () => {
+  const counts = { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 300, costUsd: 0.0123 };
+  assert.deepEqual(breakdownLines(counts), [
+    { line: "input_cached", tokens: 1200, cached: 800 },
+    { line: "output", tokens: 300 },
+    { line: "cost", usd: 0.0123 },
+  ]);
+  assert.deepEqual(breakdownLines({ ...counts, cachedInputTokens: 0, outputTokens: null, costUsd: null }), [
+    { line: "input", tokens: 1200 },
+  ]);
+  assert.deepEqual(breakdownLines(null), []);
 });

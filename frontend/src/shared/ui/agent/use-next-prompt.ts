@@ -8,6 +8,7 @@ import { useLocale } from "@/shared/providers";
 import {
   buildSuggestPayload,
   loadSuggestion,
+  providedSuggestion,
   saveSuggestion,
   switchedSuggestion,
   suggestSignature,
@@ -37,6 +38,8 @@ interface UseNextPromptOptions {
   disabled: boolean;
   /** Replaces the endpoint, for a host with its own access rules (the signed-out docs agent). */
   fetcher?: SuggestFetcher;
+  /** A suggestion the agent sent itself; while it has one, no fetch runs. */
+  provided?: string | null;
 }
 
 function browserStorage(): Storage | null {
@@ -65,6 +68,7 @@ export function useNextPrompt({
   streaming,
   disabled,
   fetcher,
+  provided,
 }: UseNextPromptOptions) {
   const { locale } = useLocale();
   const chat = chatId ?? null;
@@ -111,7 +115,9 @@ export function useNextPrompt({
     if (!messages?.length) sawTurn.current = false;
   }, [streaming, messages?.length]);
 
-  const due = Boolean(messages) && !streaming && !disabled && !draft.trim();
+  const hasProvided = Boolean(provided?.trim());
+  const [dismissedProvided, setDismissedProvided] = React.useState("");
+  const due = Boolean(messages) && !hasProvided && !streaming && !disabled && !draft.trim();
   React.useEffect(() => {
     const thread = messagesRef.current;
     if (!due || !thread || !sawTurn.current || fetched.current === signature) return;
@@ -134,12 +140,18 @@ export function useNextPrompt({
     return () => window.clearTimeout(timer);
   }, [due, signature, locale, model]);
 
-  const suggestion = visibleSuggestion(state, { signature, draft, streaming, disabled });
+  const suggestion = hasProvided
+    ? providedSuggestion(provided, { dismissed: dismissedProvided, draft, streaming, disabled })
+    : visibleSuggestion(state, { signature, draft, streaming, disabled });
   const dismiss = React.useCallback(() => {
+    if (hasProvided) {
+      setDismissedProvided(provided?.trim() ?? "");
+      return;
+    }
     if (!state) return;
     const next = { ...state, dismissed: true };
     setHeld({ chat, state: next });
     saveSuggestion(browserStorage(), chat, next);
-  }, [chat, state]);
+  }, [chat, state, hasProvided, provided]);
   return { suggestion, dismiss };
 }

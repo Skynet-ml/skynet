@@ -11,11 +11,15 @@ import { LEGACY_LOCALE_COOKIE, LOCALE_COOKIE, LOCALE_COOKIE_MAX_AGE } from "./lo
 import { registerHooks } from "node:module";
 
 const unifiedRunUrl = new URL("../types/unified-run.ts", import.meta.url).href;
+const chatModeUrl = new URL("./chat-mode.ts", import.meta.url).href;
+const messagesStub = `data:text/javascript,${encodeURIComponent("export const msg = (k) => k;")}`;
 
-// prefs.ts imports unified-run through the "@/" alias, which node cannot resolve alone.
+// prefs.ts imports unified-run and chat-mode through the "@/" alias, which node cannot resolve alone.
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/types/unified-run") return { shortCircuit: true, url: unifiedRunUrl };
+    if (specifier === "@/shared/lib/chat-mode") return { shortCircuit: true, url: chatModeUrl };
+    if (specifier === "@/shared/lib/messages") return { shortCircuit: true, url: messagesStub };
     return nextResolve(specifier, context);
   },
 });

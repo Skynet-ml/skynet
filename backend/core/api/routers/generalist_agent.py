@@ -31,7 +31,7 @@ from uuid import uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
@@ -43,8 +43,8 @@ from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
+from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
-from ...local.host_cli import is_host_cli_model
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
@@ -57,10 +57,12 @@ from ...service_gateway.agents.attachment_sandbox import (
 )
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
+from ...service_gateway.agents.cli_turn import AttachedFile, CliTurnSettings, get_subagent_stops
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
     CHAT_RULES_MAX_TOOLS,
+    LEGACY_TRUST_MODES,
     ThinkingTrail,
     TrustMode,
     WizardState,
@@ -71,6 +73,7 @@ from ...service_gateway.agents.generalist import (
     build_turn_lm,
     fallback_summary,
     get_approval_registry,
+    get_user_input_registry,
     run_generalist_agent,
 )
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
@@ -117,6 +120,7 @@ from .chat_media import (
     media_copy_bytes,
 )
 from .connectors import connector_secret
+from .local_runtime import require_local_mode
 from .setup_draft import (
     AGENT_SETUP_LEASE_SECONDS,
     SETUP_DRAFT_WRITE_TOOLS,
@@ -230,9 +234,20 @@ class GeneralistAgentRequest(BaseModel):
             "signature_code, metric_code, model_configured, staged_dataset_id}``."
         ),
     )
-    trust_mode: TrustMode = Field(
-        default="ask",
-        description="'ask' (confirm every mutation), 'auto_safe' (confirm destructive only), 'yolo' (never confirm).",
+    trust_mode: Annotated[
+        TrustMode,
+        BeforeValidator(
+            # A list or dict is not hashable; it must reach the Literal check, which gives a 422.
+            lambda value: LEGACY_TRUST_MODES.get(value, value) if isinstance(value, str) else value
+        ),
+    ] = Field(
+        default="supervised",
+        description=(
+            "The chat mode. 'supervised' (confirm every gated tool), 'auto_accept_edits' (confirm "
+            "commands and destructive tools only), 'auto' (confirm destructive tools only), "
+            "'full_access' (never confirm). It also sets a host CLI's own approvals. The legacy "
+            "'ask', 'auto_safe' and 'yolo' read as 'supervised', 'auto' and 'full_access'."
+        ),
     )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
@@ -308,6 +323,22 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Run this turn on the model's OpenRouter Ultrafast endpoint; it wins over fast mode. "
             "A model with no Ultrafast endpoint runs at the standard tier."
+        ),
+    )
+    interaction_mode: Literal["default", "plan"] = Field(
+        default="default",
+        description=(
+            "``plan`` asks a host CLI that supports plan mode to propose a plan and change nothing. "
+            "Other models ignore it."
+        ),
+    )
+    rollback_turns: int = Field(
+        default=0,
+        ge=0,
+        le=50,
+        description=(
+            "Drop this many of the latest turns from a host CLI's resumed session before this turn. "
+            "Models without rollback ignore it."
         ),
     )
     steer_key: str | None = Field(
@@ -404,7 +435,10 @@ class ConfirmApprovalRequest(BaseModel):
     approved: bool = Field(..., description="True to proceed with the tool, False to decline.")
     scope: ApprovalScope = Field(
         default="once",
-        description="'conversation' also allows this tool for the rest of the chat, when a chat rule may cover it.",
+        description=(
+            "'conversation' also allows this tool for the rest of the chat, when a chat rule may cover it. "
+            "'cancel' with approved=false declines a host CLI's request and stops its turn."
+        ),
     )
     note: str | None = Field(
         default=None,
@@ -417,6 +451,30 @@ class ConfirmApprovalResponse(BaseModel):
     """Ack for an approval confirm call."""
 
     resolved: bool
+
+
+# The answers to a host CLI's questions, from a ``user_input_request`` event.
+class AnswerInputRequest(BaseModel):
+    call_id: str = Field(
+        min_length=1, max_length=24, description="The ``request_id`` from the ``user_input_request`` event."
+    )
+    answers: dict[
+        Annotated[str, StringConstraints(max_length=200)],
+        Annotated[list[Annotated[str, StringConstraints(max_length=STEER_TEXT_MAX_CHARS)]], Field(max_length=50)],
+    ] = Field(
+        max_length=50,
+        description="Maps each question's ``id`` to the picked option labels, or to the user's own text.",
+    )
+
+
+# The subagent call is the ``tool_start`` event's ``id`` (kind ``subagent``) of a host CLI turn.
+class SubagentStopRequest(BaseModel):
+    call_id: str = Field(min_length=1, max_length=200, description="The subagent's ``tool_start`` id.")
+
+
+# T3's confirmed subagent outcome (``ProviderAdapterSubagentOutcome.status``).
+class SubagentStopResponse(BaseModel):
+    outcome: Literal["completed", "cancelled", "failed"]
 
 
 class SteerMessageRequest(BaseModel):
@@ -1495,6 +1553,8 @@ async def _wrap_with_persistence(
     turn_stats: dict[str, Any] | None = None
     plan: str | None = None
     thinking = ThinkingTrail()
+    # T3 stores each notice as a turn item, so a reload keeps its place among the calls.
+    notices: list[dict[str, Any]] = []
     allowed_tools: list[str] | None = None
     tool_schema_hashes: dict[str, str] | None = None
     wizard_state_after: dict[str, Any] = dict(wizard_state_before) if wizard_state_before else {}
@@ -1502,6 +1562,7 @@ async def _wrap_with_persistence(
     saved_message_id: int | None = None
     late_labels = False
     late_stats: dict[str, Any] | None = None
+    late_notices = False
     # Every write of this turn rewrites the row (see ``_write_activity``), so
     # the chat stays busy while any of its turns runs. Activity writes run in
     # threads that a cancel does not stop: this lock orders them, each write
@@ -1662,6 +1723,7 @@ async def _wrap_with_persistence(
                         ("stats", turn_stats),
                         ("plan", plan),
                         ("thinking", _labelled(thinking.rows())),
+                        ("notices", notices),
                     )
                     if value
                 }
@@ -1685,7 +1747,7 @@ async def _wrap_with_persistence(
             thinking.observe(event)
             if name == "pending_approval":
                 await _mark(ACTIVITY_APPROVAL)
-            elif name == "approval_resolved":
+            elif name in ("approval_resolved", "approval_expired"):
                 await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
@@ -1707,6 +1769,16 @@ async def _wrap_with_persistence(
                 if isinstance(raw_hashes, dict):
                     tool_schema_hashes = {str(k): str(v) for k, v in raw_hashes.items()}
                 # Internal envelope — never forward to the frontend.
+                continue
+            elif name == "cli_session":
+                # A fork reads the CLI session's turn index from the turn's user row.
+                if user_message_id is not None and job_store is not None:
+                    try:
+                        await _finish_in_thread(
+                            _save_late_metadata, job_store, user_message_id, {"cli_session": dict(data)}
+                        )
+                    except Exception:
+                        logger.exception("Failed to save the turn's CLI session index")
                 continue
             elif name == STEER_APPLIED_EVENT:
                 # The router stored the steer before the agent read it. The
@@ -1759,6 +1831,9 @@ async def _wrap_with_persistence(
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
                 late_stats = data["stats"]
+            elif name == "provider_notice":
+                notices.append({**data, "at": int(datetime.now(UTC).timestamp() * 1000)})
+                late_notices = late_notices or persisted
             yield event
     finally:
         try:
@@ -1767,6 +1842,8 @@ async def _wrap_with_persistence(
                 late["thinking"] = _labelled(thinking.rows())
             if late_stats:
                 late["stats"] = late_stats
+            if late_notices:
+                late["notices"] = notices
             if late and saved_message_id is not None and job_store is not None:
                 try:
                     await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
@@ -1891,6 +1968,27 @@ def _with_media_references(
         for row in references
     ]
     return "\n\n".join([user_message, *notes]) if notes else user_message
+
+
+def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMediaModel]) -> CliTurnSettings:
+    """Collect a host CLI turn's composer options and attached files.
+
+    Args:
+        engine: The database engine that holds the files.
+        req: The turn request.
+        media: The message's owned media rows, in order.
+
+    Returns:
+        The settings the CLI turn applies where its provider supports them.
+    """
+    data = load_media_data(engine, [row.id for row in media]) if media else {}
+    return CliTurnSettings(
+        effort=req.reasoning_effort,
+        fast_mode=req.fast_mode,
+        interaction_mode=req.interaction_mode,
+        rollback_turns=req.rollback_turns,
+        files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
+    )
 
 
 def _auto_review_sender(
@@ -2486,8 +2584,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 if req.media_ids
                 else []
             )
-            image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            # A host CLI reads every attached file from disk, so no file is a reference it cannot see.
+            image_rows, media_references = (
+                ([], []) if cli_turn else _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            )
             images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
+            cli_settings = await asyncio.to_thread(_cli_settings, engine, req, media) if cli_turn else None
             # Model routing can refuse the turn with a 4xx. Store nothing before it
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
@@ -2666,6 +2768,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     if conversation_id and job_store is not None and not guest
                     else None
                 ),
+                cli_settings=cli_settings,
             ):
                 yield event
 
@@ -2901,6 +3004,66 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         if not resolved:
             raise DomainError("agent.approval.unknown_call_id", status=404)
         return ConfirmApprovalResponse(resolved=True)
+
+    @router.post(
+        "/optimizations/generalist-agent/input",
+        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
+        dependencies=[Depends(require_local_mode)],
+        response_model=ConfirmApprovalResponse,
+        summary="Answer a host CLI's questions",
+    )
+    def answer_input(req: AnswerInputRequest, current_user: AuthenticatedUserDep) -> ConfirmApprovalResponse:
+        """Give a waiting host CLI question its answers.
+
+        Args:
+            req: The question's ``call_id`` and the answers by question id.
+            current_user: The authenticated caller; only the turn's owner can answer.
+
+        Returns:
+            A :class:`ConfirmApprovalResponse` with ``resolved=True``.
+
+        Raises:
+            HTTPException: 404 when no question waits under the id, 403 when
+                another user's turn asked it.
+        """
+        outcome = get_user_input_registry().resolve(req.call_id, current_user.username, req.answers)
+        # Plain HTTP errors: the Mac app's question card shows its own text, so no catalog code is needed.
+        if outcome == "unknown":
+            raise HTTPException(status_code=404, detail="No question waits under this id.")
+        if outcome == "forbidden":
+            raise HTTPException(status_code=403, detail="This question belongs to another user.")
+        return ConfirmApprovalResponse(resolved=True)
+
+    @router.post(
+        "/optimizations/generalist-agent/subagent-stop",
+        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
+        dependencies=[Depends(require_local_mode)],
+        response_model=SubagentStopResponse,
+        summary="Stop one subagent of a host CLI turn",
+    )
+    def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
+        """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
+
+        Args:
+            req: The subagent's ``tool_start`` id.
+            current_user: The authenticated caller; only the turn's owner can stop it.
+
+        Returns:
+            The subagent's confirmed outcome.
+
+        Raises:
+            HTTPException: 404 when no stoppable subagent runs under the id, 403
+                when another user's turn runs it, 409 when the CLI gave no outcome in time.
+        """
+        status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
+        # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
+        if status == "unknown":
+            raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")
+        if status == "forbidden":
+            raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
+        if outcome is None:
+            raise HTTPException(status_code=409, detail="The CLI did not confirm the subagent stop.")
+        return SubagentStopResponse(outcome=outcome)
 
     @router.post(
         "/optimizations/agent-steer",

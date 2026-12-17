@@ -336,7 +336,7 @@ async def run_turn(
         chat_history=[],
         user_message=message,
         # No user is there to approve a tool call.
-        trust_mode="yolo",
+        trust_mode="full_access",
         mcp_url="http://in-process.invalid/mcp",
         model_config=config,
         locale="en",

@@ -1085,6 +1085,7 @@ test("a mid-turn Send with the dataset card goes through handleSubmit, not the q
   const accepts = expression(panel, "acceptsMidTurn", {
     datasetDraft: { holds: (text: string) => text.includes("<card>") },
     handleSubmit: () => submitted.push("submit"),
+    pendingInput: null,
   });
   assert.equal(accepts("plain text"), true);
   assert.equal(accepts("use it <card>"), false);

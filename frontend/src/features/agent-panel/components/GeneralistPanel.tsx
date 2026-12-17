@@ -79,8 +79,8 @@ import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
 import {
-  isCliProvider,
-  menuModelGroup,
+  isHostCliModelId,
+  menuListable,
   menuPickState,
   RETIRED_AUTO_MODEL,
   useLocalAgentMenuModels,
@@ -104,12 +104,16 @@ import { useFork } from "../hooks/use-fork";
 import { useChatMedia } from "../hooks/use-chat-media";
 import { freeChatMediaUrls, resolveChatMediaUrl } from "../lib/chat-media";
 import { latestCompactionIndex } from "../lib/compaction";
-import { expandOnAttention } from "../lib/float-attention";
+import { chatNeedsUser, expandOnAttention } from "../lib/float-attention";
 import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
+import { subagentChildren } from "../lib/subagent-calls";
+import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../lib/proposed-plan";
+import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
+import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
@@ -132,7 +136,8 @@ import {
   loadConversation,
 } from "../lib/conversation-api";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
-import { TRUST_MODE_HUE, useTrustMode } from "../hooks/use-trust-mode";
+import { useChatMode } from "../hooks/use-chat-mode";
+import { CHAT_MODE_HUE } from "@/shared/lib/chat-mode";
 import { extractWizardPatch, useWizardStateOptional } from "../hooks/use-wizard-state";
 import {
   SCREEN_KICKOFF,
@@ -185,12 +190,21 @@ import {
   emptyAnswers,
   withAnswersSoFar,
 } from "../lib/ask-user";
-import type { ToolEndPayload, WizardState } from "../lib/types";
+import type { ProviderNotice, ToolEndPayload, WizardState } from "../lib/types";
 import { stageDatasetForAgent } from "@/shared/lib/api";
 import { DATASET_UPLOAD_EXTENSIONS } from "@/shared/lib/parse-dataset";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 
 import { ApprovalCard } from "./ApprovalCard";
+import {
+  CliTurnParts,
+  GoalLine,
+  NoticeRow,
+  PlanModeToggle,
+  RunPlanButton,
+} from "./CliTurnParts";
+import { ProposedPlanCard } from "./ProposedPlanCard";
+import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
   useComposerDatasetAttach,
@@ -203,7 +217,7 @@ import { LibraryDatasetCard, type ConfirmedLibraryDataset } from "./LibraryDatas
 import { PresenceStrip } from "./PresenceStrip";
 import { ToolCallRow } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
-import { TrustToggle } from "./TrustToggle";
+import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
 import { parseAgentNavigation, parseAppearancePatch } from "../lib/settings-actions";
@@ -258,9 +272,9 @@ interface GeneralistPanelProps {
  */
 export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const { panelDock, reportChats, reportWorkspace } = useGeneralistPanelState();
-  const { mode: trustMode, next: cycleTrust } = useTrustMode();
+  const { mode: trustMode, setMode: setTrustMode } = useChatMode();
   const { updatePrefs } = useUserPrefs();
-  const hue = TRUST_MODE_HUE[trustMode];
+  const hue = CHAT_MODE_HUE[trustMode];
   const dir = getActiveDir();
 
   const wizardCtx = useWizardStateOptional();
@@ -570,7 +584,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   // A minimized floating chat hides its thread, so a turn that ends in an
   // error, a question or an approval request opens it again.
-  const needsUser = !!agent.error || !!agent.pendingApproval || (!!asked && !streaming);
+  const needsUser = chatNeedsUser({
+    error: agent.error,
+    approvals: agent.pendingApprovals.length,
+    inputs: agent.pendingInputs.length,
+    asked: !!asked,
+    streaming,
+  });
   const neededUser = React.useRef(needsUser);
   React.useEffect(() => {
     expandOnAttention(neededUser.current, needsUser, chatFloat);
@@ -1244,15 +1264,50 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     askAnswers,
     streaming,
   ]);
+  // A local CLI's questions wait mid-turn; the first one shows its card,
+  // except while the user edits an earlier message.
+  const [editingTurn, setEditingTurn] = React.useState(false);
+  const pendingInput = shownInput(agent.pendingInputs, editingTurn);
+  const [inputState, setInputState] = React.useState<{
+    id: string;
+    answers: AskAnswer[];
+    step: number;
+  } | null>(null);
+  const inputCurrent = pendingInput && inputState?.id === pendingInput.requestId;
+  const inputAnswerList = pendingInput
+    ? inputCurrent
+      ? inputState.answers
+      : emptyAnswers(pendingInput.questions.length)
+    : [];
+  const inputStep = inputCurrent ? inputState.step : 0;
+  const agentAnswerInput = agent.answerInput;
+  const sendInput = React.useCallback(
+    (answers: AskAnswer[]) => {
+      if (!pendingInput) return;
+      void agentAnswerInput(pendingInput.requestId, userInputAnswers(pendingInput.questions, answers));
+    },
+    [pendingInput, agentAnswerInput],
+  );
   // A draft with the pending dataset card skips the mid-turn queue: only
   // handleSubmit applies the dataset, and its send stops the running reply.
+  // While a local CLI asks, the text sent answers the question on screen and
+  // moves on, as T3 Code's custom answer; the last one sends every answer.
   const acceptsMidTurn = React.useCallback(
     (text: string) => {
+      if (pendingInput && text.trim()) {
+        const { questions, requestId } = pendingInput;
+        const answers = withCustomAnswer(inputAnswerList, inputStep, text, questions.length);
+        const next = advanceInput(questions, answers, inputStep);
+        if (next === "submit") sendInput(answers);
+        else setInputState({ id: requestId, answers, step: next });
+        setDraft("");
+        return false;
+      }
       if (!datasetDraft.holds(text)) return true;
       handleSubmit();
       return false;
     },
-    [datasetDraft, handleSubmit],
+    [datasetDraft, handleSubmit, pendingInput, sendInput, inputAnswerList, inputStep, setInputState],
   );
   const midTurn = React.useMemo(
     () => withLineComments(agent.midTurn, lineComments, clearLineComments),
@@ -1292,15 +1347,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     return () => window.removeEventListener(FOLDER_PICKED_EVENT, onPicked);
   }, [agentConversationId, agentSend, setChatWorkspace]);
 
-  const pendingApprovalId = agent.pendingApproval?.id;
+  const pendingApprovalIds = React.useMemo(
+    () => new Set(agent.pendingApprovals.map((pa) => pa.id)),
+    [agent.pendingApprovals],
+  );
   const replacedArtifacts = React.useMemo(
     () => replacedArtifactCalls(agent.messages, isArtifactTool),
     [agent.messages],
   );
-  const renderToolCall = React.useCallback(
+  const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
+  const nestedCallIds = React.useMemo(
+    () => new Set([...subagentCalls.values()].flat().map((c) => c.id)),
+    [subagentCalls],
+  );
+  const agentStopSubagent = agent.stopSubagent;
+  const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.
       if (replacedArtifacts.has(call.id)) return null;
+      // A local CLI subagent's own calls show inside its row, as in T3 Code.
+      if (nestedCallIds.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
         if (confirmedUploadCalls.has(call.id)) return null;
         // Intentionally NOT gated on ``streaming``: the agent's expected
@@ -1342,19 +1408,26 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
       }
-      const summary = renderer?.summary?.(call) ?? null;
-      return (
+      const row = (c: AgentToolCall, isRetry: boolean): React.ReactNode => (
         <ToolCallRow
-          call={call}
-          isRetry={ctx.isRetry}
-          summary={summary}
-          awaitingApproval={pendingApprovalId === call.id}
+          key={c.id}
+          call={c}
+          isRetry={isRetry}
+          summary={getToolRenderer(c.tool)?.summary?.(c) ?? null}
+          awaitingApproval={pendingApprovalIds.has(c.id)}
+          nested={subagentCalls.get(c.id)?.map((child) => row(child, false))}
+          subagentCalls={subagentCalls.get(c.id)}
+          onStop={c.payload?.kind === "subagent" ? () => agentStopSubagent(c.id) : undefined}
         />
       );
+      return row(call, ctx.isRetry);
     },
     [
-      pendingApprovalId,
+      pendingApprovalIds,
       replacedArtifacts,
+      nestedCallIds,
+      subagentCalls,
+      agentStopSubagent,
       confirmedUploadCalls,
       handleDatasetConfirm,
       handleLibraryPick,
@@ -1363,6 +1436,68 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       writeBefore,
     ],
   );
+  // A CLI notice shows before the first call that started after it, so the turn reads in order.
+  const noticesBefore = React.useMemo(() => {
+    const out = new Map<string, Array<{ notice: ProviderNotice; recovered: boolean }>>();
+    const owner = new Map(agent.messages.flatMap((m) => (m.toolCalls ?? []).map((c) => [c.id, m] as const)));
+    for (const [callId, notices] of noticesBeforeCalls(agent.messages)) {
+      const m = owner.get(callId);
+      if (!m) continue;
+      out.set(callId, notices.map((notice) => ({ notice, recovered: noticeRecovered(notice, m, false) })));
+    }
+    return out;
+  }, [agent.messages]);
+  const renderToolCall = React.useCallback(
+    (call: AgentToolCall, ctx: { isRetry: boolean }) => {
+      const node = renderCall(call, ctx);
+      const notices = noticesBefore.get(call.id);
+      if (!notices) return node;
+      return (
+        <>
+          {notices.map(({ notice, recovered }, i) => (
+            <NoticeRow key={`notice-${i}`} notice={notice} recovered={recovered} />
+          ))}
+          {node}
+        </>
+      );
+    },
+    [renderCall, noticesBefore],
+  );
+
+  // A plan-mode turn's plan gets T3 Code's action: the next turn, in the default mode, carries it out.
+  const lastMessage = agent.messages[agent.messages.length - 1];
+  const agentSetInteractionMode = agent.setInteractionMode;
+  const renderAfterContent = React.useCallback(
+    (message: AgentMessage) => {
+      const edits = inSetup ? renderEditedFiles(message) : null;
+      const plan = message.proposedPlan ? message.plan?.trim() : "";
+      if (!plan) return edits;
+      return (
+        <>
+          {edits}
+          <ProposedPlanCard planMarkdown={plan}>
+            {message === lastMessage && (
+              <RunPlanButton
+                disabled={activeBusy}
+                onRun={() => {
+                  agentSetInteractionMode("default");
+                  agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
+                }}
+              />
+            )}
+          </ProposedPlanCard>
+        </>
+      );
+    },
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSetInteractionMode, agentSend],
+  );
+  const renderBeforeAnswer = React.useCallback(
+    (message: AgentMessage) => (
+      <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+    ),
+    [lastMessage, activeBusy],
+  );
+  const planModeShown = localMenu.capabilities?.get(agent.model ?? "")?.has("plan_mode") === true;
 
   // Every call is a step in the turn's activity group except the ones the
   // user acts on: the request cards and the submit summary, which links to the
@@ -1406,7 +1541,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, []);
   const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
   const localModels = React.useMemo(
-    () => (localMenu.models ? slashListedModels(localMenu.models) : undefined),
+    () => localMenu.models?.filter((m) => m.available !== false && menuListable(m)),
     [localMenu.models],
   );
   const slashModels = localModels ?? catalogModels;
@@ -1416,8 +1551,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
   const pickRow = pickSource?.find((m) => m.value === savedModel);
   const slashPick =
-    menuPickState(savedModel, pickSource?.filter(supportsEffortSlider), localMenu.side).unlisted ||
-    (!!pickRow && !supportsEffortSlider(pickRow))
+    menuPickState(savedModel, pickSource?.filter(menuListable), localMenu.side).unlisted ||
+    (!!pickRow && !menuListable(pickRow))
       ? null
       : savedModel;
   // /model offers what the model menu lists: its featured shortlist (the
@@ -1449,7 +1584,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     // As the model menu shows it: a local CLI model checks the level it runs,
     // so a saved level above the model's top checks the top.
     const shownEffort =
-      current && isCliProvider(menuModelGroup(current))
+      current && isHostCliModelId(current.value)
         ? cliEffort(agent.reasoningEffort, efforts)
         : liveEffort(agent.reasoningEffort);
     const commands: SlashCommand[] = [
@@ -1603,7 +1738,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             (effort !== null && !effortsFor(value, slashModels).includes(effort))
           )
             agent.setReasoningEffort(null);
-          const cliRow = !!picked && isCliProvider(menuModelGroup(picked));
+          const cliRow = isHostCliModelId(value);
           if (agent.fastMode && !slashKeepsFast(value, picked, cliRow)) agent.setFastMode(false);
           if (agent.ultrafastMode && !value.startsWith("openrouter/")) agent.setUltrafastMode(false);
           return;
@@ -1749,7 +1884,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
             agent.messages[agent.messages.length - 1]?.toolCalls?.length,
             agent.messages[agent.messages.length - 1]?.thinkingSegments?.at(-1)?.reasoning,
             agent.statusLabel,
-            agent.pendingApproval?.id ?? "",
+            agent.pendingApprovals.map((pa) => pa.id).join(","),
+            agent.pendingInputs.map((p) => p.requestId).join(","),
+            agent.promptSuggestions.length,
           ]}
           overlay={(scrollBox) => <UserMessageRail items={railItems} scrollBox={scrollBox} />}
         >
@@ -1784,7 +1921,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                       isStepCall={isStepCall}
                       stepKind={stepKind}
                       stepLabel={stepLabel}
-                      renderAfterContent={inSetup ? renderEditedFiles : undefined}
+                      renderAfterContent={renderAfterContent}
+                      renderBeforeAnswer={renderBeforeAnswer}
                       animatePairs
                       onFork={canFork ? (index) => void handleFork(index) : undefined}
                       renderCompaction={(entry) => <CompactionMarker entry={entry} />}
@@ -1797,6 +1935,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                           />
                         ) : undefined
                       }
+                      onEditingChange={setEditingTurn}
                       trailing={({ isEditingAny }) => (
                         <>
                           <CompactionStatus
@@ -1826,7 +1965,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                           {asked &&
                             !isEditingAny &&
                             !streaming &&
-                            !agent.pendingApproval &&
+                            agent.pendingApprovals.length === 0 &&
                             !agent.error && (
                               <AskQuestions
                                 key={askedKey}
@@ -1841,12 +1980,29 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 hint={msg("agent.choices.hint")}
                               />
                             )}
-                          {agent.pendingApproval && (
-                            <ApprovalCard
-                              payload={agent.pendingApproval}
-                              onResolve={agent.confirmApproval}
+                          {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} />}
+                          {pendingInput && (
+                            <UserInputCard
+                              key={pendingInput.requestId}
+                              request={pendingInput}
+                              answers={inputAnswerList}
+                              step={inputStep}
+                              onChange={(answers, step) =>
+                                setInputState({ id: pendingInput.requestId, answers, step })
+                              }
+                              onSubmit={(answers) => sendInput(answers)}
+                              onDecline={() => sendInput([])}
                             />
                           )}
+                          {/* A CLI can ask several approvals at once; each card answers its own call. */}
+                          {agent.pendingApprovals.map((pa) => (
+                            <ApprovalCard
+                              key={pa.id}
+                              payload={pa}
+                              onResolve={(approved, choice) => agent.confirmApproval(pa.id, approved, choice)}
+                              onCancel={() => agent.cancelApproval(pa.id)}
+                            />
+                          ))}
                           {agent.reconnect && (
                             <ReconnectingNotice
                               attempt={agent.reconnect.attempt}
@@ -1929,7 +2085,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         midTurn={midTurn}
         acceptsMidTurn={acceptsMidTurn}
         slash={slash}
-        suggest={{ messages: agent.messages, model: agent.model, chatId: agent.conversationId }}
+        suggest={{
+          messages: agent.messages,
+          model: agent.model,
+          chatId: agent.conversationId,
+          // T3 Code shows a local CLI's prompt suggestion as the composer's ghost hint.
+          provided: agent.promptSuggestions[0] ?? null,
+        }}
         modelMenu={
           // The setup chat puts the model menu on the start side; every other chat keeps it here.
           <>
@@ -1937,6 +2099,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               messages={agent.messages}
               contextWindow={contextWindow}
               streaming={streaming}
+              cliUsage={agent.contextUsage}
             />
             {!setupChat && modelMenuNode}
           </>
@@ -1956,8 +2119,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onAttachFile={attachComposerDataset}
         leadingControls={
           <>
-            {/* Every agent screen, setup too: in Ask mode the setup agent's file writes wait for approval. */}
-            <TrustToggle mode={trustMode} onCycle={cycleTrust} plain />
+            {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
+            <ChatModeControl mode={trustMode} onChange={setTrustMode} />
+            {planModeShown && (
+              <PlanModeToggle
+                on={agent.interactionMode === "plan"}
+                onChange={(on) => agent.setInteractionMode(on ? "plan" : "default")}
+              />
+            )}
             {setupChat && modelMenuNode}
             {/* As in Claude, the environment is picked before the first message and then hides. */}
             {!setupChat && agent.messages.length === 0 && (

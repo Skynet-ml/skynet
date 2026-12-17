@@ -17,6 +17,7 @@ Hidden from the public Scalar reference — wizard-internal flow.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
@@ -34,8 +35,9 @@ from ...models import (
     BulkDeleteByIdsResponse,
     BulkDeleteByIdsSkipped,
 )
-from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
-from ...service_gateway.agents.generalist import ASK_USER_TOOL
+from ...service_gateway.agents.attachment_sandbox import local_workspace, rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, read_cli_file
+from ...service_gateway.agents.generalist import _CLI_SESSION_FILE, ASK_USER_TOOL, cli_scratch_folder
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -173,6 +175,8 @@ class ConversationMessage(BaseModel):
     plan: str | None = None
     # The turn's thinking rows (reasoning, timing, summary), from router_metadata.
     thinking: list[dict[str, Any]] | None = None
+    # The host CLI's notices with their arrival time ``at`` (ms), from router_metadata.
+    notices: list[dict[str, Any]] | None = None
     # The chat compaction that starts at this user turn, from router_metadata.
     compaction: dict[str, Any] | None = None
     # The cost of summary calls that stored no compaction, from router_metadata.
@@ -732,6 +736,9 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             )
             session.commit()
             session.refresh(row)
+            # Only the Mac app runs host CLIs; a hosted chat has no session file.
+            if settings.local_mode:
+                _copy_cli_session(conversation_id, row.id, _kept_session_index(kept))
             return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
 
     @router.post(
@@ -830,6 +837,7 @@ def conversation_detail(
                 stats=meta.get("stats"),
                 plan=meta.get("plan"),
                 thinking=meta.get("thinking"),
+                notices=meta.get("notices"),
                 compaction=meta.get("compaction"),
                 side_cents=meta.get("side_cents"),
                 media=meta.get("media"),
@@ -894,6 +902,83 @@ def _media_ids(m: AgentMessageModel) -> list[str]:
     if not isinstance(media, list):
         return []
     return [item["id"] for item in media if isinstance(item, dict) and isinstance(item.get("id"), str)]
+
+
+def _kept_session_index(kept: list[AgentMessageModel]) -> tuple[str, int] | None:
+    """Return the CLI session turn index that a fork keeps, as T3 counts provider turns.
+
+    The index is on the last kept user turn that is not a steer; a steer runs
+    inside the turn before it. A turn that ran on no CLI, or failed, has none.
+
+    Args:
+        kept: The turns the fork keeps, oldest first.
+
+    Returns:
+        The count's key and the session's completed turns at that point, or
+        ``None`` when no kept turn has a trusted index.
+    """
+    for m in reversed(kept):
+        meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
+        if m.role != "user" or meta.get("steer"):
+            continue
+        index = meta.get("cli_session")
+        if not isinstance(index, dict):
+            return None
+        session, turns = index.get("session"), index.get("turns")
+        if isinstance(session, str) and isinstance(turns, int) and not isinstance(turns, bool) and turns >= 0:
+            return session, turns
+        return None
+    return None
+
+
+def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | None) -> None:
+    """Give a fork a copy of its source chat's host CLI session file, and a fork marker.
+
+    The marker (``CLI_FORK_FILE``) makes the fork's first CLI turn fork the
+    source's session and keep its first ``index`` turns, so the CLI keeps its
+    context up to the fork point and the source's session stays as it is. The
+    marker names the source's session file, because the turn counts the
+    source's turns when it runs. The session file and the marker are read
+    together: when the file changes between the reads, a source turn ended,
+    and the fork gets no copy. A source that ran in its own scratch folder
+    gives the fork's scratch folder, so the fork never runs in the source's
+    folder. With no copy, the fork's first turn starts a new session with the
+    whole kept history, as T3 forks a busy thread.
+
+    Args:
+        source_id: The source chat.
+        fork_id: The new chat.
+        index: The count's key and the session turns the fork keeps, or ``None`` when no count is trusted.
+    """
+    if index is None:
+        return
+    source_file = local_workspace(source_id) / _CLI_SESSION_FILE
+    state = read_cli_file(source_file)
+    source_marker = source_file.with_name(CLI_FORK_FILE)
+    has_marker = source_marker.exists()
+    pending = read_cli_file(source_marker) if has_marker else None
+    if state is None or state != read_cli_file(source_file) or (has_marker and pending is None):
+        return
+    session, keep = index
+    if state.get("session") != session:
+        return
+    source = str(source_file)
+    if pending is not None and pending.get("resume_id") == state.get("resume_id"):
+        # A fork of a fork that ran no turn: the copied session is still the first source's session.
+        if pending.get("session") != session or not isinstance(pending.get("source"), str):
+            return
+        source = pending["source"]
+    if state.get("cwd") == str(cli_scratch_folder(source_id)):
+        state["cwd"] = str(cli_scratch_folder(fork_id))
+    target = local_workspace(fork_id) / _CLI_SESSION_FILE
+    marker = {"resume_id": state.get("resume_id"), "session": session, "keep_turns": keep, "source": source}
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # The marker goes first: a session file with no marker would resume the source's session.
+        target.with_name(CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+        target.write_text(json.dumps(state), encoding="utf-8")
+    except OSError:
+        logger.warning("Could not copy the CLI session file of chat %s to its fork %s", source_id, fork_id)
 
 
 def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
