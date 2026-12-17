@@ -36,7 +36,8 @@ function readStoredReport(): CliUsageReport | null {
 function remember(report: CliUsageReport | null): void {
   lastReport = report;
   try {
-    if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report));
+    // The account holds the user's email, so it stays in memory only.
+    if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
     else window.localStorage.removeItem(STORED_REPORT_KEY);
   } catch {
     // A full or blocked storage only loses the fast first paint.
@@ -388,7 +389,11 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   }
   setSetup(cli, { step: "signing_in", url: null, userCode: null });
   const login = await postCliLogin(cli).catch(() => null);
-  if (cancelled.has(cli)) return;
+  if (cancelled.has(cli)) {
+    // The cancel's sign-out can reach the backend before this sign-in started there.
+    if (login?.status === "started") await postCliLogout(cli).catch(() => null);
+    return;
+  }
   if (login?.status !== "started") return setSetup(cli, { step: "failed", error: "sign_in" });
   let started: FolderLoginResult = login;
   setSetup(cli, { url: started.url, userCode: started.user_code ?? null });
