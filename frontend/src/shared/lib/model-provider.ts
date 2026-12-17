@@ -6,6 +6,9 @@ const BRAND_SLUGS: Record<string, string> = {
   "z-ai": "zai",
   mistralai: "mistral",
   "meta-llama": "meta",
+  // The Mac's own CLIs are transport too: the mark is the company behind the model.
+  "claude-code": "anthropic",
+  "codex-cli": "openai",
 };
 
 /**
