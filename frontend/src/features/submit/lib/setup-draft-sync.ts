@@ -683,20 +683,26 @@ export class ChatDraftSync {
    * Read the newer draft and join it with the page's unsent fields.
    *
    * Args:
-   *   local: The state on screen.
+   *   local: The state on screen, or a reader of it. A reader runs when the
+   *     read answers: a change made while the read is on the wire (the
+   *     agent's Continue after its write) stays.
    *   shown: The state the page showed as the chat's setup, used when the
    *     page neither saved nor loaded a draft yet (the chat had none).
    *
    * Returns:
    *   The state to show, or null when the chat has no draft now.
    */
-  reload(local: WizardV2State, shown: WizardV2State | null = null): Promise<WizardV2State | null> {
+  reload(
+    local: WizardV2State | (() => WizardV2State),
+    shown: WizardV2State | null = null,
+  ): Promise<WizardV2State | null> {
     // The read runs in the save queue: a save in flight lands first, so its
     // fields count as sent, and no save overlaps the read.
     const run = this.queue.then(async () => {
       const unsentFrom = this.sent ?? shown;
       const server = await this.load();
-      return server ? keepUnsent(server, unsentFrom, local) : null;
+      if (!server) return null;
+      return keepUnsent(server, unsentFrom, typeof local === "function" ? local() : local);
     });
     this.queue = run.catch(() => undefined);
     return run;

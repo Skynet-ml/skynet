@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "یکی را انتخاب کنید یا پاسخ خودتان را در زیر بنویسید.",
   "agent.choices.hint_multi": "همهٔ موارد مناسب را انتخاب کنید",
   "agent.choices.label": "پاسخ‌های پیشنهادی",
-  "agent.choices.other": "دیگر",
-  "agent.choices.other_placeholder": "چیزی بنویسید.",
   "agent.choices.next": "بعدی",
   "agent.choices.submit": "ارسال",
   "agent.choices.review": "پاسخ‌هایتان را مرور کنید",

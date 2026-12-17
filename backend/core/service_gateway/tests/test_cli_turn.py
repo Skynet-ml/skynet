@@ -204,6 +204,25 @@ async def test_a_plain_turn_streams_and_returns_the_reply(fake_cli: Path) -> Non
     ]
 
 
+@pytest.mark.parametrize("token", ["setup-token", None], ids=["skynet_sign_in", "mac_sign_in"])
+async def test_the_turn_uses_the_claude_account_signed_in_to_skynet(
+    fake_cli: Path, monkeypatch: pytest.MonkeyPatch, token: str | None
+) -> None:
+    """The turn runs on Skynet's Claude Code token when there is one, like the plan-use read."""
+    seen: dict[str, str] = {}
+
+    async def run_cli(argv: list[str], env: dict[str, str], *_args: Any) -> tuple[int, str]:
+        seen.update(env)
+        return 1, "stop"
+
+    monkeypatch.setattr(cli_turn, "claude_login_token", lambda _settings: token)
+    monkeypatch.setattr(cli_turn, "_run_cli", run_cli)
+    monkeypatch.delenv("CLAUDE_CODE_OAUTH_TOKEN", raising=False)
+    with pytest.raises(ServiceError):
+        await _turn(_program(), "hello", [])
+    assert seen.get("CLAUDE_CODE_OAUTH_TOKEN") == token
+
+
 async def test_a_failed_cli_raises_with_its_stderr(fake_cli: Path) -> None:
     """A CLI that exits with no result raises with the tail of its stderr."""
     with pytest.raises(ServiceError, match="not signed in"):

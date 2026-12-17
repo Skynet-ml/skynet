@@ -346,6 +346,20 @@ def test_sign_in_goes_to_the_login_folder_only_when_the_cli_is_installed_there(t
     assert cli_login_folders.uses_login_folder("claude", docker) is False
 
 
+def test_claude_login_token_reads_the_login_folder_token_only(tmp_path: Path) -> None:
+    """The chat token comes from the login folder; no folder or no token gives None (SKY-1289)."""
+    settings = _settings(tmp_path)
+    assert cli_login_folders.claude_login_token(settings) is None
+    home = _install(settings)
+    assert cli_login_folders.claude_login_token(settings) is None
+    token_file = home / cli_login_folders.CLAUDE_TOKEN_FILE
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("  \n")
+    assert cli_login_folders.claude_login_token(settings) is None
+    token_file.write_text(f"{TOKEN}\n")
+    assert cli_login_folders.claude_login_token(settings) == TOKEN
+
+
 def test_install_reaches_only_the_installer_hosts(tmp_path: Path) -> None:
     """The installer runs with an allowlist of the vendor's installer hosts and must leave the binary."""
     settings = _settings(tmp_path)

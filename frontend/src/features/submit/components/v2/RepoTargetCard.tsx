@@ -425,6 +425,18 @@ export function RepoTargetCard({
   const [hostPicked, setHostPicked] = useState<RepoHost | null>(
     repo.provider ?? (repo.repository ? "github" : null),
   );
+  // A target the agent writes after the card opened selects its cards too. Only
+  // a changed draft fills them, so the user's own "New repository" pick (which
+  // clears the host and keeps the draft) is not undone.
+  const draftTarget = `${isLocalRepo(repo)}|${repo.provider ?? ""}|${repo.repository}`;
+  const [seenTarget, setSeenTarget] = useState(draftTarget);
+  if (seenTarget !== draftTarget) {
+    setSeenTarget(draftTarget);
+    if (source === null) {
+      setSource(isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null);
+    }
+    if (hostPicked === null) setHostPicked(repo.provider ?? (repo.repository ? "github" : null));
+  }
   const host: RepoHost = hostPicked ?? "github";
   const linked = hostPicked !== null && isLinked(hostPicked);
   // The Mac app lists GitHub with the Mac's own git login and holds no GitHub

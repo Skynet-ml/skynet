@@ -1082,6 +1082,19 @@ def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
     assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
 
 
+def test_claude_account_does_not_name_the_mac_account_for_the_skynet_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Mac's config file can name another account than the token signed in to Skynet."""
+    (tmp_path / ".claude.json").write_text(
+        '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    monkeypatch.setattr(cli_quota, "uses_login_folder", lambda *_: True)
+    assert cli_quota.claude_account(Settings().model_copy(update={"local_mode": True})) is None
+
+
 def test_a_codex_launcher_that_never_answers_ends_at_the_time_limit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

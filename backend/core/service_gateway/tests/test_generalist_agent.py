@@ -75,6 +75,8 @@ from core.service_gateway.agents.generalist import (
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
+    ask_user_tool,
+    chat_instructions,
     fallback_summary,
     note_sample_language,
     plan_tool,
@@ -1565,6 +1567,41 @@ def test_a_local_run_prompt_handles_a_clash_that_stops_the_run_start(monkeypatch
     assert "start the run again" in focus
 
 
+@pytest.mark.parametrize("screen", ["plan", "models"])
+def test_a_local_model_screen_asks_instead_of_retrying_an_empty_list(
+    monkeypatch: pytest.MonkeyPatch, screen: str
+) -> None:
+    """On the Mac an empty model list means no OpenRouter key, so the agent asks once and never retries."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    focus = screen_signature(screen).instructions
+    assert "do not ask for the list again" in focus
+    assert "choose Remote under 'Where should this run?'" in focus
+    assert "do not ask for the list again" not in screen_signature("brief").instructions
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert "do not ask for the list again" not in screen_signature(screen).instructions
+
+
+def test_the_local_chat_without_a_screen_gets_the_mac_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac chat turn with no wizard screen gets the no-Git-host and empty-model-list rules; the web does not."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    prompt = chat_instructions(set())
+    assert "This is the Mac app. It does not link GitHub" in prompt
+    assert "do not ask for the list again" in prompt
+    monkeypatch.setattr(settings, "local_mode", False)
+    prompt = chat_instructions(set())
+    assert "This is the Mac app." not in prompt
+    assert "do not ask for the list again" not in prompt
+
+
+def test_ask_user_tool_names_no_other_row() -> None:
+    """The ask_user tool text sends a typed answer to the chat box; the card has no Other row (SKY-1289)."""
+    tool = ask_user_tool(_TurnAuthoringFlag())
+    text = f"{tool.desc} {json.dumps(tool.arg_desc)}"
+    assert "picks Other" not in text
+    assert "the panel adds it" not in text
+    assert "types their own answer in the chat box" in (tool.desc or "")
+
+
 def test_screen_prompts_forbid_unconfirmed_claims() -> None:
     """Both prompts tell the agent not to claim writes or screen moves a tool did not confirm."""
     assert "Say only what a tool result confirms." in (GENERALIST_SYSTEM_PROMPT or "")
@@ -1945,7 +1982,8 @@ async def test_go_back_only_to_an_earlier_screen() -> None:
     }
     assert turn.moved_to == "brief"
     assert "'brief' screen" in result["message"]
-    assert "takes the next turn" in result["message"]
+    assert "starts your next turn there" in result["message"]
+    assert "never tell the user it is done" in result["message"]
     assert isinstance(await tools["go_back_to_screen"].acall(screen_id="metric", request="x"), str)
     assert isinstance(await tools["go_back_to_screen"].acall(screen_id="brief", request=" "), str)
 
@@ -2156,9 +2194,12 @@ def test_snapshot_drops_the_next_screen() -> None:
 def test_prompts_forbid_a_saved_claim_after_a_move() -> None:
     """Both prompts say ``screen_nav`` names the new screen and no field is saved after a move (SKY-744)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "After a move, write no field this turn, and never say a field is saved" in prompt
+    assert "After a move, write no field this turn, never say a field is saved" in prompt
+    assert "You are one assistant on every screen" in prompt
     instructions = " ".join(screen_signature("brief").instructions.split())
-    assert "Never claim a field is saved after a move" in instructions
+    assert "Never claim a field is saved or that the move is done" in instructions
+    assert "You are one assistant on every screen" in instructions
+    assert "assistant takes the next turn" not in prompt + instructions
     assert "``screen_nav.to`` (Continue, when present) or ``screen_nav.screen`` (Back)" in instructions
 
 

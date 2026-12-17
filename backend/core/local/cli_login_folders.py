@@ -460,6 +460,26 @@ def _claude_token(home: Path) -> str:
     return token
 
 
+def claude_login_token(settings: Settings) -> str | None:
+    """Return the setup-token of the Claude Code account signed in to Skynet. Never log the result.
+
+    A host chat turn uses it, so the chat runs on the same account that the
+    plan-use read reports, not on the Mac's own Claude Code sign-in.
+
+    Args:
+        settings: Settings with the provider and state folder.
+
+    Returns:
+        The token, or ``None`` when the login folder does not apply or has no token.
+    """
+    if not uses_login_folder("claude", settings):
+        return None
+    try:
+        return _claude_token(master_dir("claude", settings))
+    except LoginFolderError:
+        return None
+
+
 def _lstat_in(home: Path, parts: list[str], name: str) -> os.stat_result:
     """Stat one entry under ``home`` itself, following no symlink.
 

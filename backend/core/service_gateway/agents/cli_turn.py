@@ -41,8 +41,10 @@ from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.types import Receive, Scope, Send
 
+from ...config import settings
 from ...exceptions import ServiceError
 from ...local.claude_code import ClaudeStream, claude_argv, claude_env, find_claude, mcp_config, stdin_message
+from ...local.cli_login_folders import claude_login_token
 from ...local.codex_cli import CodexStream, codex_argv, codex_env, find_codex, is_codex_cli_model
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .pi_bridge import _TURN_STOP, _LoopbackServer
@@ -362,7 +364,11 @@ async def run_claude_code_turn(
             # The config holds the turn's token; the temporary folder is readable by this user only.
             config_file.write_text(json.dumps(mcp_config(url, token)), encoding="utf-8")
             argv = claude_argv(binary, model, effort, config_file, prompt_file)
-            returncode, stderr = await _run_cli(argv, claude_env(), workdir, stdin_message(prompt), stream)
+            env = claude_env()
+            # The plan-use read uses the account signed in to Skynet; the chat must use the same one.
+            if login_token := await asyncio.to_thread(claude_login_token, settings):
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
+            returncode, stderr = await _run_cli(argv, env, workdir, stdin_message(prompt), stream)
     return _reply("Claude Code", stream, returncode, stderr)
 
 

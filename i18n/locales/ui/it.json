@@ -3899,8 +3899,6 @@
   "agent.choices.hint": "Scegline una o scrivi sotto la tua risposta.",
   "agent.choices.hint_multi": "Seleziona tutte le opzioni pertinenti",
   "agent.choices.label": "Risposte suggerite",
-  "agent.choices.other": "Altro",
-  "agent.choices.other_placeholder": "Scrivi qualcosa.",
   "agent.choices.next": "Avanti",
   "agent.choices.submit": "Invia",
   "agent.choices.review": "Controlla le risposte",

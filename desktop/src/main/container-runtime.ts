@@ -55,9 +55,11 @@ export function lastLine(text: string): string {
   return text.trim().split("\n").filter(Boolean).pop() ?? "unknown error";
 }
 
-async function systemRunning(ctx: RuntimeCtx): Promise<{ running: boolean; error: string | null }> {
+async function systemRunning(ctx: RuntimeCtx): Promise<{ running: boolean; error: string | null; installRoot: string | null }> {
   const res = await runCommand(ctx.bin, ["system", "status"], { env: ctx.env, timeoutMs: 30_000 });
-  return res.code === 0 ? { running: true, error: null } : { running: false, error: lastLine(res.stderr || res.stdout) };
+  if (res.code !== 0) return { running: false, error: lastLine(res.stderr || res.stdout), installRoot: null };
+  const root = /^paths\.installRoot\s+(\S.*?)\s*$/m.exec(res.stdout)?.[1] ?? null;
+  return { running: true, error: null, installRoot: root };
 }
 
 /**
@@ -71,11 +73,17 @@ export async function ensureRuntime(bin: string, macos: string, env: Record<stri
   if (!base.macosOk) return { ...base, path: null, running: false, error: null };
   if (!isExecutable(bin)) return { ...base, path: null, running: false, error: null };
   const ctx = { bin, env };
-  const before = await systemRunning(ctx);
-  if (before.running) return { ...base, path: bin, ...before };
+  let before = await systemRunning(ctx);
+  // A system that an old or dev build started keeps its install folder. When that folder is gone, launchd cannot start the network plugin, so each helper VM fails. Restart it from this bundle.
+  if (before.running && before.installRoot && !fs.existsSync(before.installRoot)) {
+    await runCommand(bin, ["system", "stop"], { env, timeoutMs: 120_000, log });
+    before = await systemRunning(ctx);
+  }
+  if (before.running) return { ...base, path: bin, running: true, error: null };
   const start = await runCommand(bin, ["system", "start", "--enable-kernel-install"], { env, timeoutMs: 20 * 60_000, log });
   if (start.code !== 0) return { ...base, path: bin, running: false, error: lastLine(start.stderr || start.stdout) };
-  return { ...base, path: bin, ...(await systemRunning(ctx)) };
+  const after = await systemRunning(ctx);
+  return { ...base, path: bin, running: after.running, error: after.error };
 }
 
 /**

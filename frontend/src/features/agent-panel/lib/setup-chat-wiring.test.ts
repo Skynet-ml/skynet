@@ -1311,11 +1311,12 @@ test("a held agent move lands without the setup check, and a held user move keep
   const code = ts.transpileModule(`(${found!.getText(tree)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
-  const release = (agent: boolean) => {
+  const release = (agent: boolean, repoChecking = false) => {
     const moves: string[] = [];
     new Function(
       "waitingOn",
       "pricing",
+      "repoChecking",
       "setWaitingOn",
       "forward",
       "agentForward",
@@ -1323,6 +1324,7 @@ test("a held agent move lands without the setup check, and a held user move keep
     )(
       { screen: "budget", agent },
       false,
+      repoChecking,
       () => {},
       () => moves.push("forward"),
       () => moves.push("agentForward"),
@@ -1331,6 +1333,39 @@ test("a held agent move lands without the setup check, and a held user move keep
   };
   assert.deepEqual(release(true), ["agentForward"]);
   assert.deepEqual(release(false), ["forward"]);
+  // The agent's move waits for the app's repository check; the user's press does not.
+  assert.deepEqual(release(true, true), []);
+  assert.deepEqual(release(false, true), ["forward"]);
+});
+
+test("only the agent's Continue waits while the repository check runs (SKY-1289)", () => {
+  const frame = "src/features/submit/components/v2/UnifiedWizard.tsx";
+  const tree = ts.createSourceFile(
+    frame,
+    source(frame),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  let condition: ts.Expression | undefined;
+  const visit = (node: ts.Node) => {
+    if (ts.isIfStatement(node) && node.thenStatement.getText(tree).includes("setWaitingOn({"))
+      condition = node.expression;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(condition, "no move waits");
+  const waits = (pricing: boolean, checkSetup: boolean, repoChecking: boolean) =>
+    new Function("pricing", "checkSetup", "repoChecking", `return ${condition!.getText(tree)}`)(
+      pricing,
+      checkSetup,
+      repoChecking,
+    );
+  // checkSetup is false for the agent's Continue and true for the user's.
+  assert.equal(waits(false, false, true), true);
+  assert.equal(waits(false, true, true), false);
+  assert.equal(waits(false, false, false), false);
+  assert.equal(waits(true, true, false), true);
 });
 
 test("in a chat's Setup tab, a jump that falls back to a plain continue gives the landing screen its kickoff", () => {
