@@ -17,15 +17,8 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import {
-  ArrowsClockwise,
-  CircleNotch,
-  Desktop,
-  Plus,
-  SignOut,
-  Trash,
-  Wrench,
-} from "@/shared/ui/icons";
+import { ArrowsClockwise, Desktop, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -256,14 +249,7 @@ function LocalServerRow({
               className="text-muted-foreground hover:text-foreground"
               aria-label={formatMsg("connectors.mcp.reconnect", { name: server.name })}
             >
-              {busy ? (
-                <CircleNotch
-                  className="animate-spin motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-              ) : (
-                <ArrowsClockwise className="size-4" />
-              )}
+              {busy ? <Spinner /> : <ArrowsClockwise className="size-4" />}
             </Button>
           )}
           {connected && (

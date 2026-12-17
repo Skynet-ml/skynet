@@ -6,7 +6,6 @@ import { apiUrl, listDatasets } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { CircleNotch } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 import {
@@ -29,6 +28,7 @@ import {
 import { ARTIFACT_QUESTION_EVENT, type ArtifactQuestion } from "../lib/bridge-protocol";
 import { appDocument, frameDocument, isFrameLeft, isFrameReady, parseFrameError } from "../lib/frame-document";
 import type { ArtifactKind, ArtifactRuntimeState } from "../lib/types";
+import { Spinner } from "@/shared/ui/spinner";
 
 function newToken(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
@@ -274,7 +274,7 @@ export function FrameLoading({ label }: { label: string }) {
       role="status"
       className="absolute inset-0 flex items-center justify-center gap-2 bg-background text-sm text-muted-foreground"
     >
-      <CircleNotch className="size-4 animate-spin" aria-hidden />
+      <Spinner className="size-4" />
       {label}
     </div>
   );

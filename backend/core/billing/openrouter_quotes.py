@@ -273,7 +273,7 @@ def price_text_request(request: Mapping[str, Any], catalog: Mapping[str, Any], p
     allowance, capped at the endpoint context. That byte bound covers system
     prompts, tools and cached input without trusting a client token estimate.
     Long-context tiers the bound cannot reach, the one-hour cache write unless
-    a breakpoint asks for it, and ``/fast`` endpoints unless routing names
+    a breakpoint asks for it, and ``/fast`` and ``/ultrafast`` endpoints unless routing names
     them are left out of the hold.
 
     Args:
@@ -317,9 +317,10 @@ def price_text_request(request: Mapping[str, Any], catalog: Mapping[str, Any], p
             continue
         if not isinstance(tag, str) or not tag:
             raise UnpricedOperationError("A priced endpoint is missing its routing identity.")
-        # A fast variant bills a multiple of its base rates. Leaving it out of the pinned `only`
-        # list keeps every other call's hold at base rates; a caller who names the tag still gets it.
-        if tag.endswith("/fast") and tag not in selected:
+        # A fast or ultrafast variant bills a multiple of its base rates. Leaving it out of the
+        # pinned `only` list keeps every other call's hold at base rates; a caller who names the
+        # tag still gets it.
+        if tag.rsplit("/", 1)[-1] in {"fast", "ultrafast"} and tag not in selected:
             continue
         context = _positive_integer(endpoint.get("context_length"), "endpoint context bound")
         maximum_output = endpoint.get("max_completion_tokens")

@@ -874,6 +874,27 @@ def _placeholder_error(fields: dict[str, Any]) -> str | None:
     )
 
 
+def _privacy_refusal(fields: dict[str, Any]) -> str | None:
+    """Refuse an agent's wizard write that changes the run's privacy.
+
+    The user owns that choice, and a setup agent once made a run private
+    that the user never asked for (SKY-787). The wizard's own form still
+    writes ``is_private`` through ``/wizard/update``.
+
+    Args:
+        fields: The ``update_wizard_state`` call's fields, after the dedup.
+
+    Returns:
+        The refusal, or ``None`` when the call does not change ``is_private``.
+    """
+    if "is_private" not in fields:
+        return None
+    return (
+        "Refused, nothing was saved: only the user sets is_private (run privacy) in the wizard, "
+        "never the assistant. Leave is_private out of the call, and tell the user they set privacy themselves."
+    )
+
+
 _NO_CHANGES_SENTENCE = "You cannot change its files from this chat. "
 _HOST_CHANGES_SENTENCE = f"{EXEC_COMMAND_TOOL} runs commands in the folder itself, so a command can change its files. "
 # A plain chat bound to a folder or repository reads it like a coding agent reads its working directory.
@@ -1077,8 +1098,12 @@ class _ApprovalGatedTool:
             if self._tool_name == SAVE_ATTACHED_DATASET_TOOL and "staged_dataset_id" not in kwargs:
                 raise ValueError(_NO_ATTACHED_DATASET)
             if self._tool_name == "update_wizard_state":
-                order_error = _placeholder_error(kwargs) or validate_wizard_screen(
-                    self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
+                order_error = (
+                    _placeholder_error(kwargs)
+                    or _privacy_refusal(kwargs)
+                    or validate_wizard_screen(
+                        self._tool_name, kwargs, self._wizard_state, moved_to=self._authoring_flag.moved_to
+                    )
                 )
                 if order_error is None and self._tool_name == "update_wizard_state":
                     # The dedup drops fields this turn already wrote, so the
@@ -1593,6 +1618,9 @@ class WizardState(TypedDict, total=False):
     max_cost_cents: int | None
     # The least the spending limit may be: the boxes' opening hold plus spare for the first calls.
     spending_floor_cents: int | None
+    # The balance that funds the run, in cents, as the wizard reads it; set by
+    # the client, absent while unknown and for a This Mac run (SKY-792).
+    wallet_balance_cents: int | None
     run_code: str
     metric_code: str
     # The repository's ascent.toml in the setup draft; only the Metric screen's workspace tools write it (SKY-184).
@@ -2029,9 +2057,10 @@ _SCREEN_FIELDS: dict[str, frozenset[str]] = {
     "check": frozenset(),
     "overview": frozenset(),
 }
-# The run's name, description and privacy show on no screen, and naming the
-# run gates every later step, so they stay editable from any screen.
-_SCREENLESS_FIELDS = frozenset({"job_name", "job_description", "is_private"})
+# The run's name and description show on no screen, and naming the run gates
+# every later step, so they stay editable from any screen. ``is_private`` is
+# the user's choice alone, so the agent never gets it (SKY-787).
+_SCREENLESS_FIELDS = frozenset({"job_name", "job_description"})
 
 
 def screen_fields(screen: str) -> frozenset[str]:
@@ -2125,6 +2154,7 @@ _SCREEN_SNAPSHOT_EXTRAS: dict[str, frozenset[str]] = {
             "reflection_model_config",
             "max_cost_cents",
             "spending_floor_cents",
+            "wallet_balance_cents",
         }
     ),
     "metric": frozenset(
@@ -2421,9 +2451,7 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
     if screen in ("plan", "models") and not _model_ready(state):
         return ["reflection_model_config needs a model"]
     if screen == "budget":
-        short = _limit_below_floor(state)
-        if short:
-            return [short]
+        return [short for short in (_limit_below_floor(state), _limit_above_balance(state)) if short]
     # A repository run has no run.py: its scorer reads the checkout itself.
     if screen == "metric" and not str(state.get("metric_code") or "").strip():
         return ["metric_code must be written"]
@@ -2458,6 +2486,52 @@ def _setup_diagnostics(state: WizardState) -> tuple[list[dict[str, Any]], int]:
     return ascent_toml_diagnostics(text) if text.strip() else ([], 0)
 
 
+def _spending_limit_cents(state: WizardState) -> int | None:
+    """Read the run's spending limit in cents, this turn's write first.
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        The limit in cents, or None when it is unset or "no limit".
+    """
+    # This turn's write arrives in dollars; the turn-start snapshot holds cents.
+    patch = cast(dict[str, Any], state)
+    if "spending_limit_usd" in patch:
+        dollars = patch["spending_limit_usd"]
+        return None if not dollars else round(float(dollars) * 100)
+    return state.get("max_cost_cents")
+
+
+def _limit_above_balance(state: WizardState) -> str | None:
+    """Say why the spending limit is more than the balance can pay, if it is.
+
+    A limit the user cannot pay fails at launch, and a setup agent once
+    offered a $100 limit on a $1.86 balance (SKY-792).
+
+    Args:
+        state: The wizard snapshot with this turn's writes merged in.
+
+    Returns:
+        An English line naming both amounts, or None when this turn wrote no
+        limit, the limit is "no limit", the balance is unknown, or the
+        balance covers the limit.
+    """
+    # Only this turn's write is checked: the form never writes its limit back
+    # into max_cost_cents, so a limit the user lowered by hand would stay
+    # refused. The wizard's screen_issue covers the form's own values.
+    if "spending_limit_usd" not in state:
+        return None
+    balance = state.get("wallet_balance_cents")
+    limit = _spending_limit_cents(state)
+    if not isinstance(balance, int | float) or not limit or limit <= balance:
+        return None
+    return (
+        f"the spending limit ${limit / 100:.2f} is above the user's balance ${balance / 100:.2f}; "
+        "set at most the balance, or ask the user to lower the limit or add funds"
+    )
+
+
 def _limit_below_floor(state: WizardState) -> str | None:
     """Say why the spending limit is too low for the run, if it is.
 
@@ -2471,13 +2545,7 @@ def _limit_below_floor(state: WizardState) -> str | None:
     floor = state.get("spending_floor_cents")
     if not isinstance(floor, int | float) or floor <= 0:
         return None
-    # This turn's write arrives in dollars; the turn-start snapshot holds cents.
-    patch = cast(dict[str, Any], state)
-    if "spending_limit_usd" in patch:
-        dollars = patch["spending_limit_usd"]
-        limit = None if not dollars else round(float(dollars) * 100)
-    else:
-        limit = state.get("max_cost_cents")
+    limit = _spending_limit_cents(state)
     if limit is None or limit >= floor:
         return None
     return (
@@ -3430,8 +3498,7 @@ Reply language — hard rule:
 The wizard screen on view:
 * ``wizard_state.wizard_screen`` names the wizard screen the user is
   looking at, and each turn you may change only the fields on it (plus
-  ``job_name``, ``job_description`` and ``is_private``, which show on no
-  screen). Screens: ``brief`` (task_objective, task_background),
+  ``job_name`` and ``job_description``, which show on no screen). Screens: ``brief`` (task_objective, task_background),
   ``artifact`` (repository), ``source`` (data_mode,
   staged_dataset_id, split_fractions, shuffle, seed), ``plan``
   (optimizer_choice, model_config, reflection_model_config,
@@ -3600,7 +3667,7 @@ Capabilities worth knowing about:
   same id (progress so far is discarded — confirm the user wants
   that, and prefer ``resume_job`` for a paused job).
 * Any wizard field: ``update_wizard_state`` patches any subset of
-  editable fields — job_name, job_description, is_private,
+  editable fields — job_name, job_description,
   task_objective, task_background,
   repository, data_mode, staged_dataset_id, split_fractions, shuffle, seed,
   optimizer_choice, model_config (task model), reflection_model_config,
@@ -3676,8 +3743,8 @@ Capabilities worth knowing about:
   gap. When nothing is missing, tell the user to press the wizard's Run
   button.
 * Run privacy: runs are private by default (not listed in Explore).
-  Set ``is_private`` to false via update_wizard_state only when the
-  user asks for a public run, and say so in the reply.
+  Only the user sets ``is_private``; update_wizard_state refuses it.
+  When the user asks for a public run, tell them they set it themselves.
 * Artifacts: an artifact is a page in the user's workspace, made with
   ``create_artifact`` and shown next to the chat. Make one for content
   the user reads or uses again and that is longer than about 15 lines:
@@ -3976,7 +4043,7 @@ This screen:
   loading, for example). Otherwise a screen on the way needs a fix
   first, so say they go to the next screen. When it belongs to a later screen, change nothing for
   it: save it with ``remember_for_later`` and say it will be handled there.
-* ``job_name``, ``job_description`` and ``is_private`` show on no screen.
+* ``job_name`` and ``job_description`` show on no screen.
   Set them only when the user asks for them this turn, with one exception:
   when ``job_name`` is null, every write is refused until the run has a
   name, so put a short name drawn from the user's task into your first

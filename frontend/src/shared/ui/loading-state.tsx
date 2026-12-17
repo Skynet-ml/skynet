@@ -23,7 +23,7 @@ export function LoadingState({ label, srLabel, fullPage = false, className }: Lo
         className,
       )}
     >
-      <Spinner size={fullPage ? "xl" : "lg"} />
+      <Spinner size={fullPage ? "xl" : "lg"} className="text-primary" />
       {label ? (
         <p className="text-xs text-muted-foreground">{label}</p>
       ) : (

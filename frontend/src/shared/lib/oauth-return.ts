@@ -36,6 +36,15 @@ export function callbackPath(raw: string, origin: string): string | null {
   }
 }
 
+/** Whether a login ``callbackUrl`` leads to the Mac app's hand-off page. */
+export function isDesktopLinkCallback(raw: string): boolean {
+  try {
+    return new URL(raw, "http://x").pathname === "/desktop/link";
+  } catch {
+    return false;
+  }
+}
+
 /** Remember the in-app path the next OAuth callback should return to. */
 export function rememberOAuthReturn(path: string): void {
   try {

@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import { CircleNotch } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
@@ -10,6 +9,7 @@ import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { renameDataset, type DatasetSummary } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { Spinner } from "@/shared/ui/spinner";
 
 /**
  * Rename one library dataset. Shared by the card's rename button and the
@@ -70,11 +70,7 @@ export function DatasetRenameDialog({
             {msg("datasets.rename.cancel")}
           </Button>
           <Button onClick={handleRename} disabled={renaming || value.trim().length === 0}>
-            {renaming ? (
-              <CircleNotch className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
-            ) : (
-              msg("datasets.rename.save")
-            )}
+            {renaming ? <Spinner /> : msg("datasets.rename.save")}
           </Button>
         </DialogFooter>
       </DialogContent>

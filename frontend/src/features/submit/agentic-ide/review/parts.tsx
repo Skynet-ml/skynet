@@ -4,7 +4,7 @@ import { useCodeAppearance } from "@/shared/lib/code-appearance";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useSession } from "next-auth/react";
-import { CaretDown, Check, CircleNotch, PencilSimple, Plus, Trash, X } from "@/shared/ui/icons";
+import { CaretDown, Check, PencilSimple, Plus, Trash, X } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 
@@ -884,8 +884,4 @@ function CommentCard({
       </p>
     </div>
   );
-}
-
-export function Spinner() {
-  return <CircleNotch className="size-3.5 animate-spin" />;
 }

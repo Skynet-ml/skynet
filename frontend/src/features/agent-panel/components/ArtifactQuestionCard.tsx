@@ -10,7 +10,8 @@ import {
 } from "@/features/artifacts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { ChatCenteredDots, CircleNotch } from "@/shared/ui/icons";
+import { ChatCenteredDots } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
@@ -328,7 +329,7 @@ export function ArtifactQuestionCard({
               disabled={busy !== null || !seen}
               onClick={() => void choose(choice.id)}
             >
-              {busy === choice.id && <CircleNotch className="size-3.5 animate-spin" aria-hidden="true" />}
+              {busy === choice.id && <Spinner className="size-3.5" />}
               <span dir="auto">{choice.label}</span>
             </Button>
           ))}

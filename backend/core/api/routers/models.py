@@ -47,7 +47,7 @@ from ..model_catalog import (
     get_catalog_cached,
     with_zero_retention,
 )
-from ..model_fast_mode import fast_providers
+from ..model_fast_mode import fast_providers, ultrafast_providers
 from ..response_limits import AGENT_MAX_LIST, AGENT_MAX_TEXT, cap_list, truncate_text
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -480,7 +480,7 @@ def create_models_router(
 
     @router.get("/models/fast-mode", summary="Check priority endpoint availability")
     def model_fast_mode(model: str, current_user: AuthenticatedUserDep) -> dict[str, bool]:
-        """Report whether the selected OpenRouter model offers priority routing.
+        """Report whether the selected OpenRouter model offers priority or Ultrafast routing.
 
         Only catalog models reach OpenRouter, so a caller cannot make the
         server fetch metadata for arbitrary ids.
@@ -490,12 +490,16 @@ def create_models_router(
             current_user: The signed-in caller.
 
         Returns:
-            Whether public endpoint metadata lists an available priority tier.
+            Whether public endpoint metadata lists an available priority tier
+            and an available Ultrafast tier.
         """
         known = any(entry.value == model for entry in get_catalog_cached().models) or any(
             entry.value == model for entry in get_byok_catalog_cached().models
         )
-        return {"supports_fast": known and bool(fast_providers(model))}
+        return {
+            "supports_fast": known and bool(fast_providers(model)),
+            "supports_ultrafast": known and bool(ultrafast_providers(model)),
+        }
 
     @router.get(
         "/models/byok",

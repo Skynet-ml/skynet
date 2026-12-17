@@ -2,7 +2,8 @@
 
 import { CountBadge } from "@/shared/ui/count-badge";
 import * as React from "react";
-import { CircleNotch, Funnel, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
+import { Funnel, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -190,7 +191,7 @@ export function SearchBar({
             className="inline-flex size-8 shrink-0 items-center justify-center"
             aria-hidden="true"
           >
-            <CircleNotch className="size-4 animate-spin text-foreground/40" />
+            <Spinner className="size-4 text-foreground/40" />
           </span>
         )}
         {draft.length > 0 && (

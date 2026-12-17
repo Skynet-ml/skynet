@@ -4,7 +4,8 @@ import { Skeleton } from "@/shared/ui/skeleton";
 import { CountPill } from "@/shared/ui/count-badge";
 import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { CaretDown, Check, CircleNotch, MagnifyingGlass, X } from "@/shared/ui/icons";
+import { CaretDown, Check, MagnifyingGlass, X } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import type { FacetDimension, FacetOption } from "@/shared/lib/api";
 import { modelDisplayName } from "@/shared/lib/formatters";
 import { msg, formatMsg } from "@/shared/lib/messages";
@@ -224,7 +225,7 @@ function FiltersPanel({
             {msg("explore.filters.reset")}
           </Button>
           <Button type="button" size="lg" onClick={onClose} className="min-w-[9.5rem]">
-            {resultsLoading && <CircleNotch className="size-3.5 animate-spin" aria-hidden="true" />}
+            {resultsLoading && <Spinner className="size-3.5" />}
             <span className="tabular-nums">
               {resultTotal === 1
                 ? msg("explore.filters.show_results_one")
@@ -665,9 +666,7 @@ function FacetField({
                 disabled={loading}
                 className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-1 font-medium text-foreground/70 hover:text-foreground disabled:cursor-default disabled:opacity-60 ${FOCUS_RING}`}
               >
-                {loading && options.length > 0 && (
-                  <CircleNotch className="size-3 animate-spin" aria-hidden="true" />
-                )}
+                {loading && options.length > 0 && <Spinner className="size-3" />}
                 {msg("explore.filters.show_more")}
               </button>
             )}

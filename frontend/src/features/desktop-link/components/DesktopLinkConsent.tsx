@@ -6,7 +6,6 @@ import { signIn, useSession } from "next-auth/react";
 import { ApiError, authorizeDesktopLink, setApiAuthToken } from "@/shared/lib/api";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { AppMark } from "@/shared/ui/app-mark";
-import { CircleNotch } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import {
   appSignInParams,
@@ -16,6 +15,7 @@ import {
   errorMessageKey,
   parseLinkRequest,
 } from "../lib/consent";
+import { Spinner } from "@/shared/ui/spinner";
 
 type LinkError = { key: string; params?: Record<string, string | number> };
 
@@ -77,7 +77,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
   const problem = !parsed.ok ? { key: errorMessageKey(parsed.problem) } : error;
   return (
     <div className="flex min-h-dvh items-center justify-center px-4 py-10">
-      <div className="flex w-full max-w-sm flex-col gap-5 rounded-2xl border border-border/50 bg-card p-6 text-card-foreground shadow-sm">
+      <div className="flex w-full max-w-sm flex-col gap-5 animate-in fade-in-0 zoom-in-95 rounded-2xl border border-border/50 bg-card p-6 text-card-foreground shadow-sm duration-200 ease-out motion-reduce:animate-none">
         <AppMark className="mx-auto size-12 text-foreground" aria-hidden />
         {problem ? (
           <>
@@ -89,7 +89,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
           </>
         ) : (
           <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">
-            <CircleNotch className="size-4 animate-spin" aria-hidden />
+            <Spinner className="size-4" />
             {msg("desktop_link.returning")}
           </p>
         )}

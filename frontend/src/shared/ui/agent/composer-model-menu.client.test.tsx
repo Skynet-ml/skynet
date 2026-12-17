@@ -107,7 +107,10 @@ globalThis.fetch = async (url) =>
   new Response(
     JSON.stringify(
       String(url).includes("/models/fast-mode")
-        ? { supports_fast: /claude-opus-5\.5|gpt-5\.5/.test(String(url)) }
+        ? {
+            supports_fast: /claude-opus-5\.5|gpt-5\.5/.test(String(url)),
+            supports_ultrafast: /gpt-5\.5/.test(String(url)),
+          }
         : { providers: [], models: WEB_ALL },
     ),
     {
@@ -120,6 +123,7 @@ interface Calls {
   model: Array<string | null>;
   effort: Array<string | null>;
   fast: boolean[];
+  ultrafast: boolean[];
 }
 
 async function mount(
@@ -127,7 +131,7 @@ async function mount(
   models: CatalogModel[] | null = LISTED,
   allModels?: CatalogModel[],
 ) {
-  const calls: Calls = { model: [], effort: [], fast: [] };
+  const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -135,6 +139,7 @@ async function mount(
     const [value, setValue] = React.useState<string | null>((models ?? WEB)[0]!.value);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
+    const [ultrafast, setUltrafast] = React.useState(false);
     return (
       <TooltipProvider>
         <ComposerModelMenu
@@ -152,6 +157,11 @@ async function mount(
           onFastChange={(on) => {
             calls.fast.push(on);
             setFast(on);
+          }}
+          ultrafast={ultrafast}
+          onUltrafastChange={(on) => {
+            calls.ultrafast.push(on);
+            setUltrafast(on);
           }}
           models={models ?? undefined}
           allModels={allModels}
@@ -613,6 +623,37 @@ void test("the lightning button toggles fast mode", async () => {
     assert.equal(fast.getAttribute("aria-pressed"), "false");
     await click(fast);
     assert.deepEqual(m.calls.fast, [true]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("Ultrafast support adds a toggle that clears fast mode, and fast clears it", async () => {
+  const m = await mount();
+  try {
+    const ultrafast = byLabel("Ultrafast mode")!;
+    assert.equal(ultrafast.getAttribute("aria-pressed"), "false");
+    await click(byLabel("Fast mode")!);
+    await click(ultrafast);
+    assert.deepEqual(m.calls.ultrafast, [true]);
+    assert.deepEqual(m.calls.fast, [true, false]);
+    assert.ok(document.querySelector('[role="img"][aria-label="Ultrafast mode on"]'));
+    await click(byLabel("Fast mode")!);
+    assert.deepEqual(m.calls.fast, [true, false, true]);
+    assert.deepEqual(m.calls.ultrafast, [true, false]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a model without an Ultrafast endpoint shows no Ultrafast toggle", async () => {
+  const m = await mount(null, [{ ...WEB[0]!, value: "openrouter/anthropic/claude-opus-5.5" }]);
+  try {
+    await React.act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    assert.ok(byLabel("Fast mode"));
+    assert.equal(byLabel("Ultrafast mode"), null);
   } finally {
     await m.unmount();
   }

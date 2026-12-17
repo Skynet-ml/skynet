@@ -17,7 +17,6 @@ import {
   ChatText,
   Check,
   CheckCircle,
-  CircleNotch,
   DotsThree,
   FunnelSimple,
   Globe,
@@ -27,6 +26,8 @@ import {
   Square,
   Warning,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
+import { TaskProgress } from "@/shared/ui/task-progress";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -106,7 +107,7 @@ export function jobTitle(job: Pick<ArtifactJob, "title" | "kind">): string {
 /** The icon of a job state. */
 export function JobStatusIcon({ status }: { status: JobStatus }) {
   const cls = "size-4 shrink-0";
-  if (status === "running") return <CircleNotch className={`${cls} animate-spin text-muted-foreground`} aria-hidden />;
+  if (status === "running") return <Spinner className={`${cls} text-muted-foreground`} />;
   if (status === "queued") return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
   if (status === "completed") return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
   if (status === "stopped") return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
@@ -255,12 +256,17 @@ function JobRow({
         </RowMenu>
       </div>
       {active && job.progress && (
-        <p className="flex min-w-0 gap-2 text-xs text-muted-foreground">
-          <span dir="auto" className="min-w-0 flex-1 truncate">
-            {job.progress.text}
-          </span>
-          {count && <span className="shrink-0 tabular-nums">{count}</span>}
+        <p dir="auto" className="truncate text-xs text-muted-foreground">
+          {job.progress.text}
         </p>
+      )}
+      {active && count && (
+        <TaskProgress
+          value={job.progress?.done}
+          max={job.progress?.total}
+          count={`${job.progress?.done}/${job.progress?.total}`}
+          aria-label={count}
+        />
       )}
       <p className="flex gap-3 text-xs text-muted-foreground">
         <span className="flex-1">{jobStatusLabel(job.status)}</span>

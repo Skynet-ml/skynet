@@ -142,7 +142,6 @@ input {
 
 .setup[hidden],
 .signin[hidden],
-.checklist[hidden],
 .intro[hidden] {
   display: none;
 }
@@ -155,106 +154,94 @@ input {
   text-align: center;
 }
 
-/* Each step owns the line to the next mark, including in Hebrew. */
-.checklist {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(0, 1fr);
-}
-
-.check {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  position: relative;
-  text-align: center;
-}
-
-.check:not(:last-child)::after {
-  content: "";
-  position: absolute;
-  inset-block-start: 11.5px;
-  inset-inline-start: calc(50% + 18px);
-  inline-size: calc(100% - 36px);
-  block-size: 1px;
-  background: var(--input);
-}
-
-.check-ok:not(:last-child)::after {
-  background: color-mix(in srgb, var(--primary) 48%, var(--input));
-}
-
-.dot,
 .tl-icon {
-  inline-size: 24px;
-  block-size: 24px;
-  fill: none;
+  position: relative;
   color: var(--primary);
+}
+
+.tl-icon svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  fill: none;
   stroke: currentColor;
   stroke-linecap: round;
   stroke-linejoin: round;
-  stroke-width: 2;
+  stroke-width: 1.9;
 }
 
-.check-ok .dot path:first-child,
-.tl-done .tl-icon path:first-child {
+.tl-icon .tl-check path:first-child {
   stroke-width: 2.65;
 }
 
-.check-ok .dot path + path,
-.tl-done .tl-icon path + path {
+.tl-icon .tl-check path + path {
   opacity: 0.72;
 }
 
-.check-active .dot,
-.tl-active .tl-icon {
-  stroke-width: 2.4;
-}
-
-.check-active .dot path + path,
-.tl-active .tl-icon path + path {
-  stroke-width: 5;
-}
-
-.check-pending .dot,
 .tl-pending .tl-icon {
   color: var(--text-3);
   opacity: 0.8;
 }
 
-.check-fail .dot {
+.tl-active .tl-glyph {
+  animation: tl-glyph-work 1.6s ease-in-out infinite;
+}
+
+@keyframes tl-glyph-work {
+  50% {
+    opacity: 0.55;
+    transform: scale(0.9);
+  }
+}
+
+/* The step's glyph turns and dissolves while the check draws itself in its place. */
+.tl-morph .tl-glyph {
+  animation: tl-glyph-out 300ms cubic-bezier(0.5, 0, 0.75, 0) var(--morph-delay) both;
+}
+
+.tl-morph .tl-check path {
+  stroke-dasharray: 1 2;
+  animation: tl-check-in 380ms cubic-bezier(0.16, 1, 0.3, 1) calc(var(--morph-delay) + 180ms) both;
+}
+
+@keyframes tl-glyph-out {
+  to {
+    opacity: 0;
+    filter: blur(3px);
+    transform: rotate(-70deg) scale(0.35);
+  }
+}
+
+@keyframes tl-check-in {
+  from {
+    opacity: 0;
+    stroke-dashoffset: 1;
+  }
+  20% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.tl-fail .tl-icon {
   color: var(--danger);
-  stroke-width: 1.85;
 }
 
-.check-fail .dot path + path {
-  stroke-width: 2.25;
-}
+@media (prefers-reduced-motion: reduce) {
+  .tl-active .tl-glyph {
+    animation: none;
+  }
 
-.check-label {
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 1.3;
-  text-wrap: balance;
-  color: var(--text-2);
-}
+  .tl-morph .tl-glyph {
+    animation-name: tl-fade-out;
+  }
 
-.check-active .check-label {
-  color: var(--text-1);
-  font-weight: 600;
-}
-
-.check-pending .check-label {
-  color: var(--text-3);
-}
-
-.check-fail .check-label {
-  color: var(--danger);
-  font-weight: 600;
+  .tl-morph .tl-check path {
+    stroke-dasharray: none;
+  }
 }
 
 @keyframes spin {
@@ -360,7 +347,7 @@ h1 {
 /* The startup error, with copy and open-logs icon buttons on its side. */
 .error-box {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 8px;
   padding: 6px;
   padding-inline-start: 12px;
@@ -369,16 +356,19 @@ h1 {
   border-radius: calc(var(--radius) - 2px);
 }
 
+/* One line at any length, so the screen keeps its size; Copy gives the full text. */
 .error-text {
   flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin: 0;
   padding: 5px 0;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 18px;
   color: var(--danger);
-  white-space: pre-wrap;
-  word-break: break-word;
+  white-space: nowrap;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -491,7 +481,8 @@ body[data-starting] .timeline {
   margin: 0;
   padding: 0;
   display: grid;
-  grid-template-columns: 18px auto minmax(96px, 1fr) max-content;
+  /* The time column holds "0:07 / ~6.0s" from the start, so the bars keep their width. */
+  grid-template-columns: 18px auto minmax(96px, 1fr) minmax(88px, max-content);
   column-gap: 12px;
 }
 
@@ -519,6 +510,183 @@ body[data-starting] .timeline {
 
 .tl-label {
   color: var(--text-2);
+}
+
+.tl-fail {
+  margin-block-start: 4px;
+  margin-inline: -10px;
+  padding: 8px 10px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface-1));
+}
+
+.tl-fail .tl-label {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tl-fail .tl-bar {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+}
+
+/* What went wrong, directly under the step it happened on and in line with its label. */
+/* Its row closes as the error fades on a retry, so no gap is left behind. */
+.tl-error {
+  grid-column: 1 / -1;
+  contain: inline-size;
+  padding-block: 10px 12px;
+  padding-inline-start: 30px;
+  display: grid;
+  /* Without the zero minimum the column grows to fit the one-line error and pushes its buttons out. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 360ms cubic-bezier(0.32, 0.72, 0, 1),
+    padding-block 360ms cubic-bezier(0.32, 0.72, 0, 1), opacity 200ms ease;
+}
+
+.tl-error-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-block-size: 0;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.tl-error-body h1 {
+  font-size: 15px;
+  letter-spacing: -0.005em;
+}
+
+/* Check again: the error steps back and the failed row runs again, then the result comes in. */
+.tl-fail,
+.tl-fail .tl-label,
+.tl-fail .tl-bar {
+  transition: background-color 320ms ease, color 320ms ease;
+}
+
+.tl-retrying .tl-error {
+  grid-template-rows: 0fr;
+  padding-block: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.tl-retrying .tl-error-body,
+.tl-refailed .tl-error-body {
+  overflow: hidden;
+}
+
+.tl-retrying .tl-fail {
+  background: color-mix(in srgb, var(--primary) 7%, var(--surface-1));
+}
+
+.tl-retrying .tl-fail .tl-label {
+  color: var(--text-1);
+}
+
+.tl-retrying .tl-fail .tl-bar {
+  position: relative;
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.tl-retrying .tl-fail .tl-bar::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  inline-size: 40%;
+  background: linear-gradient(90deg, transparent, var(--primary), transparent);
+  animation: tl-retry-sweep 1100ms cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+
+.tl-retrying .tl-icon .spinner {
+  display: block;
+  box-sizing: border-box;
+  width: 16px;
+  height: 16px;
+  margin: 1px;
+  animation: tl-fade-in 240ms ease both, spin 0.8s linear infinite;
+}
+
+.tl-refailed .tl-fail {
+  animation: tl-refail-row 420ms ease both;
+}
+
+.tl-refailed .tl-fail .tl-icon {
+  animation: tl-refail-in 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tl-refailed .tl-error {
+  animation: tl-error-open 440ms cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+@keyframes tl-error-open {
+  from {
+    grid-template-rows: 0fr;
+    padding-block: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes tl-retry-sweep {
+  from {
+    transform: translateX(calc(-100% * var(--dir, 1)));
+  }
+  to {
+    transform: translateX(calc(250% * var(--dir, 1)));
+  }
+}
+
+@keyframes tl-refail-row {
+  from {
+    background-color: color-mix(in srgb, var(--primary) 7%, var(--surface-1));
+  }
+}
+
+@keyframes tl-refail-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tl-error {
+    transition-property: opacity;
+  }
+
+  .tl-retrying .tl-icon .spinner,
+  .tl-retrying .tl-fail .tl-bar::after,
+  .tl-refailed .tl-fail,
+  .tl-refailed .tl-fail .tl-icon,
+  .tl-refailed .tl-error {
+    animation: none;
+  }
+}
+
+/* A drag region takes mouse presses, so on a failure only the strip with the
+   traffic lights moves the window and the message can be selected. */
+body[data-failed] {
+  -webkit-app-region: no-drag;
+}
+
+body[data-failed]::before {
+  content: "";
+  position: fixed;
+  inset: 0 0 auto;
+  block-size: 40px;
+  -webkit-app-region: drag;
+}
+
+.tl-error-body .lead {
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.tl-error-body .actions {
+  align-self: flex-start;
+  padding-top: 0;
 }
 
 .tl-active .tl-label {
@@ -552,10 +720,17 @@ body[data-starting] .timeline {
 
 .tl-fill {
   block-size: 100%;
-  inline-size: 0;
+  inline-size: 100%;
   border-radius: inherit;
   background: var(--primary);
-  transition: inline-size 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Slides in by --p (0 to 1) instead of growing, so no frame needs layout. */
+  transform: translateX(calc((var(--p, 0) - 1) * 100% * var(--dir, 1)));
+  /* As long as the clock's tick, so the bar moves without steps. */
+  transition: transform 250ms linear;
+}
+
+[dir="rtl"] .tl-bar {
+  --dir: -1;
 }
 
 .tl-done .tl-fill {
@@ -586,7 +761,8 @@ body[data-starting] .timeline {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 16px;
+  /* About the height of the wordmark's letters. */
+  gap: 34px;
   pointer-events: none;
 }
 
@@ -603,8 +779,9 @@ body[data-starting] .timeline {
 }
 
 .spinner.tl-boot-spinner {
-  width: 20px;
-  height: 20px;
+  width: 56px;
+  height: 56px;
+  border-width: 4px;
 }
 
 .tl-booting .tl-steps {
@@ -628,6 +805,10 @@ body[data-starting] .timeline {
 .tl-reveal .tl-bar {
   transform-origin: left;
   animation: tl-bar-draw 480ms cubic-bezier(0.16, 1, 0.3, 1) calc(260ms + var(--i, 0) * 50ms + var(--reveal-offset, 0ms)) both;
+}
+
+[dir="rtl"] .tl-reveal .tl-bar {
+  transform-origin: right;
 }
 
 @keyframes tl-boot-out {
@@ -657,7 +838,7 @@ body[data-starting] .timeline {
 }
 
 /* Signed-out screens: the Claude app's welcome and sign-in steps, with its
-   sizes (a 600x590 window), in Skynet's type and colours. No motion. */
+   sizes (600 wide; the window eases to each page's height), in Skynet's type and colours. */
 body[data-signin] .shell {
   padding: 0;
   justify-content: flex-start;
@@ -685,7 +866,7 @@ body[data-signin] .shell {
 
 .welcome {
   justify-content: center;
-  padding: 0 24px 32px;
+  padding: 0 24px;
 }
 
 .welcome-main {

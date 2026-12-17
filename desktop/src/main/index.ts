@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { APP_SCHEME, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
@@ -25,6 +25,7 @@ import {
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
+import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
 import { buildChildEnv, isLoadedEnvFile, loginShellPath } from "./shell-env";
 import {
@@ -70,6 +71,9 @@ if (process.env.SKYNET_DESKTOP_LANG === "en" || process.env.SKYNET_DESKTOP_LANG 
 let win: BrowserWindow | null = null;
 let state: OnboardingState = { kind: "checking", runtime: null };
 let busy = false;
+let recheckQueued = false;
+// The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
+let stackTimeline: Timeline | null = null;
 let quitting = false;
 let relaunchAfterQuit = false;
 let runtimeCtx: RuntimeCtx | null = null;
@@ -102,13 +106,42 @@ let setupHeight = SETUP_SIZE.height;
 
 const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
-// Signed out, the window shows a full sign-in page as the Claude app does,
-// not a setup card, so it keeps one fixed size.
-const SIGN_IN_SIZE = { width: 600, height: 590 };
+// Signed out, the window shows a full page as the Claude app does, not a setup
+// card. The page asks for its height: the welcome step is shorter than the sign-in step.
+const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 420 };
+const RESIZE_MS = 280;
+let resizeTimer: NodeJS.Timeout | null = null;
+
+function stopResize(): void {
+  if (resizeTimer) clearInterval(resizeTimer);
+  resizeTimer = null;
+}
+
+/** Ease the content height to `target` around the window's own middle. */
+function animateHeight(target: number): void {
+  stopResize();
+  if (!win) return;
+  const start = win.getContentBounds();
+  if (start.height === target) return;
+  const startedAt = Date.now();
+  const duration = systemPreferences.getAnimationSettings().prefersReducedMotion ? 0 : RESIZE_MS;
+  const frame = () => {
+    if (!win || win.isDestroyed()) return stopResize();
+    const t = duration ? Math.min(1, (Date.now() - startedAt) / duration) : 1;
+    const height = Math.round(start.height + (target - start.height) * (1 - (1 - t) ** 4));
+    // A programmatic move skips the macOS on-screen constraint, so growing must not pass the work area.
+    const area = screen.getDisplayMatching(start).workArea;
+    const centered = Math.round(start.y - (height - start.height) / 2);
+    const y = Math.max(area.y, Math.min(centered, area.y + area.height - height));
+    win.setContentBounds({ x: start.x, y, width: start.width, height });
+    if (t === 1) stopResize();
+  };
+  resizeTimer = setInterval(frame, 16);
+}
 
 /**
  * The window shows the sign-in screen. The first hosted check at startup is
- * "waiting" too, but it keeps the setup checklist; a browser sign-in that
+ * "waiting" too, but it keeps the startup timeline; a browser sign-in that
  * the user started (signInUrl) keeps the sign-in screen.
  */
 const onSignInScreen = () => state.kind === "sign_in" && (state.signIn !== "waiting" || signInUrl !== null);
@@ -125,6 +158,7 @@ function setState(next: OnboardingState): void {
 
 function useSetupSize(): void {
   if (!win) return;
+  stopResize();
   win.setMinimumSize(SETUP_SIZE.width, SETUP_SIZE.height);
   win.setContentSize(SETUP_SIZE.width, setupHeight);
   win.setResizable(false);
@@ -135,16 +169,20 @@ function useSetupSize(): void {
 
 function useSignInSize(): void {
   if (!win) return;
-  win.setContentSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
-  win.setMinimumSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
+  stopResize();
+  // Coming from setup the window already has this width: the page eases the height.
+  const fromSetup = win.getContentBounds().width === SIGN_IN_SIZE.width;
+  if (!fromSetup) win.setContentSize(SIGN_IN_SIZE.width, SIGN_IN_SIZE.height);
+  win.setMinimumSize(SIGN_IN_SIZE.width, SETUP_SIZE.height);
   win.setResizable(false);
   win.setMaximizable(false);
   win.setFullScreenable(false);
-  win.center();
+  if (!fromSetup) win.center();
 }
 
 function useAppSize(): void {
   if (!win) return;
+  stopResize();
   win.setResizable(true);
   win.setMaximizable(true);
   win.setFullScreenable(true);
@@ -255,6 +293,7 @@ async function check(): Promise<void> {
       });
     }
     await stopStack();
+    recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
     const loginPath = childPath(login.path);
@@ -285,6 +324,10 @@ async function check(): Promise<void> {
     await stopStack();
   } finally {
     busy = false;
+    if (recheckQueued) {
+      recheckQueued = false;
+      if (!quitting) void check();
+    }
   }
 }
 
@@ -437,14 +480,17 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
 
   if (quitting) return;
+  stackTimeline = finishSteps(timeline, Date.now());
   try {
-    saveStepTimes(dataDir, finishSteps(timeline, Date.now()));
+    saveStepTimes(dataDir, stackTimeline);
   } catch (err) {
     log(`could not save step times: ${err instanceof Error ? err.message : String(err)}`);
   }
   frontendUrl = feOrigin;
-  watchForCrash(apiProc, "The API");
-  watchForCrash(feProc, "The web app");
+  // Every step is done now: a failure after this point must not show under the last one.
+  setState({ ...state, timeline: stackTimeline });
+  watchForCrash(apiProc, "The API", "api");
+  watchForCrash(feProc, "The web app", "frontend");
 
   // The app opens only for a Mac linked to a Skynet account. Hosted confirms
   // the link, because the local link row can outlive a revoked link (SKY-329).
@@ -458,7 +504,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   }
   // The crash watcher can show the error step while the check waits; keep it.
   if (quitting || state.kind !== "starting") return;
-  setState({ ...base, kind: "sign_in", signIn: "waiting" });
+  setState({ ...base, kind: "sign_in", signIn: "waiting", timeline: stackTimeline ?? undefined });
   await applyLinkCheck(result);
 }
 
@@ -684,14 +730,16 @@ async function handleAppUrl(raw: string): Promise<void> {
   }
 }
 
-function watchForCrash(proc: ManagedProcess, label: string): void {
+function watchForCrash(proc: ManagedProcess, label: string, step: string): void {
   const timer = setInterval(() => {
     // "starting" too: startStack checks the account after it starts the watchers.
     if (quitting || (state.kind !== "starting" && state.kind !== "ready" && state.kind !== "sign_in")) return clearInterval(timer);
     if (!proc.exited) return;
     clearInterval(timer);
     frontendUrl = null;
-    showOnboarding({ ...state, kind: "error", error: `${label} stopped unexpectedly (exit ${proc.exitCode}). See ${logsDir}.` });
+    // The renderer puts the error under the first running step, so the crashed step runs again here.
+    const timeline = stackTimeline && rerunStep(stackTimeline, step, Date.now());
+    showOnboarding({ ...state, kind: "error", timeline: timeline ?? state.timeline, error: `${label} stopped unexpectedly (exit ${proc.exitCode}). See ${logsDir}.` });
   }, 1_000);
 }
 
@@ -817,7 +865,10 @@ function createWindow(): void {
 
 ipcMain.handle("onboarding:get-state", () => state);
 ipcMain.handle("onboarding:recheck", () => {
-  void check();
+  // A failed check stays busy while it stops the stack. The retry runs after that.
+  if (!busy) void check();
+  // A check that still starts the stack answers this click itself; a queued one would restart it.
+  else if (queuesRecheck(state.kind)) recheckQueued = true;
 });
 ipcMain.handle("onboarding:copy-choice", (_event, choice: unknown) => {
   if (copyChoice.offer(state.kind, busy, choice)) void check();
@@ -826,7 +877,8 @@ ipcMain.handle("onboarding:fit", (_event, height: unknown) => {
   if (typeof height !== "number" || !Number.isFinite(height)) return;
   // openApp sends "ready" to this page before loadURL replaces it; a fit from that
   // last render would shrink the app window back to the setup size.
-  if (state.kind === "ready" || onSignInScreen() || !win?.webContents.getURL().startsWith("file:")) return;
+  if (state.kind === "ready" || !win?.webContents.getURL().startsWith("file:")) return;
+  if (onSignInScreen()) return animateHeight(Math.min(SIGN_IN_SIZE.height, Math.max(SIGN_IN_SIZE.minHeight, Math.ceil(height))));
   const before = win.getBounds();
   // A programmatic move or resize skips the macOS on-screen constrain, so keep the
   // window inside the work area (below the menu bar, above the Dock). The page
@@ -854,7 +906,7 @@ ipcMain.handle("onboarding:copy-logs", () => {
       version: app.getVersion(),
       platform: `${process.platform} ${process.getSystemVersion()} ${process.arch}`,
       step: state.step,
-      error: state.error,
+      error: state.error ?? state.runtime?.error ?? undefined,
     }),
   );
 });

@@ -149,10 +149,26 @@ def _install(settings: Settings, cli: Any = "claude") -> Path:
     home = cli_login_folders.master_dir(cli, settings)
     binary = home / ".local" / "bin" / cli_login_folders.VENDORS[cli].binary
     binary.parent.mkdir(parents=True, exist_ok=True)
+    _program(home / ".local" / "share" / cli / "versions" / "1.0.0")
     # Like the real installers: an absolute link that resolves only inside the VM.
     binary.unlink(missing_ok=True)
     binary.symlink_to(f"/home/user/.local/share/{cli}/versions/1.0.0")
     return home
+
+
+def _program(path: Path) -> Path:
+    """Write a small executable file, like an installed CLI.
+
+    Args:
+        path: Where to write it; missing folders are made.
+
+    Returns:
+        The path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("#!/bin/sh\n", encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 def _write_claude_token(home: Path) -> Path:
@@ -320,8 +336,7 @@ def test_install_reaches_only_the_installer_hosts(tmp_path: Path) -> None:
 
     def install(env: FakeEnvironment, _command: str, _options: dict[str, Any]) -> int:
         """Act like the installer: write the binary into the mounted home."""
-        (env.home / ".local" / "bin").mkdir(parents=True)
-        (env.home / ".local" / "bin" / "agy").write_text("", encoding="utf-8")
+        _program(env.home / ".local" / "bin" / "agy")
         return 0
 
     FakeEnvironment.script = install
@@ -831,6 +846,59 @@ def test_install_check_follows_no_parent_symlink(tmp_path: Path) -> None:
     (home / ".local").symlink_to(outside)
     assert cli_login_folders.is_installed("claude", settings) is False
     assert cli_login_folders.uses_login_folder("claude", settings) is False
+
+
+def test_install_check_follows_the_codex_links_as_the_vm_sees_them(tmp_path: Path) -> None:
+    """The Codex installer's two absolute links resolve inside the master, so Codex counts as installed."""
+    settings = _settings(tmp_path)
+    home = cli_login_folders.master_dir("codex", settings)
+    standalone = home / ".codex" / "packages" / "standalone"
+    _program(standalone / "releases" / "0.177.4" / "bin" / "codex")
+    (standalone / "current").symlink_to("/home/user/.codex/packages/standalone/releases/0.177.4")
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "codex").symlink_to("/home/user/.codex/packages/standalone/current/bin/codex")
+    assert cli_login_folders.is_installed("codex", settings) is True
+
+
+@pytest.mark.parametrize(
+    "broken",
+    ["dangling", "empty", "not_executable", "folder", "loop", "outside", "dotdot", "file/..", "file/.", "file/"],
+)
+def test_a_broken_binary_reads_as_not_installed_even_with_a_token(tmp_path: Path, broken: str) -> None:
+    """A binary that cannot run reads as not_installed, so the app offers the install again.
+
+    Claude Code with a token file is the case that read as signed in before,
+    and its first run then failed. The check starts no VM.
+    """
+    settings = _settings(tmp_path)
+    home = _install(settings)
+    _write_claude_token(home)
+    target = home / ".local" / "share" / "claude" / "versions" / "1.0.0"
+    link = home / ".local" / "bin" / "claude"
+    if broken == "dangling":
+        target.unlink()
+    elif broken == "empty":
+        target.write_text("", encoding="utf-8")
+    elif broken == "not_executable":
+        target.chmod(0o644)
+    elif broken == "folder":
+        target.unlink()
+        target.mkdir()
+    else:
+        link.unlink()
+        if broken == "loop":
+            link.symlink_to("/home/user/.local/bin/claude")
+        elif broken == "outside":
+            # The host file exists, but the VM sees another path; the host must not follow it.
+            link.symlink_to(_program(tmp_path / "host-claude"))
+        elif broken.startswith("file/"):
+            # The VM fails these with ENOTDIR, because 1.0.0 is a file.
+            link.symlink_to(f"/home/user/.local/share/claude/versions/1.0.0/{broken.removeprefix('file/')}")
+        else:
+            link.symlink_to("../../../outside/claude")
+    assert cli_login_folders.is_installed("claude", settings) is False
+    assert cli_login_folders.login_state("claude", settings) == {"status": "not_installed"}
+    assert FakeEnvironment.instances == []
 
 
 async def test_copy_keeps_planted_links_as_links_and_cleans_none_outside(tmp_path: Path) -> None:

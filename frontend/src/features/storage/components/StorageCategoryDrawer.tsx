@@ -1,6 +1,6 @@
 "use client";
 
-import { ProgressBar } from "@/shared/ui/progress-bar";
+import { TaskProgress } from "@/shared/ui/task-progress";
 import * as React from "react";
 import { HardDrive, X } from "@/shared/ui/icons";
 import { toast } from "react-toastify";
@@ -330,15 +330,15 @@ export function StorageCategoryDrawer({
           <DialogHeader>
             <DialogTitle>{msg("storage.bulk.progress.title")}</DialogTitle>
           </DialogHeader>
-          <div className="flex flex-col gap-2">
-            <ProgressBar value={progress?.done ?? 0} max={progress?.total ?? 0} />
-            <p className="text-center text-sm tabular-nums text-muted-foreground">
-              {formatMsg("storage.bulk.progress.count", {
-                done: progress?.done ?? 0,
-                total: progress?.total ?? 0,
-              })}
-            </p>
-          </div>
+          <TaskProgress
+            value={progress?.done ?? 0}
+            max={progress?.total ?? 0}
+            count={`${progress?.done ?? 0}/${progress?.total ?? 0}`}
+            aria-label={formatMsg("storage.bulk.progress.count", {
+              done: progress?.done ?? 0,
+              total: progress?.total ?? 0,
+            })}
+          />
         </DialogContent>
       </Dialog>
     </>

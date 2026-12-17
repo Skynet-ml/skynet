@@ -362,7 +362,7 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
 
 def _mac_push(
     mac_git: git_access.GitMethod, repository: str, push: Callable[..., Any], *args: Any, **kwargs: Any
-) -> Any:
+) -> tuple[Any, str]:
     """Push with the Mac's own git access instead of a token (SKY-1259).
 
     Args:
@@ -373,7 +373,8 @@ def _mac_push(
         **kwargs: The push options, without ``remote`` and ``git_env``.
 
     Returns:
-        What ``push`` returns.
+        ``(result, remote)``: what ``push`` returns, and the remote it pushed to,
+        which is a folder path for the Mac app's local clone (SKY-875).
 
     Raises:
         RepoFetchError: When a git command of the push fails, with the method and the sign-in advice.
@@ -381,7 +382,7 @@ def _mac_push(
     """
     remote, git_env = git_access.host_remote_and_env(mac_git, repository)
     try:
-        return push(*args, remote=remote, git_env=git_env, **kwargs)
+        return push(*args, remote=remote, git_env=git_env, **kwargs), remote
     except RepoFetchError as error:
         raise git_access.access_error(error, mac_git) from error
     except RepoPublishError as error:
@@ -526,6 +527,8 @@ def stage_repository(
                     lfs_url=git_access.lfs_url(mac_git, repo["repository"]),
                     allow_local_submodules=False,
                     github_submodules_only=True,
+                    # The remote may be the Mac app's local clone, which names no github.com owner (SKY-875).
+                    github_repository=repo["repository"],
                 )
             except RepoContentError:
                 raise
@@ -4435,10 +4438,15 @@ def publish_improvement(
             }
             change: PublishedChange | None
             mac_git = git_access.method_for(provider)
+            in_clone = False
             if mac_git is not None:
-                _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
-                # Plain git cannot open a pull request; only the gh login can.
-                change = git_access.open_pull_request(repo["repository"], **change_fields) if mac_git == "gh" else None
+                _, remote = _mac_push(mac_git, repo["repository"], push, None, **_drafts_kwargs(staged))
+                # Plain git cannot open a pull request; only the gh login can. With a local clone the
+                # branch went into the clone, not GitHub, and the user decides if and how to push it (SKY-875).
+                # The pushed remote decides, not a second look: the clone can appear during the push.
+                in_clone = Path(remote).is_absolute()
+                opens_pr = mac_git == "gh" and not in_clone
+                change = git_access.open_pull_request(repo["repository"], **change_fields) if opens_pr else None
             else:
                 token = (
                     github_token(engine, username) if github_host else repo_hosts.host_token(engine, username, provider)
@@ -4449,7 +4457,10 @@ def publish_improvement(
                     change = open_pull_request(token, repo["repository"], **change_fields)
                 else:
                     change = repo_hosts.open_change(provider, token, repo["repository"], **change_fields)
-            if change is None:
+            if change is None and in_clone:
+                # GitHub has no copy of a branch that is only in the local clone, so no page can open its pull request.
+                outcome = {"branch": branch, "local_clone": True}
+            elif change is None:
                 # The owner gets GitHub's page that opens a pull request for the branch.
                 outcome = {"branch": branch, "url": f"https://github.com/{repo['repository']}/pull/new/{branch}"}
             else:
@@ -4743,7 +4754,7 @@ def publish_candidates(
         mac_git = git_access.method_for(repo_hosts.DEFAULT_PROVIDER)
         target = (repo["repository"], repo["commit"], versions, best_id)
         if mac_git is not None:
-            pushed = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
+            pushed, _ = _mac_push(mac_git, repo["repository"], push_candidates, *target, None, **_drafts_kwargs(staged))
         else:
             pushed = push_candidates(*target, github_token(engine, username), **_drafts_kwargs(staged))
         outcome = {

@@ -14,7 +14,6 @@ import {
   ArrowUp,
   CaretLeft,
   CaretRight,
-  CircleNotch,
   Copy,
   Plus,
   Trash,
@@ -22,6 +21,7 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Input } from "@/shared/ui/primitives/input";
@@ -966,7 +966,7 @@ export function DatasetEditorView({
               </>
             ) : (
               <>
-                <CircleNotch className="size-3.5 animate-spin" />
+                <Spinner className="size-3.5" />
                 {msg("datasets.editor.autosave_saving")}
               </>
             )}

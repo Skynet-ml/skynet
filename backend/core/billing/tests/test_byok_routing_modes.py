@@ -891,6 +891,35 @@ def test_a_managed_candidate_without_a_verified_output_maximum_gets_the_default_
     assert json.loads(sent[1].content)["max_tokens"] == 4000
 
 
+def test_a_single_managed_route_gets_an_output_limit_when_the_guest_sends_none(gateway: ModelGateway) -> None:
+    """A lone managed route prices and answers a chat call with no limit, as the sandbox llm() helper sends."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_MANAGED])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    assert json.loads(sent[0].content)["max_tokens"] == 4096
+    with Session(gateway.runtime.service._engine) as session:
+        managed = session.scalars(select(ExecutionOperationModel)).one()
+    assert Decimal(managed.price_snapshot["maximum_provider_usd"]) >= Decimal("0.00002") * 4096
+
+
+def test_a_single_managed_route_keeps_the_guest_output_limit(gateway: ModelGateway) -> None:
+    """A lone managed route sends the guest's own output limit unchanged."""
+    sent = _serve(gateway, _answer_by_key({MANAGED_KEY: 200}))
+    route, _ = _protect(gateway, [_MANAGED])
+    assert _call(gateway, route) == 200
+    assert json.loads(sent[0].content)["max_tokens"] == 10
+
+
+def test_a_single_key_route_sends_no_output_limit_when_the_guest_sends_none(gateway: ModelGateway) -> None:
+    """A lone BYOK route leaves a chat call with no limit as it is."""
+    sent = _serve(gateway, _answer_by_key({"sk-user": 200}))
+    route, _ = _protect(gateway, [_key_route("sk-user")])
+    body = {"model": route["model"], "messages": [{"role": "user", "content": "hi"}]}
+    assert gateway._routes[route["token"]].dispatch("/chat/completions", body).status == 200
+    assert "max_tokens" not in json.loads(sent[0].content)
+
+
 _ROUTING = {"order": ["fixture"], "allow_fallbacks": False}
 
 

@@ -9,7 +9,6 @@ import {
   CalendarBlank,
   CaretDown,
   Check,
-  CircleNotch,
   Eye,
   Hourglass,
   type Icon,
@@ -27,6 +26,7 @@ import {
   X,
   XCircle,
 } from "@/shared/ui/icons";
+import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
@@ -92,8 +92,8 @@ const STATUS_KEYS: Record<ContinuousCycle["status"], MessageKey> = {
   rejected: "continuous_tab.cycle.rejected",
 };
 
-const STATUS_ICONS: Record<ContinuousCycle["status"], Icon> = {
-  checking: CircleNotch,
+// "checking" and unknown states show the spinner.
+const STATUS_ICONS: Partial<Record<ContinuousCycle["status"], Icon>> = {
   skipped: MinusCircle,
   failed: XCircle,
   paused: Pause,
@@ -818,7 +818,7 @@ function CycleRow({
   source?: ApiSource;
   minimize: boolean;
 }) {
-  const StatusIcon = STATUS_ICONS[cycle.status] ?? CircleNotch;
+  const StatusIcon = STATUS_ICONS[cycle.status];
   return (
     <li className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1.5 px-5 py-2.5 sm:grid-cols-[8.5rem_9rem_minmax(0,1fr)_auto] sm:px-6">
       <span
@@ -827,10 +827,7 @@ function CycleRow({
           TONE_CLASS[cycleTone(cycle.status)],
         )}
       >
-        <StatusIcon
-          className={cn("size-3.5", cycle.status === "checking" && "motion-safe:animate-spin")}
-          aria-hidden
-        />
+        {StatusIcon ? <StatusIcon className="size-3.5" aria-hidden /> : <Spinner className="size-3.5" />}
         {msg(STATUS_KEYS[cycle.status] ?? "continuous_tab.cycle.checking")}
       </span>
       <span className="col-start-1 text-xs text-muted-foreground tabular-nums sm:col-start-auto">

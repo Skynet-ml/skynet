@@ -9,7 +9,16 @@ import {
   RETIRED_AUTO_MODEL,
   type MenuSide,
 } from "@/features/local-runtime";
-import { Check, CaretUp, Lightning, MagnifyingGlass, SealCheck, SquaresFour, X } from "@/shared/ui/icons";
+import {
+  Check,
+  CaretUp,
+  Lightning,
+  MagnifyingGlass,
+  RocketLaunch,
+  SealCheck,
+  SquaresFour,
+  X,
+} from "@/shared/ui/icons";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
 
 import { cachedCatalog, getModelCatalog, getModelFastMode } from "@/shared/lib/model-catalog";
@@ -46,6 +55,9 @@ interface ComposerModelMenuProps {
   /** Fast mode for the next turn, when the selected OpenRouter model supports it. */
   fast?: boolean;
   onFastChange?: (on: boolean) => void;
+  /** Ultrafast tier for the next turn, when the selected OpenRouter model has it. */
+  ultrafast?: boolean;
+  onUltrafastChange?: (on: boolean) => void;
   disabled?: boolean;
   /**
    * Catalog flag naming the model that runs with no pick. Interviews run the
@@ -113,6 +125,8 @@ export function ComposerModelMenu({
   onEffortChange,
   fast = false,
   onFastChange,
+  ultrafast = false,
+  onUltrafastChange,
   disabled,
   defaultFlag = "is_default",
   models,
@@ -211,17 +225,20 @@ export function ComposerModelMenu({
     efforts,
   );
   const shownEffort = effortStale ? null : effort;
-  const [fastCheck, setFastCheck] = React.useState<{ model: string; supported: boolean } | null>(null);
-  const hasFastControl = !!onFastChange;
+  const [fastCheck, setFastCheck] = React.useState<
+    { model: string; supported: boolean; ultrafast: boolean } | null
+  >(null);
+  const hasFastControl = !!onFastChange || !!onUltrafastChange;
   React.useEffect(() => {
     if (!hasFastControl || !effective?.startsWith("openrouter/")) return;
     let cancelled = false;
     getModelFastMode(effective)
-      .then((supported) => {
-        if (!cancelled) setFastCheck({ model: effective, supported });
+      .then((tiers) => {
+        if (!cancelled)
+          setFastCheck({ model: effective, supported: tiers.fast, ultrafast: tiers.ultrafast });
       })
       .catch(() => {
-        if (!cancelled) setFastCheck({ model: effective, supported: false });
+        if (!cancelled) setFastCheck({ model: effective, supported: false, ultrafast: false });
       });
     return () => {
       cancelled = true;
@@ -233,6 +250,12 @@ export function ComposerModelMenu({
   React.useEffect(() => {
     if (fast && fastRefused) onFastChange?.(false);
   }, [fast, fastRefused, onFastChange]);
+  const ultrafastShown =
+    !!onUltrafastChange && fastCheck?.model === effective && fastCheck.ultrafast;
+  const ultrafastRefused = fastCheck?.model === effective && !fastCheck.ultrafast;
+  React.useEffect(() => {
+    if (ultrafast && ultrafastRefused) onUltrafastChange?.(false);
+  }, [ultrafast, ultrafastRefused, onUltrafastChange]);
   const sliderRef = React.useRef<HTMLDivElement>(null);
   const focusPanel = () => sliderRef.current?.focus({ preventScroll: true });
   const [modelsOpen, setModelsOpen] = React.useState(false);
@@ -271,6 +294,7 @@ export function ComposerModelMenu({
       onEffortChange(null);
     }
     if (fast && !target?.startsWith("openrouter/")) onFastChange?.(false);
+    if (ultrafast && !target?.startsWith("openrouter/")) onUltrafastChange?.(false);
   };
 
   const choose = (model: string | null) => {
@@ -480,7 +504,29 @@ export function ComposerModelMenu({
       }}
       modelsOpen={modelsOpen}
       hintFor={effortHint}
-      fast={fastShown ? { on: fast, onChange: onFastChange! } : null}
+      // Fast and Ultrafast are two speed tiers of one request, so choosing one clears the other.
+      fast={
+        fastShown
+          ? {
+              on: fast,
+              onChange: (on) => {
+                onFastChange!(on);
+                if (on && ultrafast) onUltrafastChange?.(false);
+              },
+            }
+          : null
+      }
+      ultrafast={
+        ultrafastShown
+          ? {
+              on: ultrafast,
+              onChange: (on) => {
+                onUltrafastChange!(on);
+                if (on && fast) onFastChange?.(false);
+              },
+            }
+          : null
+      }
     />
   );
 
@@ -519,6 +565,13 @@ export function ComposerModelMenu({
           {/* With no model shown the request still sends the effort, so the chip names it too. */}
           {shownEffort && (
             <span className="shrink-0 text-muted-foreground">{effortLabel(shownEffort)}</span>
+          )}
+          {ultrafastShown && ultrafast && (
+            <RocketLaunch
+              role="img"
+              aria-label={msg("agent.model_menu.ultrafast_on")}
+              className="size-4 shrink-0 text-primary"
+            />
           )}
           {fastShown && fast && (
             <Lightning
