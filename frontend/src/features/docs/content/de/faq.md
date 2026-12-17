@@ -55,7 +55,7 @@ Ja. Bei Nutzung eines eigenen Schlüssels (BYOK) gilt: Ihr Anbieter rechnet Mode
 
 ### Kann ich Skynet nutzen, ohne für Modellaufrufe zu bezahlen?
 
-Nicht ganz. Bei lokalen Läufen in der [Mac-App](/docs/guides/mac-app) berechnet Skynet keine Modellgebühr, aber Ihr eigener Anbieterschlüssel bezahlt Ihren Anbieter für die Modellaufrufe. Ein Coding-Agent, zum Beispiel der Proposer, kann über Claude Code oder Codex laufen, angemeldet auf Ihrem Mac. Dann bezahlt Ihr CLI-Tarif diesen Agenten. Wenn Sie den Mac mit Ihrem gehosteten Konto verknüpfen, werden gehostete Modelle aus Ihrem Guthaben bezahlt.
+Nicht ganz. Bei lokalen Durchläufen in der [Mac-App](/docs/guides/mac-app) berechnet Skynet keine Modellgebühr, aber Ihr eigener Anbieterschlüssel bezahlt Ihren Anbieter für die Modellaufrufe. Ein Coding-Agent, zum Beispiel der Proposer, kann über Claude Code oder Codex laufen, angemeldet auf Ihrem Mac. Dann bezahlt Ihr CLI-Tarif diesen Agenten. Wenn Sie den Mac mit Ihrem gehosteten Konto verknüpfen, werden gehostete Modelle aus Ihrem Guthaben bezahlt.
 
 ## Werkzeuge und Integrationen
 

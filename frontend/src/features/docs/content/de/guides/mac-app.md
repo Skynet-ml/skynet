@@ -1,6 +1,6 @@
 [Alle Plattformen anzeigen](/download)
 
-Die Skynet-Mac-App führt Skynet auf Ihrem eigenen Computer aus. Bei lokalen Läufen bezahlt Ihr eigener Anbieterschlüssel die Modellaufrufe, und Skynet berechnet keine Modellgebühr. Ein Coding-Agent, zum Beispiel der Proposer, kann über eine Coding-CLI laufen, die auf Ihrem Mac angemeldet ist. Dann bezahlt Ihr CLI-Tarif diesen Agenten. Sie können die App auch mit Ihrem gehosteten Skynet-Konto verknüpfen.
+Die Skynet-Mac-App führt Skynet auf Ihrem eigenen Computer aus. Bei lokalen Durchläufen bezahlt Ihr eigener Anbieterschlüssel die Modellaufrufe, und Skynet berechnet keine Modellgebühr. Ein Coding-Agent, zum Beispiel der Proposer, kann über eine Coding-CLI laufen, die auf Ihrem Mac angemeldet ist. Dann bezahlt Ihr CLI-Tarif diesen Agenten. Sie können die App auch mit Ihrem gehosteten Skynet-Konto verknüpfen.
 
 ## Voraussetzungen
 
@@ -94,7 +94,7 @@ Vor dem Ersetzen speichert die App eine Sicherung der aktuellen Datenbank im Ord
 
 ## Lokale Durchläufe
 
-Bei lokalen Läufen nutzt das Optimierungsmodell Ihren eigenen Anbieterschlüssel. Das Modellmenü zeigt die Modelle der Schlüssel, die Sie gespeichert haben und die geprüft sind. Der Budgethinweis lautet: „Dein Anbieterschlüssel bezahlt die Modellaufrufe. Ein Coding-Agent in deinem CLI-Tarif nutzt diesen Tarif. Skynet berechnet nichts.“ Ohne geprüften Schlüssel ist das Menü leer, und der Hinweis lautet: „Füge einen Anbieterschlüssel hinzu, um ein Modell zu wählen. Dein Schlüssel bezahlt; Skynet berechnet nichts.“ Um einen Schlüssel hinzuzufügen, wählen Sie die Schlüssel-Schaltfläche neben dem Hinweis (**Schlüssel verwalten**).
+Bei lokalen Durchläufen nutzt das Optimierungsmodell Ihren eigenen Anbieterschlüssel. Das Modellmenü zeigt die Modelle der Schlüssel, die Sie gespeichert haben und die geprüft sind. Der Budgethinweis lautet: „Dein Anbieterschlüssel bezahlt die Modellaufrufe. Ein Coding-Agent in deinem CLI-Tarif nutzt diesen Tarif. Skynet berechnet nichts.“ Ohne geprüften Schlüssel ist das Menü leer, und der Hinweis lautet: „Füge einen Anbieterschlüssel hinzu, um ein Modell zu wählen. Dein Schlüssel bezahlt; Skynet berechnet nichts.“ Um einen Schlüssel hinzuzufügen, wählen Sie die Schlüssel-Schaltfläche neben dem Hinweis (**Schlüssel verwalten**).
 
 Die CLI-Namen in der App sind **Claude Code** und **Codex**.
 
