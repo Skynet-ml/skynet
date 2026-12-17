@@ -351,3 +351,18 @@ async def test_a_claude_code_turn_builds_no_lm_and_meters_nothing(monkeypatch: p
     assert sink == []
     assert driven == [{"lm": None, "cli_model": "claude-code/claude-haiku-5-5", "cli_effort": "low"}]
     assert events[-1]["event"] == "done"
+
+
+def test_an_early_exit_keeps_the_clis_own_error(tmp_path: Path) -> None:
+    """A CLI that exits before it reads a large prompt still reports its stderr and exit code.
+
+    Args:
+        tmp_path: The CLI's work folder.
+    """
+
+    returncode, stderr = asyncio.run(
+        cli_turn._run_cli(
+            ["/bin/sh", "-c", "echo bad flag >&2; exit 2"], {}, tmp_path, b"x" * (2 * 1024 * 1024), ClaudeStream(lambda _: None)
+        )
+    )
+    assert (returncode, stderr) == (2, "bad flag")

@@ -1080,3 +1080,21 @@ def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
     monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
     account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": local_mode}))
     assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
+
+
+def test_a_codex_launcher_that_never_answers_ends_at_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The npm ``codex`` is a launcher: its child holds stdout, so the time limit must end the child too.
+
+    Args:
+        monkeypatch: Shortens the time limit.
+        tmp_path: Holds the fake launcher.
+    """
+    launcher = tmp_path / "codex"
+    launcher.write_text("#!/bin/sh\n/bin/sleep 30\ntrue\n")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(cli_quota, "_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    assert cli_quota._host_codex_requests(str(launcher), [{"id": 2, "method": "account/read"}]) == {}
+    assert time.monotonic() - started < 10

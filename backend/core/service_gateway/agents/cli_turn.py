@@ -216,8 +216,10 @@ async def _write_prompt(stdin: asyncio.StreamWriter | None, data: bytes) -> None
     """
     if stdin is None:
         return
-    stdin.write(data)
-    await stdin.drain()
+    # A CLI that exits before it reads the prompt closes the pipe; its own error is the useful one.
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+        stdin.write(data)
+        await stdin.drain()
     stdin.close()
 
 
@@ -286,6 +288,8 @@ async def _run_cli(
             async for line in proc.stdout:
                 stream.feed(line)
         await proc.wait()
+        # The last stderr lines can arrive after the exit; a child that keeps stderr open must not hold the turn.
+        await asyncio.wait({stderr_task}, timeout=_STOP_GRACE_SECONDS)
     finally:
         await _kill_group(proc)
         stderr_task.cancel()

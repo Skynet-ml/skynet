@@ -26,8 +26,11 @@ the user sees which subscription the bars belong to.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import signal
 import subprocess
 import threading
 import time
@@ -453,6 +456,16 @@ def _codex_answer(line: str, wanted: set[Any], answers: dict[Any, dict[str, Any]
         answers[message["id"]] = message
 
 
+def _kill_group(process: subprocess.Popen[str]) -> None:
+    """Kill a process that leads its own process group, with its children.
+
+    Args:
+        process: A process started with ``start_new_session=True``.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
 def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
     """Send requests to a short ``codex app-server`` session of the user's own ``codex``.
 
@@ -476,11 +489,12 @@ def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[An
             stderr=subprocess.DEVNULL,
             text=True,
             env=codex_env(),
+            start_new_session=True,
         )
     except OSError:
         return answers
-    # Killing codex ends its output, which ends the read below also when it never answers.
-    timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
+    # The npm ``codex`` is a launcher whose child holds stdout, so only a kill of the group ends the read below.
+    timer = threading.Timer(_TIMEOUT_SECONDS, _kill_group, (process,))
     timer.start()
     try:
         assert process.stdin is not None
@@ -495,7 +509,7 @@ def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[An
         pass
     finally:
         timer.cancel()
-        process.kill()
+        _kill_group(process)
         process.communicate()
     return answers
 
