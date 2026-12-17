@@ -82,6 +82,18 @@ describe("setup to welcome transition trigger", () => {
     expect(holdsTimeline(waiting, waiting)).toBe(false);
   });
 
+  it("shows the no-connection page in place of sign-in when hosted does not answer", () => {
+    const showsOffline = (state: S, emailOffline = false) =>
+      (new Function("emailOffline", `${transformSync(fn("showsOffline"), { loader: "ts" }).code}; return showsOffline;`)(emailOffline) as (s: S) => boolean)(state);
+    expect(showsOffline({ kind: "sign_in", signIn: "unreachable" })).toBe(true);
+    expect(showsOffline(welcome)).toBe(false);
+    expect(showsOffline(waiting)).toBe(false);
+    expect(showsOffline({ kind: "sign_in", signIn: "failed" })).toBe(false);
+    expect(showsOffline({ kind: "ready" })).toBe(false);
+    expect(showsOffline(welcome, true)).toBe(true);
+    expect(showsOffline({ kind: "ready" }, true)).toBe(false);
+  });
+
   it("keeps every other state change as it was", () => {
     expect(movesToWelcome(null, welcome, false)).toBe(false);
     expect(movesToWelcome(starting, { kind: "error" }, false)).toBe(false);

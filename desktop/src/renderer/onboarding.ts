@@ -437,6 +437,9 @@ let emailDraft = "";
 let emailBusy = false;
 let emailError: { key: string; browser: boolean } | null = null;
 let emailNote = "";
+// An email step that failed because hosted did not answer shows the
+// no-connection page until "Try again", like an unreachable link check.
+let emailOffline = false;
 
 // Error codes from the hosted email sign-in; any other code shows the general text.
 const EMAIL_ERRORS: Record<string, string> = {
@@ -446,7 +449,6 @@ const EMAIL_ERRORS: Record<string, string> = {
   "accounts.invalid_second_factor": "signin.error.invalid_second_factor",
   "desktop.too_many_links": "signin.error.too_many_links",
   "rate_limit.exceeded": "signin.error.rate_limited",
-  "hosted_link.unreachable": "sign_in.unreachable",
   "accounts.signups_closed": "signin.error.signups_closed",
   "accounts.monthly_capacity_reached": "signin.error.capacity",
 };
@@ -466,6 +468,13 @@ function rebuildSignInCard(): void {
 
 function emailFailed(code: string): void {
   emailBusy = false;
+  if (code === "hosted_link.unreachable") {
+    emailError = null;
+    emailOffline = true;
+    rebuildSignInCard();
+    if (lastState) show(lastState);
+    return;
+  }
   emailError = { key: EMAIL_ERRORS[code] ?? "sign_in.failed", browser: BROWSER_FALLBACK.has(code) };
   rebuildSignInCard();
 }
@@ -588,8 +597,7 @@ function signInCard(state: State): Node[] {
       nodes.push(el("p", { className: "signin-notice signin-waiting" }, [el("span", { className: "spinner" }), document.createTextNode(t("signin.waiting"))]));
       break;
     case "declined":
-    case "unreachable":
-      notice(t(`sign_in.${state.signIn}`), state.signIn === "unreachable");
+      notice(t("sign_in.declined"));
       break;
     case "failed":
       notice(state.error || t("sign_in.failed"), true);
@@ -699,6 +707,11 @@ const isProgress = (state: State) =>
 const shell = document.querySelector(".shell") as HTMLElement;
 const setup = document.querySelector(".setup") as HTMLElement;
 
+/** The window shows the no-connection page for this state. */
+function showsOffline(state: State): boolean {
+  return state.kind === "sign_in" && (state.signIn === "unreachable" || emailOffline);
+}
+
 /** The window shows the welcome step for this state. */
 function showsWelcome(state: State): boolean {
   return state.kind === "sign_in" && state.signIn === "signed_out" && !welcomeDone;
@@ -772,6 +785,9 @@ function moveToWelcome(): void {
 function render(state: State): void {
   const prev = lastState;
   lastState = state;
+  // A new hosted state from the main process replaces what the failed email step found.
+  if (state.kind !== prev?.kind || state.signIn !== prev?.signIn) emailOffline = false;
+  endOfflineRetry();
   if (endRetry) return endRetry();
   if (moving || retrying || holdsTimeline(prev, state)) return;
   if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
@@ -790,15 +806,22 @@ function show(state: State): void {
   (document.getElementById("signin") as HTMLElement).hidden = !onSignInScreen;
   setup.hidden = onSignInScreen;
   if (onSignInScreen) {
-    const welcome = state.signIn === "signed_out" && !welcomeDone;
+    // Without a connection no sign-in can work, so the window shows only the no-connection page.
+    const offline = showsOffline(state);
+    const welcome = !offline && state.signIn === "signed_out" && !welcomeDone;
+    const offlinePage = document.getElementById("offline") as HTMLElement;
+    const offlineAppears = offline && offlinePage.hidden;
+    offlinePage.hidden = !offline;
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
-    (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
+    (document.getElementById("signin-step") as HTMLElement).hidden = welcome || offline;
     const key = `${state.signIn}:${state.error ?? ""}`;
     if (key !== signInCardKey) {
       signInCardKey = key;
       (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(state));
     }
-    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : signInHeight());
+    // The button describes the page, so a screen reader reads why the page changed.
+    if (offlineAppears) (document.getElementById("offline-retry") as HTMLElement).focus();
+    void window.skynetDesktop.fit(welcome || offline ? WELCOME_HEIGHT : signInHeight());
     return;
   }
   signInCardKey = "";
@@ -872,6 +895,40 @@ document.getElementById("welcome-start")?.addEventListener("click", () => {
     if (document.startViewTransition) document.startViewTransition(update);
     else update();
   });
+});
+
+// "Try again" on the no-connection page. On an unreachable link check it asks
+// hosted again; after a failed email step it goes back to the sign-in page.
+const offlineRetry = document.getElementById("offline-retry") as HTMLButtonElement;
+// The sign-in call returns before the check ends, so the button stays busy
+// until the main process sends the check's result as a new state.
+let offlineRetryAt = 0;
+
+/** Ends the busy "Try again" look, once it showed for RETRY_MIN_MS. */
+function endOfflineRetry(): void {
+  if (!offlineRetryAt) return;
+  const wait = offlineRetryAt + RETRY_MIN_MS - Date.now();
+  offlineRetryAt = 0;
+  setTimeout(() => {
+    offlineRetry.disabled = false;
+    offlineRetry.querySelector(".spinner")?.remove();
+    // Disabling the focused button moved focus to the body; a failed retry gives it back.
+    if (offlineRetry.offsetParent && document.activeElement === document.body) offlineRetry.focus();
+  }, Math.max(0, wait));
+}
+
+offlineRetry.addEventListener("click", () => {
+  if (!lastState || offlineRetry.disabled) return;
+  emailOffline = false;
+  if (lastState.signIn !== "unreachable") {
+    show(lastState);
+    // The card's own focus ran while the page was hidden.
+    return document.querySelector<HTMLInputElement>("#signin-card input")?.focus();
+  }
+  offlineRetry.disabled = true;
+  offlineRetry.prepend(el("span", { className: "spinner spinner-on-primary" }));
+  offlineRetryAt = Date.now();
+  void window.skynetDesktop.signIn().catch(endOfflineRetry);
 });
 
 window.skynetDesktop.onState(render);

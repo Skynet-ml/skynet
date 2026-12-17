@@ -35,6 +35,21 @@
             </svg>
           </button>
         </div>
+        <!-- No connection: no sign-in can work, so this page replaces both steps. It
+             uses the welcome step's layout. -->
+        <div class="welcome" id="offline" hidden>
+          <div class="welcome-main">
+            <picture>
+              <source srcset="../icons/dock-dark.png" media="(prefers-color-scheme: dark)" />
+              <img class="welcome-icon" src="../icons/dock-light.png" alt="" />
+            </picture>
+            <h1 class="welcome-title" id="offline-title" data-i18n="offline.title"></h1>
+            <p class="welcome-sub" id="offline-body" data-i18n="offline.body"></p>
+          </div>
+          <button class="btn btn-primary btn-full welcome-start offline-retry" id="offline-retry" type="button" aria-describedby="offline-title offline-body">
+            <span data-i18n="action.retry"></span>
+          </button>
+        </div>
         <div class="signin-main" id="signin-step">
           <h1 class="signin-title" aria-label="Sign in to Skynet"><span class="welcome-wordmark" id="signin-wordmark"></span></h1>
           <div class="signin-card" id="signin-card"></div>
