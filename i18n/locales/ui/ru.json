@@ -3955,6 +3955,7 @@
   "localUsage.setup.error.install": "Не удалось установить {cli}. Попробуйте ещё раз.",
   "localUsage.setup.error.sign_in": "Вход в {cli} не завершён. Попробуйте ещё раз.",
   "localUsage.setup.error.timeout": "Время входа в {cli} истекло. Попробуйте ещё раз и завершите вход на странице входа.",
+  "localUsage.signInForRuns": "Войти для запусков оптимизации",
   "localUsage.signOut": "Выйти",
   "localUsage.signOutFailed": "Не удалось выйти. Выполните {command} в терминале.",
   "localUsage.signOutFailedTui": "Не удалось выйти. Откройте {command} в терминале и выйдите из {cli} там.",

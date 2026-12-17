@@ -11,7 +11,7 @@ import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowCounterClockwise, Check, Coins, Gift, SignOut, Warning } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, Check, Coins, Gift, SignIn, SignOut, Warning } from "@/shared/ui/icons";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Button } from "@/shared/ui/primitives/button";
@@ -30,6 +30,7 @@ import {
   subscribeSetups,
   useLocalCliUsage,
   type CliSetup,
+  setUpClis,
 } from "../hooks/use-local-cli-usage";
 import {
   CLI_USAGE_WINDOWS,
@@ -493,7 +494,8 @@ export function LocalCliUsageView({
   const terminal = connect && report !== null && showsConnect(setups[cli], entry);
   const access = useCliAccess(
     cli,
-    entry?.quota.status === "ok",
+    // A read from the user's own CLI has no Skynet sign-in to end.
+    entry?.quota.status === "ok" && !entry.quota.host,
     // An answer Skynet cannot read does not say whether the CLI is signed in.
     entry !== undefined && !["unavailable", "unknown", "loading"].includes(entry.quota.status),
     connect,
@@ -528,6 +530,16 @@ export function LocalCliUsageView({
           <AccountInfo cli={entry.cli} account={entry.quota.account ?? null} />
         )}
         {access.button && !terminal && <div className="ms-auto">{access.button}</div>}
+        {connect && entry?.quota.host && !terminal && (
+          <div className="ms-auto">
+            <AccessButton
+              icon={SignIn}
+              label={msg("localUsage.signInForRuns")}
+              onClick={() => void setUpClis([cli])}
+              disabled={access.pending}
+            />
+          </div>
+        )}
       </div>}
       <ComposerLoader active={!report && loading} radius={8}>
         <motion.div
@@ -548,7 +560,8 @@ export function LocalCliUsageView({
                 // With the switcher on screen, the user already picked the CLI.
                 clis={bare ? CLI_ORDER : [cli]}
                 locked={access.pending}
-                autoConnect={autoConnect}
+                // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
+                autoConnect={autoConnect && entry?.quota.status !== "loading"}
                 reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
               />
             </div>

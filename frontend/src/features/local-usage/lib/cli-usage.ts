@@ -129,6 +129,8 @@ export const RESET_RESULT_KEYS: Record<CliResetOutcome, MessageKey> = {
 interface CliQuota {
   status: "ok" | "reconnect" | "unavailable" | "unknown" | "loading";
   refreshing?: boolean;
+  /** Read from the user's own CLI sign-in: Local chat works with it, and runs need a sign-in in Skynet. */
+  host?: boolean;
   windows: CliQuotaWindow[];
   account?: CliAccount | null;
   models?: CliModelLimit[];

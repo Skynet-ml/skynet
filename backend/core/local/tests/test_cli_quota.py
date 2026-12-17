@@ -125,6 +125,61 @@ def _fake_codex(
     return fake
 
 
+@pytest.fixture(autouse=True)
+def _no_host_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own signed-in ``codex`` out of every read."""
+    monkeypatch.setattr(cli_quota, "find_codex", lambda: None)
+
+
+def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]) -> None:
+    """Put a fake host ``codex`` in place that answers the account and rate-limit reads.
+
+    Args:
+        monkeypatch: Replaces the binary lookup.
+        tmp_path: Holds the fake binary.
+        account: The ``result`` of request 3.
+        limits: The answer to request 2, without its id.
+    """
+    lines = [json.dumps({"id": 1, "result": {}}), json.dumps({"id": 2, **limits}), json.dumps({"id": 3, "result": account})]
+    binary = tmp_path / "codex"
+    # Like the real app server, it keeps running after its answers.
+    body = "".join(f"printf '%s\\n' '{line}'\n" for line in lines)
+    binary.write_text(f"#!/bin/sh\n{body}exec sleep 30\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(cli_quota, "find_codex", lambda: str(binary))
+
+
+def test_a_signed_in_host_codex_shows_its_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With the login folder signed out, the usage and account come from the user's own codex, without a reset."""
+    _fake_codex(monkeypatch, {}, {"account": None, "requiresOpenaiAuth": True})
+    _host_codex(
+        monkeypatch,
+        tmp_path,
+        {"account": {"email": "user@example.com", "planType": "pro"}},
+        {"result": {"rateLimits": CODEX_LIMITS}},
+    )
+    started = time.monotonic()
+    quota = cli_quota.read_codex_quota(Settings())
+    assert time.monotonic() - started < cli_quota._TIMEOUT_SECONDS
+    assert quota["status"] == "ok"
+    assert quota["host"] is True
+    assert quota["credits"] is None
+    assert len(quota["windows"]) == 2
+    assert quota["account"]["email"] == "user@example.com"
+
+
+def test_a_signed_out_host_codex_still_asks_to_reconnect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With neither sign-in, the usage tab asks to connect Codex."""
+    _fake_codex(monkeypatch, {}, {"account": None, "requiresOpenaiAuth": True})
+    _host_codex(
+        monkeypatch,
+        tmp_path,
+        {"account": None, "requiresOpenaiAuth": True},
+        {"error": {"message": "codex account authentication required to read rate limits"}},
+    )
+    assert cli_quota.read_codex_quota(Settings())["status"] == "reconnect"
+
+
 def test_codex_reads_both_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app server's primary and secondary windows map to 5h and 7d."""
     fake = _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS})

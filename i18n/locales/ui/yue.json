@@ -3955,6 +3955,7 @@
   "localUsage.setup.error.install": "安裝唔到 {cli}。再試一次。",
   "localUsage.setup.error.sign_in": "{cli} 登入冇完成。再試一次。",
   "localUsage.setup.error.timeout": "{cli} 登入超時。再試一次，喺登入頁面完成佢。",
+  "localUsage.signInForRuns": "登入以執行優化",
   "localUsage.signOut": "登出",
   "localUsage.signOutFailed": "登出唔到。請喺終端機執行 {command}。",
   "localUsage.signOutFailedTui": "登出唔到。喺終端機開 {command}，然後喺嗰度登出 {cli}。",

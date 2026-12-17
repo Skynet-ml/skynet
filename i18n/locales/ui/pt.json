@@ -3955,6 +3955,7 @@
   "localUsage.setup.error.install": "Não foi possível instalar {cli}. Tente novamente.",
   "localUsage.setup.error.sign_in": "O início de sessão em {cli} não terminou. Tente novamente.",
   "localUsage.setup.error.timeout": "O tempo para iniciar sessão em {cli} esgotou. Tente novamente e termine na página de início de sessão.",
+  "localUsage.signInForRuns": "Iniciar sessão para execuções de otimização",
   "localUsage.signOut": "Terminar sessão",
   "localUsage.signOutFailed": "Não foi possível terminar a sessão. Execute {command} num terminal.",
   "localUsage.signOutFailedTui": "Não foi possível terminar a sessão. Abra {command} num terminal e termine a sessão do {cli} aí.",

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import threading
 import time
 import uuid
@@ -41,6 +42,7 @@ from zoneinfo import ZoneInfo
 from ..config import Settings
 from .cli_login_folders import LoginFolderError, login_change_listeners, read_login_file, read_with_login
 from .cli_probe import CLI_IDS, antigravity_signed_out
+from .codex_cli import codex_env, find_codex
 
 _CLAUDE_USAGE_LINE = re.compile(
     r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
@@ -418,6 +420,86 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
     return _quota(parsed["status"], parsed["windows"], claude_account(settings), models=parsed["models"])
 
 
+def _codex_rpc(requests: list[dict[str, Any]]) -> str:
+    """Build the input of one ``codex app-server`` session.
+
+    Args:
+        requests: JSON-RPC requests, each with an ``id`` other than 1.
+
+    Returns:
+        The handshake and the requests, one JSON message on each line.
+    """
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "skynet", "version": "1"}}},
+        {"method": "initialized"},
+        *requests,
+    ]
+    return "".join(json.dumps(message) + "\n" for message in messages)
+
+
+def _codex_answer(line: str, wanted: set[Any], answers: dict[Any, dict[str, Any]]) -> None:
+    """Keep one output line of ``codex app-server`` when it answers a wanted request.
+
+    Args:
+        line: One line of codex output.
+        wanted: The request ids to keep.
+        answers: Gets the message under its id.
+    """
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return
+    if isinstance(message, dict) and message.get("id") in wanted:
+        answers[message["id"]] = message
+
+
+def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
+    """Send requests to a short ``codex app-server`` session of the user's own ``codex``.
+
+    codex uses its own sign-in from HOME, as it does for a Local chat turn.
+    Skynet reads no credential file.
+
+    Args:
+        binary: The host ``codex`` binary.
+        requests: JSON-RPC requests, each with an ``id`` other than 1.
+
+    Returns:
+        ``{id: message}`` for each answer that came in within the time limit.
+    """
+    wanted = {request["id"] for request in requests}
+    answers: dict[Any, dict[str, Any]] = {}
+    try:
+        process = subprocess.Popen(
+            [binary, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=codex_env(),
+        )
+    except OSError:
+        return answers
+    # Killing codex ends its output, which ends the read below also when it never answers.
+    timer = threading.Timer(_TIMEOUT_SECONDS, process.kill)
+    timer.start()
+    try:
+        assert process.stdin is not None
+        assert process.stdout is not None
+        process.stdin.write(_codex_rpc(requests))
+        process.stdin.flush()
+        for line in process.stdout:
+            _codex_answer(line, wanted, answers)
+            if len(answers) == len(wanted):
+                break
+    except OSError:
+        pass
+    finally:
+        timer.cancel()
+        process.kill()
+        process.communicate()
+    return answers
+
+
 def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
     """Send requests to a short ``codex app-server`` session in a helper VM and collect the answers.
 
@@ -434,11 +516,6 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
         ``{id: message}`` for each answer that came in. A message has a
         ``result`` or an ``error``.
     """
-    messages = [
-        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "skynet", "version": "1"}}},
-        {"method": "initialized"},
-        *requests,
-    ]
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     seconds = int(_TIMEOUT_SECONDS)
@@ -450,23 +527,21 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
         f'[ "$(grep -cE \'"id": ?({answered})[,}}]\' out)" -lt {len(requests)} ]; do sleep 0.1; i=$((i+1)); done; }}'
         f" | timeout {seconds} codex app-server >out 2>/dev/null; cat out"
     )
-    rpc = "".join(json.dumps(message) + "\n" for message in messages)
-    result = read_with_login("codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": rpc})
+    result = read_with_login(
+        "codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": _codex_rpc(requests)}
+    )
     for line in (result.stdout if result is not None else "").splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(message, dict) and message.get("id") in wanted:
-            answers[message["id"]] = message
+        _codex_answer(line, wanted, answers)
     return answers
 
 
-def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+def _codex_rate_limits(
+    send: Callable[[list[dict[str, Any]]], dict[Any, dict[str, Any]]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Ask Codex for the account and its rate limits.
 
     Args:
-        settings: Settings with the image and state folder.
+        send: Sends requests to a ``codex app-server`` session and returns the answers.
 
     Returns:
         The rate-limit read's ``result`` object and the ``account`` object,
@@ -474,10 +549,7 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
         An older codex answers the account read with an error, which only
         loses the account.
     """
-    answers = _codex_requests(
-        settings,
-        [{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}],
-    )
+    answers = send([{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}])
     limits = answers.get(2, {}).get("result")
     error = answers.get(2, {}).get("error")
     message = error.get("message") if isinstance(error, dict) else None
@@ -563,9 +635,34 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
 
     Returns:
         The quota document; ``reconnect`` when Codex is signed out, and
-        ``unavailable`` when codex cannot answer.
+        ``unavailable`` when codex cannot answer. When only the user's own
+        ``codex`` is signed in, the document comes from it and has
+        ``host: true``: Local chat can use that sign-in, and runs cannot.
     """
-    result, account_info, signed_out = _codex_rate_limits(settings)
+    vm = _codex_quota(*_codex_rate_limits(lambda requests: _codex_requests(settings, requests)))
+    binary = find_codex() if vm["status"] != "ok" else None
+    if binary is None:
+        return vm
+    host = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests)))
+    if host["status"] != "ok":
+        return vm
+    # The reset button acts on the login folder's account, so a host read offers none.
+    return {**host, "credits": None, "host": True}
+
+
+def _codex_quota(
+    result: dict[str, Any] | None, account_info: dict[str, Any] | None, signed_out: bool
+) -> dict[str, Any]:
+    """Build Codex's quota document from one ``codex app-server`` read.
+
+    Args:
+        result: The rate-limit read's ``result`` object, or ``None``.
+        account_info: The ``account`` object, or ``None``.
+        signed_out: Whether Codex answered that it is signed out.
+
+    Returns:
+        The quota document.
+    """
     if signed_out:
         return _quota("reconnect")
     account = _account(account_info.get("email"), account_info.get("planType")) if account_info else None

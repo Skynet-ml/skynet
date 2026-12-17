@@ -3955,6 +3955,7 @@
   "localUsage.setup.error.install": "Impossibile installare {cli}. Riprova.",
   "localUsage.setup.error.sign_in": "L'accesso a {cli} non è stato completato. Riprova.",
   "localUsage.setup.error.timeout": "Il tempo per l'accesso a {cli} è scaduto. Riprova e completalo nella pagina di accesso.",
+  "localUsage.signInForRuns": "Accedi per le esecuzioni di ottimizzazione",
   "localUsage.signOut": "Esci",
   "localUsage.signOutFailed": "Impossibile uscire. Esegui {command} in un terminale.",
   "localUsage.signOutFailedTui": "Impossibile disconnettersi. Apri {command} in un terminale ed esci da {cli} da lì.",
