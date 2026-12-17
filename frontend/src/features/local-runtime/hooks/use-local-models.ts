@@ -1,11 +1,14 @@
 "use client";
 
 import * as React from "react";
+import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
 import { cachedHostedCatalog, getHostedModelCatalog } from "@/shared/lib/model-catalog";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CatalogModel } from "@/shared/types/api";
 import {
+  type HostCliModel,
+  hostCliCatalog,
   isLocalModelRefusal,
   keyRetryDelayMs,
   replacedPickEffort,
@@ -14,12 +17,28 @@ import {
   type MenuSide,
 } from "../lib/local-models";
 
+// The last host CLI list the local backend gave; the request path reads it
+// so that it resolves a pick against the rows the menu shows.
+let hostCliRows: CatalogModel[] | null = null;
+
+/** Load the signed-in host CLI's models; empty when it is missing or signed out. */
+async function loadHostCliModels(): Promise<CatalogModel[]> {
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models`, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
+  const body = (await res.json()) as { models: HostCliModel[] };
+  hostCliRows = hostCliCatalog(body.models);
+  return hostCliRows;
+}
+
 /**
  * The model id an agent request sends: the model the composer chip shows.
- * Both sides resolve the pick against the linked web account's catalog. The
- * Local side (`web` false) lists only its OpenRouter rows, which the Mac's
- * own backend runs; `openRouterOnly` narrows the Web side the same way.
- * Hosted builds send the composer's choice unchanged.
+ * The Web side resolves the pick against the linked web account's catalog.
+ * The Local side (`web` false) uses the signed-in host CLI's models, else the
+ * catalog's OpenRouter rows, which the Mac's own backend runs;
+ * `openRouterOnly` narrows the Web side the same way. Hosted builds send the
+ * composer's choice unchanged.
  */
 export async function localAgentModel(
   model: string | null,
@@ -27,6 +46,10 @@ export async function localAgentModel(
   openRouterOnly = false,
 ): Promise<string | null> {
   if (!isLocalMode()) return model;
+  if (!web) {
+    const cli = hostCliRows ?? (await loadHostCliModels().catch(() => []));
+    if (cli.length) return webAgentModel(model, cli);
+  }
   const catalog = await getHostedModelCatalog().catch(() => null);
   return webAgentModel(model, catalog?.models, openRouterOnly || !web);
 }
@@ -44,13 +67,17 @@ export function localAgentEffort(
   _web = false,
 ): string | null {
   if (!isLocalMode()) return effort;
-  return replacedPickEffort(effort, pick, sent, cachedHostedCatalog()?.models ?? null);
+  return replacedPickEffort(effort, pick, sent, [
+    ...(cachedHostedCatalog()?.models ?? []),
+    ...(hostCliRows ?? []),
+  ]);
 }
 
 /**
  * The composer menu's models in the local build, for the side the turn runs
  * on. The Web side (`web`) lists the web account's catalog: Skynet credits and
- * the account's own keys. The Local side lists its OpenRouter rows. `pick` is
+ * the account's own keys. The Local side lists the signed-in host CLI's
+ * models, else the catalog's OpenRouter rows. `pick` is
  * the saved model, which keeps a listed pick in the shortlist. Hosted builds
  * get undefined and keep the catalog.
  */
@@ -68,6 +95,20 @@ export function useLocalAgentMenuModels(
     () => cachedHostedCatalog()?.models ?? null,
   );
   const [hostedTries, setHostedTries] = React.useState(0);
+  const [cliModels, setCliModels] = React.useState<CatalogModel[] | null>(() => hostCliRows);
+  React.useEffect(() => {
+    if (!local || web) return;
+    let active = true;
+    // Each mount and switch to Local reloads it, so a new sign-in shows up.
+    loadHostCliModels()
+      .then((rows) => {
+        if (active) setCliModels(rows);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [local, web]);
   React.useEffect(() => {
     if (!local) return;
     let active = true;
@@ -87,11 +128,12 @@ export function useLocalAgentMenuModels(
   }, [local, hostedTries]);
   return React.useMemo(() => {
     if (!local) return { models: undefined, allModels: undefined, side: undefined };
+    const cli = !web && cliModels?.length ? cliModels : null;
     return {
-      ...webMenuModels(hostedModels, pick, openRouterOnly || !web),
+      ...webMenuModels(cli ?? hostedModels, pick, openRouterOnly || !web),
       side: web ? "web" : "local",
     };
-  }, [local, web, hostedModels, pick, openRouterOnly]);
+  }, [local, web, hostedModels, cliModels, pick, openRouterOnly]);
 }
 
 /**

@@ -10,14 +10,39 @@ import type {
   CliUsageReport,
   CliResetOutcome,
 } from "../lib/cli-usage";
+import { mergeLoadingQuotas } from "../lib/cli-usage";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
 const CLI_USAGE_POLL_MS = 30_000;
 
-// The last report, kept across mounts, so a panel that opens again shows it
-// at once while the next read runs.
+// While a CLI read runs in the backend, read again this soon: the answer then comes from its cache.
+const CLI_USAGE_REFRESH_MS = 1_000;
+const STORED_REPORT_KEY = "skynet.localCliUsage";
+
+// The last report, kept across mounts and app starts, so a panel that opens
+// shows it at once while the next read runs.
 let lastReport: CliUsageReport | null = null;
+
+function readStoredReport(): CliUsageReport | null {
+  try {
+    const stored = window.localStorage.getItem(STORED_REPORT_KEY);
+    return stored ? (JSON.parse(stored) as CliUsageReport) : null;
+  } catch {
+    return null;
+  }
+}
+
+function remember(report: CliUsageReport | null): void {
+  lastReport = report;
+  try {
+    // The account holds the user's email, so it stays in memory only.
+    if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
+    else window.localStorage.removeItem(STORED_REPORT_KEY);
+  } catch {
+    // A full or blocked storage only loses the fast first paint.
+  }
+}
 
 async function fetchCliUsage(): Promise<CliUsageReport> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage`, {
@@ -69,11 +94,14 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
  * reads it again at once, for example after a limit reset. `patch` changes
- * the shown report at once, before the next read.
+ * the shown report at once, before the next read. The backend answers at once
+ * while a CLI read runs, so the hook reads again each second until it ends.
  */
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
   loading: boolean;
+  /** A read of this mount answered: until then `report` can be the stored one, from before a sign-in. */
+  fresh: boolean;
   failed: boolean;
   reload: () => void;
   patch: (change: (current: CliUsageReport | null) => CliUsageReport | null) => void;
@@ -81,6 +109,7 @@ export function useLocalCliUsage(): {
   const enabled = isLocalMode();
   const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
   const [loading, setLoading] = React.useState(enabled && lastReport === null);
+  const [fresh, setFresh] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
   const request = React.useRef(0);
 
@@ -90,8 +119,9 @@ export function useLocalCliUsage(): {
     fetchCliUsage()
       .then((next) => {
         if (id !== request.current) return;
-        lastReport = next;
-        setReport(next);
+        remember(mergeLoadingQuotas(next, lastReport));
+        setReport(lastReport);
+        setFresh(true);
         setFailed(false);
       })
       .catch(() => {
@@ -101,6 +131,22 @@ export function useLocalCliUsage(): {
         if (id === request.current) setLoading(false);
       });
   }, [enabled]);
+
+  // The stored report is read after hydration, before paint, so the server render still matches.
+  React.useLayoutEffect(() => {
+    if (!enabled || lastReport) return;
+    lastReport = readStoredReport();
+    if (!lastReport) return;
+    setReport(lastReport);
+    setLoading(false);
+  }, [enabled]);
+
+  const refreshing = report?.clis.some((entry) => entry.quota.refreshing) ?? false;
+  React.useEffect(() => {
+    if (!refreshing) return;
+    const timer = window.setTimeout(load, CLI_USAGE_REFRESH_MS);
+    return () => window.clearTimeout(timer);
+  }, [report, refreshing, load]);
 
   React.useEffect(() => {
     if (!enabled) return;
@@ -126,13 +172,13 @@ export function useLocalCliUsage(): {
   const patch = React.useCallback(
     (change: (current: CliUsageReport | null) => CliUsageReport | null) => {
       request.current += 1;
-      lastReport = change(lastReport);
+      remember(change(lastReport));
       setReport(lastReport);
     },
     [],
   );
 
-  return { report, loading, failed, reload: load, patch };
+  return { report, loading, fresh, failed, reload: load, patch };
 }
 
 /** What `GET /local/cli-usage/{cli}/login-folder` answers about the CLI in its Mac login folder. */
@@ -175,14 +221,14 @@ export const SETUP_CLIS: readonly CliProvider[] = ["claude", "codex", "antigravi
 export type SetupError = "check" | "install" | "sign_in" | "timeout";
 
 /**
- * Where one CLI's setup is. `step` is the run the app started: "installing",
+ * Where one CLI's setup is. `step` is the run the app started: "waiting" in the queue, "checking" the folder, "installing",
  * "signing_in" (with the sign-in page `url`, and Codex's `userCode`), then
  * "done" or "failed" (with the `error`, when known). `folder` is the last
  * login-folder read.
  */
 export interface CliSetup {
   folder: LoginFolderStatus | null;
-  step: "idle" | "waiting" | "installing" | "signing_in" | "done" | "failed";
+  step: "idle" | "waiting" | "checking" | "installing" | "signing_in" | "done" | "failed";
   url: string | null;
   userCode: string | null;
   error: SetupError | null;
@@ -191,7 +237,12 @@ export interface CliSetup {
 const IDLE: CliSetup = { folder: null, step: "idle", url: null, userCode: null, error: null };
 
 /** The steps of a setup that is queued or runs. */
-export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set(["waiting", "installing", "signing_in"]);
+export const RUNNING_STEPS: ReadonlySet<CliSetup["step"]> = new Set([
+  "waiting",
+  "checking",
+  "installing",
+  "signing_in",
+]);
 
 // While a sign-in runs, the setup reads the login folder this often.
 export const SETUP_POLL_MS = 3_000;
@@ -221,8 +272,23 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   setupListeners.forEach((listener) => listener());
 }
 
+/** CLIs that already had their one automatic sign-in, or that the user signed out of. */
+const autoConnectHolds = new Set<CliProvider>();
+
+/** Keep a CLI from signing in on its own, so a sign-out by the user stays a sign-out. */
+export function holdAutoConnect(cli: CliProvider) {
+  autoConnectHolds.add(cli);
+}
+
+export function autoConnectHeld(cli: CliProvider): boolean {
+  return autoConnectHolds.has(cli);
+}
+
+
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
+  autoConnectHolds.clear();
+  cancelled.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
   running = false;
@@ -297,7 +363,22 @@ async function readFolder(cli: CliProvider): Promise<void> {
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Install `cli` when its folder has none, start its sign-in, and wait until it is signed in. */
+// Sign-ins that the user left; their poll loop stops at its next turn.
+const cancelled = new Set<CliProvider>();
+
+/** Stop a CLI's running sign-in, so the user can pick another CLI. The backend's sign-out ends a running sign-in. */
+export async function cancelSetup(cli: CliProvider): Promise<void> {
+  if (setups[cli].step !== "signing_in") return;
+  cancelled.add(cli);
+  // The user chose to pick by hand, so no other CLI may start on its own now.
+  SETUP_CLIS.forEach(holdAutoConnect);
+  setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
+  await postCliLogout(cli).catch(() => null);
+}
+
 async function setUpOne(cli: CliProvider): Promise<void> {
+  cancelled.delete(cli);
+  setSetup(cli, { step: "checking" });
   let folder = await getLoginFolder(cli);
   setSetup(cli, { folder });
   if (folder === "signed_in") return setSetup(cli, { step: "done" });
@@ -308,6 +389,11 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   }
   setSetup(cli, { step: "signing_in", url: null, userCode: null });
   const login = await postCliLogin(cli).catch(() => null);
+  if (cancelled.has(cli)) {
+    // The cancel's sign-out can reach the backend before this sign-in started there.
+    if (login?.status === "started") await postCliLogout(cli).catch(() => null);
+    return;
+  }
   if (login?.status !== "started") return setSetup(cli, { step: "failed", error: "sign_in" });
   let started: FolderLoginResult = login;
   setSetup(cli, { url: started.url, userCode: started.user_code ?? null });
@@ -317,7 +403,9 @@ async function setUpOne(cli: CliProvider): Promise<void> {
   let errors = 0;
   do {
     await sleep(SETUP_POLL_MS);
+    if (cancelled.has(cli)) return;
     folder = await getLoginFolder(cli);
+    if (cancelled.has(cli)) return;
     // The backend answers "started" before the CLI prints its URL or Codex code when they come late.
     // While that sign-in still runs, asking again returns it with them; after it ends, asking would start a new one.
     if (folder === "signing_in" && (!started.url || (cli === "codex" && !started.user_code))) {

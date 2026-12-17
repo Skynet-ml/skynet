@@ -108,7 +108,7 @@ const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
 // Signed out, the window shows a full page as the Claude app does, not a setup
 // card. The page asks for its height: the welcome step is shorter than the sign-in step.
-const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 420 };
+const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 300 };
 const RESIZE_MS = 280;
 let resizeTimer: NodeJS.Timeout | null = null;
 
@@ -180,15 +180,30 @@ function useSignInSize(): void {
   if (!fromSetup) win.center();
 }
 
+/**
+ * Grow the window to fill the screen before the web app loads. The startup page
+ * fades out first, so it never stretches, and the app's own opening animation
+ * starts at the final size.
+ */
+async function expandToApp(): Promise<void> {
+  if (!win || win.isDestroyed()) return;
+  const reduce = systemPreferences.getAnimationSettings().prefersReducedMotion;
+  const contents = win.webContents;
+  await contents.insertCSS("body { opacity: 0 !important; transition: opacity 160ms ease-out; }").catch(() => undefined);
+  if (!reduce) await new Promise((resolve) => setTimeout(resolve, 160));
+  if (!win || win.isDestroyed()) return;
+  useAppSize();
+  if (!win.isFullScreen()) win.setBounds(screen.getDisplayMatching(win.getBounds()).workArea, !reduce);
+  // After the move: a minimum above the startup size would jump the window first.
+  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
+}
+
 function useAppSize(): void {
   if (!win) return;
   stopResize();
   win.setResizable(true);
   win.setMaximizable(true);
   win.setFullScreenable(true);
-  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
-  win.setSize(APP_SIZE.width, APP_SIZE.height);
-  win.center();
 }
 
 /**
@@ -578,8 +593,11 @@ async function openApp(): Promise<void> {
   signInUrl = null;
   stopReconnect();
   if (quitting || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
+  const epoch = linkEpoch;
+  await expandToApp();
+  // A link change or a crash during the expansion owns the window now.
+  if (quitting || epoch !== linkEpoch || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
   setState({ ...state, kind: "ready", url: frontendUrl, signIn: undefined });
-  useAppSize();
   stopLinkWatch?.();
   const client = hostedLink;
   // Each check asks hosted, so the app is blocked within one interval when
@@ -698,6 +716,8 @@ async function handleAppUrl(raw: string): Promise<void> {
     return log("ignored an unknown skynet:// URL");
   }
   if (win?.isMinimized()) win.restore();
+  // The browser is in front; macOS keeps a plain focus() behind it.
+  app.focus({ steal: true });
   win?.focus();
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
@@ -843,6 +863,12 @@ function createWindow(): void {
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
+  // The page from a cross-origin load, or a window that comes back from the
+  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
+  win.webContents.on("did-finish-load", () => {
+    if (win?.isFocused()) win.webContents.focus();
+  });
+  win.on("focus", () => win?.webContents.focus());
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -966,6 +992,15 @@ ipcMain.handle("account:signed-out", async (event) => {
   if (!fromAppPage(event) || !hostedLink) return;
   const linked = await hostedLink.linked().catch(() => true);
   if (!linked) await linkLost("signed_out");
+});
+// Only whether each binary exists, so the sign-in can say the user has the CLI. Nothing runs and no login is read.
+ipcMain.handle("clis:on-host", (event) => {
+  if (!fromAppPage(event)) return [];
+  const dirs = [path.join(app.getPath("home"), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const binaries = { claude: "claude", codex: "codex", antigravity: "agy" };
+  return Object.entries(binaries)
+    .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
+    .map(([cli]) => cli);
 });
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;

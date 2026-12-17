@@ -2,7 +2,8 @@
  * Pure helpers for the Mac app's chat model menu and the local usage labels.
  * Both chat sides list models from the linked web account: the Web side its
  * whole catalog, the Local side its OpenRouter rows, which the Mac's own
- * backend runs.
+ * backend runs. When the Mac's own `claude` CLI is signed in, the Local side
+ * lists its models instead (SKY-1286).
  */
 import {
   SUBSCRIPTION_CLIS,
@@ -62,7 +63,7 @@ export function webMenuModels(
     (row) =>
       row.available &&
       supportsEffortSlider(row) &&
-      (!openRouterOnly || isOpenRouterModelId(row.value)),
+      (!openRouterOnly || isOpenRouterModelId(row.value) || isHostCliModelId(row.value)),
   );
   const featured = allModels.filter((row) => row.featured || row.is_default);
   const rows = featured.length ? featured : allModels.slice(0, WEB_MENU_CAP);
@@ -89,6 +90,38 @@ export function webAgentModel(
   const { models, allModels } = webMenuModels(catalog, pick, openRouterOnly);
   if (pick && allModels.some((row) => row.value === pick)) return pick;
   return models[0]?.value ?? null;
+}
+
+/**
+ * Whether `model` is a `claude-code/<model>` or `codex-cli/<model>` id, which
+ * the Mac's own `claude` or `codex` CLI runs.
+ */
+export function isHostCliModelId(model: string | null | undefined): boolean {
+  return !!model && (model.startsWith("claude-code/") || model.startsWith("codex-cli/"));
+}
+
+/** One row of the local backend's `/local/host-cli/models` list. */
+export interface HostCliModel {
+  value: string;
+  label: string;
+  provider: string;
+  reasoning_efforts: string[];
+}
+
+/** The host CLI's models as menu rows, all in the shortlist; the first is the side's default. */
+export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
+  return rows.map((row, index) => ({
+    value: row.value,
+    label: row.label,
+    display_name: row.label,
+    provider: row.provider,
+    supports_thinking: row.reasoning_efforts.length > 0,
+    reasoning_efforts: row.reasoning_efforts,
+    supports_vision: false,
+    available: true,
+    featured: true,
+    is_default: index === 0,
+  }));
 }
 
 /** Whether `model` is an `openrouter/<vendor>/<model>` id. */
@@ -285,13 +318,15 @@ export function menuModelGroup(model: CatalogModel): MenuModelGroup {
 export type MenuSide = "local" | "web";
 
 /**
- * Whether a saved pick belongs to the other side: a non-OpenRouter model in
- * the Local menu. Both sides share one saved pick, so the menu hides such a
- * pick but keeps it for when the user switches back.
+ * Whether a saved pick belongs to the other side: a host CLI model in
+ * the Web menu, or any other non-OpenRouter model in the Local menu. Both
+ * sides share one saved pick, so the menu hides such a pick but keeps it for
+ * when the user switches back.
  */
 export function otherSidePick(pick: string | null, side: MenuSide | undefined): boolean {
   if (!pick || !side || pick === RETIRED_AUTO_MODEL) return false;
-  return side === "local" && !isOpenRouterModelId(pick);
+  if (side === "web") return isHostCliModelId(pick);
+  return !isOpenRouterModelId(pick) && !isHostCliModelId(pick);
 }
 
 /**

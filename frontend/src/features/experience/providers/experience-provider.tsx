@@ -17,6 +17,8 @@ interface ExperienceContextValue {
   level: ExperienceLevel;
   /** True once the server answered, or failed to, for this session. */
   loaded: boolean;
+  /** True when the read failed: the setup state is a guess, so nothing asks the user on it. */
+  loadFailed: boolean;
   /** Whether the first-login setup still has to be shown. */
   intakePending: boolean;
   /** The answers saved by the last setup, for prefill on a rerun. */
@@ -45,6 +47,7 @@ export function ExperienceProvider({ children }: { children: React.ReactNode }) 
   const { status } = useSession();
   const [level, setLevelState] = React.useState<ExperienceLevel>(DEFAULT_LEVEL);
   const [loaded, setLoaded] = React.useState(false);
+  const [loadFailed, setLoadFailed] = React.useState(false);
   const [intakeCompleted, setIntakeCompleted] = React.useState(true);
   const [intake, setIntake] = React.useState<IntakeAnswers | null>(null);
   const [rerunOpen, setRerunOpen] = React.useState(false);
@@ -58,6 +61,7 @@ export function ExperienceProvider({ children }: { children: React.ReactNode }) 
     getAccountExperience()
       .then((r) => {
         if (cancelled) return;
+        setLoadFailed(false);
         setLevelState(normalizeLevel(r.level));
         setIntakeCompleted(r.intake_completed !== false);
         setIntake(parseIntakeAnswers(r.intake));
@@ -66,6 +70,7 @@ export function ExperienceProvider({ children }: { children: React.ReactNode }) 
         if (cancelled) return;
         setLevelState(DEFAULT_LEVEL);
         setIntakeCompleted(true);
+        setLoadFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoaded(true);
@@ -103,6 +108,7 @@ export function ExperienceProvider({ children }: { children: React.ReactNode }) 
     () => ({
       level,
       loaded,
+      loadFailed,
       intakePending,
       intake,
       intakeOpen: rerunOpen || intakePending,
@@ -112,7 +118,7 @@ export function ExperienceProvider({ children }: { children: React.ReactNode }) 
       rerunIntake,
       closeIntake,
     }),
-    [level, loaded, intakePending, intake, rerunOpen, setLevel, save, rerunIntake, closeIntake],
+    [level, loaded, loadFailed, intakePending, intake, rerunOpen, setLevel, save, rerunIntake, closeIntake],
   );
 
   return <ExperienceContext.Provider value={value}>{children}</ExperienceContext.Provider>;

@@ -5,7 +5,7 @@ import { AnimatePresence, motion, useReducedMotion, type Transition } from "moti
 import { usePathname, useRouter } from "next/navigation";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
-import { SubscriptionsSetup } from "@/features/local-usage";
+import { CliTerminal } from "@/features/local-usage";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -33,6 +33,8 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
+import { CliConnectPrompt } from "./CliConnectPrompt";
+import { readCliConnectAnswer, writeCliConnectAnswer } from "../lib/cli-connect";
 import {
   buildExperiencePatch,
   clearIntakeDraft,
@@ -196,9 +198,25 @@ export function IntakeHost() {
   const open = !!experience?.intakeOpen;
   const pathname = usePathname();
   return (
-    <AnimatePresence>
-      {experience && open && setupCoversPath(pathname) && <IntakeSurface key="intake" />}
-    </AnimatePresence>
+    <>
+      <AnimatePresence>
+        {experience && open && setupCoversPath(pathname) && <IntakeSurface key="intake" />}
+      </AnimatePresence>
+      <CliConnectPrompt />
+    </>
+  );
+}
+
+/**
+ * The tour's subscriptions stop: the first-start question for a new user. Seeing it counts as the
+ * answer "remote" until the user picks a CLI, so the question never comes again after the tour.
+ */
+function SubscriptionsStop() {
+  React.useEffect(() => {
+    if (readCliConnectAnswer() === null) writeCliConnectAnswer("remote");
+  }, []);
+  return (
+    <CliTerminal onPick={() => writeCliConnectAnswer("connect")} />
   );
 }
 
@@ -538,8 +556,7 @@ function IntakeSurface() {
         );
       }
       default:
-        // Skip here moves to the next stop and stores no choice; the X still leaves the whole setup.
-        return stop.id === "subscriptions" ? <SubscriptionsSetup variant="tour" onSkip={goNext} /> : null;
+        return stop.id === "subscriptions" ? <SubscriptionsStop /> : null;
     }
   };
 

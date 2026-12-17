@@ -29,6 +29,11 @@ test("a direct provider id keeps its first segment", () => {
   assert.equal(modelProviderSlug("openrouter/auto"), "openrouter");
 });
 
+test("a model on the Mac's own CLI resolves to the company behind it", () => {
+  assert.equal(modelProviderSlug("claude-code/claude-opus-5-5"), "anthropic");
+  assert.equal(modelProviderSlug("codex-cli/gpt-6-luna"), "openai");
+});
+
 test("display name prefers the catalog name, else the id's last segment", () => {
   const catalog = [
     { value: "openrouter/anthropic/claude-haiku-5.5", display_name: "Claude Haiku 5.5" },

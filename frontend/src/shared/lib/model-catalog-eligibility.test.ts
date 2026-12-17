@@ -12,7 +12,7 @@ const fixture = {
   ],
 };
 const stubs: Record<string, string> = {
-  "@/shared/lib/api": `export const getByokModels = async () => (${JSON.stringify(fixture)}); export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init);`,
+  "@/shared/lib/api": `export const getByokModels = async () => (${JSON.stringify(fixture)}); export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init); export const hostedRunsAvailable = () => globalThis.__linked === true;`,
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: 'https://catalog.example.test' });",
   "@/shared/lib/messages": "export const msg = (key) => key;",
 };
@@ -42,6 +42,9 @@ void test("cached, fresh, hosted and BYOK catalogs exclude models without slider
   assert.deepEqual(ids(catalog.cachedCatalog()), expected);
   finishFetch(new Response(JSON.stringify(fixture)));
   assert.deepEqual(ids(await catalog.getModelCatalog()), expected);
+  await assert.rejects(catalog.getHostedModelCatalog(), /No linked web account/);
+  assert.equal(catalog.cachedHostedCatalog(), null);
+  Object.assign(globalThis, { __linked: true });
   assert.deepEqual(ids(await catalog.getHostedModelCatalog()), expected);
   assert.deepEqual(ids(catalog.cachedHostedCatalog()), expected);
   assert.deepEqual(ids(await catalog.getByokModelCatalog()), expected);

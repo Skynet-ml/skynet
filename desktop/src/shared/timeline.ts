@@ -57,30 +57,31 @@ export function shortSeconds(ms: number): string | null {
   return tenths < 100 ? (tenths / 10).toFixed(1) : null;
 }
 
-/** Steps shorter than this show no fill bar: it would fill before anyone sees it. */
-const MIN_BAR_MS = 1500;
-
 /** A step time: "0.8s" under 10s, else m:ss. `seconds` adds the locale's unit to the number. */
 export function stepTime(ms: number, seconds: (n: string) => string): string {
   const short = shortSeconds(ms);
   return short === null ? formatClock(ms) : seconds(short);
 }
 
-export interface RunningView {
-  /** The time text, e.g. "0:30 / ~0.8s". */
-  time: string;
-  /** The estimate is long enough for a fill bar. */
-  fill: boolean;
-  /** The step runs past its estimate: show the sweep and the note. */
-  over: boolean;
+// An estimate shorter than this would fill the bar before anyone sees it move.
+const MIN_BAR_MS = 1500;
+// How fast the bar of a step with no estimate slows down.
+const UNKNOWN_TAU_MS = 3500;
+
+/**
+ * How much of the running step's bar is filled, from 0 to under 1. It reaches
+ * 0.9 at the estimate, or eases toward 0.9 without one, and never fills before
+ * the step ends.
+ */
+export function runningFill(elapsed: number, estimate: number | undefined): number {
+  const t = Math.max(0, elapsed);
+  if (estimate === undefined) return 0.9 * (1 - Math.exp(-t / UNKNOWN_TAU_MS));
+  const span = Math.max(estimate, MIN_BAR_MS);
+  return t <= span ? (0.9 * t) / span : 0.9 + 0.07 * (1 - Math.exp(-(t - span) / span));
 }
 
-/** What the running step shows after `elapsed` ms. Any exceeded estimate shows the note, also one too short for a fill bar. */
-export function runningView(elapsed: number, estimate: number | undefined, seconds: (n: string) => string): RunningView {
-  if (estimate === undefined) return { time: formatClock(elapsed), fill: false, over: false };
-  return {
-    time: `${formatClock(elapsed)} / ~${stepTime(estimate, seconds)}`,
-    fill: estimate >= MIN_BAR_MS,
-    over: elapsed > estimate,
-  };
+/** The running step's clock, e.g. "0:30 / ~0.8s". */
+export function runningTime(elapsed: number, estimate: number | undefined, seconds: (n: string) => string): string {
+  const clock = formatClock(elapsed);
+  return estimate === undefined ? clock : `${clock} / ~${stepTime(estimate, seconds)}`;
 }
