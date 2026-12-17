@@ -17,10 +17,26 @@ from ..sdk_runner import PROGRESS_SDK_LOG, OptimizerSdk, ProgramEngine, StepRunn
 
 
 def _server(max_evals: int = 20, direction: str = "maximize") -> EvalServer:
-    """Return a server that scores a text version by its length, plus the case."""
+    """Return a server that scores a text version by its length, plus the case.
+
+    Args:
+        max_evals: The scorer-run cap.
+        direction: ``maximize`` or ``minimize``.
+
+    Returns:
+        The server.
+    """
 
     def score(candidate: Any, case: Any) -> tuple[float | None, dict[str, Any]]:
-        """Score by length; ``bad`` is a metric error."""
+        """Score by length; ``bad`` is a metric error.
+
+        Args:
+            candidate: The text.
+            case: The case number, or ``None``.
+
+        Returns:
+            The score and the side information.
+        """
         if candidate == "bad":
             return None, {"status": "metric_error", "error": "boom"}
         return float(len(str(candidate)) + (case or 0)), {"feedback": f"len {len(str(candidate))}"}
@@ -29,16 +45,36 @@ def _server(max_evals: int = 20, direction: str = "maximize") -> EvalServer:
 
 
 def _context(replies: list[str], events: list[tuple[str, dict[str, Any]]] | None = None) -> EngineContext:
-    """Return a context whose model gives ``replies`` in order."""
+    """Return a context whose model gives ``replies`` in order.
+
+    Args:
+        replies: The model's replies.
+        events: Keeps each progress event, when given.
+
+    Returns:
+        The context.
+    """
     prompts: list[Any] = []
 
     def model(prompt: Any) -> str:
-        """Give the next reply."""
+        """Give the next reply.
+
+        Args:
+            prompt: The model's prompt.
+
+        Returns:
+            The next reply.
+        """
         prompts.append(prompt)
         return replies[len(prompts) - 1]
 
     def sink(kind: str, data: dict[str, Any]) -> None:
-        """Keep each progress event."""
+        """Keep each progress event.
+
+        Args:
+            kind: The event kind.
+            data: The event data.
+        """
         if events is not None:
             events.append((kind, data))
 

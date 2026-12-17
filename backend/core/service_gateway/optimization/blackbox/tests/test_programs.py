@@ -17,6 +17,8 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetService
+from core.billing.signals import BudgetReached
+from core.exceptions import ServiceError
 from core.storage.models import AgentStepModel, Base, BillingCustomerModel, JobModel
 from core.storage.object_store import LocalObjectStore
 from core.storage.step_log_store import StepLogStore
@@ -25,6 +27,7 @@ from core.storage.workspace_store import WorkspaceStore
 from core.worker.actors import User
 from core.worker.engine_loop import ROOT_AGENT_ID, EngineLoop
 
+from ..feedback import PROGRESS_CANDIDATE
 from ..harness import GatewayConfig
 from ..native_runtime import NativeOptions
 from ..programs import best_of_n, gepa
@@ -37,10 +40,26 @@ from ..tree_sandbox import RuntimeBoxSource
 
 
 def _server(max_evals: int, direction: str = "maximize") -> EvalServer:
-    """Score a text version by how many ``x`` it holds, plus the case."""
+    """Score a text version by how many ``x`` it holds, plus the case.
+
+    Args:
+        max_evals: The scorer-run cap.
+        direction: ``maximize`` or ``minimize``.
+
+    Returns:
+        The server.
+    """
 
     def score(candidate: Any, case: Any) -> tuple[float, dict[str, Any]]:
-        """Count the ``x`` characters."""
+        """Count the ``x`` characters.
+
+        Args:
+            candidate: The text.
+            case: The case number, or ``None``.
+
+        Returns:
+            The score and the feedback.
+        """
         count = str(candidate).count("x")
         return float(count if direction == "maximize" else 10 - count) + (case or 0), {"feedback": f"{count} x"}
 
@@ -55,7 +74,14 @@ class _Model:
         self.prompts: list[str] = []
 
     def __call__(self, prompt: Any) -> str:
-        """Answer with the current candidate plus one ``x``."""
+        """Answer with the current candidate plus one ``x``.
+
+        Args:
+            prompt: The brief, as text or chat messages.
+
+        Returns:
+            The reply.
+        """
         text = prompt if isinstance(prompt, str) else prompt[0]["content"]
         self.prompts.append(text)
         current = re.search(r"## Current candidate\n```\n(.*?)\n```", text, re.DOTALL)
@@ -64,12 +90,29 @@ class _Model:
 
 
 def _context(model: _Model, run_dir: Path, **fields: Any) -> EngineContext:
-    """Return a text run's context."""
+    """Return a text run's context.
+
+    Args:
+        model: The fake model.
+        run_dir: The run folder.
+        **fields: More context fields.
+
+    Returns:
+        The context.
+    """
     return EngineContext(reflection_lm=model, run_dir=str(run_dir), **fields)
 
 
 def _settings(task: Task, ctx: EngineContext) -> dict[str, Any]:
-    """Give the programs the run folder and the seed, as the registry does."""
+    """Give the programs the run folder and the seed, as the registry does.
+
+    Args:
+        task: Not used.
+        ctx: The run's context.
+
+    Returns:
+        The program's extra input keys.
+    """
     return {"seed": ctx.seed, "run_dir": ctx.run_dir}
 
 
@@ -121,9 +164,10 @@ def test_gepa_climbs_with_the_pinned_upstream_loop(tmp_path: Path, direction: st
     result = engine.run(task, _server(30, direction), _context(model, tmp_path))
     assert model.prompts
     assert str(result.best_candidate).count("x") >= 1
-    assert result.metadata["selection_scope"] == "validation"
+    # With no validation split GEPA ranks versions on the train cases.
+    assert result.metadata["selection_scope"] == "training"
     assert result.total_evals <= 30
-    assert not (tmp_path / "gepa" / "gepa_state.bin").exists() or result.total_evals > 0
+    assert (tmp_path / "gepa" / "gepa_state.bin").exists()
 
 
 def test_gepa_with_no_budget_names_no_version(tmp_path: Path) -> None:
@@ -131,6 +175,74 @@ def test_gepa_with_no_budget_names_no_version(tmp_path: Path) -> None:
     engine = ProgramEngine("gepa", gepa.optimize, settings=_settings)
     result = engine.run(Task(seed_candidate="a", cases=[0]), _server(0), _context(_Model(), tmp_path))
     assert (result.best_candidate, result.best_score) == ("a", None)
+
+
+class _CostlyModel(_Model):
+    """A fake model that costs one dollar for each call, as a metered model reports it."""
+
+    @property
+    def total_cost(self) -> float:
+        """Return the spend so far.
+
+        Returns:
+            One dollar for each call.
+        """
+        return float(len(self.prompts))
+
+
+def test_gepa_stops_a_text_run_at_the_proposer_cost_limit(tmp_path: Path) -> None:
+    """A text run reports the model's spend, so GEPA's reflection cost stopper ends the run (SKY-1093).
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    model = _CostlyModel()
+    engine = ProgramEngine(
+        "gepa", gepa.optimize, settings=lambda task, ctx: {**_settings(task, ctx), "proposer_budget_usd": 0.5}
+    )
+    ctx = _context(model, tmp_path, proposer_token_budget_usd=0.5)
+    engine.run(Task(seed_candidate="a", cases=[0, 1]), _server(40), ctx)
+    assert len(model.prompts) == 1
+
+
+def test_gepa_with_a_validation_split_announces_versions_and_keeps_its_best_at_a_budget_stop(tmp_path: Path) -> None:
+    """GEPA scores train cases in minibatches, so a version is announced when the validation split scores it.
+
+    When the spending budget stops the run, GEPA's state names the best version so far.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+    """
+    events: list[str] = []
+    checks = {"count": 0}
+
+    def check_budget() -> None:
+        """Stop the run after some paid steps.
+
+        Raises:
+            BudgetReached: At the 60th check.
+        """
+        checks["count"] += 1
+        if checks["count"] >= 60:
+            raise BudgetReached
+
+    model = _Model()
+    ctx = _context(
+        model,
+        tmp_path,
+        check_budget=check_budget,
+        progress_callback=lambda kind, _payload: events.append(kind),
+    )
+    engine = ProgramEngine("gepa", gepa.optimize, settings=_settings)
+    task = Task(seed_candidate="a", cases=list(range(8)), valset=[0, 0])
+    with pytest.raises(BudgetReached) as stop:
+        engine.run(task, _server(200), ctx)
+
+    assert events.count(PROGRESS_CANDIDATE) >= 2
+    result = stop.value.result
+    assert isinstance(result, Result)
+    assert str(result.best_candidate).count("x") >= 1
+    assert stop.value.evidence["selection_scope"] == "validation"
 
 
 _RUN_ID = "run-1"
@@ -319,6 +431,7 @@ def _repo_run(
     die_at: int | None = None,
     command: str = "printf x >> answer.txt",
     counter: dict[str, int] | None = None,
+    seed_patch: str = "",
 ) -> tuple[Result, dict[str, int], EngineLoop]:
     """Run a built-in program on a repository, on an engine loop over local boxes and the fake harness.
 
@@ -330,6 +443,7 @@ def _repo_run(
         die_at: The harness step after which the worker dies.
         command: The command of each harness step.
         counter: The box counter; a new one when ``None``.
+        seed_patch: The task's seed: empty for the run's seed tree, or a patch.
 
     Returns:
         The result, the box counter and the loop.
@@ -371,7 +485,7 @@ def _repo_run(
 
     seed = RepoSeed(stores.tree({"answer.txt": "a\n", "notes.txt": "n\n"}), editable_paths=("answer.txt",))
     ctx = loop.context(native_options=_OPTIONS, repo_seed=seed, proposer=_RepoHarness(loop, command, die_at=die_at))
-    result = get_engine(engine).run(Task("", cases=list(_CASES)), loop.server(score, max_evals=24), ctx)
+    result = get_engine(engine).run(Task(seed_patch, cases=list(_CASES)), loop.server(score, max_evals=24), ctx)
     return result, counter, loop
 
 
@@ -402,7 +516,7 @@ def test_a_killed_program_replays_its_finished_calls_with_no_new_box(
     """Kill the worker after the second Proposer step commits, and restart the program on the same step log.
 
     The finished calls replay from the step log: the restart opens only the boxes that a clean run opens after
-    them, and no call makes a model call (SKY-1295 acceptance).
+    them (SKY-1295 acceptance). The fake Proposer is a command step, so this test counts boxes, not model calls.
 
     Args:
         engine: The engine id.
@@ -447,3 +561,66 @@ def test_a_proposer_step_that_breaks_a_path_rule_gives_no_version(stores: _Store
 
     assert loop.read_file(str(result.best_candidate), "notes.txt") == b"n\n"
     assert result.best_score is None
+
+
+def test_an_edit_that_changes_only_bytecode_gives_no_version(stores: _Stores, tmp_path: Path) -> None:
+    """Bytecode in a ``__pycache__`` folder is no new version, so Best-of-N stops with the baseline.
+
+    Args:
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    command = "mkdir -p __pycache__ && printf x > __pycache__/m.cpython-313.pyc"
+    result, _, _ = _repo_run(stores, tmp_path / "loop", "best_of_n", generation=1, command=command)
+
+    assert result.best_candidate == stores.tree({"answer.txt": "a\n", "notes.txt": "n\n"})
+    assert result.best_score is None
+
+
+_SEED_PATCH_TEXT = "diff --git a/answer.txt b/answer.txt\n--- a/answer.txt\n+++ b/answer.txt\n@@ -1 +1 @@\n-a\n+b\n"
+# Replaces the editable ``answer.txt`` with a symlink to the protected ``notes.txt``.
+_SYMLINK_PATCH = (
+    "diff --git a/answer.txt b/answer.txt\ndeleted file mode 100644\n--- a/answer.txt\n+++ /dev/null\n"
+    "@@ -1 +0,0 @@\n-a\n"
+    "diff --git a/answer.txt b/answer.txt\nnew file mode 120000\n--- /dev/null\n+++ b/answer.txt\n"
+    "@@ -0,0 +1 @@\n+notes.txt\n\\ No newline at end of file\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("patch", "message"),
+    [
+        (_SEED_PATCH_TEXT.replace("-a\n", "-z\n"), "does not apply"),
+        (_SEED_PATCH_TEXT.replace("answer.txt", "notes.txt").replace("-a\n", "-n\n"), "may not change"),
+        ("diff --git a/notes.txt b/notes.txt\nold mode 100644\nnew mode 100755\n", "may not change"),
+        (_SYMLINK_PATCH, "may not change"),
+    ],
+    ids=["does-not-apply", "outside-the-editable-paths", "mode-only-outside-the-editable-paths", "symlink"],
+)
+def test_a_seed_patch_that_fails_or_breaks_a_path_rule_ends_the_run(
+    patch: str, message: str, stores: _Stores, tmp_path: Path
+) -> None:
+    """A seed patch that git refuses, or that changes a protected path, fails closed and is not optimized.
+
+    Args:
+        patch: The seed patch.
+        message: A part of the expected error.
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    with pytest.raises(ServiceError, match=message):
+        _repo_run(stores, tmp_path / "loop", "gepa", generation=1, seed_patch=patch)
+
+
+def test_a_seed_patch_inside_the_editable_paths_is_the_baseline(stores: _Stores, tmp_path: Path) -> None:
+    """A seed patch that keeps the path rules gives the baseline that every version starts from.
+
+    Args:
+        stores: The stores of the run.
+        tmp_path: Pytest's temporary folder.
+    """
+    result, _, loop = _repo_run(stores, tmp_path / "loop", "best_of_n", generation=1, seed_patch=_SEED_PATCH_TEXT)
+
+    answer = loop.read_file(str(result.best_candidate), "answer.txt")
+    assert answer is not None
+    assert answer.startswith(b"b\nx")

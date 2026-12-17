@@ -64,6 +64,7 @@ from .protocol import (
     step_entry_refusal,
 )
 from .repo_tree import EXPLOITS_DIR, inside, is_bytecode_cache, patch_paths, with_git_headers
+from .repo_workspace import GIT
 from .sdk_journal import SdkJournal
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,7 @@ _MAX_PATH_BYTES = 8_000
 _SEED_PATCH = ".skynet-seed.patch"
 # Program notes and log fields are small JSON; a larger value is refused, so no program fills the worker's memory.
 MAX_NOTE_BYTES = 64_000
+MAX_NOTES_BYTES = 4_000_000
 _SPLITS = ("train", "val")
 _STEPS = ("edit", "run", "eval", "history", "memory", "log")
 _FENCE = re.compile(r"```[^\n`]*\n(.*?)```", re.DOTALL)
@@ -159,11 +161,17 @@ class StepRunner:
         self._numbers: dict[str, int] = {}
         self._next_number = 0
         self._runs: dict[str, dict[str, Any]] = {}
-        self._train_scores: dict[str, dict[int, float | None]] = {}
+        self._scores: dict[tuple[str, str], dict[int, float | None]] = {}
+        # The mean of each split that scored every case of a candidate; ``None`` when a case failed.
+        self._completed: dict[str, dict[str, float | None]] = {}
         self._announced: dict[str, int] = {}
+        self._note_sizes: dict[str, int] = {}
         self.events: list[dict[str, Any]] = []
         self.notes: dict[str, Any] = {}
         self.repo = ctx.proposer is not None and ctx.repo_seed is not None
+        # A text run's Proposer spend is the model's cost since this run started, as the old GEPA engine measured it.
+        # Auto's parallel text lanes share one model, so a lane also counts the other lanes' spend in that time.
+        self._lm_cost_start = _model_cost(ctx)
         # A text run with no starting point edits from empty text, so every program has a parent for its first edit;
         # the empty text is never the run's result unless it scored.
         self.seedless = not self.repo and task.seed_candidate is None
@@ -305,14 +313,22 @@ class StepRunner:
                 made: Candidate = self.ctx.propose(
                     brief, str(values[0]), session=None if session is None else str(session)
                 )
-            refusal = self._rule_refusal(str(values[0]), str(made))
-            if refusal is not None:
-                # A step that breaks a path rule gives no version, so no scorer run is paid for it.
-                logger.info("A Proposer step broke the editing rules: %s", refusal)
-                raise SdkItemError(f"The edit broke the editing rules: {refusal}")
+            if made != values[0] and self.ctx.tree_entries is not None:
+                before, after = (_source_entries(self.ctx, str(tree)) for tree in (values[0], made))
+                if before == after:
+                    # Bytecode alone is no new version: the scored patch leaves it out.
+                    made = values[0]
+                elif (refusal := _rule_refusal(self.ctx, before, after)) is not None:
+                    # A step that breaks a path rule gives no version, so no scorer run is paid for it.
+                    logger.info("A Proposer step broke the editing rules: %s", refusal)
+                    raise SdkItemError(f"The edit broke the editing rules: {refusal}")
         else:
+            if self.ctx.check_budget is not None:
+                self.ctx.check_budget()
             with usage_scope(candidate=str(number)):
                 reply = self.ctx.reflection_lm([{"role": "user", "content": brief}])
+            if self.ctx.check_budget is not None:
+                self.ctx.check_budget()
             made = _parse_reply(reply, values[0])
         if candidate_id(made) not in self.values:
             self._next_number = number
@@ -323,41 +339,16 @@ class StepRunner:
             "summary": "unchanged" if unchanged else "new version",
             "unchanged": unchanged,
         }
-        if self.repo and self.ctx.proposer_token_budget_usd is not None:
+        if self.ctx.proposer_token_budget_usd is not None:
             # A program with a Proposer cost limit, such as GEPA's reflection cost stopper, reads the spend of its
             # session; an Auto lane stops at its share of the Proposer budget (SKY-1093).
             session = item.get("session")
-            answer["session_cost_usd"] = self.ctx.propose_cost_usd(None if session is None else str(session))
+            answer["session_cost_usd"] = (
+                self.ctx.propose_cost_usd(None if session is None else str(session))
+                if self.repo
+                else _model_cost(self.ctx) - self._lm_cost_start
+            )
         return answer
-
-    def _rule_refusal(self, parent: str, new_tree: str) -> str | None:
-        """Explain how a Proposer step broke the run's path rules.
-
-        File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the
-        full ``(mode, object_id)`` entries. Python bytecode in a ``__pycache__`` folder is skipped: running the entry
-        module writes it, and the scored patch leaves it out.
-
-        Args:
-            parent: The tree the step started from.
-            new_tree: The tree the step left.
-
-        Returns:
-            The reason, or ``None`` when every changed entry keeps the rules or the run cannot list tree entries.
-            Hidden paths never appear, because ``tree_entries`` leaves them out.
-        """
-        if new_tree == parent or self.ctx.tree_entries is None:
-            return None
-        assert self.ctx.repo_seed is not None
-        seed = self.ctx.repo_seed
-        before, after = (
-            {path: entry for path, entry in self.ctx.tree_entries(tree).items() if not is_bytecode_cache(path)}
-            for tree in (parent, new_tree)
-        )
-        refusal = step_entry_refusal(before, after, lambda path: _path_problem(seed, path) is None)
-        if refusal is None:
-            return None
-        changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
-        return " ".join([refusal, *(problem for path in changed if (problem := _path_problem(seed, path)))])
 
     def _run(self, item: dict[str, Any]) -> dict[str, Any]:
         """Run one candidate on one case: one scorer call through the eval server.
@@ -402,8 +393,7 @@ class StepRunner:
         )
         key = f"r{len(self._runs) + 1}"
         self._runs[key] = {"score": score, "side_info": side_info}
-        if split == "train":
-            self._train_scored(str(candidate), 0 if case is None else case, score)
+        self._scored(str(candidate), split, 0 if case is None else case, score)
         return {"run": key, "output": scorer_feedback_text(side_info), "elapsed_s": 0.0}
 
     def _eval(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -490,11 +480,16 @@ class StepRunner:
         if op == "set":
             if "value" not in item:
                 raise SdkItemError("set needs a value.")
-            if len(json.dumps(item["value"])) > MAX_NOTE_BYTES:
+            size = len(json.dumps(item["value"]))
+            if size > MAX_NOTE_BYTES:
                 raise SdkItemError(f"A note may hold at most {MAX_NOTE_BYTES} bytes of JSON.")
+            if sum(self._note_sizes.values()) - self._note_sizes.get(key, 0) + size > MAX_NOTES_BYTES:
+                raise SdkItemError(f"The notes of a run may hold at most {MAX_NOTES_BYTES} bytes of JSON.")
             self.notes[key] = item["value"]
+            self._note_sizes[key] = size
         else:
             self.notes.pop(key, None)
+            self._note_sizes.pop(key, None)
         return {}
 
     def _log(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -519,51 +514,61 @@ class StepRunner:
             self.ctx.progress_callback(PROGRESS_SDK_LOG, {"event": event, "fields": fields})
         return {}
 
-    def completed_best(self) -> tuple[str, float] | None:
-        """Return the candidate with the best mean over every train case, among those with no failed case.
+    def completed_best(self) -> tuple[str, float, str] | None:
+        """Return the best candidate that every case of a split scored, with no failed case.
 
         The eval server's best running mean mixes minibatch and full-split scores, so a stopped program's result is
-        a candidate that every train case scored.
+        a candidate that a full split scored. The validation split ranks first, as it ranks the run's versions.
 
         Returns:
-            The candidate id and its engine-scale train mean, or ``None`` when no candidate completed the train cases.
+            The candidate id, its engine-scale mean and the split, or ``None`` when no candidate completed a split.
         """
-        means: list[tuple[str, float]] = []
-        for key, scores in self._train_scores.items():
-            values = [value for value in scores.values() if value is not None]
-            if key in self._announced and len(values) == len(scores):
-                means.append((key, sum(values) / len(values)))
-        if not means:
-            return None
-        return max(means, key=lambda pair: pair[1])
+        for split in ("val", "train"):
+            best: tuple[str, float] | None = None
+            for key, means in self._completed.items():
+                mean = means.get(split)
+                if mean is not None and (best is None or mean > best[1]):
+                    best = (key, mean)
+            if best is not None:
+                return best[0], best[1], split
+        return None
 
-    def _train_scored(self, candidate: str, case: int, score: float | None) -> None:
-        """Count one train score, and announce the candidate once every train case has a score.
+    def _scored(self, candidate: str, split: str, case: int, score: float | None) -> None:
+        """Count one score, and announce the candidate once every case of a split has a score.
 
         Args:
             candidate: The candidate id.
+            split: ``train`` or ``val``.
             case: The case index.
             score: The engine-scale score, or ``None`` after a metric error.
         """
-        scores = self._train_scores.setdefault(candidate, {})
+        scores = self._scores.setdefault((candidate, split), {})
         scores[case] = score
-        if candidate in self._announced or len(scores) < max(1, len(self.task.cases)):
+        means = self._completed.setdefault(candidate, {})
+        if split in means or len(scores) < max(1, len(self.task.cases if split == "train" else self.task.valset)):
+            return
+        known = [(index, value) for index, value in sorted(scores.items()) if value is not None]
+        # A version with a metric error on any case has no score (SKY-350): its node shows none.
+        crashed = len(known) < len(scores)
+        means[split] = None if crashed else sum(value for _, value in known) / len(known)
+        if candidate in self._announced:
             return
         # The tree links a version to its parent only when the parent is a node of the tree.
         parent = self._parents.get(candidate)
         generation = self._announced[parent] + 1 if parent in self._announced else 0
         self._announced[candidate] = generation
         number = self._numbers[candidate]
-        # A version with a metric error on any case has no score (SKY-350): its node shows none.
-        crashed = any(value is None for value in scores.values())
-        known = [(str(index), value) for index, value in sorted(scores.items()) if value is not None]
+        # The display id of a case is its index in the train cases and then the validation cases.
+        offset = 0 if split == "train" else len(self.task.cases)
         emit_candidate(
             self.ctx.progress_callback,
             candidate_id=str(number),
             parent_id=str(self._numbers[parent]) if parent in self._announced else None,
             generation=generation,
-            score=None if crashed else sum(value for _, value in known) / len(known),
-            per_example=known if self.task.cases and not crashed else [],
+            score=means[split],
+            per_example=[(str(offset + index), value) for index, value in known]
+            if len(self.task.cases if split == "train" else self.task.valset) and not crashed
+            else [],
             candidate=self.values[candidate],
             discovered_at_evals=self.server.used,
             # The baseline comes from no edit, so it pairs with no model call.
@@ -761,14 +766,19 @@ class ProgramEngine:
             # The scorer budget is spent: the run's best version so far is the result.
             output = None
         except BudgetReached as stop:
-            # The spending budget stopped the run; the service publishes the best version so far.
-            if stop.result is None and runner.completed_best() is not None:
-                stop.result = program_result(runner, None)
-                stop.evidence.update(
-                    selection_scope="training",
-                    final_evaluation_completed=False,
-                    final_evaluation_reason="budget_reached",
-                )
+            # The spending budget stopped the run; the service publishes the best version so far. A built-in program
+            # can leave its own output, such as GEPA's front from its state file, in the stop's result.
+            output = stop.result if isinstance(stop.result, dict) else None
+            if stop.result is None or output is not None:
+                stop.result = None
+                named = output is not None and output.get("best") in runner.values
+                if named or runner.completed_best() is not None:
+                    stop.result = program_result(runner, output)
+                    stop.evidence.update(
+                        selection_scope=stop.result.metadata.get("selection_scope", "training"),
+                        final_evaluation_completed=False,
+                        final_evaluation_reason="budget_reached",
+                    )
             raise
         result = program_result(runner, output)
         result.metadata.setdefault("engine", self.name)
@@ -808,6 +818,7 @@ def program_result(runner: StepRunner, output: Any) -> Result:
         return Result(best_candidate=best, best_score=best_score, total_evals=server.used, metadata=metadata)
     completed = runner.completed_best()
     if completed is not None:
+        metadata["selection_scope"] = "validation" if completed[2] == "val" else "training"
         return Result(
             best_candidate=runner.values[completed[0]],
             best_score=completed[1],
@@ -1015,6 +1026,9 @@ def _start_tree(task: Task, ctx: EngineContext) -> str:
     try:
         if ctx.list_files is not None and ctx.list_files(seed, "") is not None:
             return seed
+    except (KeyError, IndexError):
+        # These are bugs, not an unknown tree.
+        raise
     except LookupError:
         pass
     raise ServiceError("The seed is not a version of this run.")
@@ -1034,7 +1048,8 @@ def _patched_seed(ctx: EngineContext, base: str, seed: str) -> str:
         The seed tree with the patch applied.
 
     Raises:
-        ServiceError: When the seed is not a patch, the loop has no box calls, or the patch does not apply.
+        ServiceError: When the seed is not a patch, the loop has no box calls, the patch does not apply, or it
+            changes a path that the path rules protect.
     """
     patch = with_git_headers(seed)
     try:
@@ -1044,11 +1059,70 @@ def _patched_seed(ctx: EngineContext, base: str, seed: str) -> str:
     if not paths or ctx.put_files is None or ctx.run_command is None:
         raise ServiceError("The seed is not a version of this run.")
     tree = ctx.put_files({_SEED_PATCH: patch.encode("utf-8")}, base)
-    command = f"git apply --binary --whitespace=nowarn {_SEED_PATCH}; status=$?; rm -f {_SEED_PATCH}; exit $status"
+    command = f"{GIT} apply --binary --whitespace=nowarn {_SEED_PATCH}; status=$?; rm -f {_SEED_PATCH}; exit $status"
     try:
         result, applied = ctx.run_command(tree, command, ())
     except (TreeRejectedError, BoxFailureError) as error:
         raise ServiceError(f"The seed patch could not be applied: {error}") from error
     if result.timed_out or result.exit_code != 0:
         raise ServiceError("The seed patch does not apply to the repository.")
+    if ctx.tree_entries is not None:
+        refusal = _rule_refusal(ctx, _source_entries(ctx, base), _source_entries(ctx, applied))
+        if refusal is not None:
+            logger.warning("The seed patch breaks the path rules: %s", refusal)
+            raise ServiceError("The seed patch changes a path that this run may not change.")
     return applied
+
+
+def _model_cost(ctx: EngineContext) -> float:
+    """Return the USD cost that the run's text model has used so far.
+
+    Args:
+        ctx: The engine context, with its reflection model.
+
+    Returns:
+        The model's ``total_cost``, or 0 when it keeps no cost.
+    """
+    cost = getattr(ctx.reflection_lm, "total_cost", 0.0)
+    return float(cost) if isinstance(cost, int | float) else 0.0
+
+
+def _source_entries(ctx: EngineContext, tree: str) -> dict[str, tuple[str, str]]:
+    """Return the ``(mode, object_id)`` entries of a tree, without Python bytecode.
+
+    Running the entry module writes bytecode in a ``__pycache__`` folder, and the scored patch leaves it out.
+
+    Args:
+        ctx: The engine context, with its tree entry call.
+        tree: The tree id.
+
+    Returns:
+        The entries by path.
+    """
+    assert ctx.tree_entries is not None
+    return {path: entry for path, entry in ctx.tree_entries(tree).items() if not is_bytecode_cache(path)}
+
+
+def _rule_refusal(
+    ctx: EngineContext, before: Mapping[str, tuple[str, str]], after: Mapping[str, tuple[str, str]]
+) -> str | None:
+    """Explain how a change of a repository tree broke the run's path rules.
+
+    File ids alone miss a new symlink, a gitlink, an empty folder and a mode-only change, so this compares the full
+    ``(mode, object_id)`` entries. Hidden paths never appear, because ``tree_entries`` leaves them out.
+
+    Args:
+        ctx: The engine context, with the run's path rules.
+        before: The entries of the tree the change started from.
+        after: The entries of the tree the change left.
+
+    Returns:
+        The reason, or ``None`` when every changed entry keeps the rules.
+    """
+    assert ctx.repo_seed is not None
+    seed = ctx.repo_seed
+    refusal = step_entry_refusal(before, after, lambda path: _path_problem(seed, path) is None)
+    if refusal is None:
+        return None
+    changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    return " ".join([refusal, *(problem for path in changed if (problem := _path_problem(seed, path)))])

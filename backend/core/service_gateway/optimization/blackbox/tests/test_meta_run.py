@@ -13,7 +13,11 @@ from ..sdk_runner import OptimizerSdk
 
 
 def _greedy(sdk: OptimizerSdk) -> None:
-    """Edit and run versions forever, so only the budget stops the program."""
+    """Edit and run versions forever, so only the budget stops the program.
+
+    Args:
+        sdk: The optimizer SDK.
+    """
     parent = sdk.input["baseline"]
     while True:
         (made,) = sdk.edit([{"parents": [parent]}])
@@ -22,21 +26,44 @@ def _greedy(sdk: OptimizerSdk) -> None:
 
 
 def _server() -> EvalServer:
-    """Return a server that scores a version by its number."""
+    """Return a server that scores a version by its number.
+
+    Returns:
+        The server.
+    """
 
     def score(candidate: Any, case: Any) -> tuple[float, dict[str, Any]]:
-        """Score ``v<n>`` as ``n``."""
+        """Score ``v<n>`` as ``n``.
+
+        Args:
+            candidate: The version.
+            case: Not used.
+
+        Returns:
+            The score and no side information.
+        """
         return float(str(candidate)[1:]), {}
 
     return EvalServer(score, max_evals=100)
 
 
 def _context() -> EngineContext:
-    """Return a context whose model writes the next version number."""
+    """Return a context whose model writes the next version number.
+
+    Returns:
+        The context.
+    """
     count = [0]
 
     def model(prompt: Any) -> str:
-        """Give ``v<n>`` for the n-th call."""
+        """Give ``v<n>`` for the n-th call.
+
+        Args:
+            prompt: Not used.
+
+        Returns:
+            The reply.
+        """
         count[0] += 1
         return f"```\nv{count[0]}\n```"
 

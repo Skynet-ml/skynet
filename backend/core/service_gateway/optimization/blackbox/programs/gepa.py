@@ -28,6 +28,7 @@ from gepa.core.result import GEPAResult
 from gepa.core.state import GEPAState
 from gepa.gepa_launcher import EngineConfig, GEPAConfig, ReflectionConfig, TrackingConfig, optimize_anything
 
+from ...budget_stop import BudgetReached
 from ..feedback import FEEDBACK_KEY, SCORES_KEY, STR_CANDIDATE_KEY, gepa_side_info
 from ..native_engines import record_text
 from ..protocol import RUN_FAILED_STATUS, STATUS_KEY, UNSCORED, BudgetExhaustedError, engine_score, fill_unscored
@@ -209,8 +210,10 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
             ``proposer_budget_usd`` (the Proposer spend at which GEPA stops, or ``None``).
 
     Returns:
-        ``{"best": <id>, "score": <validation mean>, "selection_scope": "validation"}``, or ``{"best": None}`` when
-        GEPA stopped before it scored a version.
+        GEPA's best version, as :func:`_output` names it.
+
+    Raises:
+        BudgetReached: When the spending budget stops the run; its result holds GEPA's best version so far.
     """
     params = sdk.input
     if params["budget"]["evals"] <= 0:
@@ -264,9 +267,29 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
     except BudgetExhaustedError:
         # GEPA checks its call limit between batches, so its last batch can hit the scorer budget first.
         result = _from_state(run_dir, seed=params.get("seed", 0))
+    except BudgetReached as stop:
+        # The spending budget stops the run in a step; GEPA's state still names its validation-best version, and the
+        # engine publishes it as the best version so far.
+        if stop.result is None:
+            stop.result = _output(_from_state(run_dir, seed=params.get("seed", 0)), scores.sign, params["val_cases"])
+        raise
     if proposer.failure is not None:
         # GEPA logs a proposer's error and goes on, so the stop comes back here.
         raise proposer.failure
+    return _output(result, scores.sign, params["val_cases"])
+
+
+def _output(result: GEPAResult[Any, Any] | None, sign: float, val_cases: int) -> dict[str, Any]:
+    """Name GEPA's best version, its score and its lineage as the program's output.
+
+    Args:
+        result: GEPA's result, or ``None`` when GEPA stopped before it scored a version.
+        sign: ``-1`` for a minimize run, else ``1``.
+        val_cases: The validation case count; with none, GEPA ranks versions on the train cases.
+
+    Returns:
+        ``{"best", "score", "selection_scope", "metadata"}``; ``{"best": None}`` with no result.
+    """
     if result is None:
         return {"best": None}
     best = _version(result.best_candidate)
@@ -274,12 +297,13 @@ def optimize(sdk: OptimizerSdk) -> dict[str, Any]:
         "upstream_source": GEPA_SOURCE,
         "candidates": len(result.candidates),
         "gepa_metric_calls": result.total_metric_calls,
-        "candidate_tree": _candidate_tree(result, scores.sign),
+        "candidate_tree": _candidate_tree(result, sign),
     }
-    value = _metric(result.val_aggregate_scores[result.best_idx], scores.sign)
+    value = _metric(result.val_aggregate_scores[result.best_idx], sign)
     if value is None:
         return {"best": best, "metadata": metadata}
-    return {"best": best, "score": value, "selection_scope": "validation", "metadata": metadata}
+    scope = "validation" if val_cases else "training"
+    return {"best": best, "score": value, "selection_scope": scope, "metadata": metadata}
 
 
 def _metric(value: float | None, sign: float) -> float | None:
