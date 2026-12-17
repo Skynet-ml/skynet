@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, STARTUP_STEPS } from "../src/main/step-timing";
-import { failedStep, formatClock, queuesRecheck, rerunStep, runningView, shortSeconds, stepPhase, type Timeline } from "../src/shared/timeline";
+import { failedStep, formatClock, queuesRecheck, rerunStep, runningFill, runningTime, shortSeconds, stepPhase, type Timeline } from "../src/shared/timeline";
 
 let dir: string;
 
@@ -92,22 +92,27 @@ describe("timeline display", () => {
 describe("running step view", () => {
   const seconds = (n: string) => `${n}s`;
 
-  it("shows the over-estimate note for a step too short for a fill bar", () => {
-    expect(runningView(500, 800, seconds)).toEqual({ time: "0:00 / ~0.8s", fill: false, over: false });
-    expect(runningView(30_000, 800, seconds)).toEqual({ time: "0:30 / ~0.8s", fill: false, over: true });
+  it("shows the clock, and the estimate when there is one", () => {
+    expect(runningTime(400, 600, seconds)).toBe("0:00 / ~0.6s");
+    expect(runningTime(150_000, 138_800, seconds)).toBe("2:30 / ~2:18");
+    expect(runningTime(65_000, undefined, seconds)).toBe("1:05");
   });
 
-  it("keeps the decimal estimate while a sub-second step runs", () => {
-    expect(runningView(400, 600, seconds).time).toBe("0:00 / ~0.6s");
+  it("reaches 0.9 at the estimate and stays under full past it", () => {
+    expect(runningFill(0, 4_000)).toBe(0);
+    expect(runningFill(2_000, 4_000)).toBeCloseTo(0.45);
+    expect(runningFill(4_000, 4_000)).toBeCloseTo(0.9);
+    expect(runningFill(600_000, 4_000)).toBeLessThan(0.98);
   });
 
-  it("fills the bar from 1.5s and uses a clock from 10s", () => {
-    expect(runningView(1_000, 1_500, seconds)).toEqual({ time: "0:01 / ~1.5s", fill: true, over: false });
-    expect(runningView(150_000, 138_800, seconds)).toEqual({ time: "2:30 / ~2:18", fill: true, over: true });
+  it("spreads a very short estimate over 1.5s", () => {
+    expect(runningFill(750, 100)).toBeCloseTo(0.45);
   });
 
-  it("shows only the clock when there is no estimate", () => {
-    expect(runningView(65_000, undefined, seconds)).toEqual({ time: "1:05", fill: false, over: false });
+  it("moves without an estimate and never fills", () => {
+    expect(runningFill(1_000, undefined)).toBeGreaterThan(0.15);
+    expect(runningFill(5_000, undefined)).toBeGreaterThan(runningFill(1_000, undefined));
+    expect(runningFill(600_000, undefined)).toBeLessThanOrEqual(0.9);
   });
 });
 

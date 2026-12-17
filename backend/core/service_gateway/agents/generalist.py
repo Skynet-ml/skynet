@@ -68,6 +68,7 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
+from ...local.host_cli import is_host_cli_model
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -99,6 +100,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
+from .cli_turn import run_host_cli_turn, turn_prompt
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -5243,6 +5245,8 @@ async def _drive_generalist_agent(
     auto_review: AutoReviewer | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    cli_model: str | None = None,
+    cli_effort: str | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5286,6 +5290,9 @@ async def _drive_generalist_agent(
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
             binding for ``set_environment``; ``None`` leaves the tool out.
+        cli_model: A ``claude-code/<model>`` or ``codex-cli/<model>`` pick: the
+            turn runs on the user's own ``claude`` or ``codex`` CLI instead of Pi, and ``lm`` is unused.
+        cli_effort: The composer's effort for a ``cli_model`` turn.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -5676,17 +5683,29 @@ async def _drive_generalist_agent(
         if images:
             inputs[_IMAGES_FIELD] = [dspy.Image(url=uri) for uri in images]
         try:
-            reply_text = await run_react_turn_on_pi(
-                react,
-                inputs,
-                lm,
-                emit=emit,
-                output_field="assistant_message",
-                input_field="user_message",
-                binary=settings.pi_binary,
-                pending_skip=_PENDING_SKIP,
-                steer_inbox=inbox,
-            )
+            if cli_model:
+                # The CLI keeps no session and has no steering; the turn carries its own history.
+                fields = {k: inputs[k] for k in ("wizard_state", "reply_language", "user_message")}
+                reply_text = await run_host_cli_turn(
+                    react,
+                    model=cli_model,
+                    effort=cli_effort,
+                    system_prompt=signature.instructions,
+                    prompt=turn_prompt(chat_history, fields),
+                    emit=emit,
+                )
+            else:
+                reply_text = await run_react_turn_on_pi(
+                    react,
+                    inputs,
+                    lm,
+                    emit=emit,
+                    output_field="assistant_message",
+                    input_field="user_message",
+                    binary=settings.pi_binary,
+                    pending_skip=_PENDING_SKIP,
+                    steer_inbox=inbox,
+                )
         except asyncio.CancelledError:
             # Stop ends the turn; a command that still runs in the folder copy must end with it.
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):
@@ -5934,12 +5953,14 @@ async def run_generalist_agent(
     url = mcp_url or settings.generalist_agent_mcp_url
     registry = approval_registry or get_approval_registry()
     model_name = model_config.name if model_config else agent_model_id(settings.generalist_agent_model)
+    # A host CLI turn makes no Skynet model call: the user's CLI runs it, so it builds no LM and meters nothing.
+    cli_model = model_name if is_host_cli_model(model_name) else None
     try:
-        lm = build_turn_lm(model_config)
+        lm = None if cli_model else build_turn_lm(model_config)
     except ServiceError as exc:
         yield {"event": "error", "data": {"error": str(exc)}}
         return
-    if usage_sink is not None:
+    if usage_sink is not None and lm is not None:
         usage_sink.append(lm)
 
     # The approval wrapper is called from a worker thread by DSPy, so we
@@ -5978,6 +5999,8 @@ async def run_generalist_agent(
             auto_review=reviewer,
             file_tools=file_tools,
             change_environment=change_environment,
+            cli_model=cli_model,
+            cli_effort=model_config.extra.get("reasoning_effort") if cli_model and model_config else None,
         )
     )
     try:

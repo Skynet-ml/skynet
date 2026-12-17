@@ -175,12 +175,21 @@ VENDORS: dict[CliProvider, _Vendor] = {
             "oauth2.googleapis.com",
             "www.googleapis.com",
             "cloudcode-pa.googleapis.com",
+            "daily-cloudcode-pa.googleapis.com",
         ),
-        status="agy login --status",
+        status="",
         logout="agy logout",
         refresh="",
     ),
 }
+
+# Where agy saves its login. Its own status command verifies the token with
+# Google, so it always fails in the offline status VM; the host checks the file.
+# Newer agy releases write the ``-unified`` file; older ones wrote the first name.
+_AGY_TOKEN_FILES = (
+    ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+)
 
 # The provider class; tests swap it for a fake with the same async interface.
 environment_factory: Callable[..., Any] = AppleContainerEnvironment
@@ -189,6 +198,8 @@ _locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
 _refresh_failed_at: dict[str, float] = {}
 _logins: dict[str, dict[str, Any]] = {}
 _refresher: asyncio.Task[None] | None = None
+# Background VM removals of the usage reads; the set keeps each task alive until it ends.
+_stopping: set[asyncio.Task[None]] = set()
 # Called after each change to a master login. ``cli_quota`` adds its cache clear here,
 # so it can import this module for its helper VM reads without an import cycle.
 login_change_listeners: list[Callable[[], None]] = []
@@ -619,6 +630,8 @@ async def _exec_once(
     command: str,
     seconds: float,
     env: dict[str, str] | None = None,
+    *,
+    stop_later: bool = False,
 ) -> ExecResult | None:
     """Run one command as root in a new helper VM, then remove the VM. The caller holds the vendor lock.
 
@@ -630,6 +643,7 @@ async def _exec_once(
         command: The shell command.
         seconds: The command's time limit.
         env: Extra environment for the command. The provider sends it on stdin, never in a command line.
+        stop_later: Return the result at once and remove the VM in a background task.
 
     Returns:
         The command's result, or ``None`` when the command could not run in the VM.
@@ -647,32 +661,48 @@ async def _exec_once(
             raise LoginFolderError(f"The {cli} helper VM did not start.") from error
         raise
     try:
-        return await environment.exec(command, cwd=GUEST_HOME, env=env, timeout_sec=seconds, sudo=True)
-    except SandboxError:
-        logger.warning("The %s helper VM command failed to run.", cli)
-        return None
-    finally:
+        result = await environment.exec(command, cwd=GUEST_HOME, env=env, timeout_sec=seconds, sudo=True)
+    except BaseException as error:
         await environment.stop()
+        if isinstance(error, SandboxError):
+            logger.warning("The %s helper VM command failed to run.", cli)
+            return None
+        raise
+    if stop_later:
+        # The command ended, so nothing writes the master any more; the 1-4 s
+        # VM removal need not hold the vendor lock or the caller.
+        task = asyncio.get_running_loop().create_task(environment.stop())
+        _stopping.add(task)
+        task.add_done_callback(_stopping.discard)
+    else:
+        await environment.stop()
+    return result
 
 
 async def _signed_in(cli: CliProvider, settings: Settings) -> bool:
     """Check the CLI's login in its master folder. The caller holds the lock.
 
-    For Claude Code, the host checks the token file. Other CLIs run their
-    status command in a helper VM with no network.
+    For Claude Code and Antigravity, the host checks the token file. Codex runs
+    its status command in a helper VM with no network.
 
     Args:
         cli: The vendor CLI.
         settings: Settings with the image and state folder.
 
     Returns:
-        True when the status command exits 0. For Claude Code, when a non-empty token file is there.
+        True when the status command exits 0. For the others, when a non-empty token file is there.
 
     Raises:
         LoginFolderError: The state folder is not set, or the status VM cannot start.
     """
     if cli == "claude":
         return _claude_token_time(master_dir(cli, settings)) is not None
+    if cli == "antigravity":
+        for relative in _AGY_TOKEN_FILES:
+            with contextlib.suppress(OSError, ValueError):
+                if _read_in(master_dir(cli, settings), relative).strip():
+                    return True
+        return False
     command = f"{VENDORS[cli].status} >/dev/null 2>&1"
     return await _run_once(cli, settings, master_dir(cli, settings), (), command, _STATUS_SECONDS)
 
@@ -752,7 +782,7 @@ async def _read_with_login(
         if cli == "claude":
             # The same static token a run VM gets; Claude Code never refreshes it.
             extra["CLAUDE_CODE_OAUTH_TOKEN"] = _claude_token(home)
-        return await _exec_once(cli, settings, home, VENDORS[cli].login_hosts, command, seconds, extra)
+        return await _exec_once(cli, settings, home, VENDORS[cli].login_hosts, command, seconds, extra, stop_later=True)
 
 
 def read_with_login(
@@ -877,6 +907,23 @@ def _login_sink(state: dict[str, Any]) -> Callable[[str, str], None]:
     return sink
 
 
+def _log_sign_in_error(cli: CliProvider, output: str) -> None:
+    """Log the last error line of a finished sign-in, so a failed one can be explained.
+
+    Only agy's ``Error:`` lines are logged: the rest of the output can hold the code or a token.
+    An error line can echo either, so long unbroken runs are masked.
+
+    Args:
+        cli: The vendor CLI.
+        output: The sign-in command's buffered output.
+    """
+    if cli != "antigravity":
+        return
+    errors = [line.strip() for line in _ANSI.sub("", output).splitlines() if line.strip().startswith("Error:")]
+    if errors:
+        logger.warning("The %s sign-in ended with: %s", cli, re.sub(r"[\w+/=%#-]{24,}", "***", errors[-1])[:300])
+
+
 async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, Any]) -> None:
     """Run the CLI's sign-in in a helper VM, holding the vendor lock for the whole sign-in.
 
@@ -908,6 +955,7 @@ async def _login_session(cli: CliProvider, settings: Settings, state: dict[str, 
             except SandboxError:
                 logger.warning("The %s sign-in helper VM failed.", cli)
             finally:
+                _log_sign_in_error(cli, state["output"])
                 state["environment"] = None
                 await environment.stop()
     except LoginFolderError:
@@ -1044,9 +1092,11 @@ async def _submit_code(cli: CliProvider, code: str) -> dict[str, str]:
         return {"status": "error"}
     try:
         # The code goes in the command's environment, which the provider
-        # sends on stdin, so it is never in a command line or a log.
+        # sends on stdin, so it is never in a command line or a log. Enter is
+        # a second write: the CLI's TUI reads "code\\r" in one chunk as a paste
+        # and never submits it.
         result = await environment.exec(
-            f'printf "%s\\r" "$SKYNET_LOGIN_CODE" > {_LOGIN_FIFO}',
+            f'printf %s "$SKYNET_LOGIN_CODE" > {_LOGIN_FIFO} && sleep 1 && printf "\\r" > {_LOGIN_FIFO}',
             env={"SKYNET_LOGIN_CODE": code},
             timeout_sec=_CODE_SECONDS,
             sudo=True,

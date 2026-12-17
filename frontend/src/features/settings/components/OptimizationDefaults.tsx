@@ -5,7 +5,13 @@ import * as React from "react";
 import { ModelConfigModal, optimizerLabel } from "@/features/submit";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
-import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
+import { webPicked } from "@/shared/lib/api";
+import {
+  cachedCatalog,
+  cachedHostedCatalog,
+  getHostedModelCatalog,
+  getModelCatalog,
+} from "@/shared/lib/model-catalog";
 import type { CatalogModel, ModelConfig } from "@/shared/types/api";
 import {
   BLACKBOX_OPTIMIZERS,
@@ -38,17 +44,19 @@ export function OptimizationDefaults() {
   const { prefs, setPref } = useUserPrefs();
   const [editing, setEditing] = React.useState<ModelRole | null>(null);
   const [catalogModels, setCatalogModels] = React.useState<CatalogModel[] | null>(null);
+  // A linked Mac on Web starts runs on the web account, so it pins web models.
+  const remote = webPicked();
   React.useEffect(() => {
     if (catalogModels) return;
     // Read the localStorage-backed cache after mount, not in useState, so the
     // first client render matches the server's.
-    const cached = cachedCatalog();
+    const cached = remote ? cachedHostedCatalog() : cachedCatalog();
     if (cached) {
       setCatalogModels(cached.models);
       return;
     }
     let cancelled = false;
-    getModelCatalog()
+    (remote ? getHostedModelCatalog() : getModelCatalog())
       .then((c) => {
         if (!cancelled) setCatalogModels(c.models);
       })
@@ -56,7 +64,7 @@ export function OptimizationDefaults() {
     return () => {
       cancelled = true;
     };
-  }, [catalogModels]);
+  }, [catalogModels, remote]);
 
   // An unpinned model is stored empty and resolved to the catalog default
   // each time a wizard opens, so a new default reaches everyone who never
@@ -144,6 +152,7 @@ export function OptimizationDefaults() {
         }}
         roleLabel={editingLabel}
         catalogModels={catalogModels ?? undefined}
+        remote={remote}
       />
     </section>
   );

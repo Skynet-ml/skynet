@@ -29,6 +29,8 @@ const {
   MENU_GROUP_LABELS,
   menuModelGroup,
   otherSidePick,
+  hostCliCatalog,
+  isHostCliModelId,
   isOpenRouterModelId,
   replacedPickEffort,
   RETIRED_AUTO_MODEL,
@@ -454,4 +456,69 @@ test("no UI locale keeps the old My subscription or My OpenRouter key labels", (
   assert.equal(en["agent.model_menu.group_credits"], "{term.appName} credits");
   assert.equal(en["agent.model_menu.group_own_key"], undefined);
   assert.equal(en["agent.model_menu.group_subscription"], undefined);
+});
+
+test("the host CLI's models fill the Local menu, and its pick stays only on the Local side", () => {
+  const rows = hostCliCatalog([
+    {
+      value: "claude-code/claude-opus-5-5",
+      label: "Opus 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["low", "high"],
+    },
+    {
+      value: "claude-code/claude-haiku-5-5",
+      label: "Haiku 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["low"],
+    },
+    {
+      value: "codex-cli/gpt-6.3-astra",
+      label: "GPT-6.3 Astra",
+      provider: "openai",
+      reasoning_efforts: ["low"],
+    },
+  ]);
+  const haiku = "claude-code/claude-haiku-5-5";
+
+  assert.equal(isHostCliModelId(haiku), true);
+  assert.equal(isHostCliModelId("codex-cli/gpt-6.3-astra"), true);
+  assert.equal(isHostCliModelId("openrouter/anthropic/claude-haiku-5.5"), false);
+  assert.deepEqual(
+    rows.map((row) => row.provider),
+    ["anthropic", "anthropic", "openai"],
+  );
+  assert.equal(otherSidePick("codex-cli/gpt-6.3-astra", "web"), true);
+  // The Local side passes openRouterOnly; the CLI rows still list, default first.
+  assert.deepEqual(
+    webMenuModels(rows, null, true).models.map((row) => row.value),
+    ["claude-code/claude-opus-5-5", haiku, "codex-cli/gpt-6.3-astra"],
+  );
+  assert.equal(webAgentModel(haiku, rows), haiku);
+  assert.equal(webAgentModel("openrouter/openai/gpt-5", rows), "claude-code/claude-opus-5-5");
+  assert.equal(replacedPickEffort("high", "openrouter/openai/gpt-5", haiku, rows), null);
+  assert.equal(replacedPickEffort("low", "openrouter/openai/gpt-5", haiku, rows), "low");
+
+  assert.equal(otherSidePick(haiku, "local"), false);
+  assert.equal(otherSidePick(haiku, "web"), true);
+  assert.deepEqual(menuPickState(haiku, rows, "local"), { unlisted: false, stale: false });
+  assert.deepEqual(menuPickState(haiku, [keyRow("openrouter/openai/gpt-5")], "web"), {
+    unlisted: true,
+    stale: false,
+  });
+});
+
+test("host CLI rows show the name from the CLI's own picker, not the slug", async () => {
+  const { modelDisplayName } = await import("../../../shared/lib/model-provider.ts");
+  const rows = hostCliCatalog([
+    {
+      value: "claude-code/claude-opus-5-5",
+      label: "Opus 5.5",
+      provider: "anthropic",
+      reasoning_efforts: ["high"],
+    },
+    { value: "codex-cli/gpt-6-luna", label: "GPT-6 Luna", provider: "openai", reasoning_efforts: ["high"] },
+  ]);
+  assert.equal(modelDisplayName("claude-code/claude-opus-5-5", rows), "Opus 5.5");
+  assert.equal(modelDisplayName("codex-cli/gpt-6-luna", rows), "GPT-6 Luna");
 });
