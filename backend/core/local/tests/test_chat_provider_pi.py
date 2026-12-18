@@ -790,12 +790,45 @@ async def test_a_refused_steer_does_not_end_a_turn_that_still_streams() -> None:
     # Pi takes A after its settle, and A's run starts before the probe task runs.
     await session._route({"type": "response", "id": "A", "command": "prompt", "success": True})
     await session._route({"type": "agent_start"})
-    await asyncio.gather(*session._tasks)
+    await asyncio.gather(*session._tasks, *session._probes)
     await session._route({"type": "response", "id": "B", "command": "prompt", "success": False, "error": "x"})
-    await asyncio.gather(*session._tasks)
+    await asyncio.gather(*session._tasks, *session._probes)
     assert session._in_turn
     assert session._events.empty()
     assert probes == ["get_state"]
+
+
+async def test_a_compaction_after_a_held_settle_ends_the_turn_when_it_ends() -> None:
+    """A steer refused while Pi compacts after its settle ends the turn once the compaction ends."""
+    session = pi.PiChatSession("pi")
+    session._in_turn = True
+    session._open_steers.add("A")
+    session._on_event("agent_settled", {"type": "agent_settled"})
+    probes = []
+
+    async def fake_request(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+        """Answer get_state with an idle Pi.
+
+        Args:
+            command: The command.
+            wait: Unused.
+            steer: Unused.
+
+        Returns:
+            Pi's state.
+        """
+        probes.append(command["type"])
+        return {"isStreaming": False, "isCompacting": False, "pendingMessageCount": 0}
+
+    session._request = fake_request  # type: ignore[method-assign]
+    await session._route({"type": "compaction_start"})
+    await session._route({"type": "response", "id": "A", "command": "prompt", "success": False, "error": "x"})
+    await asyncio.gather(*session._tasks, *session._probes)
+    assert session._in_turn
+    await session._route({"type": "compaction_end"})
+    await asyncio.gather(*session._tasks, *session._probes)
+    assert not session._in_turn
+    assert probes == ["get_state", "get_state"]
 
 
 async def test_a_handled_steer_after_the_settle_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:

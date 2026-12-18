@@ -976,8 +976,9 @@ class PiChatSession:
         # Steers that wait for Pi's answer; an agent_settled meanwhile is held until they are answered.
         self._open_steers: set[str] = set()
         self._settle_held = False
-        # Set when Pi settled while a steer was open; later steer answers then decide the turn's end.
+        # Set when Pi settled while a steer was open; later steer answers and compaction ends then probe Pi.
         self._settled_once = False
+        self._probes: set[asyncio.Task[None]] = set()
         # T3 settleProbeGeneration: Pi activity after a probe was sent makes its answer stale.
         self._probe_generation = 0
         self._compacting = False
@@ -1113,18 +1114,26 @@ class PiChatSession:
             return
         handled = isinstance(data, dict) and data.get("disposition") == "handled"
         if (took and not handled) or (self._settle_held and not self._open_steers):
-            # T3 scheduleSettleProbe: a steer's run settles the turn, or get_state shows that none runs.
-            # Pi may run a steer it took since the settle; a probe already in flight predates this answer.
+            # A steer's run settles the turn, or get_state shows that none runs.
             self._settle_held = False
-            self._probe_generation += 1
-            self._tasks.append(asyncio.create_task(self._probe_settle()))
+            self._start_probe()
+
+    def _start_probe(self) -> None:
+        """Ask Pi whether it is idle (T3 ``scheduleSettleProbe``); a probe already in flight becomes stale."""
+        self._probe_generation += 1
+        task = asyncio.create_task(self._probe_settle())
+        self._probes.add(task)
+        task.add_done_callback(self._probes.discard)
 
     async def _probe_settle(self) -> None:
-        """End the turn when Pi is idle after it took a steer that it read after it settled (T3 settle probe)."""
+        """End the turn when Pi is idle after it settled (T3 ``t3.settle_probe``)."""
         generation = self._probe_generation
         try:
             state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
         except PiRpcError:
+            # T3 ends the turn when the probe fails; a Pi that went away ends it through stdout's end anyway.
+            if generation == self._probe_generation and self._in_turn and not self._settle_held:
+                self._end_turn()
             return
         if generation != self._probe_generation or not self._in_turn or self._settle_held or self._compacting:
             return
@@ -1213,6 +1222,9 @@ class PiChatSession:
             self._probe_generation += 1
         if kind in ("compaction_start", "compaction_end"):
             self._compacting = kind == "compaction_start"
+        if kind == "compaction_end" and self._settled_once and not self._settle_held:
+            # Pi can compact after it settled; T3 probes again once the compaction ends.
+            self._start_probe()
         if kind == "message_update":
             self._on_usage(event.get("usage"))
             update = event.get("assistantMessageEvent") or {}
@@ -1872,9 +1884,10 @@ class PiChatSession:
                 with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(proc.pid, signal.SIGKILL)
                 await proc.wait()
-        for task in self._tasks:
+        tasks = [*self._tasks, *self._probes]
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
         folder, self._folder = self._folder, None
         if folder is not None:
