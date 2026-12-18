@@ -428,6 +428,23 @@ void test("a CLI question card picks with digit keys and dismisses with no answe
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
   pageButton.remove();
+  // In a text field of the chat, Option+digit picks, unless on a Mac it types a character ("#").
+  const field = document.createElement("textarea");
+  view.container.append(field);
+  Object.defineProperty(dom.window.navigator, "platform", { configurable: true, value: "MacIntel" });
+  const optionKey = (key: string) =>
+    new dom.window.KeyboardEvent("keydown", { key, code: "Digit1", altKey: true, bubbles: true });
+  await React.act(async () => {
+    field.dispatchEvent(optionKey("#"));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  await React.act(async () => {
+    field.dispatchEvent(optionKey("¡"));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "true");
+  field.remove();
+  await pause(250);
+  await click(button(view.container, "Previous"));
   await React.act(async () => {
     document.body.dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }),

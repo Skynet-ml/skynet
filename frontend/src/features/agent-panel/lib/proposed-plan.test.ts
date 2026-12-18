@@ -91,7 +91,7 @@ test("the file name keeps every script's letters and marks, as in T3", () => {
 
 test("the file name is cut at 240 UTF-8 bytes without a split character", () => {
   assert.equal(proposedPlanFilename(`# ${"a".repeat(237)}𠮷b\n`), `${"a".repeat(237)}.md`);
-  const name = proposedPlanFilename(`# ${"תכנית ".repeat(60)}\n`);
+  const name = proposedPlanFilename(`# ${"\u05ea\u05db\u05e0\u05d9\u05ea ".repeat(60)}\n`);
   assert.ok(new TextEncoder().encode(name.slice(0, -3)).length <= 240, name);
   assert.ok(!name.endsWith("-.md"), name);
 });

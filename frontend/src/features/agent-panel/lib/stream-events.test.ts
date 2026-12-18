@@ -434,7 +434,7 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         questions: [
           {
             id: "q1",
-            question: "איזו שפה?",
+            question: "Which language?",
             header: "Language",
             options: [
               { label: "Python", description: "Fast to write" },
@@ -458,7 +458,7 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
         questions: [
           {
             id: "q1",
-            question: "איזו שפה?",
+            question: "Which language?",
             header: "Language",
             options: [{ label: "Python", description: "Fast to write" }],
             multiSelect: true,

@@ -7,8 +7,8 @@ const { advanceInput, inputComplete, pickInputOption, shownInput, userInputAnswe
 const questions = [
   {
     id: "lang",
-    question: "איזו שפה?",
-    header: "שפה",
+    question: "Which language?",
+    header: "Language",
     options: [
       { label: "Python", description: "" },
       { label: "Go", description: "" },
@@ -43,10 +43,10 @@ test("typed text answers only the active question and replaces its picks", () =>
     { picks: ["Python"], other: "" },
     { picks: ["Lint"], other: "" },
   ];
-  const answers = withCustomAnswer(picked, 1, "  רק בדיקות  ", questions.length);
+  const answers = withCustomAnswer(picked, 1, "  Only tests  ", questions.length);
   assert.deepEqual(userInputAnswers(questions, answers), {
     lang: ["Python"],
-    checks: ["רק בדיקות"],
+    checks: ["Only tests"],
   });
   assert.deepEqual(withCustomAnswer([], 0, "Rust", 2), [
     { picks: [], other: "Rust" },

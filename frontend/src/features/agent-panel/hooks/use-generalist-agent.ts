@@ -2005,8 +2005,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     async (callId: string) => {
       // The user may switch chats while the decline is in flight; stop the approval's own chat.
       const key = activeKeyRef.current;
+      // A turn that ended while the decline was in flight may have let the next queued turn start.
+      const turn = runtimesRef.current.get(key)?.controller;
       await confirmApproval(callId, false, { scope: "cancel" });
-      stopSession(key);
+      if (turn && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
     },
     [confirmApproval, stopSession],
   );
@@ -2038,9 +2040,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       drop();
       const source = runtimesRef.current.get(key)?.source ?? "local";
       if (await submitUserInput(requestId, answers, source)) return true;
-      // The answer never reached the CLI, so the card comes back for a retry.
-      const now = sessionsRef.current.get(key)?.pendingInputs ?? [];
-      if (!now.some((r) => r.requestId === requestId)) {
+      // The answer never reached the CLI, so the card comes back for a retry while the turn runs.
+      const session = sessionsRef.current.get(key);
+      const now = session?.pendingInputs ?? [];
+      if (session && isBusy(session) && !now.some((r) => r.requestId === requestId)) {
         patchSession(key, { pendingInputs: [...now, request] });
       }
       toast.error(msg("agent.input.submit_failed"));

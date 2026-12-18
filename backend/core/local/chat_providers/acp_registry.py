@@ -43,7 +43,6 @@ import httpx
 from core.config import settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
 from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
-from core.local.chat_providers.copilot import is_lost_session_error
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 
@@ -1242,17 +1241,6 @@ class RegistryChatProvider(AcpChatProvider):
             The answerable options.
         """
         return devin_answerable_options(options) if self.agent_id == "devin" else options
-
-    def restart_after_prompt_error(self, error: AcpError) -> bool:
-        """Replace Copilot's process after a lost session, as T3 does.
-
-        Args:
-            error: The ``session/prompt`` error.
-
-        Returns:
-            Whether to restart.
-        """
-        return self.agent_id == "github-copilot-cli" and is_lost_session_error(error)
 
     async def watch_prompt_outcome(self) -> Callable[[dict[str, Any]], Awaitable[str | None]] | None:
         """Read Kimi Code's real turn outcome from its session log (T3 ``makeKimiPromptOutcomeWatch``).

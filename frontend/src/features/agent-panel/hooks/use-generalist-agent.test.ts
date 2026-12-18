@@ -768,6 +768,38 @@ test("Cancel turn stops the approval's own chat, even after a switch to another 
   }
 });
 
+test("Cancel turn does not stop the next turn when its own turn ended during the decline", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalGate?: Promise<void> };
+  g.approvalCalls = [];
+  let open!: () => void;
+  g.approvalGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    const a = calls[0]!;
+    await act(() => a.handlers.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    let cancelled!: Promise<void>;
+    await act(() => {
+      cancelled = agent().cancelApproval("a1");
+    });
+    await act(() => {
+      a.handlers.onDone!(done);
+      a.close();
+    });
+    await act(() => agent().send("next"));
+    const b = calls[1]!.handlers;
+    open();
+    await React.act(async () => cancelled);
+    assert.equal(b.signal.aborted, false);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalGate;
+    await unmount();
+  }
+});
+
 test("a turn's plan is a proposal only when that turn was sent in plan mode", async () => {
   const { agent, calls, act, unmount } = await mount();
   Object.assign(globalThis, { cliCaps: new Set(["plan_mode"]), cliModel: "cli" });

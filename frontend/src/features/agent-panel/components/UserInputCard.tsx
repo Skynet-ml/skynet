@@ -15,9 +15,9 @@ import { advanceInput, inputAnswered, inputComplete, pickInputOption } from "../
 /** A single-select pick shows its mark this long before the card moves on, as in T3 Code. */
 const AUTO_ADVANCE_MS = 200;
 
-/** Focus is in a text field, where a bare digit types. */
 const LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
+/** Focus is in a text field, where a bare digit types. */
 function isEditable(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -113,6 +113,8 @@ export function UserInputCard({
       let digit: number;
       if (isEditable(event.target)) {
         if (!event.altKey) return;
+        // As T3 Code: on a Mac, an Option+digit that types a character (UK "#", German "[") keeps typing.
+        if (/Mac/.test(navigator.platform) && /^[!-/:-~]$/.test(event.key)) return;
         const match = /^Digit([1-9])$/.exec(event.code);
         digit = match ? Number(match[1]) : Number.NaN;
       } else {

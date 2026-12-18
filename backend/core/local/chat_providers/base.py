@@ -459,7 +459,14 @@ class ChatProvider(Protocol):
         ...
 
     async def steer(self, text: str) -> bool:
-        """Add a user message to the running turn. Return ``False`` when the CLI cannot take it now."""
+        """Add a user message to the running turn.
+
+        Args:
+            text: The user message.
+
+        Returns:
+            ``False`` when the CLI cannot take it now.
+        """
         ...
 
     async def interrupt(self) -> None:
@@ -475,10 +482,14 @@ class SubagentStopper(Protocol):
     """A session that can stop one subagent while the turn goes on (capability ``stop_subagent``)."""
 
     async def stop_subagent(self, call_id: str) -> SubagentOutcome | None:
-        """Stop the subagent that the ``subagent`` tool call ``call_id`` started.
+        """Stop the subagent that a ``subagent`` tool call started.
 
-        Return the subagent's confirmed outcome, or ``None`` when the CLI does not know the
-        subagent or does not confirm the stop in time.
+        Args:
+            call_id: The tool call's id.
+
+        Returns:
+            The subagent's confirmed outcome, or ``None`` when the CLI does not know the
+            subagent or does not confirm the stop in time.
         """
         ...
 

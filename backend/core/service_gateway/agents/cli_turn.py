@@ -354,10 +354,11 @@ def rollback_refused(
 ) -> bool:
     """Tell whether a rewind must be refused, as T3's ``ensureRollback`` refuses Muse.
 
-    Only a session that cannot take back turns blocks a rewind, and only when the
-    turn would resume it and drop a turn that it holds. With no such session (a
-    failed turn deletes it), or with a pending fork that the CLI cannot fork, the
-    turn starts a new session that gets the kept history.
+    T3 refuses every rewind of a CLI that cannot take back turns. Skynet refuses one
+    only while the chat holds such a CLI's session, with a trusted turn count, that the
+    rewind would cut: the turn would leave that session and replay the kept history in
+    a new one. With no such session (a failed turn deletes it, a stopped turn leaves no
+    count, a pending fork, another folder), nothing is lost, so the rewind runs.
 
     Args:
         pick: The composer's model pick.
@@ -367,8 +368,8 @@ def rollback_refused(
             refuses for a session of another folder, as T3 refuses every Muse rewind.
 
     Returns:
-        True when the pick's CLI declares no rollback, the turn would resume that CLI's
-        session, and the kept turns are not all of that session's turns.
+        True when the pick's CLI declares no rollback, the chat holds that CLI's counted
+        session for the folder, and the kept turns are not all of that session's turns.
     """
     resolved = registry.resolve(pick)
     if resolved is None or resolved[0].capabilities & ROLLBACK_CAPABILITIES or state_file is None:
