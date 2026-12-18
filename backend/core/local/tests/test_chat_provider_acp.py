@@ -137,7 +137,10 @@ for line in sys.stdin:
     elif method in ("session/load", "session/resume"):
         if method == "session/load":
             chunk("agent_message_chunk", "old history")
-        send({"id": rpc_id, "result": {"configOptions": options}})
+        loaded = {"configOptions": options}
+        if modes is not None:
+            loaded["modes"] = modes
+        send({"id": rpc_id, "result": loaded})
     elif method == "session/set_config_option":
         for option in options:
             if option["id"] == params["configId"]:
@@ -1465,7 +1468,7 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
 
 
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
-    """A plan turn sets the plan mode; a later default turn takes a session still in plan mode back out (T3).
+    """A plan turn sets the plan mode; a resumed default turn leaves plan mode and says so (T3).
 
     Args:
         agent: The fake ACP agent executable.
@@ -1481,17 +1484,19 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     }
     still_plan = {**modes, "currentModeId": "plan"}
     turns = (
-        (_fake_env(modes=modes, options=[thought]), "plan", TurnOptions(effort="high")),
-        (_fake_env(modes=still_plan, options=[thought]), "default", TurnOptions()),
+        (_fake_env(modes=modes, options=[thought]), "plan", TurnOptions(effort="high"), None),
+        (_fake_env(modes=still_plan, options=[thought], caps={"loadSession": True}), "default", TurnOptions(), "s1"),
     )
     results = []
-    for env, interaction_mode, options in turns:
+    for env, interaction_mode, options, resume_id in turns:
         provider = gemini.PROVIDER.create()
         provider._binary = str(agent)
         try:
             results.append(
                 await _turn(
-                    provider, _config(tmp_path, env=env, interaction_mode=interaction_mode, options=options), "hi"
+                    provider,
+                    _config(tmp_path, env=env, interaction_mode=interaction_mode, options=options, resume_id=resume_id),
+                    "hi",
                 )
             )
         finally:
@@ -1698,7 +1703,6 @@ async def test_a_steer_after_the_turn_end_is_queued_is_refused() -> None:
     """A steer between the queued turn end and its read is refused, as T3 refuses a finalized turn."""
     provider = AcpChatProvider("agent")
     provider._prompting = True
-    provider._turn = 1
-    provider._queue_end(1, TurnCompleted("s1"))
+    provider._queue_end(TurnCompleted("s1"))
     assert provider.steer_with_prompt("late") is False
     assert provider._prompt_tasks == []

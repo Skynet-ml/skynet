@@ -349,6 +349,18 @@ def _log(path: Path, kind: str) -> list[Any]:
     return [row["value"] for row in rows if row["kind"] == kind]
 
 
+def _stdin_if_logged(path: Path) -> list[Any]:
+    """Read the fake's stdin entries, or none when the fake was killed before it wrote its log.
+
+    Args:
+        path: The log file.
+
+    Returns:
+        The logged stdin messages.
+    """
+    return _log(path, "stdin") if path.exists() else []
+
+
 async def _collect(session: claude.ClaudeCodeSession, config: SessionConfig, on_approval: Any = None) -> list[Any]:
     """Run one turn and collect its events.
 
@@ -543,6 +555,23 @@ async def test_interrupt(fake_cli: Path, tmp_path: Path) -> None:
     await session.close()
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="interrupted")
     assert _log(fake_cli, "stdin")[3]["request"] == {"subtype": "interrupt"}
+
+
+async def test_a_stop_before_the_process_starts_sends_no_prompt(fake_cli: Path, tmp_path: Path) -> None:
+    """A Stop before the CLI starts ends the turn with no user message, so no tool runs after it.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    await session.interrupt()
+    try:
+        events = [event async for event in session.run_turn(_config(tmp_path, "hang"), "hi")]
+    finally:
+        await session.close()
+    assert events == [TurnCompleted(resume_id=None, stop_reason="interrupted")]
+    assert not [row for row in _stdin_if_logged(fake_cli) if row.get("type") == "user"]
 
 
 async def test_close_kills_process(fake_cli: Path, tmp_path: Path) -> None:

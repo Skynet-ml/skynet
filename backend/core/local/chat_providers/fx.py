@@ -1368,11 +1368,14 @@ class FxChatSession:
             resume_id = None if failed else self._session_id or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
             return
+        if self._interrupting:
+            # A Stop during the setup sends no prompt, so no tool runs after it.
+            yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
+            return
         self._tools = {}
         self._compactions = {}
         self._in_turn = True
         self._turn_ended = False
-        self._interrupting = False
         self._prompt_seq += 1
         prompt_task = asyncio.create_task(self._prompt(blocks, self._prompt_seq))
         try:
@@ -1461,9 +1464,9 @@ class FxChatSession:
 
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
+        self._interrupting = True
         if not self._in_turn or self._session_id is None:
             return
-        self._interrupting = True
         pending, self._pending = self._pending, {}
         for request in pending.values():
             await self._reply(request.rpc_id, {"outcome": {"outcome": "cancelled"}})

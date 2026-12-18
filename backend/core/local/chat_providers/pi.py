@@ -1595,7 +1595,7 @@ class PiChatSession:
         """Fork the session into a new file, cut before the last ``rollback_turns`` turns (T3 ``forkSessionIntoCwd``).
 
         A short-lived Pi opens the source with ``--fork``, so the source file stays as it is.
-        The next turn then starts Pi on the new file.
+        The turn then starts Pi on the new file.
 
         Args:
             config: The session config.
@@ -1624,7 +1624,6 @@ class PiChatSession:
         branch = state.get("sessionFile") if isinstance(state, dict) else None
         if not isinstance(branch, str) or not branch or branch == source:
             raise PiRpcError("Pi fork did not create a distinct session file")
-        await self.close()
         self._session_file = branch
 
     async def _apply_options(self, config: SessionConfig) -> None:

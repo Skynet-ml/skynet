@@ -991,6 +991,10 @@ class ClaudeCodeSession:
             }
         )
         content = await asyncio.to_thread(prompt_content, prompt, config.attachments)
+        if self._interrupted:
+            # A Stop during the setup sends no prompt, so no tool runs after it.
+            yield TurnCompleted(resume_id=self._session_id or resume_id, stop_reason="interrupted")
+            return
         await self._send(self._user_message(content))
         final: TurnCompleted | None = None
         while final is None:
@@ -1084,9 +1088,9 @@ class ClaudeCodeSession:
 
     async def interrupt(self) -> None:
         """Send the SDK's ``interrupt`` control request and cancel open questions."""
+        self._interrupted = True
         if self._proc is None or self._proc.returncode is not None:
             return
-        self._interrupted = True
         for request_id, pending in list(self._inputs.items()):
             self._inputs.pop(request_id, None)
             tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}

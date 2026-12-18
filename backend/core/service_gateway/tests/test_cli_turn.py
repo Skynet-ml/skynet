@@ -462,6 +462,54 @@ async def test_a_session_allowance_covers_the_same_action_in_later_turns(
     assert factory.sessions[1].answers["r1"] == ApprovalDecision.ACCEPT_FOR_SESSION
 
 
+async def test_a_session_allowance_asks_again_when_the_cli_offers_no_session_answer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stored allowance does not answer a request whose options leave out the session answer.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[str] = []
+    narrow = (ApprovalDecision.ACCEPT, ApprovalDecision.DECLINE)
+
+    async def script(config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for the same edit; the second turn offers no session answer.
+
+        Args:
+            config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The approval request, then the end of the turn.
+        """
+        options = narrow if asked else ()
+        yield ApprovalRequested("r1", "file_change", "edit a.py", "", {"path": "a.py"}, options=options)
+        while not provider.answers:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the action for the session.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            The answer.
+        """
+        asked.append(pending["title"])
+        return True, "conversation" if len(asked) == 1 else "once"
+
+    factory = _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    assert asked == ["edit a.py", "edit a.py"]
+    assert factory.sessions[1].answers["r1"] == ApprovalDecision.ACCEPT
+
+
 async def test_native_approvals_wait_together_and_map_the_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

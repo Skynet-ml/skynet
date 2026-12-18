@@ -88,8 +88,8 @@ class CopilotChatProvider(AcpChatProvider):
         self._task_by_agent: dict[str, str] = {}
         # T3 ``CopilotToolIdentity`` by call id: the MCP server and tool, or None for a search tool.
         self._tool_identity: dict[str, tuple[str, str] | None] = {}
-        # The turn in which Copilot reported foreground work; only its idle can end that turn.
-        self._work_turn: int | None = None
+        # Whether Copilot reported foreground work in this turn; only then can its idle end the turn.
+        self._working = False
 
     def notification_events(self, method: str, params: dict[str, Any]) -> list[ProviderEvent]:
         """Route and settle from the raw Copilot session events (T3 ``registerExtensions``).
@@ -175,11 +175,11 @@ class CopilotChatProvider(AcpChatProvider):
         if aborted or not self._prompting or self._interrupting:
             return
         if not idle:
-            self._work_turn = self._turn
-        elif self._work_turn == self._turn:
-            # An earlier prompt's idle cannot end this turn: it needs a turn_start during this one.
-            self._work_turn = None
-            self._end_turn(self._turn, "end_turn")
+            self._working = True
+        elif self._working:
+            # An idle from before this turn's work cannot end it: it needs a turn_start during this turn.
+            self._working = False
+            self._end_turn("end_turn")
 
     def normalize_update(self, params: dict[str, Any]) -> dict[str, Any]:
         """Move a subagent's chunk or tool call into its task's child session (T3 ``normalizeSessionUpdate``).

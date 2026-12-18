@@ -447,6 +447,38 @@ async def test_cancel_rejects_and_aborts(fake_opencode: Path, tmp_path: Path) ->
     assert events[-1] == TurnCompleted("ses_new", "interrupted")
 
 
+async def test_a_stop_during_the_setup_sends_no_prompt(fake_opencode: Path, tmp_path: Path) -> None:
+    """A Stop before ``prompt_async`` ends the turn with no prompt, so no tool runs after it.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    prompt_options = session._prompt_options
+
+    async def stop_then_options(config: SessionConfig, model: dict[str, str]) -> dict[str, Any]:
+        """Take the user's Stop while the setup runs.
+
+        Args:
+            config: The session config.
+            model: The split model.
+
+        Returns:
+            The prompt options.
+        """
+        await session.interrupt()
+        return await prompt_options(config, model)
+
+    session._prompt_options = stop_then_options  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "text")), 10)
+    finally:
+        await session.close()
+    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+
+
 async def test_interrupt_aborts_the_session(fake_opencode: Path, tmp_path: Path) -> None:
     """End a waiting turn as interrupted after ``POST /session/{id}/abort``.
 

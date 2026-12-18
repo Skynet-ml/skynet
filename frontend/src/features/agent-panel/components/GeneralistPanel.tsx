@@ -1487,7 +1487,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A plan-mode turn's plan gets T3 Code's action: the next turn, in the default mode, carries it out.
   const lastMessage = agent.messages[agent.messages.length - 1];
   const agentSetInteractionMode = agent.setInteractionMode;
-  const agentInteractionMode = agent.interactionMode;
   const renderAfterContent = React.useCallback(
     (message: AgentMessage) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
@@ -1502,12 +1501,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                 <RunPlanButton
                   disabled={activeBusy}
                   onRun={() => {
-                    // The turn reads its mode when it starts, so the mode
-                    // changes first and goes back when the chat refuses it.
                     agentSetInteractionMode("default");
-                    if (!agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)) {
-                      agentSetInteractionMode(agentInteractionMode);
-                    }
+                    agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
                   }}
                 />
               )}
@@ -1516,15 +1511,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [
-      inSetup,
-      renderEditedFiles,
-      lastMessage,
-      activeBusy,
-      agentSetInteractionMode,
-      agentInteractionMode,
-      agentSend,
-    ],
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSetInteractionMode, agentSend],
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>

@@ -618,11 +618,18 @@ class OpenCodeSession:
             await self._open_session(config)
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
-            await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
+            sent = not self._interrupted
+            if sent:
+                await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
         except (OpenCodeError, OSError, TimeoutError, KeyError, TypeError, ValueError) as exc:
             failed = isinstance(exc, OpenCodeResumeError)
             resume_id = None if failed else self._session_id or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
+            return
+        if not sent:
+            # A Stop during the setup sends no prompt, so no tool runs after it.
+            self._prompt = {}
+            yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
         while True:
             event = await self._events.get()

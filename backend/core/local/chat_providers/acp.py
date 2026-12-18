@@ -144,20 +144,6 @@ _DEFAULT_INSTRUCTIONS = (
 _INVALID = object()
 
 
-class _TurnEnd:
-    """A turn-end event tagged with its turn, so a late answer cannot end the next turn."""
-
-    def __init__(self, turn: int, event: TurnCompleted | ToolFinished) -> None:
-        """Tag an event.
-
-        Args:
-            turn: The turn number.
-            event: The event.
-        """
-        self.turn = turn
-        self.event = event
-
-
 class AcpError(RuntimeError):
     """An ACP request failed or the agent stopped."""
 
@@ -1474,7 +1460,6 @@ class AcpChatProvider:
         self._turn_ended = False
         self._interrupting = False
         self._replaying = False
-        self._turn = 0
         self._inputs: dict[str, tuple[Any, Callable[[dict[str, list[str]]], dict[str, Any]], dict[str, Any]]] = {}
         self._tool_text: dict[str, str] = {}
         self._plan_tools: dict[str, tuple[PlanStep, ...]] = {}
@@ -1483,8 +1468,6 @@ class AcpChatProvider:
         # A subagent's child session id, to the call id of the item that shows it.
         self._subagents: dict[str, str] = {}
         # T3 ``nativeBuildConfigurationBySessionId``: the mode and options plan mode replaced.
-        # Set when this turn took the loaded session out of plan mode; the prompt then says that plan mode ended.
-        self._left_plan = False
         self._plan_turn = False
         self._proposed = False
         self._turn_text: list[str] = []
@@ -2078,7 +2061,6 @@ class AcpChatProvider:
             build = next((mode for mode in available if not is_plan_mode_id(mode)), None)
             if build is not None:
                 await self._set_mode(build)
-                self._left_plan = True
         for option in plan_options:
             if self.sets_policy_mode and option.get("category") == "mode":
                 continue
@@ -2088,20 +2070,21 @@ class AcpChatProvider:
             build = next((value for value in values if not is_plan_mode_id(value)), None)
             if build is not None:
                 await self._set_option_value(str(option.get("id")), build)
-                self._left_plan = True
 
-    def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode) -> str:
-        """Add the interaction-mode instructions to the prompt (T3 orchestrationInstructions.ts).
+    def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode, resumed: bool) -> str:
+        """Add the interaction-mode instructions to the prompt (T3 ``t3AcpPromptWithInstructions``).
 
         Args:
             prompt: The user's message.
             interaction_mode: The turn's interaction mode.
+            resumed: Whether the turn continues a stored session.
 
         Returns:
             The prompt to send.
         """
-        # A default turn that left plan mode says that plan mode ended; other default turns send the text as it is.
-        if prompt.startswith("/") or (interaction_mode != "plan" and not self._left_plan):
+        # T3 sends the block on the first prompt of each process. Each turn here is a new process, but only a resumed
+        # session can still hold an earlier plan instruction, so a new session's default turn sends the text as it is.
+        if prompt.startswith("/") or (interaction_mode != "plan" and not resumed):
             return prompt
         block = _PLAN_INSTRUCTIONS if interaction_mode == "plan" else _DEFAULT_INSTRUCTIONS
         return f"<skynet_instructions>\n{block}\n</skynet_instructions>\n\n<user_request>\n{prompt}\n</user_request>"
@@ -2123,7 +2106,9 @@ class AcpChatProvider:
             await self._apply_interaction_mode(config.interaction_mode)
             await self._apply_model(config.model)
             await self._apply_effort(config.options.effort)
-            blocks = self.attachment_prompt(self._wrap_prompt(prompt, config.interaction_mode), config.attachments)
+            blocks = self.attachment_prompt(
+                self._wrap_prompt(prompt, config.interaction_mode, config.resume_id is not None), config.attachments
+            )
         except (AcpError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
             failed = isinstance(exc, AcpResumeError)
@@ -2137,20 +2122,15 @@ class AcpChatProvider:
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
         self._prompting = True
         self._turn_ended = False
-        self._turn += 1
         self._turn_tools = []
         self._prompt_seq += 1
-        self._prompt_tasks = [asyncio.create_task(self._prompt(self._turn, blocks, self._prompt_seq))]
+        self._prompt_tasks = [asyncio.create_task(self._prompt(blocks, self._prompt_seq))]
         try:
             while True:
                 event = await self._events.get()
-                if isinstance(event, _TurnEnd):
-                    if event.turn != self._turn:
-                        continue
-                    event = event.event
                 if event is _EOF:
                     await self._wait_exit()
-                    for closed in self._close_open_tools(self._turn, "failed"):
+                    for closed in self._close_open_tools("failed"):
                         yield closed
                     yield TurnCompleted(self._session_id, "error", self._failure(f"the {self.binary} CLI stopped"))
                     return
@@ -2162,11 +2142,10 @@ class AcpChatProvider:
             for task in self._prompt_tasks:
                 task.cancel()
 
-    async def _prompt(self, turn: int, blocks: list[dict[str, Any]], seq: int) -> None:
+    async def _prompt(self, blocks: list[dict[str, Any]], seq: int) -> None:
         """Run ``session/prompt`` and queue the ``TurnCompleted`` its stop reason gives.
 
         Args:
-            turn: The turn number.
             blocks: The prompt content blocks.
             seq: The prompt's number; a steer prompt supersedes the earlier ones of its turn.
         """
@@ -2179,11 +2158,11 @@ class AcpChatProvider:
             if seq != self._prompt_seq:
                 return
             if self._interrupting:
-                self._queue_closed_tools(turn, "interrupted")
-                self._queue_end(turn, TurnCompleted(self._session_id, "interrupted"))
+                self._queue_closed_tools("interrupted")
+                self._queue_end(TurnCompleted(self._session_id, "interrupted"))
             elif self._proc is not None and self._proc.returncode is None:
-                self._queue_closed_tools(turn, "failed")
-                self._queue_end(turn, TurnCompleted(self._session_id, "error", self._failure(self.prompt_failure(exc))))
+                self._queue_closed_tools("failed")
+                self._queue_end(TurnCompleted(self._session_id, "error", self._failure(self.prompt_failure(exc))))
             return
         usage = self.turn_usage(result)
         if usage is not None:
@@ -2193,16 +2172,15 @@ class AcpChatProvider:
             return
         failure = None if check is None or self._interrupting else await check(result)
         if failure is not None:
-            self._queue_closed_tools(turn, "failed")
-            self._queue_end(turn, TurnCompleted(self._session_id, "error", failure))
+            self._queue_closed_tools("failed")
+            self._queue_end(TurnCompleted(self._session_id, "error", failure))
             return
-        self._end_turn(turn, result.get("stopReason"))
+        self._end_turn(result.get("stopReason"))
 
-    def _end_turn(self, turn: int, reason: Any) -> None:
+    def _end_turn(self, reason: Any) -> None:
         """Queue the ``TurnCompleted`` that a stop reason gives, after a plan turn's ``ProposedPlan``.
 
         Args:
-            turn: The turn number.
             reason: The ACP stop reason.
         """
         text = "".join(self._turn_text).strip()
@@ -2211,30 +2189,27 @@ class AcpChatProvider:
             # Skynet's contract ends a plan turn with ProposedPlan; T3 shows this text as the answer.
             self._events.put_nowait(ProposedPlan(text))
         if reason == "cancelled" or self._interrupting:
-            self._queue_closed_tools(turn, "interrupted")
-            self._queue_end(turn, TurnCompleted(self._session_id, "interrupted"))
+            self._queue_closed_tools("interrupted")
+            self._queue_end(TurnCompleted(self._session_id, "interrupted"))
         elif reason == "refusal":
-            self._queue_closed_tools(turn, "failed")
-            self._queue_end(turn, TurnCompleted(self._session_id, "error", "the agent refused the request"))
+            self._queue_closed_tools("failed")
+            self._queue_end(TurnCompleted(self._session_id, "error", "the agent refused the request"))
         else:
-            self._queue_closed_tools(turn, "completed")
-            self._queue_end(turn, TurnCompleted(self._session_id))
+            self._queue_closed_tools("completed")
+            self._queue_end(TurnCompleted(self._session_id))
 
-    def _close_open_tools(self, turn: int, status: Literal["completed", "failed", "interrupted"]) -> list[ToolFinished]:
+    def _close_open_tools(self, status: Literal["completed", "failed", "interrupted"]) -> list[ToolFinished]:
         """End the turn's open tools when its prompt ends.
 
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
         Args:
-            turn: The turn whose prompt ended.
             status: How the prompt ended.
 
         Returns:
             One ``ToolFinished`` for each open tool.
         """
-        if turn != self._turn:
-            return []
         closed = []
         for key in self._turn_tools:
             call_id = key[1]
@@ -2250,15 +2225,14 @@ class AcpChatProvider:
             closed.append(ToolFinished(call_id, output, status != "completed", tool_changes(shown), _exit_code(shown)))
         return closed
 
-    def _queue_closed_tools(self, turn: int, status: Literal["completed", "failed", "interrupted"]) -> None:
+    def _queue_closed_tools(self, status: Literal["completed", "failed", "interrupted"]) -> None:
         """Queue the ``ToolFinished`` events of the turn's open tools.
 
         Args:
-            turn: The turn whose prompt ended.
             status: How the prompt ended.
         """
-        for event in self._close_open_tools(turn, status):
-            self._queue_end(turn, event)
+        for event in self._close_open_tools(status):
+            self._queue_end(event)
 
     def _failure(self, reason: str) -> str:
         """Add the stderr tail to a failure reason.
@@ -2335,7 +2309,7 @@ class AcpChatProvider:
             return False
         self._prompt_seq += 1
         blocks = [{"type": "text", "text": text}]
-        self._prompt_tasks.append(asyncio.create_task(self._prompt(self._turn, blocks, self._prompt_seq)))
+        self._prompt_tasks.append(asyncio.create_task(self._prompt(blocks, self._prompt_seq)))
         return True
 
     async def interrupt(self) -> None:
@@ -2353,27 +2327,21 @@ class AcpChatProvider:
             for rpc_id, _respond, cancel in inputs.values():
                 await self._send({"id": rpc_id, "result": cancel})
             await self._send({"method": "session/cancel", "params": {"sessionId": self._session_id}})
-        asyncio.get_running_loop().call_later(_CANCEL_GRACE_SECONDS, self._cancel_timeout, self._turn)
+        asyncio.get_running_loop().call_later(_CANCEL_GRACE_SECONDS, self._cancel_timeout)
 
-    def _queue_end(self, turn: int, event: Any) -> None:
-        """Queue an event of a turn's end; the turn then takes no steer (T3 refuses a finalized turn).
+    def _queue_end(self, event: Any) -> None:
+        """Queue an event of the turn's end; the turn then takes no steer (T3 refuses a finalized turn).
 
         Args:
-            turn: The turn that ends.
             event: The turn's ``TurnCompleted``, or a ``ToolFinished`` for a tool that the end closes.
         """
-        if turn == self._turn:
-            self._turn_ended = True
-        self._events.put_nowait(_TurnEnd(turn, event))
+        self._turn_ended = True
+        self._events.put_nowait(event)
 
-    def _cancel_timeout(self, turn: int) -> None:
-        """End a cancelled turn whose agent never answers the prompt.
-
-        Args:
-            turn: The cancelled turn.
-        """
-        self._queue_closed_tools(turn, "interrupted")
-        self._queue_end(turn, TurnCompleted(self._session_id, "interrupted"))
+    def _cancel_timeout(self) -> None:
+        """End a cancelled turn whose agent never answers the prompt."""
+        self._queue_closed_tools("interrupted")
+        self._queue_end(TurnCompleted(self._session_id, "interrupted"))
 
     async def close(self) -> None:
         """Kill the CLI's process group. Safe to call twice."""

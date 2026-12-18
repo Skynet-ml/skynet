@@ -637,7 +637,12 @@ async def _answer(
     if _skynet_tool(event, tools):
         # Skynet's own approval wrapper gates the call with the same mode, so the user is not asked twice.
         decision = ApprovalDecision.ACCEPT
-    elif key in allowed:
+    elif (
+        key in allowed
+        and event.session_scope
+        and ApprovalDecision.ACCEPT_FOR_SESSION in (event.options or ApprovalDecision)
+    ):
+        # A CLI can refuse a session answer it did not offer, so such a request asks the user again.
         decision = ApprovalDecision.ACCEPT_FOR_SESSION
     else:
         card_id = uuid.uuid4().hex[:12]

@@ -575,6 +575,34 @@ async def test_interrupt(tmp_path: Path, fake_fx: Path) -> None:
     assert _calls(tmp_path, "session/cancel") == [{"sessionId": "sess-1"}]
 
 
+async def test_a_stop_during_the_setup_sends_no_prompt(tmp_path: Path, fake_fx: Path) -> None:
+    """A Stop before the prompt goes out ends the turn with no prompt, so no tool runs after it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    select_model = session._select_model
+
+    async def stop_then_select(model: str) -> None:
+        """Take the user's Stop while the setup runs.
+
+        Args:
+            model: The turn's model.
+        """
+        await session.interrupt()
+        await select_model(model)
+
+    session._select_model = stop_then_select  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(_run(session, _config(tmp_path, "interrupt")), 10)
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("sess-1", "interrupted")]
+    assert _calls(tmp_path, "session/prompt") == []
+
+
 async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> None:
     """A JSON-RPC error on ``session/prompt`` ends the turn with that error.
 
