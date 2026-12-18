@@ -131,6 +131,25 @@ void test("a digit the approval card has no answer for stays with the card", asy
   await React.act(async () => root.unmount());
 });
 
+void test("with the decline note open, a digit on an answer stays with the card and a digit in the note is text", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  await press(container, "3");
+  const input = container.querySelector("input");
+  assert.ok(input, container.innerHTML);
+  const row = container.querySelector('[data-option="once"]');
+  assert.ok(row);
+  const onRow = new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
+  const inNote = new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
+  await React.act(async () => {
+    row.dispatchEvent(onRow);
+    input.dispatchEvent(inNote);
+  });
+  assert.equal(onRow.defaultPrevented, true);
+  assert.equal(inNote.defaultPrevented, false);
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
+});
+
 void test("Escape declines with no note", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });
   await press(container, "Escape");
