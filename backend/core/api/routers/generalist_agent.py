@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import dataclasses
 import logging
 import re
 import threading
@@ -31,7 +33,7 @@ from uuid import uuid4
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException
-from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
@@ -43,8 +45,9 @@ from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
+from ...local.chat_providers.base import LEGACY_TRUST_MODES
+from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
-from ...local.host_cli import is_host_cli_model
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
@@ -53,10 +56,20 @@ from ...service_gateway.agents.attachment_sandbox import (
     charge_chat_sandbox,
     chat_command_tools,
     chat_runner,
+    local_workspace,
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
+from ...service_gateway.agents.cli_turn import (
+    CLI_SESSION_FILE,
+    AttachedFile,
+    CliTurnSettings,
+    chat_lock,
+    forget_cli_session,
+    get_subagent_stops,
+    rollback_refused,
+)
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
@@ -71,6 +84,7 @@ from ...service_gateway.agents.generalist import (
     build_turn_lm,
     fallback_summary,
     get_approval_registry,
+    get_user_input_registry,
     run_generalist_agent,
 )
 from ...service_gateway.agents.next_prompt import suggest_next_prompt
@@ -105,6 +119,8 @@ from .agent_history import (
     ConversationWorkspace,
     bind_workspace,
     ends_on_question,
+    is_steer,
+    kept_session_index,
     row_activity,
     turn_may_run,
 )
@@ -117,6 +133,7 @@ from .chat_media import (
     media_copy_bytes,
 )
 from .connectors import connector_secret
+from .local_runtime import require_local_mode
 from .setup_draft import (
     AGENT_SETUP_LEASE_SECONDS,
     SETUP_DRAFT_WRITE_TOOLS,
@@ -230,9 +247,20 @@ class GeneralistAgentRequest(BaseModel):
             "signature_code, metric_code, model_configured, staged_dataset_id}``."
         ),
     )
-    trust_mode: TrustMode = Field(
-        default="ask",
-        description="'ask' (confirm every mutation), 'auto_safe' (confirm destructive only), 'yolo' (never confirm).",
+    trust_mode: Annotated[
+        TrustMode,
+        BeforeValidator(
+            # A list or dict is not hashable; it must reach the Literal check, which gives a 422.
+            lambda value: LEGACY_TRUST_MODES.get(value, value) if isinstance(value, str) else value
+        ),
+    ] = Field(
+        default="supervised",
+        description=(
+            "The chat mode. 'supervised' (confirm every gated tool), 'auto_accept_edits' (confirm "
+            "commands and destructive tools only), 'auto' (confirm destructive tools only), "
+            "'full_access' (never confirm). It also sets a host CLI's own approvals. The legacy "
+            "'ask', 'auto_safe' and 'yolo' read as 'supervised', 'auto' and 'full_access'."
+        ),
     )
     chat_allowed_tools: list[Annotated[str, Field(max_length=128)]] = Field(
         default_factory=list,
@@ -308,6 +336,13 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Run this turn on the model's OpenRouter Ultrafast endpoint; it wins over fast mode. "
             "A model with no Ultrafast endpoint runs at the standard tier."
+        ),
+    )
+    interaction_mode: Literal["default", "plan"] = Field(
+        default="default",
+        description=(
+            "``plan`` asks a host CLI that supports plan mode to propose a plan and change nothing. "
+            "Other models ignore it."
         ),
     )
     steer_key: str | None = Field(
@@ -404,7 +439,10 @@ class ConfirmApprovalRequest(BaseModel):
     approved: bool = Field(..., description="True to proceed with the tool, False to decline.")
     scope: ApprovalScope = Field(
         default="once",
-        description="'conversation' also allows this tool for the rest of the chat, when a chat rule may cover it.",
+        description=(
+            "'conversation' also allows this tool for the rest of the chat, when a chat rule may cover it. "
+            "'cancel' with approved=false declines a host CLI's request and stops its turn."
+        ),
     )
     note: str | None = Field(
         default=None,
@@ -417,6 +455,31 @@ class ConfirmApprovalResponse(BaseModel):
     """Ack for an approval confirm call."""
 
     resolved: bool
+
+
+# The answers to a host CLI's questions, from a ``user_input_request`` event.
+class AnswerInputRequest(BaseModel):
+    call_id: str = Field(
+        min_length=1, max_length=24, description="The ``request_id`` from the ``user_input_request`` event."
+    )
+    answers: dict[
+        # Claude Code's question id is the whole question text.
+        Annotated[str, StringConstraints(max_length=STEER_TEXT_MAX_CHARS)],
+        Annotated[list[Annotated[str, StringConstraints(max_length=STEER_TEXT_MAX_CHARS)]], Field(max_length=50)],
+    ] = Field(
+        max_length=50,
+        description="Maps each question's ``id`` to the picked option labels, or to the user's own text.",
+    )
+
+
+# The subagent call is the ``tool_start`` event's ``id`` (kind ``subagent``) of a host CLI turn.
+class SubagentStopRequest(BaseModel):
+    call_id: str = Field(min_length=1, max_length=200, description="The subagent's ``tool_start`` id.")
+
+
+# T3's confirmed subagent outcome (``ProviderAdapterSubagentOutcome.status``).
+class SubagentStopResponse(BaseModel):
+    outcome: Literal["completed", "cancelled", "failed"]
 
 
 class SteerMessageRequest(BaseModel):
@@ -1334,12 +1397,15 @@ def _persist_assistant_turn(
 
 
 def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> None:
-    """Replace keys of a saved turn's metadata, for labels and stats that arrived after its ``done``.
+    """Replace keys of a saved message's metadata that arrive after the message is stored.
+
+    Labels and stats arrive after a turn's ``done``; a CLI turn's ``cli_session`` index
+    goes on its user message while the turn runs.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
-        message_id: The assistant message the metadata belongs to.
-        updates: The keys to replace, e.g. ``thinking`` and ``stats``.
+        message_id: The message the metadata belongs to.
+        updates: The keys to replace, e.g. ``thinking``, ``stats`` or ``cli_session``.
     """
     with Session(job_store.engine) as session:
         message = session.get(AgentMessageModel, message_id)
@@ -1445,6 +1511,7 @@ async def _wrap_with_persistence(
     claimed_beat: datetime | None = None,
     claim_overlaps: bool = False,
     on_start: Callable[[], None] | None = None,
+    proposes_plan: bool = False,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1478,6 +1545,8 @@ async def _wrap_with_persistence(
             claim (:attr:`TurnClaim.overlaps`).
         on_start: Called when the stream starts. From then on, this
             generator's ``finally`` settles the turn's activity.
+        proposes_plan: Whether the turn ran in plan mode, so its plan is a
+            proposal that the user can run after a reload too.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1495,6 +1564,11 @@ async def _wrap_with_persistence(
     turn_stats: dict[str, Any] | None = None
     plan: str | None = None
     thinking = ThinkingTrail()
+    # T3 stores each notice as a turn item, so a reload keeps its place among the calls.
+    notices: list[dict[str, Any]] = []
+    # The CLI's progress text and its last to-do list, which the panel shows apart from the reply.
+    commentary = ""
+    todos: dict[str, Any] | None = None
     allowed_tools: list[str] | None = None
     tool_schema_hashes: dict[str, str] | None = None
     wizard_state_after: dict[str, Any] = dict(wizard_state_before) if wizard_state_before else {}
@@ -1502,6 +1576,7 @@ async def _wrap_with_persistence(
     saved_message_id: int | None = None
     late_labels = False
     late_stats: dict[str, Any] | None = None
+    late_notices = False
     # Every write of this turn rewrites the row (see ``_write_activity``), so
     # the chat stays busy while any of its turns runs. Activity writes run in
     # threads that a cancel does not stop: this lock orders them, each write
@@ -1661,7 +1736,11 @@ async def _wrap_with_persistence(
                         ("served_model", served_model_used),
                         ("stats", turn_stats),
                         ("plan", plan),
+                        ("proposed_plan", proposes_plan and plan is not None),
+                        ("commentary", commentary),
+                        ("todos", todos),
                         ("thinking", _labelled(thinking.rows())),
+                        ("notices", notices),
                     )
                     if value
                 }
@@ -1679,18 +1758,32 @@ async def _wrap_with_persistence(
         await _mark(ACTIVITY_WORKING)
         if tracking:
             beat_task = asyncio.create_task(_beat())
+        waiting_cards: set[tuple[bool, Any]] = set()
         async for event in source:
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)
-            if name == "pending_approval":
+            # A CLI question waits on the user as an approval does. Several cards can wait at once,
+            # so the chat works again only when the last one is answered.
+            if name in ("pending_approval", "user_input_request"):
+                waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
                 await _mark(ACTIVITY_APPROVAL)
-            elif name == "approval_resolved":
-                await _mark(ACTIVITY_WORKING)
+            elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
+                waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
+                if not waiting_cards:
+                    await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
-                if isinstance(chunk, str):
-                    assistant_buf.append(chunk)
+                replace = data.get("replace")
+                cut = replace if isinstance(replace, int) and replace > 0 else 0
+                # A subagent's text is in its card, and commentary is not the reply.
+                if isinstance(chunk, str) and not data.get("parent_id"):
+                    if data.get("phase") == "commentary":
+                        commentary = _cut_utf16(commentary, cut) + chunk
+                    else:
+                        if cut:
+                            assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
+                        assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
                 # dropped stream would persist narration as the reply.
@@ -1707,6 +1800,16 @@ async def _wrap_with_persistence(
                 if isinstance(raw_hashes, dict):
                     tool_schema_hashes = {str(k): str(v) for k, v in raw_hashes.items()}
                 # Internal envelope — never forward to the frontend.
+                continue
+            elif name == "cli_session":
+                # A fork reads the CLI session's turn index from the turn's user row.
+                if user_message_id is not None and job_store is not None:
+                    try:
+                        await _finish_in_thread(
+                            _save_late_metadata, job_store, user_message_id, {"cli_session": dict(data)}
+                        )
+                    except Exception:
+                        logger.exception("Failed to save the turn's CLI session index")
                 continue
             elif name == STEER_APPLIED_EVENT:
                 # The router stored the steer before the agent read it. The
@@ -1730,7 +1833,7 @@ async def _wrap_with_persistence(
                         "status": "running",
                         "startedAt": int(datetime.now(UTC).timestamp() * 1000),
                         "endedAt": None,
-                        "payload": {"arguments": data.get("arguments", {})},
+                        "payload": {"arguments": data.get("arguments", {}), **_card_start(data)},
                     }
                     tool_order.append(tid)
             elif name == "tool_end":
@@ -1742,6 +1845,7 @@ async def _wrap_with_persistence(
                     payload = existing.get("payload") or {}
                     result = data.get("result")
                     payload["result"] = result
+                    payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
             elif name == "done":
@@ -1759,6 +1863,13 @@ async def _wrap_with_persistence(
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
                 late_stats = data["stats"]
+            elif name == "todo_update":
+                todos = {"explanation": data.get("explanation", ""), "steps": data.get("steps", [])}
+            elif name == "provider_notice" or (name == "compaction" and data.get("source") == "cli"):
+                # The panel words a CLI compaction from its kind, in the viewer's language.
+                notice = data if name == "provider_notice" else {"level": "info", "kind": "compaction", "message": ""}
+                notices.append({**notice, "at": int(datetime.now(UTC).timestamp() * 1000)})
+                late_notices = late_notices or persisted
             yield event
     finally:
         try:
@@ -1767,6 +1878,8 @@ async def _wrap_with_persistence(
                 late["thinking"] = _labelled(thinking.rows())
             if late_stats:
                 late["stats"] = late_stats
+            if late_notices:
+                late["notices"] = notices
             if late and saved_message_id is not None and job_store is not None:
                 try:
                     await asyncio.to_thread(_save_late_metadata, job_store, saved_message_id, late)
@@ -1789,6 +1902,61 @@ async def _wrap_with_persistence(
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
             await _settle()
+
+
+def _cut_utf16(text: str, count: int) -> str:
+    """Drop the last ``count`` UTF-16 units of ``text``, as a replacing ``message_patch`` counts them.
+
+    Args:
+        text: The reply text so far.
+        count: The UTF-16 units that the patch replaces.
+
+    Returns:
+        The text without its replaced tail.
+    """
+    units = text.encode("utf-16-le")
+    return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+def _card_start(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a CLI call's card fields from its ``tool_start``, in the panel's payload shape.
+
+    Args:
+        data: The ``tool_start`` data.
+
+    Returns:
+        ``kind`` and ``parentId`` when the event has them.
+    """
+    fields = {"kind": data.get("kind"), "parentId": data.get("parent_id")}
+    return {key: value for key, value in fields.items() if isinstance(value, str) and value}
+
+
+def _card_end(data: dict[str, Any]) -> dict[str, Any]:
+    """Return a CLI call's card fields from its ``tool_end``, in the panel's payload shape.
+
+    Args:
+        data: The ``tool_end`` data.
+
+    Returns:
+        ``changes`` and ``exitCode`` when the event has them.
+    """
+    fields: dict[str, Any] = {}
+    changes = [
+        {
+            "path": c["path"],
+            "change": str(c.get("change") or "modify"),
+            "diff": str(c.get("diff") or ""),
+            **({"oldPath": c["old_path"]} if isinstance(c.get("old_path"), str) and c["old_path"] else {}),
+        }
+        for c in data.get("changes") or []
+        if isinstance(c, dict) and isinstance(c.get("path"), str) and c["path"]
+    ]
+    if changes:
+        fields["changes"] = changes
+    exit_code = data.get("exit_code")
+    if isinstance(exit_code, int) and not isinstance(exit_code, bool):
+        fields["exitCode"] = exit_code
+    return fields
 
 
 def _context_window(model_name: str) -> int:
@@ -1893,14 +2061,50 @@ def _with_media_references(
     return "\n\n".join([user_message, *notes]) if notes else user_message
 
 
+def _rewinds(req: GeneralistAgentRequest) -> bool:
+    """Tell whether a turn takes back stored turns, so a host CLI must rewind its session.
+
+    The server counts the CLI's own turns from the stored session index, so the edit and
+    regenerate fields are the whole signal.
+
+    Args:
+        req: The turn request.
+
+    Returns:
+        ``True`` for an edit or a regenerate.
+    """
+    return req.edit_user_text is not None or req.regenerate
+
+
+def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMediaModel]) -> CliTurnSettings:
+    """Collect a host CLI turn's composer options and attached files.
+
+    Args:
+        engine: The database engine that holds the files.
+        req: The turn request.
+        media: The message's owned media rows, in order.
+
+    Returns:
+        The settings the CLI turn applies where its provider supports them.
+    """
+    data = load_media_data(engine, [row.id for row in media]) if media else {}
+    return CliTurnSettings(
+        effort=req.reasoning_effort,
+        fast_mode=req.fast_mode,
+        interaction_mode=req.interaction_mode,
+        rewind=_rewinds(req),
+        files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
+    )
+
+
 def _auto_review_sender(
     model_config: ModelConfig, username: str, engine: Any
 ) -> Callable[[dict[str, Any]], bytes] | None:
-    """Choose whether a turn's auto-safe calls get the paid Jev review.
+    """Choose whether a turn's Auto calls get the paid Jev review.
 
     The review is a managed call that reserves on the wallet before it runs.
     A BYOK or local turn has no managed wallet route, so it gets no
-    review. Auto-safe then runs safe mutations with no prompt, and asks for
+    review. Auto then runs safe mutations with no prompt, and asks for
     Mac host commands and saved-secret changes.
 
     Args:
@@ -2362,7 +2566,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             A :class:`StreamingResponse` of Server-Sent Events.
         """
 
-        def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str]]:
+        def _setup_turn() -> tuple[str | None, str | None, int | None, dict[str, str], tuple[str, int] | None]:
             """Persist the user turn off the event loop.
 
             Runs the blocking conversation upsert and user-message insert in a
@@ -2374,13 +2578,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             404 ``HTTPException`` propagate.
 
             Returns:
-                ``(conversation_id, title, user_message_id, held)``. ``held`` maps
-                each attached file id to the id that the chat stores. All ``None``
-                and an empty map when persistence is off (no ``job_store`` or
-                ``persist`` is False) or failed non-fatally.
+                ``(conversation_id, title, user_message_id, held, keep)``. ``held`` maps
+                each attached file id to the id that the chat stores. ``keep`` is the
+                host CLI session index of the turns that a rewind keeps, or ``None``.
+                All ``None`` and an empty map when persistence is off (no ``job_store``
+                or ``persist`` is False) or failed non-fatally.
             """
             if job_store is None or not req.persist:
-                return None, None, None, {}
+                return None, None, None, {}, None
             try:
                 # Check the quota for file copies before a new chat is created and
                 # before an edit deletes turns, so a refused copy leaves no empty
@@ -2404,6 +2609,18 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         workspace=req.workspace,
                     )
                     carried = None
+                    # The discard deletes the rows, so the steers are read first.
+                    steers = (
+                        {
+                            m.id
+                            for m in session.query(AgentMessageModel)
+                            .filter(AgentMessageModel.conversation_id == cid)
+                            .all()
+                            if is_steer(m)
+                        }
+                        if _rewinds(req)
+                        else set()
+                    )
                     if req.edit_user_text is not None:
                         found, carried = _discard_from_user_turn(
                             job_store, cid, req.edit_user_text, req.edit_user_occurrence, session=session
@@ -2430,6 +2647,24 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             only_if_media=[row.id for row in media],
                             session=session,
                         )
+                    keep = None
+                    if _rewinds(req):
+                        # T3 counts provider turns: the CLI drops what came after the last kept
+                        # turn's own session index, not one turn per shown user message.
+                        kept = (
+                            session.query(AgentMessageModel)
+                            .filter(AgentMessageModel.conversation_id == cid)
+                            .order_by(AgentMessageModel.id)
+                            .all()
+                        )
+                        keep = kept_session_index(kept, not steers <= {m.id for m in kept})
+                        # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn: the
+                        # refusal rolls back this transaction. The claim checked the caller's access, so the chat id
+                        # names the caller's own chat folder.
+                        if req.conversation_id and rollback_refused(
+                            req.model, local_workspace(req.conversation_id) / CLI_SESSION_FILE, keep
+                        ):
+                            raise DomainError("agent.cli.rollback_unavailable", status=422)
                     user_message_id = _persist_user_turn(
                         job_store,
                         cid,
@@ -2450,8 +2685,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 raise
             except Exception:
                 logger.exception("Failed to persist user turn")
-                return None, None, None, {}
-            return cid, ttl, user_message_id, held
+                return None, None, None, {}, None
+            return cid, ttl, user_message_id, held, keep
 
         cli_turn = is_host_cli_model(req.model)
         if not cli_turn:
@@ -2486,12 +2721,31 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 if req.media_ids
                 else []
             )
-            image_rows, media_references = _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            # A host CLI reads every attached file from disk, so no file is a reference it cannot see.
+            image_rows, media_references = (
+                ([], []) if cli_turn else _split_media(media, await asyncio.to_thread(_sees_images, model_config))
+            )
             images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
+            cli_settings = await asyncio.to_thread(_cli_settings, engine, req, media) if cli_turn else None
             # Model routing can refuse the turn with a 4xx. Store nothing before it
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
-            conversation_id, title, user_message_id, held_media = await asyncio.to_thread(_setup_turn)
+            # A CLI rewind waits for a turn of the chat that still stops, so its refusal reads the session
+            # that turn writes, before the edit deletes any stored turn.
+            store_lock = (
+                chat_lock(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
+                if cli_turn and _rewinds(req) and req.persist and req.conversation_id and settings.local_mode
+                else contextlib.nullcontext()
+            )
+            async with store_lock:
+                conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
+                # A resumed CLI session holds only the turns that it ran, so a turn on another
+                # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
+                # The forget runs once the turn is stored, so a refused turn keeps the session.
+                await forget_cli_session(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
+            if cli_settings is not None:
+                cli_settings = dataclasses.replace(cli_settings, keep=keep)
             if "wizard_screen" not in wizard_state:
                 # A plain chat works in its stored environment; the setup screens send their own source.
                 # An editor's turn gets no environment: the stored binding is the owner's.
@@ -2666,6 +2920,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     if conversation_id and job_store is not None and not guest
                     else None
                 ),
+                cli_settings=cli_settings,
             ):
                 yield event
 
@@ -2758,6 +3013,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             claimed_beat=claim.beat,
             claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
+            proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
         )
         if title_task is not None and conversation_id:
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
@@ -2901,6 +3157,66 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         if not resolved:
             raise DomainError("agent.approval.unknown_call_id", status=404)
         return ConfirmApprovalResponse(resolved=True)
+
+    @router.post(
+        "/optimizations/generalist-agent/input",
+        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
+        dependencies=[Depends(require_local_mode)],
+        response_model=ConfirmApprovalResponse,
+        summary="Answer a host CLI's questions",
+    )
+    def answer_input(req: AnswerInputRequest, current_user: AuthenticatedUserDep) -> ConfirmApprovalResponse:
+        """Give a waiting host CLI question its answers.
+
+        Args:
+            req: The question's ``call_id`` and the answers by question id.
+            current_user: The authenticated caller; only the turn's owner can answer.
+
+        Returns:
+            A :class:`ConfirmApprovalResponse` with ``resolved=True``.
+
+        Raises:
+            HTTPException: 404 when no question waits under the id, 403 when
+                another user's turn asked it.
+        """
+        outcome = get_user_input_registry().resolve(req.call_id, current_user.username, req.answers)
+        # Plain HTTP errors: the Mac app's question card shows its own text, so no catalog code is needed.
+        if outcome == "unknown":
+            raise HTTPException(status_code=404, detail="No question waits under this id.")
+        if outcome == "forbidden":
+            raise HTTPException(status_code=403, detail="This question belongs to another user.")
+        return ConfirmApprovalResponse(resolved=True)
+
+    @router.post(
+        "/optimizations/generalist-agent/subagent-stop",
+        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
+        dependencies=[Depends(require_local_mode)],
+        response_model=SubagentStopResponse,
+        summary="Stop one subagent of a host CLI turn",
+    )
+    def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
+        """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
+
+        Args:
+            req: The subagent's ``tool_start`` id.
+            current_user: The authenticated caller; only the turn's owner can stop it.
+
+        Returns:
+            The subagent's confirmed outcome.
+
+        Raises:
+            HTTPException: 404 when no stoppable subagent runs under the id, 403
+                when another user's turn runs it, 409 when the CLI gave no outcome in time.
+        """
+        status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
+        # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
+        if status == "unknown":
+            raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")
+        if status == "forbidden":
+            raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
+        if outcome is None:
+            raise HTTPException(status_code=409, detail="The CLI did not confirm the subagent stop.")
+        return SubagentStopResponse(outcome=outcome)
 
     @router.post(
         "/optimizations/agent-steer",

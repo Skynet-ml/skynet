@@ -122,3 +122,17 @@ export function sessionStats(
     cents,
   };
 }
+
+/**
+ * The meter's numbers: a local CLI's own context report when it gives one,
+ * else Skynet's estimate against the catalog window.
+ */
+export function meterUsage(
+  estimate: () => number,
+  window: number,
+  cli: { usedTokens: number | null; contextWindow: number | null } | null,
+): { used: number; window: number } {
+  const cliWindow = cli?.contextWindow && cli.contextWindow > 0 ? cli.contextWindow : window;
+  if (cli?.usedTokens != null && cli.usedTokens >= 0) return { used: cli.usedTokens, window: cliWindow };
+  return { used: estimate(), window };
+}

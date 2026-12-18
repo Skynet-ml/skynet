@@ -40,6 +40,7 @@ from core.local.picked_folders import is_picked
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.cli_turn import TurnInterruptedError
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -330,7 +331,7 @@ async def test_wrap_reports_previous_values_of_a_wizard_write() -> None:
     events: list[dict] = []
     tool = _wrap_tool_with_approval(
         _make_fake_tool("update_wizard_state", return_value={"wizard_state": {"run_code": "new"}}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -348,7 +349,7 @@ async def test_wrap_reports_previous_values_of_a_wizard_write() -> None:
 
 
 def _wizard_write(
-    state: dict[str, Any], flag: _TurnAuthoringFlag | None = None, trust_mode: str = "yolo"
+    state: dict[str, Any], flag: _TurnAuthoringFlag | None = None, trust_mode: str = "full_access"
 ) -> tuple[dspy.Tool, list[dict], list[dict]]:
     """Wrap an ``update_wizard_state`` that records each call and echoes it as the wizard patch.
 
@@ -614,7 +615,7 @@ async def test_wizard_write_compares_against_a_dataset_tool_patch(dataset_tool: 
     flag = _TurnAuthoringFlag()
     dataset = _wrap_tool_with_approval(
         _make_fake_tool(dataset_tool, return_value={"wizard_state": {field: changed}}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -637,7 +638,7 @@ async def test_wizard_write_ignores_a_staged_sample_metric_code() -> None:
             "stage_sample_dataset_datasets_samples",
             return_value={"wizard_state": {"staged_dataset_id": "stage-B", "metric_code": "dspy metric"}},
         ),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -656,7 +657,7 @@ async def test_wizard_write_ignores_a_staged_sample_metric_code() -> None:
 @pytest.mark.asyncio
 async def test_ask_mode_shows_no_card_for_an_unchanged_wizard_write() -> None:
     """In Ask mode a write of only stored values returns "No change" with no approval card (SKY-758)."""
-    tool, calls, events = _wizard_write({**_READY, "wizard_screen": "brief"}, trust_mode="ask")
+    tool, calls, events = _wizard_write({**_READY, "wizard_screen": "brief"}, trust_mode="supervised")
     result = await tool.func._async_body(job_name=_READY["job_name"], task_objective=_READY["task_objective"])
     assert result == _WIZARD_NO_CHANGE
     assert calls == []
@@ -675,7 +676,7 @@ async def test_wizard_write_sends_data_mode_after_a_dataset_patch(dataset_tool: 
     flag = _TurnAuthoringFlag()
     dataset = _wrap_tool_with_approval(
         _make_fake_tool(dataset_tool, return_value={"wizard_state": {"dataset_columns": ["q", "a"]}}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -768,7 +769,7 @@ async def test_wrap_streams_tool_output_between_start_and_end_and_never_after() 
 
     tool = _wrap_tool_with_approval(
         dspy.Tool(shell, name="exec_command"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -812,7 +813,7 @@ async def test_wrap_closes_the_tool_stream_when_the_tool_fails() -> None:
 
     tool = _wrap_tool_with_approval(
         dspy.Tool(broken, name="exec_command"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -848,7 +849,7 @@ async def test_wrap_sends_no_tool_output_after_the_call_is_cancelled() -> None:
 
     tool = _wrap_tool_with_approval(
         dspy.Tool(slow, name="exec_command"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -994,7 +995,7 @@ async def test_screen_turn_prompt_carries_the_complete_rule(
         wizard_state=cast(WizardState, state),
         chat_history=[],
         user_message="What does the goal mean?",
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda event: None,
         lm=lm,
@@ -1025,7 +1026,7 @@ async def test_wrap_refuses_off_screen_patch_without_calling_tool() -> None:
     events: list[dict] = []
     tool = _wrap_tool_with_approval(
         _make_fake_tool("update_wizard_state", return_value="should not run"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -1045,7 +1046,7 @@ async def test_scoped_tool_refuses_an_off_screen_field_by_name() -> None:
     fake.args = {"task_objective": {"type": "string"}, "spending_limit_usd": {"type": "number"}}
     tool = _wrap_tool_with_approval(
         scope_wizard_tool(fake, state),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -1065,7 +1066,7 @@ async def test_wrap_refuses_a_write_after_the_screen_moved() -> None:
     state = cast(WizardState, {**_READY, "wizard_screen": "brief", "next_screen": "artifact"})
     tool = _wrap_tool_with_approval(
         _make_fake_tool("update_wizard_state", return_value="should not run"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -1099,11 +1100,11 @@ def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
 
 def test_chat_tab_tools_have_their_approval_tiers() -> None:
     """Open and start ask never, and a launch asks outside YOLO (SKY-1149, SKY-1164)."""
-    for mode in ("ask", "auto_safe", "yolo"):
+    for mode in ("supervised", "auto", "full_access"):
         assert _needs_approval("open_tab", mode) is False
         assert _needs_approval("start_optimization", mode) is False
-    assert _needs_approval("launch_optimization", "ask") is True
-    assert _needs_approval("launch_optimization", "auto_safe") is True
+    assert _needs_approval("launch_optimization", "supervised") is True
+    assert _needs_approval("launch_optimization", "auto") is True
     assert generalist_module.chat_rule_allowed("start_optimization") is False
     assert generalist_module.chat_rule_allowed("launch_optimization") is False
 
@@ -1417,17 +1418,17 @@ def test_artifact_screen_offers_listing_and_creating_repositories() -> None:
 
 def test_creating_a_repository_needs_approval() -> None:
     """A new GitHub repository is visible to the user, so even auto-safe asks first."""
-    assert _needs_approval("create_github_repository_connectors_github_repos_post", "auto_safe") is True
-    assert _needs_approval("create_github_repository_connectors_github_repos_post", "ask") is True
+    assert _needs_approval("create_github_repository_connectors_github_repos_post", "auto") is True
+    assert _needs_approval("create_github_repository_connectors_github_repos_post", "supervised") is True
 
 
 def test_connector_import_asks_only_in_ask_mode_and_browse_never_asks() -> None:
     """A connector import saves a dataset, so it asks as a safe mutation does; browse only reads (SKY-1151)."""
-    assert _needs_approval("huggingface_import", "ask") is True
-    assert _needs_approval("google_drive_import", "ask") is True
-    assert _needs_approval("huggingface_import", "auto_safe") is False
-    assert _needs_approval("huggingface_import", "yolo") is False
-    for mode in ("ask", "auto_safe", "yolo"):
+    assert _needs_approval("huggingface_import", "supervised") is True
+    assert _needs_approval("google_drive_import", "supervised") is True
+    assert _needs_approval("huggingface_import", "auto") is False
+    assert _needs_approval("huggingface_import", "full_access") is False
+    for mode in ("supervised", "auto", "full_access"):
         assert _needs_approval("huggingface_browse", mode) is False
         assert _needs_approval("google_drive_browse", mode) is False
 
@@ -1707,7 +1708,7 @@ async def test_dataset_rows_tool_reads_the_staged_dataset_by_id() -> None:
     events: list[dict] = []
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         # A copy at emit time: the stream sends the event then, so a later change does not show.
         emit=lambda event: events.append(json.loads(json.dumps(event))),
@@ -1720,7 +1721,7 @@ async def test_dataset_rows_tool_reads_the_staged_dataset_by_id() -> None:
     assert seen == {"staged_dataset_id": "ds_123", "source_dataset_id": "lib_9"}
     start = next(e for e in events if e["event"] == "tool_start")
     assert start["data"]["arguments"] == seen
-    assert not _needs_approval(DATASET_ROWS_TOOL, "ask")
+    assert not _needs_approval(DATASET_ROWS_TOOL, "supervised")
 
 
 @pytest.mark.asyncio
@@ -1730,7 +1731,7 @@ async def test_dataset_rows_tool_reads_the_saved_library_dataset() -> None:
     events: list[dict] = []
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda event: events.append(json.loads(json.dumps(event))),
         outer_loop=asyncio.get_running_loop(),
@@ -1750,7 +1751,7 @@ async def test_dataset_rows_tool_without_data_steers_to_the_data_screen() -> Non
     events: list[dict] = []
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -1775,7 +1776,7 @@ async def test_dataset_rows_tool_steers_to_the_data_screen_on_a_404() -> None:
     events: list[dict] = []
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2243,7 +2244,7 @@ def test_read_only_reach_tools_always_available() -> None:
     """The wallet read is always-on and never gates."""
     allowed = tools_for(WizardState())
     assert "get_wallet_for_agent" in allowed
-    assert _needs_approval("get_wallet_for_agent", "ask") is False
+    assert _needs_approval("get_wallet_for_agent", "supervised") is False
 
 
 def test_dataset_library_tools_always_available() -> None:
@@ -2256,22 +2257,22 @@ def test_dataset_library_tools_always_available() -> None:
 def test_yolo_never_gates() -> None:
     """Yolo trust-mode never gates any tool."""
     for name in ("delete_job_optimizations", "submit_unified_run_optimize_post", "rename_job_optimizations"):
-        assert _needs_approval(name, "yolo") is False
+        assert _needs_approval(name, "full_access") is False
 
 
 def test_ask_gates_every_mutation() -> None:
     """Ask trust-mode gates every mutating tool."""
-    assert _needs_approval("delete_job_optimizations", "ask") is True
-    assert _needs_approval("rename_job_optimizations", "ask") is True
-    assert _needs_approval("submit_unified_run_optimize_post", "ask") is True
+    assert _needs_approval("delete_job_optimizations", "supervised") is True
+    assert _needs_approval("rename_job_optimizations", "supervised") is True
+    assert _needs_approval("submit_unified_run_optimize_post", "supervised") is True
 
 
 def test_auto_safe_gates_only_destructive() -> None:
     """Auto-safe gates only destructive operations."""
-    assert _needs_approval("rename_job_optimizations", "auto_safe") is False
-    assert _needs_approval("toggle_pin_job_optimizations", "auto_safe") is False
-    assert _needs_approval("delete_job_optimizations", "auto_safe") is True
-    assert _needs_approval("submit_unified_run_optimize_post", "auto_safe") is True
+    assert _needs_approval("rename_job_optimizations", "auto") is False
+    assert _needs_approval("toggle_pin_job_optimizations", "auto") is False
+    assert _needs_approval("delete_job_optimizations", "auto") is True
+    assert _needs_approval("submit_unified_run_optimize_post", "auto") is True
 
 
 _SETUP_WRITES = (
@@ -2295,7 +2296,7 @@ _SETUP_READS = (
 )
 
 
-@pytest.mark.parametrize(("mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
+@pytest.mark.parametrize(("mode", "asks"), [("supervised", True), ("auto", False), ("full_access", False)])
 def test_setup_writes_and_screen_moves_follow_the_trust_mode(mode: str, asks: bool) -> None:
     """Ask mode asks before each setup write and screen move; reads and the other modes do not (SKY-755)."""
     for tool in _SETUP_WRITES:
@@ -2307,11 +2308,11 @@ def test_setup_writes_and_screen_moves_follow_the_trust_mode(mode: str, asks: bo
     # Gilad: a screen note is saved in every mode without a card.
     assert _needs_approval(REMEMBER_TOOL, mode) is False
     # The Repository screen's create-repository call asks in Ask and Auto mode.
-    assert _needs_approval(GITHUB_CREATE_REPO_TOOL, mode) is (mode != "yolo")
+    assert _needs_approval(GITHUB_CREATE_REPO_TOOL, mode) is (mode != "full_access")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
+@pytest.mark.parametrize("mode", ["supervised", "auto", "full_access"])
 @pytest.mark.parametrize(
     ("name", "kwargs"),
     [
@@ -2342,7 +2343,7 @@ async def test_a_screen_agent_call_pauses_for_approval_only_on_an_ask_mode_write
             break
         await asyncio.sleep(0.01)
     pending = [event["data"] for event in events if event["event"] == "pending_approval"]
-    if mode == "ask" and name not in ("list_models_for_agent", REMEMBER_TOOL):
+    if mode == "supervised" and name not in ("list_models_for_agent", REMEMBER_TOOL):
         assert [entry["tool"] for entry in pending] == [name]
         assert registry.resolve(pending[0]["id"], False)
         assert await call == "User declined"
@@ -2381,7 +2382,7 @@ async def test_ask_mode_shows_no_card_for_a_screen_move_the_tool_refuses(
 
     tool = _wrap_tool_with_approval(
         dspy.Tool(move, name=name),
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2425,7 +2426,7 @@ async def test_auto_mode_runs_a_screen_tool_with_no_review_and_no_card(name: str
     flag.auto_review = cast(Any, reviewer)
     tool = _wrap_tool_with_approval(
         _make_fake_tool(name, return_value="done"),
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2448,7 +2449,7 @@ async def test_auto_mode_still_reviews_a_setup_write_outside_a_screen_chat() -> 
     events: list[dict] = []
     tool = _wrap_tool_with_approval(
         _make_fake_tool("update_wizard_state", return_value="done"),
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2505,7 +2506,7 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
         wizard_state=WizardState(wizard_screen="brief"),
         chat_history=[],
         user_message="hi",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         lm=lm,
@@ -2515,6 +2516,136 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
     assert "update_wizard_state" in rules
     assert rules["update_wizard_state"] is None
     assert rules[CONTINUE_TOOL] is None
+
+
+async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Cancel on an approval ends a CLI turn with an empty reply and no "ran out of room" error, as in T3.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    async def cancelled_turn(*_args: Any, **_kwargs: Any) -> str:
+        """End the CLI turn as the user's Cancel on an approval does.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            TurnInterruptedError: Always, with an empty reply.
+        """
+        raise TurnInterruptedError("")
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cancelled_turn)
+
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen="brief"),
+        chat_history=[],
+        user_message="run the tests",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert reply == ""
+
+
+@pytest.mark.parametrize(("message", "takes_notices"), [("/compact", False), ("run the tests", True)])
+async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str, takes_notices: bool
+) -> None:
+    """A CLI slash command reaches the CLI as typed and may have no reply; the job notices wait for the next turn.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the notices and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        message: The user's message.
+        takes_notices: Whether the turn takes the notices.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    taken: list[object] = []
+    sent: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    def notices(target: object) -> str:
+        """Record that the turn took the notices.
+
+        Args:
+            target: The chat.
+
+        Returns:
+            One notice block.
+        """
+        taken.append(target)
+        return "<job_notices>\n</job_notices>\n\n"
+
+    async def cli_turn(*_args: Any, fields: dict[str, Any], **_kwargs: Any) -> str:
+        """Record the user's message the CLI gets.
+
+        Args:
+            *_args: Ignored.
+            fields: The turn's inputs.
+            **_kwargs: Ignored.
+
+        Returns:
+            The reply; a slash command such as ``/compact`` streams no text.
+        """
+        sent.append(fields["user_message"])
+        return "" if message.startswith("/") else "Done."
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "job_notices_block", notices)
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message=message,
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert bool(taken) is takes_notices
+    assert sent[0].endswith(message)
+    assert sent[0].startswith("<job_notices>") is takes_notices
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
@@ -2573,7 +2704,7 @@ async def test_use_folder_asks_in_every_trust_mode_and_no_chat_rule_covers_it(tm
     project.mkdir()
     flag = _TurnAuthoringFlag()
     flag.chat_allowed = {"use_folder"}
-    modes: tuple[TrustMode, ...] = ("ask", "auto_safe", "yolo")
+    modes: tuple[TrustMode, ...] = ("supervised", "auto", "full_access")
     for mode in modes:
         pending = await _pending_or_result("use_folder", mode, flag, path=str(project), reason="r")
         assert isinstance(pending, dict)
@@ -2597,7 +2728,7 @@ async def test_use_folder_refuses_a_moved_or_hidden_folder_before_its_card(
     monkeypatch.setenv("HOME", str(home))
     flag = _TurnAuthoringFlag()
     for path in (home / "link", f"{home}/project/../other", home / "Library" / "Keychains", home / ".ssh"):
-        result = await _pending_or_result("use_folder", "yolo", flag, path=str(path), reason="r")
+        result = await _pending_or_result("use_folder", "full_access", flag, path=str(path), reason="r")
         assert isinstance(result, str), path
         assert result.startswith("Error:"), result
 
@@ -2607,9 +2738,9 @@ async def test_a_chat_rule_does_not_cover_the_host_shell() -> None:
     for name in ("exec_command", "write_stdin"):
         flag = _TurnAuthoringFlag()
         flag.chat_allowed = {name}
-        assert await _pending_or_result(name, "ask", flag) == "ran"
+        assert await _pending_or_result(name, "supervised", flag) == "ran"
         flag.no_chat_rule = {"exec_command", "write_stdin"}
-        pending = await _pending_or_result(name, "ask", flag)
+        pending = await _pending_or_result(name, "supervised", flag)
         assert isinstance(pending, dict)
         assert pending["chat_rule"] is False
 
@@ -2630,7 +2761,7 @@ async def test_a_chat_rule_covers_an_import_only_while_its_read_tool_is_auto() -
         events: list[dict] = []
         tool = _wrap_tool_with_approval(
             _make_fake_tool("huggingface_import", return_value="ran"),
-            trust_mode="ask",
+            trust_mode="supervised",
             registry=ApprovalRegistry(),
             emit=events.append,
             outer_loop=asyncio.get_running_loop(),
@@ -2671,7 +2802,7 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         "set_secret_hosts": {"name": "K", "hosts": []},
     }
     web = _TurnAuthoringFlag()
-    assert await _pending_or_result("exec_command", "auto_safe", web, cmd="ls") == "ran"
+    assert await _pending_or_result("exec_command", "auto", web, cmd="ls") == "ran"
     for name, kwargs in calls.items():
         flag = _TurnAuthoringFlag()
         # As the turn sets them for a Mac chat with a host shell and the saved-secret tools.
@@ -2680,14 +2811,14 @@ async def test_auto_safe_with_no_review_asks_for_host_commands_and_secret_change
         flag.secret_save_hosts = lambda _arguments: ()
         flag.secret_current_hosts = lambda _arguments: ()
         assert flag.auto_review is None
-        pending = await _pending_or_result(name, "auto_safe", flag, **kwargs)
+        pending = await _pending_or_result(name, "auto", flag, **kwargs)
         assert isinstance(pending, dict), name
         assert pending["tool"] == name
         assert "auto_review" not in pending
-        assert await _pending_or_result(name, "yolo", flag, **kwargs) == "ran"
+        assert await _pending_or_result(name, "full_access", flag, **kwargs) == "ran"
         reviewer = _CountingReviewer()
         flag.auto_review = cast(Any, reviewer)
-        assert isinstance(await _pending_or_result(name, "auto_safe", flag, **kwargs), dict)
+        assert isinstance(await _pending_or_result(name, "auto", flag, **kwargs), dict)
         assert reviewer.reviewed == [name]
 
 
@@ -2696,13 +2827,13 @@ async def test_set_secret_hosts_asks_in_yolo_only_when_it_adds_a_host() -> None:
     flag = _TurnAuthoringFlag()
     flag.secret_current_hosts = lambda arguments: ("a.example.com",)
     pending = await _pending_or_result(
-        "set_secret_hosts", "yolo", flag, name="K", hosts=["a.example.com", "new.example.com"]
+        "set_secret_hosts", "full_access", flag, name="K", hosts=["a.example.com", "new.example.com"]
     )
     assert isinstance(pending, dict)
     assert pending["tool"] == "set_secret_hosts"
-    assert await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]) == "ran"
+    assert await _pending_or_result("set_secret_hosts", "full_access", flag, name="K", hosts=[]) == "ran"
     flag.secret_current_hosts = None
-    assert isinstance(await _pending_or_result("set_secret_hosts", "yolo", flag, name="K", hosts=[]), dict)
+    assert isinstance(await _pending_or_result("set_secret_hosts", "full_access", flag, name="K", hosts=[]), dict)
 
 
 async def test_set_secret_hosts_runs_with_the_hosts_that_its_gate_read() -> None:
@@ -2722,7 +2853,7 @@ async def test_set_secret_hosts_runs_with_the_hosts_that_its_gate_read() -> None
     flag.secret_current_hosts = lambda _arguments: ("a.example.com",)
     tool = _wrap_tool_with_approval(
         dspy.Tool(func=set_hosts, name="set_secret_hosts", desc="test tool", args={}, arg_types={}, arg_desc={}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),
@@ -2739,13 +2870,13 @@ async def test_a_write_stdin_poll_skips_the_auto_safe_card_and_review() -> None:
     # As the turn sets them for a Mac chat with a host shell.
     flag.no_chat_rule |= {"exec_command", "write_stdin"}
     flag.ask_without_review |= {"exec_command", "write_stdin"}
-    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
-    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="") == "ran"
-    assert isinstance(await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1, chars="y"), dict)
-    assert isinstance(await _pending_or_result("write_stdin", "ask", flag, session_id=1), dict)
+    assert await _pending_or_result("write_stdin", "auto", flag, session_id=1) == "ran"
+    assert await _pending_or_result("write_stdin", "auto", flag, session_id=1, chars="") == "ran"
+    assert isinstance(await _pending_or_result("write_stdin", "auto", flag, session_id=1, chars="y"), dict)
+    assert isinstance(await _pending_or_result("write_stdin", "supervised", flag, session_id=1), dict)
     reviewer = _CountingReviewer()
     flag.auto_review = cast(Any, reviewer)
-    assert await _pending_or_result("write_stdin", "auto_safe", flag, session_id=1) == "ran"
+    assert await _pending_or_result("write_stdin", "auto", flag, session_id=1) == "ran"
     assert reviewer.reviewed == []
 
 
@@ -2768,19 +2899,22 @@ async def test_save_secret_from_command_asks_in_yolo_when_its_value_reaches_a_ho
 
     flag = _TurnAuthoringFlag()
     flag.secret_save_hosts = save_hosts
-    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="K", command="op read x")
+    pending = await _pending_or_result("save_secret_from_command", "full_access", flag, name="K", command="op read x")
     assert isinstance(pending, dict)
     assert pending["tool"] == "save_secret_from_command"
     assert pending["arguments"]["hosts"] == ["a.example.com"]
     assert seen == [{"name": "K", "command": "op read x"}]
     pending = await _pending_or_result(
-        "save_secret_from_command", "yolo", flag, name="NEW", command="op read x", host="new.example.com"
+        "save_secret_from_command", "full_access", flag, name="NEW", command="op read x", host="new.example.com"
     )
     assert isinstance(pending, dict)
     assert pending["arguments"]["hosts"] == ["new.example.com"]
-    assert await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x") == "ran"
+    assert (
+        await _pending_or_result("save_secret_from_command", "full_access", flag, name="NEW", command="op read x")
+        == "ran"
+    )
     flag.secret_save_hosts = None
-    pending = await _pending_or_result("save_secret_from_command", "yolo", flag, name="NEW", command="op read x")
+    pending = await _pending_or_result("save_secret_from_command", "full_access", flag, name="NEW", command="op read x")
     assert isinstance(pending, dict)
 
 
@@ -2801,7 +2935,7 @@ async def test_a_command_save_runs_with_the_hosts_that_its_gate_checked() -> Non
     flag.secret_save_hosts = lambda _arguments: ()
     tool = _wrap_tool_with_approval(
         dspy.Tool(func=save, name="save_secret_from_command", desc="test tool", args={}, arg_types={}, arg_desc={}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),
@@ -2818,7 +2952,7 @@ async def test_a_stopped_pi_turn_ends_an_approval_wait_in_its_tool_thread() -> N
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _make_fake_tool("rename_job_optimizations", return_value="renamed"),
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2862,7 +2996,7 @@ async def test_a_tool_thread_hands_the_turn_stop_to_the_work_it_starts() -> None
 
     tool = _wrap_tool_with_approval(
         dspy.Tool(func=hand_off, name="hand_off", desc="test tool", args={}, arg_types={}, arg_desc={}),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),
@@ -2883,7 +3017,7 @@ async def test_wrap_bypasses_when_no_approval_needed() -> None:
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _make_fake_tool("rename_job_optimizations", return_value="renamed"),
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2906,7 +3040,7 @@ async def test_wrap_emits_pending_and_runs_on_approve() -> None:
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _make_fake_tool("delete_job_optimizations", return_value="deleted"),
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2934,7 +3068,7 @@ async def test_denial_returns_observation_not_exception() -> None:
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _make_fake_tool("submit_unified_run_optimize_post", return_value="should not run"),
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -2990,7 +3124,7 @@ async def test_created_repository_is_selected_and_marked() -> None:
     )
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -3010,7 +3144,7 @@ async def test_update_tool_passes_agent_values_unchanged() -> None:
     tool, seen = _make_recording_tool("update_wizard_state")
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3026,7 +3160,7 @@ async def test_profile_injects_staged_dataset_id() -> None:
     tool, seen = _make_recording_tool("profile_datasets_profile_post")
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3043,7 +3177,7 @@ async def test_profile_inline_dataset_not_overridden_by_staged_id() -> None:
     tool, seen = _make_recording_tool("profile_datasets_profile_post")
     _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3067,7 +3201,7 @@ async def test_submit_runs_through_the_wrapper() -> None:
     submit, submit_seen = _make_recording_tool("submit_unified_run_optimize_post")
     _wrap_tool_with_approval(
         submit,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3092,7 +3226,7 @@ async def test_continue_after_a_repository_write_ignores_a_stale_artifact_kind()
     update, _ = _make_recording_tool("update_wizard_state")
     _wrap_tool_with_approval(
         update,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3225,11 +3359,11 @@ def test_always_on_catalog_and_lifecycle_tools_are_reachable() -> None:
 def test_trust_gating_of_lifecycle_and_submit_tools() -> None:
     """Balance-spending tools gate in auto-safe; pause and samples only gate in ask."""
     for tool in ("resume_job_optimizations", "restart_job_optimizations", _SUBMIT):
-        assert _needs_approval(tool, "auto_safe") is True
-        assert _needs_approval(tool, "yolo") is False
+        assert _needs_approval(tool, "auto") is True
+        assert _needs_approval(tool, "full_access") is False
     for tool in ("pause_job_optimizations", "stage_sample_dataset_datasets_samples"):
-        assert _needs_approval(tool, "ask") is True
-        assert _needs_approval(tool, "auto_safe") is False
+        assert _needs_approval(tool, "supervised") is True
+        assert _needs_approval(tool, "auto") is False
 
 
 def test_approval_key_binds_to_owner() -> None:
@@ -3249,7 +3383,7 @@ async def test_pending_approval_resolves_only_with_owner_key() -> None:
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _make_fake_tool("delete_job_optimizations", return_value="deleted"),
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -3297,7 +3431,7 @@ async def test_sample_staging_keeps_an_existing_job_name() -> None:
             """
             return _wrap_tool_with_approval(
                 tool,
-                trust_mode="yolo",
+                trust_mode="full_access",
                 registry=ApprovalRegistry(),
                 emit=events.append,
                 outer_loop=loop,
@@ -3453,7 +3587,7 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
             },
         ],
         user_message="which models?",
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -3548,7 +3682,7 @@ async def test_attached_images_reach_the_model_in_the_new_user_message(monkeypat
         wizard_state=WizardState(),
         chat_history=[],
         user_message="what is this?",
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda event: None,
         lm=lm,
@@ -3584,7 +3718,7 @@ async def test_turn_that_never_answers_raises_instead_of_an_empty_reply(monkeypa
             wizard_state=WizardState(),
             chat_history=[],
             user_message="build the code for me",
-            trust_mode="yolo",
+            trust_mode="full_access",
             registry=ApprovalRegistry(),
             emit=lambda event: None,
             lm=lm,
@@ -3632,7 +3766,7 @@ async def test_turn_offers_web_tools_when_firecrawl_is_configured(monkeypatch: p
         wizard_state=WizardState(),
         chat_history=[],
         user_message="look up gepa",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -3679,7 +3813,7 @@ async def test_turn_answers_from_the_docs_tool(monkeypatch: pytest.MonkeyPatch, 
         wizard_state=WizardState(),
         chat_history=[],
         user_message="how do spending limits work?",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -3724,7 +3858,7 @@ async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monke
         wizard_state=WizardState(),
         chat_history=[],
         user_message="the score is wrong",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -3782,7 +3916,7 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
             wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
             chat_history=[],
             user_message="list the folder",
-            trust_mode="ask",
+            trust_mode="supervised",
             registry=registry,
             emit=events.append,
             lm=lm,
@@ -3850,7 +3984,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
         wizard_state={},
         chat_history=[],
         user_message="run gcloud",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -3906,7 +4040,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         wizard_state={"repo_provider": "local", "repo_path": str(tmp_path)},
         chat_history=[],
         user_message="hi",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=_ScriptedLM([("submit", {"assistant_message": "Hi."})]),
@@ -3976,7 +4110,7 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
             wizard_state={},
             chat_history=[],
             user_message="fix my project",
-            trust_mode="ask",
+            trust_mode="supervised",
             registry=registry,
             emit=events.append,
             lm=lm,
@@ -4083,7 +4217,7 @@ async def _linked_turn(
     *,
     registry: ApprovalRegistry | None = None,
     wizard_state: WizardState | None = None,
-    trust_mode: TrustMode = "ask",
+    trust_mode: TrustMode = "supervised",
 ) -> str:
     """Run one turn of bob's stored chat, in Ask mode by default.
 
@@ -4239,7 +4373,7 @@ async def test_connector_import_error_shows_as_a_failed_tool(monkeypatch: pytest
         _linked_chat(monkeypatch),
         [("huggingface_import", {"ref": "owner/set"}), ("submit", {"assistant_message": "Reconnect it."})],
         events,
-        trust_mode="yolo",
+        trust_mode="full_access",
     )
 
     ends = [e["data"] for e in events if e["event"] == "tool_end"]
@@ -4277,7 +4411,7 @@ async def test_chat_without_a_screen_asks_with_choices(monkeypatch: pytest.Monke
         wizard_state=WizardState(),
         chat_history=[],
         user_message="hi",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -4640,6 +4774,20 @@ def test_thinking_trail_times_rows_from_the_previous_step() -> None:
     ]
 
 
+def test_thinking_trail_keeps_one_row_across_cli_progress_text_and_cuts_replaced_reasoning() -> None:
+    """Commentary and subagent text are not the reply, so the row stays open, as in the panel.
+
+    A replacing reasoning patch cuts the text it replaces, so a reload shows what the panel showed.
+    """
+    trail = ThinkingTrail(clock=lambda: 1.0)
+
+    trail.observe({"event": "reasoning_patch", "data": {"chunk": "Plan a draft"}})
+    assert trail.observe({"event": "message_patch", "data": {"chunk": "Looking", "phase": "commentary"}}) is None
+    assert trail.observe({"event": "message_patch", "data": {"chunk": "sub", "parent_id": "s1"}}) is None
+    trail.observe({"event": "reasoning_patch", "data": {"chunk": "lan", "replace": 11}})
+    assert trail.observe({"event": "tool_start", "data": {}}) == (0, "Plan")
+
+
 def test_mcp_session_bounds_each_tool_call(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tool call that never answers times out instead of holding the turn open."""
     seen: dict[str, Any] = {}
@@ -4981,7 +5129,7 @@ async def test_the_folder_shell_tools_never_ask_for_approval() -> None:
         events: list[dict] = []
         tool = _wrap_tool_with_approval(
             _make_fake_tool(name, return_value="ran"),
-            trust_mode="ask",
+            trust_mode="supervised",
             registry=ApprovalRegistry(),
             emit=events.append,
             outer_loop=asyncio.get_running_loop(),
@@ -5365,15 +5513,15 @@ def test_labeling_rule_gives_a_valid_default_view() -> None:
 @pytest.mark.parametrize("name", ["create_artifact", "rewrite_artifact", "update_artifact"])
 def test_artifact_writes_ask_only_in_ask_mode(name: str) -> None:
     """An artifact write asks in Ask mode, like the other safe mutations, and runs in Auto-safe."""
-    assert _needs_approval(name, "ask")
-    assert not _needs_approval(name, "auto_safe")
-    assert not _needs_approval(name, "yolo")
+    assert _needs_approval(name, "supervised")
+    assert not _needs_approval(name, "auto")
+    assert not _needs_approval(name, "full_access")
 
 
 @pytest.mark.parametrize("name", ["get_artifact", "list_artifacts"])
 def test_artifact_reads_never_ask(name: str) -> None:
     """An artifact read runs with no card in every trust mode."""
-    for mode in ("ask", "auto_safe", "yolo"):
+    for mode in ("supervised", "auto", "full_access"):
         assert not _needs_approval(name, mode)
 
 
@@ -5532,7 +5680,7 @@ async def _artifact_turn(
         wizard_state=wizard_state or WizardState(),
         chat_history=[],
         user_message="show my runs as a page",
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -5626,14 +5774,14 @@ _LIBRARY_NAMES = {"ui_library_list", "ui_library_open", "ui_library_save", "ui_l
 @pytest.mark.parametrize("name", ["ui_library_save", "ui_library_update", "ui_library_open"])
 def test_library_writes_ask_only_in_ask_mode(name: str) -> None:
     """A library save, update or open asks in Ask mode only (SKY-1057)."""
-    assert _needs_approval(name, "ask")
-    assert not _needs_approval(name, "auto_safe")
-    assert not _needs_approval(name, "yolo")
+    assert _needs_approval(name, "supervised")
+    assert not _needs_approval(name, "auto")
+    assert not _needs_approval(name, "full_access")
 
 
 def test_library_list_never_asks() -> None:
     """The library list runs with no card in every trust mode (SKY-1057)."""
-    for mode in ("ask", "auto_safe", "yolo"):
+    for mode in ("supervised", "auto", "full_access"):
         assert not _needs_approval("ui_library_list", mode)
 
 
@@ -5965,7 +6113,7 @@ async def test_auto_mode_reviews_an_artifact_write_and_asks_without_a_verdict() 
     events: list[dict] = []
     tool = _wrap_tool_with_approval(
         _make_fake_tool("create_artifact", return_value="done"),
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -6046,7 +6194,7 @@ async def test_save_attached_file_tool_sends_the_chats_own_staged_id() -> None:
     tool, seen = _make_recording_tool(SAVE_ATTACHED_DATASET_TOOL)
     wrapped = _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),
@@ -6055,7 +6203,7 @@ async def test_save_attached_file_tool_sends_the_chats_own_staged_id() -> None:
     )
     assert await cast(Any, wrapped.func)._async_body(name="CFCA", staged_dataset_id="guessed") == "ok"
     assert seen == {"name": "CFCA", "staged_dataset_id": "ds_123"}
-    assert _needs_approval(SAVE_ATTACHED_DATASET_TOOL, "ask")
+    assert _needs_approval(SAVE_ATTACHED_DATASET_TOOL, "supervised")
     assert SAVE_ATTACHED_DATASET_TOOL in generalist_module._ARTIFACT_TOOLS
     assert SAVE_ATTACHED_DATASET_TOOL in tools_for(WizardState())
 
@@ -6067,7 +6215,7 @@ async def test_save_attached_file_tool_without_a_file_asks_for_it_again() -> Non
     events: list[dict] = []
     wrapped = _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -6090,7 +6238,7 @@ async def test_save_attached_file_tool_maps_an_expired_file_to_the_same_steer() 
     tool = dspy.Tool(func=_not_found, name=SAVE_ATTACHED_DATASET_TOOL)
     wrapped = _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),

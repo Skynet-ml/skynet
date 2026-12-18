@@ -1,0 +1,610 @@
+/*
+ * Mounts the local CLI turn parts in jsdom.
+ * cli-turn-parts.render.test.ts runs this file through jiti inside
+ * `npm run test:unit`. To run it by hand from frontend/:
+ * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
+ */
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { AgentMessage, AskAnswer } from "@/shared/ui/agent/types";
+
+import type { UserInputRequestPayload } from "../lib/types";
+
+// The question picker's imports reach a stylesheet that Node cannot load.
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.endsWith(".css")) return { shortCircuit: true, url: "data:text/javascript," };
+    return nextResolve(specifier, context);
+  },
+});
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: (cb: FrameRequestCallback) => setTimeout(() => cb(0), 0),
+  cancelAnimationFrame: (id: number) => clearTimeout(id),
+  IS_REACT_ACT_ENVIRONMENT: true,
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+const { createRoot } = await import("react-dom/client");
+const parts = await import("./CliTurnParts");
+const { UserInputCard } = await import("./UserInputCard");
+const { ProposedPlanCard } = await import("./ProposedPlanCard");
+const { ToolCallRow } = await import("./ToolCallRow");
+
+after(() => dom.window.close());
+
+async function mount(node: React.ReactNode) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(node));
+  return {
+    container,
+    unmount: () => React.act(async () => root.unmount()),
+  };
+}
+
+const click = (el: Element | null | undefined) =>
+  React.act(async () => {
+    assert.ok(el, "the element exists");
+    el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }));
+  });
+
+void test("a CLI turn shows its progress text, to-do list and notices before the answer", async () => {
+  const message: AgentMessage = {
+    role: "assistant",
+    content: "Done.",
+    commentary: "Reading the tests first.",
+    todos: {
+      explanation: "",
+      steps: [
+        { step: "Read the tests", status: "completed" },
+        { step: "Fix the parser", status: "in_progress" },
+        { step: "Run the suite", status: "pending" },
+      ],
+    },
+    notices: [{ level: "warning", kind: "rate_limit", message: "Rate limited", retryInS: 4.2 }],
+  };
+  const view = await mount(<parts.CliTurnParts message={message} />);
+  const text = view.container.textContent ?? "";
+  assert.match(text, /Reading the tests first\./);
+  assert.match(text, /To-do list/);
+  assert.match(text, /1\/3/);
+  assert.match(text, /Rate limited/);
+  assert.match(text, /Retrying in 5s/);
+  assert.equal(
+    view.container.querySelector("[data-kind=rate_limit] .font-medium")?.textContent,
+    "Rate limited",
+  );
+  assert.equal(
+    view.container.querySelector("[data-kind=rate_limit]")?.getAttribute("role"),
+    "status",
+  );
+  // Collapsed, the list shows only the current step, as T3 Code does.
+  const steps = () =>
+    [...view.container.querySelectorAll("li[data-status]")].map((li) =>
+      li.getAttribute("data-status"),
+    );
+  assert.deepEqual(steps(), ["in_progress"]);
+  const toggle = view.container.querySelector("button[aria-expanded]");
+  assert.equal(toggle?.getAttribute("aria-label"), "Show all steps, 1 of 3");
+  await click(toggle);
+  assert.deepEqual(steps(), ["completed", "in_progress", "pending"]);
+  assert.equal(view.container.querySelector(".line-through"), null);
+  await view.unmount();
+
+  const allDone = await mount(
+    <parts.CliTurnParts
+      message={{
+        role: "assistant",
+        content: "",
+        todos: { explanation: "", steps: [{ step: "Ship", status: "completed" }] },
+      }}
+    />,
+  );
+  assert.match(allDone.container.textContent ?? "", /All done/);
+  await allDone.unmount();
+
+  const empty = await mount(<parts.CliTurnParts message={{ role: "assistant", content: "Hi" }} />);
+  assert.equal(empty.container.innerHTML, "");
+  await empty.unmount();
+});
+
+void test("a turn with no CLI parts adds nothing before the answer", () => {
+  const plain: AgentMessage = { role: "assistant", content: "Done" };
+  assert.equal(parts.hasCliTurnParts(plain), false);
+  assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "  " }), false);
+  assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "Reading" }), true);
+  assert.equal(parts.hasCliTurnParts({ ...plain, todos: { explanation: "", steps: [] } }), false);
+});
+
+void test("a retry notice reads as recovered once the turn goes on, and drops its countdown", async () => {
+  const retry = {
+    level: "warning" as const,
+    kind: "retry",
+    message: "Reconnecting",
+    retryInS: 3,
+    at: 100,
+  };
+  const message: AgentMessage = { role: "assistant", content: "Done.", notices: [retry] };
+  const live = await mount(<parts.CliTurnParts message={message} streaming />);
+  assert.equal(
+    live.container.querySelector("[data-kind=retry]")?.getAttribute("data-recovered"),
+    null,
+  );
+  assert.match(live.container.textContent ?? "", /Retrying in 3s/);
+  await live.unmount();
+  const done = await mount(<parts.CliTurnParts message={message} />);
+  const row = done.container.querySelector("[data-kind=retry]");
+  assert.ok(row?.hasAttribute("data-recovered"), done.container.innerHTML);
+  assert.match(row?.textContent ?? "", /Provider recovered/);
+  assert.doesNotMatch(row?.textContent ?? "", /Retrying/);
+  await done.unmount();
+});
+
+void test("a proposed plan shows as a card titled by its heading, folded when long", async () => {
+  const plan = [
+    "# Fix the parser",
+    "",
+    "## Summary",
+    "",
+    ...Array.from({ length: 30 }, (_, i) => `- Step ${i + 1}`),
+  ].join("\n");
+  const view = await mount(
+    <ProposedPlanCard planMarkdown={plan}>
+      <parts.RunPlanButton onRun={() => undefined} />
+    </ProposedPlanCard>,
+  );
+  const card = view.container.querySelector("[data-testid=proposed-plan]");
+  assert.ok(card, view.container.innerHTML);
+  assert.equal(card.querySelector("h3")?.textContent, "Fix the parser");
+  assert.ok(card.querySelector("button[aria-label='Plan actions']"));
+  const toggle = [...card.querySelectorAll("button")].find((b) => b.textContent === "Expand plan");
+  assert.ok(toggle, card.innerHTML);
+  await click(toggle);
+  assert.ok([...card.querySelectorAll("button")].some((b) => b.textContent === "Collapse plan"));
+  assert.ok([...card.querySelectorAll("button")].some((b) => b.textContent === "Run this plan"));
+  await view.unmount();
+});
+
+void test("a plan's headings sit three levels under the card, as in T3", async () => {
+  const view = await mount(
+    <ProposedPlanCard planMarkdown={"# Title\n\nIntro\n\n## Step one\n\nBody"} />,
+  );
+  let heading: Element | null = null;
+  for (let i = 0; i < 100 && !heading; i += 1) {
+    await React.act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    heading = view.container.querySelector("[data-testid=proposed-plan] h2");
+  }
+  assert.ok(heading, view.container.innerHTML);
+  assert.equal(heading.getAttribute("aria-level"), "5");
+  await view.unmount();
+});
+
+void test("a tool row shows its diff stat, and a running subagent shows its count, time and stop action", async () => {
+  const diff = "@@ -1 +1,2 @@\n-old\n+new\n+more\n";
+  const edit = await mount(
+    <ToolCallRow
+      call={{
+        id: "e1",
+        tool: "fileChange",
+        reason: "",
+        status: "done",
+        startedAt: 0,
+        endedAt: 1,
+        payload: { kind: "file_change", changes: [{ path: "a.py", change: "modify", diff }] },
+      }}
+    />,
+  );
+  const stat = edit.container.querySelector("[role=group]");
+  assert.equal(stat?.getAttribute("aria-label"), "2 additions, 1 deletions");
+  assert.match(stat?.textContent ?? "", /\+2.*-1/);
+  await edit.unmount();
+
+  let stopped = 0;
+  const child = (id: string, status: "running" | "done") => ({
+    id,
+    tool: "Bash",
+    reason: "",
+    status,
+    startedAt: Date.now(),
+    endedAt: null,
+  });
+  const sub = await mount(
+    <ToolCallRow
+      call={{
+        id: "s1",
+        tool: "Task",
+        reason: "",
+        status: "running",
+        startedAt: Date.now() - 65_000,
+        endedAt: null,
+        payload: { kind: "subagent" },
+      }}
+      subagentCalls={[child("c1", "done"), child("c2", "running")]}
+      onStop={() => {
+        stopped += 1;
+      }}
+    />,
+  );
+  const text = sub.container.textContent ?? "";
+  assert.match(text, /1\/2/);
+  assert.match(text, /1m 0[5-9]s/);
+  // A screen reader reads the words, not the bare count.
+  assert.match(sub.container.querySelector(".sr-only")?.textContent ?? "", /1 of 2 steps done/);
+  await click(sub.container.querySelector("button"));
+  const stop = [...sub.container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Stop subagent",
+  );
+  assert.ok(stop, sub.container.innerHTML);
+  await click(stop);
+  assert.equal(stopped, 1);
+  await sub.unmount();
+});
+
+void test("a file change shows its path, its kind and its diff lines in color", async () => {
+  const changes = parts.fileChangesOf({
+    changes: [
+      { path: "src/app.py", change: "modify", diff: "@@ -1 +1 @@\n-old\n+new\n" },
+      { path: 3 },
+      { path: "notes.md", change: "add", diff: "" },
+      { path: "b.md", change: "copy", diff: "", oldPath: "notes.md" },
+      { path: "c.md", change: "move", diff: "", oldPath: "b.md" },
+    ],
+  });
+  assert.deepEqual(
+    changes.map((c) => c.path),
+    ["src/app.py", "notes.md", "b.md", "c.md"],
+  );
+  assert.deepEqual(parts.fileChangesOf({ changes: "x" }), []);
+  // A stored change with missing fields reads as a modified file with no diff, so the chat still renders.
+  assert.deepEqual(parts.fileChangesOf({ changes: [{ path: "old.py" }] }), [
+    { path: "old.py", change: "modify", diff: "" },
+  ]);
+  const view = await mount(<parts.FileChangesList changes={changes} />);
+  const text = view.container.textContent ?? "";
+  assert.match(text, /Changed/);
+  assert.match(text, /Added/);
+  assert.match(text, /Copiednotes\.md → b\.md/);
+  assert.match(text, /Movedb\.md → c\.md/);
+  const lines = [...view.container.querySelectorAll("pre div")];
+  assert.deepEqual(
+    lines.map((l) => l.textContent),
+    ["@@ -1 +1 @@", "-old", "+new"],
+  );
+  assert.match(lines[1]?.className ?? "", /text-red/);
+  assert.match(lines[2]?.className ?? "", /text-emerald/);
+  assert.equal(view.container.querySelectorAll("pre").length, 1);
+  assert.equal(view.container.querySelector("pre")?.getAttribute("dir"), "ltr");
+  await view.unmount();
+});
+
+void test("the plan controls call back", async () => {
+  const toggled: boolean[] = [];
+  let ran = 0;
+  const view = await mount(
+    <>
+      <parts.PlanModeToggle on={false} onChange={(on) => toggled.push(on)} />
+      <parts.RunPlanButton onRun={() => ran++} />
+      <parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} working />
+    </>,
+  );
+  const buttons = [...view.container.querySelectorAll("button")];
+  const toggle = view.container.querySelector("button[aria-pressed]");
+  assert.equal(toggle?.getAttribute("aria-pressed"), "false");
+  assert.equal(toggle?.getAttribute("aria-label"), "Plan mode");
+  await click(toggle);
+  assert.deepEqual(toggled, [true]);
+  await click(buttons.find((b) => b.textContent === "Run this plan"));
+  assert.equal(ran, 1);
+  assert.match(view.container.textContent ?? "", /Pursuing goalShip the parser/);
+  await view.unmount();
+  // As T3 Code, a goal that is not active says its status.
+  const paused = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "paused" }} working />);
+  assert.match(paused.container.textContent ?? "", /^Goal pausedShip the parser$/);
+  await paused.unmount();
+  // With no turn running, an active goal is only set.
+  const idle = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} working={false} />);
+  assert.match(idle.container.textContent ?? "", /^Goal setShip the parser$/);
+  await idle.unmount();
+});
+
+const request: UserInputRequestPayload = {
+  requestId: "q1",
+  questions: [
+    {
+      id: "lang",
+      question: "Which language?",
+      header: "Language",
+      options: [
+        { label: "Python", description: "Fast to write" },
+        { label: "Go", description: "" },
+      ],
+      multiSelect: false,
+    },
+    {
+      id: "checks",
+      question: "Which checks?",
+      header: "Checks",
+      options: [
+        { label: "Lint", description: "" },
+        { label: "Tests", description: "" },
+      ],
+      multiSelect: true,
+    },
+  ],
+};
+
+function InputHarness({ sent }: { sent: AskAnswer[][] }) {
+  const [state, setState] = React.useState({
+    answers: [
+      { picks: [], other: "" },
+      { picks: [], other: "" },
+    ] as AskAnswer[],
+    step: 0,
+  });
+  return (
+    <UserInputCard
+      request={request}
+      answers={state.answers}
+      step={state.step}
+      onChange={(answers, step) => setState({ answers, step })}
+      onSubmit={(a) => sent.push(a)}
+    />
+  );
+}
+
+const button = (root: Element, name: string) =>
+  [...root.querySelectorAll("button")].find((b) => b.textContent?.includes(name));
+const pause = (ms: number) => React.act(() => new Promise<void>((r) => setTimeout(r, ms)));
+
+void test("a CLI question card shows each question in turn and sends every answer at once", async () => {
+  const sent: AskAnswer[][] = [];
+  const view = await mount(<InputHarness sent={sent} />);
+  const text = () => view.container.textContent ?? "";
+  assert.match(text(), /Language/);
+  assert.match(text(), /Which language\?/);
+  assert.match(text(), /Fast to write/);
+  assert.equal(view.container.querySelector("[data-testid=user-input-count]")?.textContent, "1/2");
+  assert.equal(button(view.container, "Next question")?.disabled, true);
+
+  // A single-select pick moves to the next question by itself.
+  await click(button(view.container, "Go"));
+  assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
+  await pause(250);
+  assert.match(text(), /Which checks\?/);
+  assert.equal(view.container.querySelector("[data-testid=user-input-count]")?.textContent, "2/2");
+  assert.deepEqual(sent, []);
+
+  // Multi-select toggles, and the plural submit sends the answers of both questions.
+  await click(button(view.container, "Lint"));
+  await click(button(view.container, "Tests"));
+  await click(button(view.container, "Lint"));
+  await pause(250);
+  assert.deepEqual(sent, []);
+  await click(button(view.container, "Submit answers"));
+  assert.deepEqual(sent, [
+    [
+      { picks: ["Go"], other: "" },
+      { picks: ["Tests"], other: "" },
+    ],
+  ]);
+
+  // Previous goes back with the earlier pick kept.
+  await click(button(view.container, "Previous"));
+  assert.match(text(), /Which language\?/);
+  assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
+  await view.unmount();
+});
+
+void test("keyboard focus stays on the card's options when it moves to another question", async () => {
+  const view = await mount(<InputHarness sent={[]} />);
+  const go = button(view.container, "Go")!;
+  go.focus();
+  await click(go);
+  await pause(250);
+  assert.match(view.container.textContent ?? "", /Which checks\?/);
+  assert.ok(document.activeElement === button(view.container, "Lint"), "the auto-advance focuses the first option");
+  button(view.container, "Previous")!.focus();
+  await click(button(view.container, "Previous"));
+  assert.ok(document.activeElement === button(view.container, "Go"), "Previous focuses the picked option");
+  await click(button(view.container, "Next question"));
+  assert.ok(document.activeElement === button(view.container, "Lint"), "Next focuses the first option");
+  await view.unmount();
+});
+
+void test("a CLI question card picks with digit keys and has no dismiss", async () => {
+  const sent: AskAnswer[][] = [];
+  const view = await mount(<InputHarness sent={sent} />);
+  // A digit typed in a dialog over the chat is the dialog's key.
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  await React.act(async () => {
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  dialog.remove();
+  // In the app, a digit typed on a page button outside the chat is that page's key.
+  view.container.setAttribute("data-agent-chat", "");
+  const pageButton = document.createElement("button");
+  document.body.append(pageButton);
+  await React.act(async () => {
+    pageButton.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  pageButton.remove();
+  // A digit typed anywhere in an approval card, as on its command box, is that card's key.
+  const approval = document.createElement("div");
+  approval.setAttribute("data-approval-card", "");
+  const detail = document.createElement("pre");
+  approval.append(detail);
+  view.container.append(approval);
+  await React.act(async () => {
+    detail.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  approval.remove();
+  // Another text field of the chat, as an approval's decline note, keeps its Option+digit.
+  const note = document.createElement("textarea");
+  view.container.append(note);
+  await React.act(async () => {
+    note.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "¡", code: "Digit1", altKey: true, bubbles: true }),
+    );
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  note.remove();
+  // In the composer, Option+digit picks, unless on a Mac it types a character ("#").
+  const composer = document.createElement("div");
+  composer.setAttribute("data-agent-composer", "");
+  const field = document.createElement("textarea");
+  composer.append(field);
+  view.container.append(composer);
+  Object.defineProperty(dom.window.navigator, "platform", { configurable: true, value: "MacIntel" });
+  const optionKey = (key: string) =>
+    new dom.window.KeyboardEvent("keydown", { key, code: "Digit1", altKey: true, bubbles: true });
+  await React.act(async () => {
+    field.dispatchEvent(optionKey("#"));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  // As T3 Code, Control+digit picks too on a Mac.
+  await React.act(async () => {
+    field.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true, bubbles: true }),
+    );
+  });
+  assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
+  await React.act(async () => {
+    field.dispatchEvent(optionKey("¡"));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "true");
+  composer.remove();
+  await pause(250);
+  await click(button(view.container, "Previous"));
+  await React.act(async () => {
+    document.body.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }),
+    );
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "true");
+  await pause(250);
+  assert.match(view.container.textContent ?? "", /Which checks\?/);
+  // As T3 Code, a CLI's question has no dismiss: the CLI would take a dismiss as an empty answer.
+  assert.equal(view.container.querySelectorAll("header button, section > div:first-child > button").length, 1);
+  assert.deepEqual(sent, []);
+  await view.unmount();
+});
+
+const twoPicks: UserInputRequestPayload = {
+  requestId: "q2",
+  questions: [
+    request.questions[0]!,
+    { ...request.questions[0]!, id: "lang2", question: "Which second language?" },
+  ],
+};
+
+void test("a pending auto-advance stops on Previous and on a composer answer", async () => {
+  const sent: AskAnswer[][] = [];
+  let answerFromComposer!: (other: string) => void;
+  function Harness() {
+    const blank = { picks: [], other: "" };
+    const [state, setState] = React.useState({ answers: [blank, blank] as AskAnswer[], step: 0 });
+    answerFromComposer = (other) =>
+      setState((s) => ({
+        ...s,
+        answers: s.answers.map((a, i) => (i === s.step ? { picks: [], other } : a)),
+      }));
+    return (
+      <UserInputCard
+        request={twoPicks}
+        answers={state.answers}
+        step={state.step}
+        onChange={(answers, step) => setState({ answers, step })}
+        onSubmit={(a) => sent.push(a)}
+        />
+    );
+  }
+  const view = await mount(<Harness />);
+  const text = () => view.container.textContent ?? "";
+
+  // A composer answer during the wait keeps the card on its question.
+  await click(button(view.container, "Python"));
+  await React.act(async () => answerFromComposer("Rust"));
+  await pause(250);
+  assert.match(text(), /Which language\?/);
+  assert.match(text(), /Rust/);
+
+  // Previous during the wait does not submit the old answers.
+  await click(button(view.container, "Next question"));
+  assert.match(text(), /Which second language\?/);
+  await click(button(view.container, "Go"));
+  await click(button(view.container, "Previous"));
+  await pause(250);
+  assert.deepEqual(sent, []);
+  assert.match(text(), /Which language\?/);
+  await view.unmount();
+});
+
+void test("a CLI question card takes the page's direction, so a collapsed card keeps its RTL layout", async () => {
+  const view = await mount(<InputHarness sent={[]} />);
+  const card = view.container.querySelector("[data-testid=user-input-card]");
+  assert.ok(card);
+  // `dir="auto"` on the card would resolve to LTR when only "·" and "1/2" are left to read.
+  assert.equal(card.hasAttribute("dir"), false);
+  await view.unmount();
+});
+
+void test("the to-do explanation takes the direction of its own text", async () => {
+  const view = await mount(
+    <parts.CliTurnParts
+      message={{
+        role: "assistant",
+        content: "",
+        todos: { explanation: "Tests first", steps: [{ step: "Read", status: "in_progress" }] },
+      }}
+    />,
+  );
+  await click(view.container.querySelector("button[aria-expanded]"));
+  const explanation = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Tests first");
+  assert.equal(explanation?.getAttribute("dir"), "auto");
+  await view.unmount();
+});
+
+void test("a CLI question with no header or text is worded in the viewer's language", async () => {
+  const view = await mount(
+    <UserInputCard
+      request={{ requestId: "r", questions: [{ id: "q", question: "", header: "", options: [], multiSelect: false }] }}
+      answers={[{ picks: [], other: "" }]}
+      step={0}
+      onChange={() => {}}
+      onSubmit={() => {}}
+    />,
+  );
+  const text = view.container.textContent ?? "";
+  assert.match(text, /The CLI asks/);
+  assert.match(text, /Choose an answer/);
+  await view.unmount();
+});

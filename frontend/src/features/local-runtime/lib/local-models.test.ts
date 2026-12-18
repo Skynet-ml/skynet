@@ -29,7 +29,10 @@ const {
   MENU_GROUP_LABELS,
   menuModelGroup,
   otherSidePick,
+  HOST_CLI_PROVIDERS,
+  hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliProvider,
   isHostCliModelId,
   isOpenRouterModelId,
   replacedPickEffort,
@@ -41,19 +44,11 @@ const {
   webMenuModels,
 } = await import("./local-models.ts");
 const {
-  CLI_PROVIDERS,
-  isCliProvider,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,
   subscriptionPick,
 } = await import("../../../shared/lib/cli-providers.ts");
-
-test("Droid is not a CLI choice, even when an older backend still reports it", () => {
-  assert.deepEqual(CLI_PROVIDERS, ["codex", "claude", "antigravity"]);
-  assert.equal(isCliProvider("droid"), false);
-  assert.equal(isCliProvider("antigravity"), true);
-});
 
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);
@@ -521,4 +516,110 @@ test("host CLI rows show the name from the CLI's own picker, not the slug", asyn
   ]);
   assert.equal(modelDisplayName("claude-code/claude-opus-5-5", rows), "Opus 5.5");
   assert.equal(modelDisplayName("codex-cli/gpt-6-luna", rows), "GPT-6 Luna");
+});
+
+test("every local CLI's model ids count as host CLI ids, by provider id", () => {
+  const ids = [
+    "claude-code",
+    "codex-cli",
+    "antigravity",
+    "gemini-cli",
+    "kiro",
+    "copilot",
+    "opencode",
+    "pi",
+    "muse",
+    "fx",
+  ];
+  assert.deepEqual(Object.keys(HOST_CLI_PROVIDERS), ids);
+  for (const id of ids) {
+    assert.equal(isHostCliModelId(`${id}/some-model`), true, id);
+    assert.equal(hostCliProvider(`${id}/some-model`), id);
+  }
+  assert.equal(HOST_CLI_PROVIDERS.copilot, "GitHub Copilot");
+  assert.equal(isHostCliModelId("cursor/some-model"), false);
+  // A public ACP registry agent the backend lists is a host CLI too.
+  assert.equal(hostCliProvider("acp:goose/default"), "acp:goose");
+  assert.equal(isHostCliModelId("acp:/default"), false);
+  assert.equal(isHostCliModelId("opencode"), false);
+  assert.equal(isHostCliModelId("toString/x"), false);
+  assert.equal(isHostCliModelId("openrouter/anthropic/claude-haiku-5.5"), false);
+  assert.equal(hostCliProvider(null), null);
+});
+
+test("two CLIs that offer one model name their CLI; a unique label stays as is", () => {
+  const rows = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+    { value: "copilot/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+    { value: "gemini-cli/gemini-4-pro", label: "Gemini 4 Pro", provider: "google", reasoning_efforts: [] },
+  ]);
+  assert.deepEqual(
+    rows.map((row) => row.display_name),
+    ["Opus 5.5 · Claude Code", "Opus 5.5 · GitHub Copilot", "Gemini 4 Pro"],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.is_default),
+    [true, false, false],
+  );
+});
+
+test("host CLI capabilities gate effort and fast mode, and an older backend keeps both", () => {
+  const rows = [
+    {
+      value: "codex-cli/gpt-6",
+      label: "GPT-6",
+      provider: "openai",
+      reasoning_efforts: ["low", "high"],
+      capabilities: ["effort", "fast_mode", "plan_mode"],
+    },
+    {
+      value: "pi/model",
+      label: "Pi model",
+      provider: "pi",
+      reasoning_efforts: ["low"],
+      capabilities: ["interrupt"],
+    },
+    { value: "kiro/model", label: "Kiro model", provider: "kiro", reasoning_efforts: ["low"] },
+  ];
+  const [codex, pi, kiro] = hostCliCatalog(rows);
+  assert.deepEqual(
+    [codex?.supports_thinking, codex?.reasoning_efforts, codex?.supports_fast],
+    [true, ["low", "high"], true],
+  );
+  assert.deepEqual([pi?.supports_thinking, pi?.reasoning_efforts, pi?.supports_fast], [false, [], false]);
+  assert.deepEqual([kiro?.supports_thinking, kiro?.reasoning_efforts, "supports_fast" in (kiro ?? {})], [
+    true,
+    ["low"],
+    false,
+  ]);
+  const caps = hostCliCapabilityMap(rows);
+  assert.deepEqual([...(caps.get("codex-cli/gpt-6") ?? [])], ["effort", "fast_mode", "plan_mode"]);
+  assert.equal(caps.has("kiro/model"), false);
+});
+
+test("the picker lists a registry agent and names a CLI by the backend's label", () => {
+  const rows = hostCliCatalog([
+    {
+      value: "acp:goose/default",
+      label: "Default",
+      provider: "acp:goose",
+      provider_label: "Goose",
+      reasoning_efforts: [],
+    },
+    { value: "acp:auggie/default", label: "Default", provider: "acp:auggie", provider_label: "Auggie", reasoning_efforts: [] },
+    { value: "pi/m", label: "M", provider: "pi", reasoning_efforts: [] },
+    { value: "fx/m", label: "M", provider: "fx", reasoning_efforts: [] },
+  ]);
+  assert.deepEqual(
+    rows.map((row) => row.display_name),
+    ["Default · Goose", "Default · Auggie", "M · Pi", "M · fx"],
+  );
+  // The Local side keeps the registry rows, so the menu shows them.
+  const { allModels } = webMenuModels(rows, null, true);
+  assert.deepEqual(
+    allModels.map((row) => row.value),
+    ["acp:goose/default", "acp:auggie/default", "pi/m", "fx/m"],
+  );
+  assert.equal(otherSidePick("acp:goose/default", "local"), false);
+  assert.equal(otherSidePick("acp:goose/default", "web"), true);
 });

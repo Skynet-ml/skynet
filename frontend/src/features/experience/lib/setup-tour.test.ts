@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { join } from "node:path";
 
 import { COLOR_THEMES } from "../../../shared/lib/color-theme.ts";
-import { INTAKE_LLM_PHASES } from "./intake.ts";
 import {
   SETUP_STOPS,
   THEME_OPTIONS,
@@ -13,6 +13,19 @@ import {
   resumeStopIndex,
   setupStops,
 } from "./setup-tour.ts";
+
+// intake.ts reads chat modes through the "@/" alias, which node cannot resolve alone.
+const chatModeUrl = new URL("../../../shared/lib/chat-mode.ts", import.meta.url).href;
+const messagesStub = `data:text/javascript,${encodeURIComponent("export const msg = (k) => k;")}`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@/shared/lib/chat-mode") return { shortCircuit: true, url: chatModeUrl };
+    if (specifier === "@/shared/lib/messages") return { shortCircuit: true, url: messagesStub };
+    return nextResolve(specifier, context);
+  },
+});
+
+const { INTAKE_LLM_PHASES } = await import("./intake.ts");
 
 const SRC = join(import.meta.dirname, "../../..");
 const CATALOG_DIR = join(SRC, "../../i18n/locales/ui");

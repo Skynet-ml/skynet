@@ -8,6 +8,7 @@ const stubs: Record<string, string> = {
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
   "@/shared/lib/thinking-segments": "export const parseThinkingRows = () => undefined;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({});",
+  "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = (...a) => fetch(...a);" +
     "export const hostedRunsAvailable = () => false; export const webPicked = () => false;",

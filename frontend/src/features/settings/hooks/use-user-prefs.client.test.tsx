@@ -29,7 +29,7 @@ const { createRoot } = await import("react-dom/client");
 const { toast } = await import("react-toastify");
 const { UserPrefsProvider, useUserPrefs } = await import("./use-user-prefs");
 const { PREF_KEYS } = await import("../lib/prefs");
-const { useTrustMode } = await import("@/features/agent-panel/hooks/use-trust-mode");
+const { useChatMode } = await import("@/features/agent-panel/hooks/use-chat-mode");
 
 let toasts: unknown[][] = [];
 toast.success = ((...args: unknown[]) => {
@@ -78,10 +78,10 @@ void test("setPref without quiet shows the saved toast once", async () => {
   await unmount();
 });
 
-void test("a trust click moves to the next mode and shows no toast", async () => {
-  const view: { current: ReturnType<typeof useTrustMode> | null } = { current: null };
+void test("a mode pick saves the mode and shows no toast", async () => {
+  const view: { current: ReturnType<typeof useChatMode> | null } = { current: null };
   function Harness() {
-    view.current = useTrustMode();
+    view.current = useChatMode();
     return null;
   }
   const root = createRoot(document.createElement("div"));
@@ -92,10 +92,10 @@ void test("a trust click moves to the next mode and shows no toast", async () =>
       </UserPrefsProvider>,
     ),
   );
-  assert.equal(view.current!.mode, "ask");
-  await React.act(async () => view.current!.next());
-  assert.equal(view.current!.mode, "auto_safe");
-  assert.equal(dom.window.localStorage.getItem(PREF_KEYS.agentTrustMode), JSON.stringify("auto_safe"));
+  assert.equal(view.current!.mode, "supervised");
+  await React.act(async () => view.current!.setMode("auto"));
+  assert.equal(view.current!.mode, "auto");
+  assert.equal(dom.window.localStorage.getItem(PREF_KEYS.agentTrustMode), JSON.stringify("auto"));
   assert.equal(toasts.length, 0);
   await React.act(async () => root.unmount());
 });

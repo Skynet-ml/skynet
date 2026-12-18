@@ -8,6 +8,7 @@ import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   type HostCliModel,
+  hostCliCapabilityMap,
   hostCliCatalog,
   isLocalModelRefusal,
   keyRetryDelayMs,
@@ -20,6 +21,7 @@ import {
 // The last host CLI list the local backend gave; the request path reads it
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
+let hostCliCaps = new Map<string, ReadonlySet<string>>();
 
 /** Load the signed-in host CLI's models; empty when it is missing or signed out. */
 async function loadHostCliModels(): Promise<CatalogModel[]> {
@@ -29,7 +31,24 @@ async function loadHostCliModels(): Promise<CatalogModel[]> {
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as { models: HostCliModel[] };
   hostCliRows = hostCliCatalog(body.models);
+  hostCliCaps = hostCliCapabilityMap(body.models);
   return hostCliRows;
+}
+
+/**
+ * What the host CLI behind `model` can do in a chat turn, from the last list
+ * the local backend gave; null for any other model or one with no list.
+ */
+export function hostCliCapabilities(model: string | null | undefined): ReadonlySet<string> | null {
+  return (model && hostCliCaps.get(model)) || null;
+}
+
+/**
+ * The host CLI model a Local-side turn of `pick` runs, as the chip shows it:
+ * the pick when the CLI list has it, else the list's first row.
+ */
+export function hostCliTurnModel(pick: string | null): string | null {
+  return hostCliRows?.length ? webAgentModel(pick, hostCliRows) : pick;
 }
 
 /**
@@ -79,7 +98,9 @@ export function localAgentEffort(
  * the account's own keys. The Local side lists the signed-in host CLI's
  * models, else the catalog's OpenRouter rows. `pick` is
  * the saved model, which keeps a listed pick in the shortlist. Hosted builds
- * get undefined and keep the catalog.
+ * get undefined and keep the catalog. `capabilities` maps each host CLI model
+ * to what its CLI can do in a chat turn; only the Local side gets it, and it
+ * changes when the list loads, so the gates it drives render again.
  */
 export function useLocalAgentMenuModels(
   pick: string | null,
@@ -89,6 +110,7 @@ export function useLocalAgentMenuModels(
   models: CatalogModel[] | undefined;
   allModels: CatalogModel[] | undefined;
   side: MenuSide | undefined;
+  capabilities?: ReadonlyMap<string, ReadonlySet<string>>;
 } {
   const local = isLocalMode();
   const [hostedModels, setHostedModels] = React.useState<CatalogModel[] | null>(
@@ -96,13 +118,16 @@ export function useLocalAgentMenuModels(
   );
   const [hostedTries, setHostedTries] = React.useState(0);
   const [cliModels, setCliModels] = React.useState<CatalogModel[] | null>(() => hostCliRows);
+  const [cliCaps, setCliCaps] = React.useState(() => hostCliCaps);
   React.useEffect(() => {
     if (!local || web) return;
     let active = true;
     // Each mount and switch to Local reloads it, so a new sign-in shows up.
     loadHostCliModels()
       .then((rows) => {
-        if (active) setCliModels(rows);
+        if (!active) return;
+        setCliModels(rows);
+        setCliCaps(hostCliCaps);
       })
       .catch(() => undefined);
     return () => {
@@ -132,8 +157,9 @@ export function useLocalAgentMenuModels(
     return {
       ...webMenuModels(cli ?? hostedModels, pick, openRouterOnly || !web),
       side: web ? "web" : "local",
+      ...(web ? {} : { capabilities: cliCaps }),
     };
-  }, [local, web, hostedModels, cliModels, pick, openRouterOnly]);
+  }, [local, web, hostedModels, cliModels, cliCaps, pick, openRouterOnly]);
 }
 
 /**

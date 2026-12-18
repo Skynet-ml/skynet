@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatchGeneralistEvent } from "./stream-events.ts";
+import { dispatchGeneralistEvent, storedNotices, storedTodos } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 
 type Call = [name: string, ...args: unknown[]];
@@ -39,6 +39,14 @@ function recorder(): { calls: Call[]; handlers: GeneralistAgentHandlers } {
       onCompactionError: record("compactionError"),
       onSteerApplied: record("steerApplied"),
       onMediaNotice: record("mediaNotice"),
+      onUserInputRequest: record("userInputRequest"),
+      onUserInputResolved: record("userInputResolved"),
+      onTodoUpdate: record("todoUpdate"),
+      onContextUsage: record("contextUsage"),
+      onCliCompaction: record("cliCompaction"),
+      onProviderNotice: record("providerNotice"),
+      onPromptSuggestions: record("promptSuggestions"),
+      onGoalUpdate: record("goalUpdate"),
     },
   };
 }
@@ -125,6 +133,39 @@ test("approval events reach their handlers", () => {
     ["pendingApproval", { id: "c2", tool: "delete_job", arguments: { id: "j" } }],
     ["approvalResolved", { id: "c2", tool: "delete_job", approved: true }],
   ]);
+});
+
+test("a CLI approval passes its kind, title and detail; an unknown kind drops", () => {
+  const native = {
+    id: "c3",
+    tool: "Bash",
+    arguments: {},
+    kind: "command",
+    title: "Run npm test",
+    detail: "npm test",
+    session_warning: "Runs without asking again",
+  };
+  assert.deepEqual(
+    dispatch([
+      ["pending_approval", native],
+      [
+        "pending_approval",
+        {
+          id: "c4",
+          tool: "x",
+          arguments: {},
+          kind: "bogus",
+          title: "",
+          detail: 3,
+          session_warning: "",
+        },
+      ],
+    ]),
+    [
+      ["pendingApproval", native],
+      ["pendingApproval", { id: "c4", tool: "x", arguments: {} }],
+    ],
+  );
 });
 
 test("conversation metadata reaches its handler", () => {
@@ -260,4 +301,260 @@ test("live command output reaches its tool row between tool_start and tool_end",
     ["toolOutput", { id: "c1", chunk: "tail\n", skipped: true }],
     ["toolEnd", { id: "c1", tool: "exec_command", status: "ok", result: "Output:\nbuilding\ntail\n" }],
   ]);
+});
+
+test("message_patch passes a local CLI's phase and parent id", () => {
+  const calls = dispatch([
+    ["message_patch", { chunk: "Reading files", phase: "commentary" }],
+    ["message_patch", { chunk: "Done", phase: "final", parent_id: "sub-1" }],
+    ["message_patch", { chunk: "x", phase: "other" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["message", "Reading files", { phase: "commentary" }],
+    ["message", "Done", { phase: "final", parentId: "sub-1" }],
+    ["message", "x"],
+  ]);
+});
+
+test("a patch that replaces earlier text passes how much it replaces", () => {
+  const calls = dispatch([
+    ["message_patch", { chunk: "Hi", replace: 5 }],
+    ["message_patch", { chunk: "", phase: "final", replace: 2 }],
+    ["message_patch", { chunk: "x", replace: -1 }],
+    ["reasoning_patch", { chunk: "Plan B", replace: 4 }],
+    ["reasoning_patch", { chunk: "y", replace: "3" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["message", "Hi", { replace: 5 }],
+    ["message", "", { phase: "final", replace: 2 }],
+    ["message", "x"],
+    ["reasoning", "Plan B", 4],
+    ["reasoning", "y"],
+  ]);
+});
+
+test("tool_start and tool_end carry kind, parent, changes and exit code", () => {
+  const calls = dispatch([
+    [
+      "tool_start",
+      { id: "c1", tool: "Bash", kind: "command", parent_id: "s1", arguments: { command: "ls" } },
+    ],
+    [
+      "tool_end",
+      {
+        id: "c1",
+        tool: "Bash",
+        status: "ok",
+        exit_code: 2,
+        changes: [
+          { path: "a.py", change: "update", diff: "@@ -1 +1 @@" },
+          { change: "add" },
+          { path: "b.py", change: "copy", diff: "", old_path: "a.py" },
+        ],
+      },
+    ],
+    ["tool_end", { id: "c2", tool: "Read", status: "ok", exit_code: "1" }],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "toolStart",
+      {
+        id: "c1",
+        tool: "Bash",
+        reason: "",
+        arguments: { command: "ls" },
+        kind: "command",
+        parentId: "s1",
+      },
+    ],
+    [
+      "toolEnd",
+      {
+        id: "c1",
+        tool: "Bash",
+        status: "ok",
+        result: undefined,
+        changes: [
+          { path: "a.py", change: "update", diff: "@@ -1 +1 @@" },
+          { path: "b.py", change: "copy", diff: "", oldPath: "a.py" },
+        ],
+        exitCode: 2,
+      },
+    ],
+    ["toolEnd", { id: "c2", tool: "Read", status: "ok", result: undefined }],
+  ]);
+});
+
+test("pending_approval passes the reason and a false session scope only", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "Bash", reason: "Needs network", session_scope: false }],
+    ["pending_approval", { id: "b", tool: "Bash", reason: "", session_scope: true }],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "pendingApproval",
+      { id: "a", tool: "Bash", arguments: {}, reason: "Needs network", session_scope: false },
+    ],
+    ["pendingApproval", { id: "b", tool: "Bash", arguments: {} }],
+  ]);
+});
+
+test("pending_approval keeps the CLI's known options and drops an empty list", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "x", options: ["accept", "bogus", "cancel"] }],
+    ["pending_approval", { id: "b", tool: "x", options: ["bogus"] }],
+  ]);
+  assert.deepEqual(calls, [
+    ["pendingApproval", { id: "a", tool: "x", arguments: {}, options: ["accept", "cancel"] }],
+    ["pendingApproval", { id: "b", tool: "x", arguments: {} }],
+  ]);
+});
+
+test("user_input_request keeps a question with no text, so the panel words it", () => {
+  const calls = dispatch([
+    ["user_input_request", { request_id: "r9", questions: [{ id: "q1", question: "", header: "" }] }],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "userInputRequest",
+      {
+        requestId: "r9",
+        questions: [{ id: "q1", question: "", header: "", options: [], multiSelect: false }],
+      },
+    ],
+  ]);
+});
+
+test("user_input_request keeps valid questions and drops empty requests", () => {
+  const calls = dispatch([
+    [
+      "user_input_request",
+      {
+        request_id: "r1",
+        questions: [
+          {
+            id: "q1",
+            question: "Which language?",
+            header: "Language",
+            options: [
+              { label: "Python", description: "Fast to write" },
+              { description: "no label" },
+            ],
+            multi_select: true,
+          },
+          { question: "no id" },
+        ],
+      },
+    ],
+    ["user_input_request", { request_id: "r2", questions: [] }],
+    ["user_input_resolved", { request_id: "r1" }],
+    ["user_input_resolved", {}],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "userInputRequest",
+      {
+        requestId: "r1",
+        questions: [
+          {
+            id: "q1",
+            question: "Which language?",
+            header: "Language",
+            options: [{ label: "Python", description: "Fast to write" }],
+            multiSelect: true,
+          },
+        ],
+      },
+    ],
+    ["userInputResolved", "r1"],
+  ]);
+});
+
+test("todo_update, context_usage, notices, suggestions and goals parse", () => {
+  const calls = dispatch([
+    [
+      "todo_update",
+      {
+        explanation: "Plan",
+        steps: [{ step: "Read", status: "completed" }, { step: "Fix", status: "odd" }, {}],
+      },
+    ],
+    [
+      "context_usage",
+      { used_tokens: 1200, context_window: 200000, cost_usd: null, output_tokens: "x" },
+    ],
+    [
+      "provider_notice",
+      { level: "warning", kind: "rate_limit", message: "Slow down", retry_in_s: 5 },
+    ],
+    ["provider_notice", { level: "loud", message: "" }],
+    ["prompt_suggestions", { suggestions: ["Run tests", " ", 3] }],
+    ["goal_update", { objective: "Ship it", status: "active" }],
+    ["goal_update", { status: "active" }],
+    ["goal_update", { objective: "", status: "cleared" }],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "todoUpdate",
+      {
+        explanation: "Plan",
+        steps: [
+          { step: "Read", status: "completed" },
+          { step: "Fix", status: "pending" },
+        ],
+      },
+    ],
+    [
+      "contextUsage",
+      {
+        usedTokens: 1200,
+        contextWindow: 200000,
+        inputTokens: null,
+        cachedInputTokens: null,
+        outputTokens: null,
+        costUsd: null,
+      },
+    ],
+    ["providerNotice", { level: "warning", kind: "rate_limit", message: "Slow down", retryInS: 5 }],
+    ["promptSuggestions", ["Run tests"]],
+    ["goalUpdate", { objective: "Ship it", status: "active" }],
+    ["goalUpdate", { objective: "", status: "cleared" }],
+  ]);
+});
+
+test("a CLI compaction goes to its own handler", () => {
+  const calls = dispatch([
+    ["compaction", { source: "cli", trigger: "auto", summary: "" }],
+    ["compaction", { summary: "s" }],
+  ]);
+  assert.deepEqual(calls, [
+    ["cliCompaction"],
+    ["compaction", { summary: "s" }],
+  ]);
+});
+
+test("a reload reads the stored notices with their arrival time, as the stream gave them", () => {
+  const stored = [
+    { level: "warning", kind: "retry", message: "Retrying", retry_in_s: 5, at: 100 },
+    { level: "odd", message: "Late" },
+    { level: "info", message: "" },
+    "junk",
+  ];
+  assert.deepEqual(storedNotices(stored, "Compacted"), [
+    { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
+    { level: "info", kind: "", message: "Late", retryInS: null },
+  ]);
+  assert.equal(storedNotices(null, "Compacted"), undefined);
+});
+
+test("a reload words a stored CLI compaction in the viewer's language and keeps the last to-do list", () => {
+  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], "Compacted"), [
+    { level: "info", kind: "compaction", message: "Compacted", retryInS: null, at: 5 },
+  ]);
+  assert.deepEqual(storedTodos({ explanation: "Done", steps: [{ step: "a", status: "completed" }, {}] }), {
+    explanation: "Done",
+    steps: [{ step: "a", status: "completed" }],
+  });
+  assert.equal(storedTodos({ steps: [] }), undefined);
+  assert.equal(storedTodos(null), undefined);
 });

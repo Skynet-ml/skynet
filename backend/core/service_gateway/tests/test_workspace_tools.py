@@ -204,7 +204,7 @@ async def test_validate_code_gets_a_column_mapping_on_a_repository_run() -> None
     tool = dspy.Tool(validate, name=VALIDATE_CODE_TOOL, desc="check", args={}, arg_types={}, arg_desc={})
     wrapped = _wrap_tool_with_approval(
         tool,
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -224,7 +224,7 @@ async def test_a_failed_workspace_read_ends_as_an_error_step(monkeypatch: pytest
         """Gate one tool the way a screen turn does, and record its events."""
         return _wrap_tool_with_approval(
             tool,
-            trust_mode="yolo",
+            trust_mode="full_access",
             registry=ApprovalRegistry(),
             emit=events.append,
             outer_loop=asyncio.get_running_loop(),
@@ -263,7 +263,7 @@ async def test_a_failed_workspace_write_or_edit_ends_as_an_error_step(monkeypatc
         """Gate one tool the way a screen turn does, and record its events."""
         return _wrap_tool_with_approval(
             tool,
-            trust_mode="yolo",
+            trust_mode="full_access",
             registry=ApprovalRegistry(),
             emit=events.append,
             outer_loop=asyncio.get_running_loop(),
@@ -441,7 +441,7 @@ def _repository_write(state: dict[str, Any], turn: _TurnAuthoringFlag) -> Any:
 
     return _wrap_tool_with_approval(
         dspy.Tool(update_wizard_state, name="update_wizard_state"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _e: None,
         outer_loop=asyncio.get_running_loop(),
@@ -1741,7 +1741,7 @@ async def test_setup_agent_reads_the_repository_and_writes_the_metric_itself(mon
         chat_history=[],
         user_message="Write the scorer.",
         # Ask mode would hold the write for the user's approval; that gate has its own tests.
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -2056,7 +2056,7 @@ async def test_a_draft_written_after_a_read_records_the_commit_it_read(monkeypat
     assert turn.wizard_patch["workspace_base"] == _HEAD
 
 
-@pytest.mark.parametrize(("trust_mode", "asks"), [("ask", True), ("auto_safe", False), ("yolo", False)])
+@pytest.mark.parametrize(("trust_mode", "asks"), [("supervised", True), ("auto", False), ("full_access", False)])
 def test_the_file_tools_and_wizard_writes_ask_only_in_ask_mode(trust_mode: str, asks: bool) -> None:
     """Ask mode gates the file tools and the screen's wizard writes (SKY-755); protected settings always ask."""
     assert generalist_module._needs_approval(WRITE_FILE_TOOL, trust_mode) is asks
@@ -2066,7 +2066,7 @@ def test_the_file_tools_and_wizard_writes_ask_only_in_ask_mode(trust_mode: str, 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("trust_mode", ["ask", "auto_safe", "yolo"])
+@pytest.mark.parametrize("trust_mode", ["supervised", "auto", "full_access"])
 async def test_a_screen_write_waits_for_approval_only_in_ask_mode(trust_mode: str) -> None:
     """In Ask mode a declined write changes nothing; in Auto-safe and YOLO it lands with no approval card."""
     events: list[dict[str, Any]] = []
@@ -2088,7 +2088,7 @@ async def test_a_screen_write_waits_for_approval_only_in_ask_mode(trust_mode: st
             break
         await asyncio.sleep(0.01)
     pending = [event["data"] for event in events if event["event"] == "pending_approval"]
-    if trust_mode == "ask":
+    if trust_mode == "supervised":
         assert len(pending) == 1
         assert pending[0]["arguments"]["path"] == "src/app.py"
         assert registry.resolve(pending[0]["id"], False)
@@ -2696,7 +2696,7 @@ async def test_a_setup_turn_runs_the_folder_shell_in_ask_mode_with_no_card(
         wizard_state=WizardState(**state),
         chat_history=[],
         user_message="Set x to 2.",
-        trust_mode="ask",
+        trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
         lm=lm,
@@ -2750,7 +2750,7 @@ async def test_a_folder_copy_that_cannot_open_keeps_the_attachment_shell(
         wizard_state=WizardState(**state),
         chat_history=[],
         user_message="Read my file.",
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=ApprovalRegistry(),
         emit=[].append,
         lm=lm,
@@ -2956,7 +2956,7 @@ async def test_the_stop_button_ends_a_folder_command_through_the_wrapped_tool(
     marker = f"sleep {500 + os.getpid() % 89}"
     tool = _wrap_tool_with_approval(
         _shell_tools(state, _TurnAuthoringFlag())["exec_command"],
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         outer_loop=asyncio.get_running_loop(),
@@ -3001,7 +3001,7 @@ async def test_folder_command_output_streams_while_it_runs_and_the_result_stays(
     events: list[tuple[float, dict[str, Any]]] = []
     tool = _wrap_tool_with_approval(
         _shell_tools(state, _TurnAuthoringFlag())["exec_command"],
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=ApprovalRegistry(),
         emit=lambda event: events.append((time.monotonic(), event)),
         outer_loop=asyncio.get_running_loop(),
@@ -3131,9 +3131,9 @@ async def test_the_folder_listings_leave_out_the_deleted_files_and_the_folders_t
 @pytest.mark.parametrize("name", [WRITE_SCRATCH_TOOL, EDIT_SCRATCH_TOOL, "set_environment"])
 def test_scratch_writes_and_environment_changes_ask_only_in_ask_mode(name: str) -> None:
     """A scratch file can reach the user's folder on a later pick, so Ask mode shows a card for it."""
-    assert _needs_approval(name, "ask") is True
-    assert _needs_approval(name, "auto_safe") is False
-    assert _needs_approval(name, "yolo") is False
+    assert _needs_approval(name, "supervised") is True
+    assert _needs_approval(name, "auto") is False
+    assert _needs_approval(name, "full_access") is False
 
 
 @pytest.mark.asyncio

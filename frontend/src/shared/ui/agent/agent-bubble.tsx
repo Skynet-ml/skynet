@@ -49,18 +49,26 @@ interface AgentBubbleProps {
    * written, so its closing outcome comes last, as in Codex.
    */
   afterContent?: React.ReactNode;
+  /** Shown before the answer while the turn runs too, such as a local CLI's to-do list. */
+  beforeAnswer?: React.ReactNode;
   className?: string;
 }
 
 type VisibleCall = { call: AgentToolCall; isRetry: boolean; index: number };
 
-/** A turn's calls minus failures a later retry replaced, each flagged if it is a retry. */
+/**
+ * A turn's calls minus failures a later retry replaced and a subagent's own
+ * calls, which show inside the subagent's row. Each is flagged if it is a retry.
+ */
 function visibleCalls(calls: readonly AgentToolCall[] | undefined): VisibleCall[] {
   if (!calls?.length) return [];
+  const ids = new Set(calls.map((c) => c.id));
   const result: VisibleCall[] = [];
   for (let i = 0; i < calls.length; i++) {
     const call = calls[i];
     if (!call) continue;
+    const parent = call.payload?.parentId;
+    if (typeof parent === "string" && parent !== call.id && ids.has(parent)) continue;
     if (call.status === "error") {
       const superseded = calls
         .slice(i + 1)
@@ -90,6 +98,7 @@ export function AgentBubble({
   allowLink,
   toolCallsBeforeContent = false,
   afterContent,
+  beforeAnswer,
   className,
 }: AgentBubbleProps) {
   const reduce = useReducedMotion();
@@ -117,7 +126,9 @@ export function AgentBubble({
     ? visibleToolCalls.filter(({ call }) => !isStepCall?.(call))
     : visibleToolCalls;
   const hasTools = cardCalls.length > 0 && Boolean(renderToolCall);
-  const hasText = msg.content.trim().length > 0;
+  // A plan-mode turn with no other text replies with its plan, which already shows as the plan card.
+  const repeatsPlan = msg.proposedPlan === true && msg.content.trim() === msg.plan?.trim();
+  const hasText = !repeatsPlan && msg.content.trim().length > 0;
   const hasThinking = thinking.length > 0;
   const withHistory = Boolean(renderToolCall && isStepCall);
   // With a history, a card call (the coding tool) is activity too; without
@@ -126,7 +137,8 @@ export function AgentBubble({
   const hasActivity =
     hasThinking || (withHistory ? visibleToolCalls.length > 0 : stepCalls.length > 0);
 
-  const plan = msg.plan?.trim();
+  // A proposed plan shows as its own card after the turn (afterContent), as in T3 Code.
+  const plan = msg.proposedPlan ? undefined : msg.plan?.trim();
   const renderAnswer = (content: string, live = false) => (
     <div className="text-sm leading-relaxed text-foreground">
       <React.Suspense fallback={<span className="whitespace-pre-wrap">{content}</span>}>
@@ -156,7 +168,7 @@ export function AgentBubble({
       durationMs: m.stats?.durationMs,
     }));
     const hasTurn = turnStreaming || hasActivity || Boolean(plan) || earlierTurns.length > 0;
-    if (!hasTurn && !hasText && !afterContent) return null;
+    if (!hasTurn && !hasText && !afterContent && !beforeAnswer) return null;
     return (
       // Codex's 16px item gap between the turn's activity and its answer.
       <div className={cn("flex w-full min-w-0 flex-col gap-4", className)}>
@@ -178,13 +190,14 @@ export function AgentBubble({
             earlier={earlierTurns}
           />
         )}
+        {beforeAnswer}
         {answer}
         {afterContent}
       </div>
     );
   }
 
-  if (!hasTools && !hasText && !hasActivity && !plan) return null;
+  if (!hasTools && !hasText && !hasActivity && !plan && !beforeAnswer) return null;
   const toolCalls = hasTools && renderToolCall && (
     <div className="flex flex-col gap-1.5">
       {cardCalls.map(({ call, isRetry }) => (
@@ -218,6 +231,7 @@ export function AgentBubble({
         <ThinkingSection key={i} thinking={t} compact />
       ))}
       {toolCallsBeforeContent && toolCalls}
+      {beforeAnswer}
       {answer}
       {!toolCallsBeforeContent && toolCalls}
       {afterContent}

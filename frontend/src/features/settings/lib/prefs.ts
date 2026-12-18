@@ -1,14 +1,14 @@
 import type { ModelConfig } from "@/shared/types/api";
 import { storedOptimizerChoice, type OptimizerChoice } from "@/shared/types/unified-run";
+import { LEGACY_CHAT_MODES, type ChatMode, type LegacyTrustMode } from "@/shared/lib/chat-mode";
 
 type CodeAssistDefault = "auto" | "manual";
 type SplitModeDefault = "auto" | "manual";
-type TrustModeDefault = "ask" | "auto_safe" | "yolo";
 
 export interface UserPrefs {
   wizardCodeAssist: CodeAssistDefault;
   wizardSplitMode: SplitModeDefault;
-  agentTrustMode: TrustModeDefault;
+  agentTrustMode: ChatMode | LegacyTrustMode;
   // The Mac app's last composer pick that a message used (agent panel):
   // a model id, or null for the catalog's default. New
   // conversations start on it; see composerSeed.
@@ -80,7 +80,7 @@ export const PREF_KEYS: Record<keyof UserPrefs, string> = {
 export const DEFAULT_PREFS: UserPrefs = {
   wizardCodeAssist: "auto",
   wizardSplitMode: "auto",
-  agentTrustMode: "ask",
+  agentTrustMode: "supervised",
   // The backend runs the catalog's best-value default, which moves with
   // live prices and benchmarks.
   composerModel: null,
@@ -106,6 +106,9 @@ export function readPref<K extends keyof UserPrefs>(key: K): UserPrefs[K] {
     // A saved default can name a retired DSPy optimizer; it reads as Auto.
     if (key === "optimizerEngine")
       return (storedOptimizerChoice(value) ?? DEFAULT_PREFS.optimizerEngine) as UserPrefs[K];
+    // A saved trust mode from before SKY-1293 reads as its new mode.
+    if (key === "agentTrustMode" && typeof value === "string" && Object.hasOwn(LEGACY_CHAT_MODES, value))
+      return LEGACY_CHAT_MODES[value as LegacyTrustMode] as UserPrefs[K];
     return value as UserPrefs[K];
   } catch {
     return DEFAULT_PREFS[key];
