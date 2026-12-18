@@ -66,10 +66,13 @@ def _cert(
         .not_valid_before(now - dt.timedelta(hours=1))
         .not_valid_after(now + dt.timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
-        # Python 3.13 verifies with VERIFY_X509_STRICT, which needs these key identifiers.
+        # Python 3.13 verifies with VERIFY_X509_STRICT. It needs key identifiers, and key usage on a CA.
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False)
     )
+    if issuer is not None:
+        builder = builder.add_extension(
+            x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False
+        )
     if ca:
         builder = builder.add_extension(
             x509.KeyUsage(
