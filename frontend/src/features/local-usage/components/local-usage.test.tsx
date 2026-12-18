@@ -15,6 +15,8 @@ import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { resetLogoutsForTests } from "../lib/logout-store";
 import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
+import type { TokenReport } from "../lib/token-usage";
+import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
   SIGN_IN_POLL_MS,
   afterSignOut,
@@ -79,28 +81,122 @@ const render = (props: Partial<React.ComponentProps<typeof LocalCliUsageView>>) 
     </TooltipProvider>,
   );
 
+/** The markup of one CLI's section on the page, or "" when the page has none. */
+const part = (html: string, cli: string) =>
+  new JSDOM(html).window.document.querySelector(`[data-usage-cli="${cli}"]`)?.outerHTML ?? "";
+
+const bucket = (provider: string, model: string, day: string, cost: number, input: number) => ({
+  day,
+  provider,
+  model,
+  totals: {
+    uncached_input_tokens: input,
+    cached_input_tokens: 0,
+    cache_creation_tokens: 0,
+    output_tokens: 10,
+    reasoning_tokens: 0,
+  },
+  cost_usd: cost,
+  cache_savings_usd: 0,
+  category_cost_usd: { input: cost, cache_read: 0, cache_write: 0, output: 0 },
+  fast_cost_usd: 0,
+  ultrafast_cost_usd: 0,
+  speed_premium_usd: 0,
+  cost_source: "modelPriced" as const,
+  records: 1,
+  unpriced_records: 0,
+  unpriced_tokens: 0,
+  sessions: ["s1"],
+});
+
+const tokenReport: TokenReport = {
+  days: 7,
+  time_zone: "UTC",
+  resolution: "day",
+  since_day: "2026-11-01",
+  until_day: "2026-11-07",
+  buckets: [
+    bucket("claude", "claude-opus", "2026-11-03", 1.5, 1000),
+    bucket("pi", "pi-model", "2026-11-04", 0.25, 200),
+  ],
+  sessions: { claude: 1, pi: 1 },
+  sources: [],
+  pricing: { status: "ok", fetched_at: null, known_models: 1 },
+};
+
+const tokens = (over: Partial<TokenUsageState> = {}): TokenUsageState => ({
+  report: tokenReport,
+  loading: false,
+  failed: false,
+  days: 7,
+  onDays: () => {},
+  onRefresh: () => {},
+  ...over,
+});
+
 void describe("LocalCliUsageView", () => {
-  void it("shows only a percent bar for each window, session first, with no heading, totals, note or button", () => {
+  void it("shows a limit card for each window, session first, with what is left and no button", () => {
     const html = render({ report });
     assert.equal(html.match(/role="progressbar"/g)?.length, 2);
     assert.ok(html.indexOf("localUsage.window.5h") < html.indexOf("localUsage.window.7d"));
-    assert.match(html, /localUsage\.used/);
-    assert.match(html, /localUsage\.resets/);
-    assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh)/);
-    // The only buttons are the CLI toggle and the account info icon.
-    assert.doesNotMatch(
-      html,
-      /<button(?![^>]*(role="radio"|aria-label="localUsage\.accountInfo"))/,
-    );
+    assert.match(html, /localUsage\.left/);
+    assert.match(html, /localUsage\.resets(In|Now)/);
+    assert.doesNotMatch(html, /localUsage\.(title|intro|skynet|billingNote|refresh|page\.)/);
+    // Without the token report there is no page header, so the only buttons are the account info icons.
+    assert.doesNotMatch(html, /<button(?![^>]*aria-label="localUsage\.accountInfo")/);
   });
 
-  void it("toggles between Claude Code and Codex, with Claude Code first", () => {
+  void it("shows every CLI on one page, with no toggle, Claude Code first", () => {
     const html = render({ report });
-    assert.match(html, /role="radiogroup"/);
-    assert.ok(html.indexOf("subscription.cli.claude") < html.indexOf("subscription.cli.codex"));
-    const codex = render({ report, defaultCli: "codex" });
+    assert.doesNotMatch(html, /role="radiogroup"/);
+    assert.ok(html.indexOf('data-usage-cli="claude"') < html.indexOf('data-usage-cli="codex"'));
+    const codex = part(html, "codex");
     assert.doesNotMatch(codex, /role="progressbar"/);
     assert.match(codex, /localUsage\.unavailable/);
+  });
+
+  void it("shows the header, then cost and tokens in each CLI's section, and a section for a log-only CLI", () => {
+    const html = render({ report, tokens: tokens() });
+    assert.match(html, /localUsage\.page\.title/);
+    assert.match(html, /aria-label="localUsage\.page\.refresh"/);
+    assert.match(
+      html,
+      /role="radiogroup"[^>]*aria-label="localUsage\.period\.label"|aria-label="localUsage\.period\.label"[^>]*role="radiogroup"/,
+    );
+    const claude = part(html, "claude");
+    assert.ok(claude.indexOf("localUsage.limits") < claude.indexOf("localUsage.chart.dailyCost"));
+    assert.ok(
+      claude.indexOf("localUsage.chart.dailyCost") < claude.indexOf("localUsage.chart.dailyTokens"),
+    );
+    assert.match(claude, /claude-opus/);
+    assert.match(claude, /\$1\.50/);
+    // Codex has limits but no record in the period.
+    assert.match(part(html, "codex"), /localUsage\.empty/);
+    // Pi has no sign-in and no limits, only its logs.
+    const pi = part(html, "pi");
+    assert.match(pi, />Pi</);
+    assert.match(pi, /pi-model/);
+    assert.doesNotMatch(pi, /localUsage\.limits|role="progressbar"/);
+    assert.ok(html.indexOf('data-usage-cli="codex"') < html.indexOf('data-usage-cli="pi"'));
+  });
+
+  void it("says when the token report fails or the prices are offline", () => {
+    assert.match(
+      render({ report, tokens: tokens({ report: null, failed: true }) }),
+      /localUsage\.tokens\.loadFailed/,
+    );
+    assert.match(
+      render({ report, tokens: tokens({ report: null, loading: true }) }),
+      /localUsage\.tokens\.loading/,
+    );
+    const offline = {
+      ...tokenReport,
+      pricing: { status: "unavailable", fetched_at: null, known_models: 0 },
+    };
+    assert.match(
+      render({ report, tokens: tokens({ report: offline }) }),
+      /localUsage\.pricesOffline/,
+    );
   });
 
   void it("asks the user to sign in when the backend could not refresh the sign-in", () => {
@@ -111,13 +207,15 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows the connect terminal in place of the usage for a signed-out CLI when connect is on", () => {
     for (const cli of ["claude", "codex"] as const) {
-      const html = render({
-        report: withQuota(cli, { status: "reconnect", windows: [] }),
-        defaultCli: cli,
-        connect: true,
-      });
+      const html = part(
+        render({
+          report: withQuota(cli, { status: "reconnect", windows: [] }),
+          connect: true,
+        }),
+        cli,
+      );
       assert.match(html, /aria-label="localUsage\.terminal\.label"/);
-      // The switcher already picked the CLI, so the terminal offers only that one.
+      // The section already names the CLI, so the terminal offers only that one.
       assert.match(html, new RegExp(`data-cli="${cli}"`));
       assert.doesNotMatch(html, /id="cli-terminal-/);
       assert.doesNotMatch(html, /localUsage\.reconnect/);
@@ -125,7 +223,7 @@ void describe("LocalCliUsageView", () => {
     }
   });
 
-  void it("shows sign-out in a signed-in tab and the connect terminal in a signed-out tab, for every CLI", () => {
+  void it("shows sign-out in a signed-in section and the connect terminal in a signed-out one, for every CLI", () => {
     const wiring = { onSignOut: () => Promise.resolve("signed_out" as const), connect: true };
     for (const cli of ["claude", "codex", "antigravity"] as const) {
       const entry = (status: "ok" | "reconnect"): CliUsageReport => ({
@@ -139,10 +237,10 @@ void describe("LocalCliUsageView", () => {
           },
         ],
       });
-      const signedIn = render({ report: entry("ok"), defaultCli: cli, ...wiring });
+      const signedIn = render({ report: entry("ok"), ...wiring });
       assert.match(signedIn, /aria-label="localUsage\.signOut"/);
       assert.doesNotMatch(signedIn, /localUsage\.terminal\.label/);
-      const signedOut = render({ report: entry("reconnect"), defaultCli: cli, ...wiring });
+      const signedOut = render({ report: entry("reconnect"), ...wiring });
       assert.match(signedOut, /localUsage\.terminal\.label/);
       assert.doesNotMatch(signedOut, /aria-label="localUsage\.signOut"/);
     }
@@ -150,18 +248,17 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows no sign-out button when sign-out is not wired, or the status is unknown", () => {
     assert.doesNotMatch(render({ report }), /aria-label="localUsage\.signOut"/);
-    const unknown = render({
-      report,
-      defaultCli: "codex",
-      onSignOut: () => Promise.resolve("signed_out" as const),
-    });
+    const unknown = part(
+      render({
+        report,
+        onSignOut: () => Promise.resolve("signed_out" as const),
+      }),
+      "codex",
+    );
     assert.doesNotMatch(unknown, /aria-label="localUsage\.signOut"/);
   });
 
   void it("lists Antigravity third and shows its sign-in line and quota", () => {
-    const html = render({ report });
-    assert.ok(html.indexOf("subscription.cli.codex") < html.indexOf("subscription.cli.antigravity"));
-    assert.match(html, /aria-label="subscription\.cli\.antigravity"/);
     const agy: CliUsageReport = {
       ...report,
       clis: [
@@ -174,23 +271,35 @@ void describe("LocalCliUsageView", () => {
         },
       ],
     };
-    const signedOut = render({ report: agy, defaultCli: "antigravity" });
-    assert.match(signedOut, /localUsage\.reconnect/);
+    const signedOut = render({ report: agy });
+    assert.ok(
+      signedOut.indexOf('data-usage-cli="codex"') <
+        signedOut.indexOf('data-usage-cli="antigravity"'),
+    );
+    assert.match(part(signedOut, "antigravity"), /localUsage\.reconnect/);
     // agy signs in through its ACP server, so it gets the same connect terminal as the other CLIs.
-    const wired = render({ report: agy, defaultCli: "antigravity", connect: true });
+    const wired = part(render({ report: agy, connect: true }), "antigravity");
     assert.match(wired, /data-cli="antigravity"/);
     assert.doesNotMatch(wired, /localUsage\.reconnect/);
-    const ok = render({
-      report: {
-        ...agy,
-        clis: agy.clis.map((entry) =>
-          entry.cli === "antigravity"
-            ? { ...entry, quota: { status: "ok", windows: [{ window: "5h", used_percent: 40, resets_at: null }] } }
-            : entry,
-        ),
-      },
-      defaultCli: "antigravity",
-    });
+    const ok = part(
+      render({
+        report: {
+          ...agy,
+          clis: agy.clis.map((entry) =>
+            entry.cli === "antigravity"
+              ? {
+                  ...entry,
+                  quota: {
+                    status: "ok",
+                    windows: [{ window: "5h", used_percent: 40, resets_at: null }],
+                  },
+                }
+              : entry,
+          ),
+        },
+      }),
+      "antigravity",
+    );
     assert.equal(ok.match(/role="progressbar"/g)?.length, 1);
   });
 
@@ -211,11 +320,17 @@ void describe("LocalCliUsageView", () => {
     assert.notEqual(text("he"), text("en"));
   });
 
-  void it("shows the CLI toggle as icons, with each CLI name for screen readers", () => {
+  void it("names each CLI section with a heading", () => {
     const html = render({ report });
-    assert.match(html, /aria-label="subscription\.cli\.claude"/);
-    assert.match(html, /aria-label="subscription\.cli\.codex"/);
-    assert.doesNotMatch(html, /<span class="truncate">subscription\.cli/);
+    assert.match(
+      part(html, "claude"),
+      /<h3 id="local-usage-claude"[^>]*>subscription\.cli\.claude<\/h3>/,
+    );
+    assert.match(
+      part(html, "codex"),
+      /<h3 id="local-usage-codex"[^>]*>subscription\.cli\.codex<\/h3>/,
+    );
+    assert.match(html, /aria-labelledby="local-usage-claude"/);
   });
 
   void it("puts the signed-in account behind an info icon, not in the page text", () => {
@@ -235,7 +350,7 @@ void describe("LocalCliUsageView", () => {
       windows: { "5h": zero, "7d": zero },
       quota: { status: "ok", windows: [] },
     };
-    const agyHtml = render({ report: { ...report, clis: [agy] }, defaultCli: "antigravity" });
+    const agyHtml = render({ report: { ...report, clis: [agy] } });
     assert.match(agyHtml, /aria-label="localUsage\.accountInfo"/);
     assert.doesNotMatch(render({ report: null }), /localUsage\.accountInfo/);
     // A signed-out CLI has no account to describe.
@@ -259,7 +374,6 @@ void describe("LocalCliUsageView", () => {
     assert.match(claude, /Opus/);
     assert.doesNotMatch(claude, /localUsage\.(extras|creditsLeft|reset\.)/);
     const codex = render({
-      defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 40, resets_at: null }],
@@ -279,7 +393,6 @@ void describe("LocalCliUsageView", () => {
   void it("offers the Codex reset as an icon button named for screen readers", () => {
     const onCodexReset = async () => "reset" as const;
     const html = render({
-      defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [{ window: "7d", used_percent: 100, resets_at: null }],
@@ -290,7 +403,6 @@ void describe("LocalCliUsageView", () => {
     assert.match(html, /data-size="icon-sm"[^>]*aria-label="localUsage\.reset\.use"|aria-label="localUsage\.reset\.use"[^>]*data-size="icon-sm"/);
     assert.match(html, /localUsage\.reset\.note/);
     const none = render({
-      defaultCli: "codex",
       report: withQuota("codex", {
         status: "ok",
         windows: [],
@@ -315,7 +427,10 @@ void describe("LocalCliUsageView", () => {
   });
 
   void it("says when the CLI's answer has a format it cannot read", () => {
-    const html = render({ report: withQuota("claude", { status: "unknown", windows: [] }) });
+    const html = part(
+      render({ report: withQuota("claude", { status: "unknown", windows: [] }) }),
+      "claude",
+    );
     assert.match(html, /localUsage\.unknown/);
     assert.doesNotMatch(html, /localUsage\.unavailable/);
     // An unreadable answer does not say whether the CLI is signed in.
@@ -421,7 +536,8 @@ const inDom = async (
   steps: (page: {
     show: (props: ViewProps) => Promise<void>;
     mount: (node: React.ReactNode) => Promise<void>;
-    click: (text: string) => Promise<void>;
+    /** Click the button named `text`, inside `cli`'s section when given. */
+    click: (text: string, cli?: string) => Promise<void>;
     container: HTMLElement;
   }) => Promise<void>,
 ) => {
@@ -483,13 +599,10 @@ const inDom = async (
         act(async () => {
           root.render(<TooltipProvider>{node}</TooltipProvider>);
         }),
-      click: async (text) => {
-        const target = [...document.querySelectorAll("button")].find(
-          // A connect tab's name also says the CLI's state, as in "Codex: signed in".
-          (item) =>
-            item.textContent === text ||
-            item.getAttribute("aria-label") === text ||
-            item.getAttribute("aria-label")?.startsWith(`${text}: `),
+      click: async (text, cli) => {
+        const scope = cli ? document.querySelector(`[data-usage-cli="${cli}"]`) : document;
+        const target = [...(scope?.querySelectorAll("button") ?? [])].find(
+          (item) => item.textContent === text || item.getAttribute("aria-label") === text,
         );
         assert.ok(target, `no ${text} button`);
         await act(async () => {
@@ -520,7 +633,7 @@ void describe("Sign out", () => {
       await show({ onSignOut });
       await click("localUsage.signOut");
       assert.deepEqual(calls, ["claude"]);
-      assert.equal(document.querySelector('[role="dialog"]'), null);
+      assert.ok(document.querySelector('[role="dialog"]') === null);
       assert.match(container.innerHTML, /localUsage\.signOutFailed(?!Tui)/);
       assert.doesNotMatch(container.innerHTML, /signOutFailedTui/);
     });
@@ -539,24 +652,24 @@ void describe("Sign out", () => {
     });
   });
 
-  void it("keeps a failed sign-out note on its own CLI tab", async () => {
+  void it("keeps a failed sign-out note in its own CLI section", async () => {
     await inDom(async ({ show, click, container }) => {
       await show({
         report: withQuota("codex", { status: "ok", windows: [] }),
         onSignOut: () => Promise.resolve("error" as const),
       });
-      await click("localUsage.signOut");
-      assert.match(container.innerHTML, /localUsage\.signOutFailed/);
-      await click("Codex");
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
+      await click("localUsage.signOut", "claude");
+      const section = (cli: string) => container.querySelector(`[data-usage-cli="${cli}"]`)!;
+      assert.match(section("claude").innerHTML, /localUsage\.signOutFailed/);
+      assert.doesNotMatch(section("codex").innerHTML, /localUsage\.signOutFailed/);
       assert.ok(
-        container.querySelector('[aria-label="localUsage.signOut"]'),
+        section("codex").querySelector('[aria-label="localUsage.signOut"]'),
         "Codex shows its own sign-out button",
       );
     });
   });
 
-  void it("drops a late sign-out result after the user leaves the tab and comes back", async () => {
+  void it("keeps only the CLI that signs out busy, and shows its late result", async () => {
     let finish: (status: "error") => void = () => {};
     const calls: string[] = [];
     const onSignOut = (cli: string) => {
@@ -567,17 +680,18 @@ void describe("Sign out", () => {
     };
     await inDom(async ({ show, click, container }) => {
       await show({ report: withQuota("codex", { status: "ok", windows: [] }), onSignOut });
-      await click("localUsage.signOut");
-      await click("Codex");
-      await click("Claude Code");
-      const button = container.querySelector('[aria-label="localUsage.signOut"]');
-      assert.ok(button?.hasAttribute("disabled"), "the running sign-out keeps its CLI busy");
+      await click("localUsage.signOut", "claude");
+      const button = (cli: string) =>
+        container.querySelector(`[data-usage-cli="${cli}"] [aria-label="localUsage.signOut"]`);
+      assert.ok(
+        button("claude")?.hasAttribute("disabled"),
+        "the running sign-out keeps its CLI busy",
+      );
+      assert.ok(!button("codex")?.hasAttribute("disabled"), "the other CLI stays free");
       await React.act(async () => finish("error"));
       assert.deepEqual(calls, ["claude"]);
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
-      assert.ok(
-        !container.querySelector('[aria-label="localUsage.signOut"]')?.hasAttribute("disabled"),
-      );
+      assert.match(container.innerHTML, /localUsage\.signOutFailed/);
+      assert.ok(!button("claude")?.hasAttribute("disabled"));
     });
   });
 
@@ -591,7 +705,6 @@ void describe("Sign out", () => {
     await inDom(async ({ show, click, container }) => {
       await show({
         report: { ...report, clis: [agy] },
-        defaultCli: "antigravity",
         onSignOut: () => Promise.resolve("error" as const),
       });
       await click("localUsage.signOut");
@@ -671,8 +784,11 @@ void describe("useLocalCliUsage", () => {
 // Last in the file: the panel's reads set the hook's shared last report, which the test above expects empty.
 void describe("LocalCliUsagePanel sign-out", () => {
   type Page = {
-    click: (text: string) => Promise<void>;
+    /** Click the button named `text` in `cli`'s section (default: the panel's CLI). */
+    click: (text: string, cli?: CliProvider) => Promise<void>;
     container: HTMLElement;
+    /** The section of `cli` (default: the panel's CLI). */
+    section: (cli?: CliProvider) => Element;
     /** Start a usage read now, as a window focus does. */
     readNow: () => Promise<void>;
     /** Keep the next usage reads open until `releaseReads`. */
@@ -680,11 +796,11 @@ void describe("LocalCliUsagePanel sign-out", () => {
     releaseReads: () => Promise<void>;
     /** Answer the logout of `which` (default: the panel's CLI). */
     answerLogout: (status: "signed_out" | "error", which?: CliProvider) => Promise<void>;
-    /** Close the panel and open it again on the same tab, as reopening Settings does. */
+    /** Close the panel and open it again, as reopening Settings does. */
     remount: () => Promise<void>;
   };
 
-  /** Mount the panel on `cli`'s tab against a fake backend whose logout answers only when the test says so. */
+  /** Mount the panel, acting on `cli`'s section, against a fake backend whose logout answers only when the test says so. */
   const withPanel = async (cli: CliProvider, steps: (page: Page) => Promise<void>) => {
     const realFetch = globalThis.fetch;
     // Every CLI starts signed in, so each one shows a sign-out button.
@@ -710,6 +826,10 @@ void describe("LocalCliUsagePanel sign-out", () => {
         const signedIn = usage.clis.find((item) => String(input).includes(`/${item.cli}/`))?.quota.status === "ok";
         return Promise.resolve(new Response(JSON.stringify({ status: signedIn ? "signed_in" : "signed_out" }), { status: 200 }));
       }
+      // The cost and token read answers at once with no report, and never waits with the usage reads.
+      if (String(input).includes("/local/cli-usage/tokens")) {
+        return Promise.resolve(new Response("{}", { status: 404 }));
+      }
       // A read answers with the backend state at its start, as the real backend does.
       const body = JSON.stringify(usage);
       const queue = held;
@@ -731,12 +851,12 @@ void describe("LocalCliUsagePanel sign-out", () => {
         const open = async () => {
           await mount(<LocalCliUsagePanel />);
           await act(async () => {});
-          await click(`subscription.cli.${cli}`);
         };
         await open();
         await steps({
-          click,
+          click: (text, which = cli) => click(text, which),
           container,
+          section: (which = cli) => container.querySelector(`[data-usage-cli="${which}"]`)!,
           readNow: () =>
             act(async () => {
               window.dispatchEvent(new window.Event("focus"));
@@ -798,25 +918,28 @@ void describe("LocalCliUsagePanel sign-out", () => {
     });
 
     void it(`shows ${cli} signed in again with the failure note when the logout fails`, async () => {
-      await withPanel(cli, async ({ click, container, readNow, holdReads, answerLogout }) => {
-        await click("localUsage.signOut");
-        await readNow();
-        assert.match(container.innerHTML, /localUsage\.signedOut/);
-        holdReads();
-        await answerLogout("error");
-        assert.doesNotMatch(container.innerHTML, /localUsage\.signedOut/);
-        // Claude and Codex name their logout command; Antigravity has none, so it names its sign-in.
-        assert.match(
-          container.innerHTML,
-          cli === "antigravity"
-            ? /localUsage\.signOutFailedTui/
-            : /localUsage\.signOutFailed(?!Tui)/,
-        );
-        assert.ok(
-          container.querySelector('[aria-label="localUsage.signOut"]'),
-          "the sign-out button is back",
-        );
-      });
+      await withPanel(
+        cli,
+        async ({ click, container, section, readNow, holdReads, answerLogout }) => {
+          await click("localUsage.signOut");
+          await readNow();
+          assert.match(container.innerHTML, /localUsage\.signedOut/);
+          holdReads();
+          await answerLogout("error");
+          assert.doesNotMatch(container.innerHTML, /localUsage\.signedOut/);
+          // Claude and Codex name their logout command; Antigravity has none, so it names its sign-in.
+          assert.match(
+            container.innerHTML,
+            cli === "antigravity"
+              ? /localUsage\.signOutFailedTui/
+              : /localUsage\.signOutFailed(?!Tui)/,
+          );
+          assert.ok(
+            section().querySelector('[aria-label="localUsage.signOut"]'),
+            "the sign-out button is back",
+          );
+        },
+      );
     });
   }
 
@@ -831,7 +954,11 @@ void describe("LocalCliUsagePanel sign-out", () => {
       await readNow();
       assert.match(container.innerHTML, /localUsage\.signedOut/);
       await answerLogout("signed_out");
-      assert.match(container.innerHTML, /data-cli="codex"/, "the terminal offers the tab's CLI again");
+      assert.match(
+        container.innerHTML,
+        /data-cli="codex"/,
+        "the terminal offers the section's CLI again",
+      );
       assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
     });
   });
@@ -849,35 +976,32 @@ void describe("LocalCliUsagePanel sign-out", () => {
     });
   });
 
-  void it("shows a late failed logout on the tab, and drops it when the user leaves the tab", async () => {
-    await withPanel("claude", async ({ click, container, answerLogout }) => {
+  void it("shows a failed logout only in its own CLI's section", async () => {
+    await withPanel("claude", async ({ click, section, answerLogout }) => {
       await click("localUsage.signOut");
-      await click("subscription.cli.codex");
-      await click("subscription.cli.claude");
       await answerLogout("error");
-      assert.match(container.innerHTML, /localUsage\.signOutFailed(?!Tui)/);
-      await click("subscription.cli.codex");
-      await click("subscription.cli.claude");
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signOutFailed/);
+      assert.match(section().innerHTML, /localUsage\.signOutFailed(?!Tui)/);
+      assert.doesNotMatch(section("codex").innerHTML, /localUsage\.signOutFailed/);
     });
   });
 
   void it("keeps one CLI's sign-out while another CLI's logout ends", async () => {
-    await withPanel("claude", async ({ click, container, readNow, holdReads, releaseReads, answerLogout }) => {
-      await click("localUsage.signOut");
-      await click("subscription.cli.codex");
-      await click("localUsage.signOut");
-      await readNow();
-      // Claude's logout fails while Codex's logout still runs.
-      holdReads();
-      await answerLogout("error", "claude");
-      await releaseReads();
-      assert.match(container.innerHTML, /localUsage\.signedOut/);
-      await answerLogout("signed_out", "codex");
-      assert.match(container.innerHTML, /localUsage\.signedOut/);
-      await click("subscription.cli.claude");
-      assert.doesNotMatch(container.innerHTML, /localUsage\.signedOut/);
-    });
+    await withPanel(
+      "claude",
+      async ({ click, section, readNow, holdReads, releaseReads, answerLogout }) => {
+        await click("localUsage.signOut");
+        await click("localUsage.signOut", "codex");
+        await readNow();
+        // Claude's logout fails while Codex's logout still runs.
+        holdReads();
+        await answerLogout("error", "claude");
+        await releaseReads();
+        assert.match(section("codex").innerHTML, /localUsage\.signedOut/);
+        await answerLogout("signed_out", "codex");
+        assert.match(section("codex").innerHTML, /localUsage\.signedOut/);
+        assert.doesNotMatch(section("claude").innerHTML, /localUsage\.signedOut/);
+      },
+    );
   });
 });
 

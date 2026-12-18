@@ -20,13 +20,18 @@ sign-in (SKY-1215).
 ``GET /local/cli-usage/{cli}/models`` lists the models that the CLI offers,
 for the proposer's model picker. The CLI lists them in a helper VM; Claude
 Code has no list command, so its list is static (SKY-1190).
+
+``GET /local/cli-usage/tokens?days=1|7|30|90&tz=<IANA zone>`` reads the token
+use and cost of every local CLI from the CLIs' own transcripts and databases
+on this machine (:func:`read_token_usage`). It reads no credentials, and it
+sends nothing but a fetch of LiteLLM's public price table.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...config import settings
 from ...local.cli_catalog import CliProvider
@@ -34,6 +39,7 @@ from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_cli_quotas, use_cli_reset
+from ...local.cli_token_usage import ALLOWED_DAYS, read_token_usage
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
@@ -49,6 +55,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/cli-usage``,
+        ``GET /local/cli-usage/tokens``,
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
         ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``
@@ -71,6 +78,30 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
         return report
+
+    @router.get("/local/cli-usage/tokens", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    def cli_token_usage(
+        user: AuthenticatedUserDep,
+        days: Annotated[int, Query()] = 7,
+        tz: Annotated[str, Query(max_length=64)] = "UTC",
+    ) -> dict[str, Any]:
+        """Report each local CLI's tokens and cost from its own transcripts.
+
+        Args:
+            user: The signed-in local user.
+            days: The period: 1 gives hourly buckets of the past 24 hours.
+            tz: The viewer's IANA time zone, for day boundaries.
+
+        Returns:
+            The document from :func:`read_token_usage`.
+
+        Raises:
+            HTTPException: 422 when ``days`` is not 1, 7, 30 or 90.
+        """
+        del user
+        if days not in ALLOWED_DAYS:
+            raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
+        return read_token_usage(days, tz, state_dir=settings.local_state_dir)
 
     @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

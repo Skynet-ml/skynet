@@ -10,7 +10,14 @@ import { cn } from "@/shared/lib/utils";
 import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
-import { ArrowClockwise, CaretRight, Check, SignIn, Warning } from "@/shared/ui/icons";
+import {
+  ArrowClockwise,
+  ArrowSquareOut,
+  CaretRight,
+  Check,
+  SignIn,
+  Warning,
+} from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -63,7 +70,7 @@ export function setupSignedIn(setup: CliSetup): boolean {
   return setup.step === "done" || (setup.step === "idle" && setup.folder === "signed_in");
 }
 
-// A sign-in page opens one time: the terminal can remount while its sign-in runs.
+// The pages the user opened, kept across remounts while the sign-in runs.
 const openedPages = new Set<string>();
 
 /** Forget the opened sign-in pages, so a test starts as a new app. */
@@ -82,9 +89,18 @@ function useClisOnHost(): readonly string[] {
 
 type Tone = "run" | "ok" | "err" | "dim";
 
-/** A terminal action is a bare glyph with a tooltip: no button chrome, and the focused one lights up as a cursor. */
+/**
+ * A terminal action is a bare glyph with a tooltip: no frame on hover or focus.
+ * Color and a small spring in scale show hover, focus and press, so the glyph
+ * answers at once without a box around it.
+ */
 const ACTION_CLASS =
-  "size-6 text-muted-foreground hover:bg-transparent hover:text-foreground focus-visible:border-transparent focus-visible:bg-primary/15 focus-visible:text-primary focus-visible:ring-0";
+  "size-6 text-muted-foreground duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:scale-110 hover:bg-transparent hover:text-foreground focus-visible:scale-110 focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 dark:hover:bg-transparent [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
+
+/** Hover accents for single glyphs: the open arrow points out, the retry arrow turns. */
+const OPEN_GLYPH =
+  "group-hover/action:translate-x-px group-hover/action:-translate-y-px rtl:group-hover/action:-translate-x-px motion-reduce:transform-none";
+const RETRY_GLYPH = "group-hover/action:rotate-45 motion-reduce:transform-none";
 
 /** Everything in the terminal that the arrows can stop on. */
 const STOPS = '[role="listbox"], input, [data-terminal-action]:not(:disabled)';
@@ -220,11 +236,19 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
   // The code belongs to one sign-in page, so a new page starts from idle.
   const [code, setCode] = useState<{ url: string | null; sent: CodeState }>({ url: null, sent: "idle" });
   const sent = code.url === setup.url ? code.sent : "idle";
-  useEffect(() => {
-    if (!page || !attempt || openedPages.has(attempt)) return;
+  const [, setOpenCount] = useState(0);
+  const opened = !!attempt && openedPages.has(attempt);
+  // The page opens only on the user's Enter or click, never on its own.
+  const openPage = (event: { currentTarget: HTMLElement }) => {
+    if (!page || !attempt) return;
     openedPages.add(attempt);
     window.open(page, "_blank", "noopener,noreferrer");
-  }, [page, attempt]);
+    setOpenCount((n) => n + 1);
+    event.currentTarget
+      .closest("[data-cli]")
+      ?.querySelector<HTMLElement>("input")
+      ?.focus({ preventScroll: true });
+  };
   return (
     <div data-cli={cli} className="flex flex-col gap-0.5">
       {step === "waiting" && <Line tone="dim">{msg("localUsage.terminal.waiting")}</Line>}
@@ -237,7 +261,26 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "signing_in" && !setup.url && <Line tone="run">{msg("localUsage.terminal.starting")}</Line>}
       {step === "signing_in" && setup.url && (
         <>
-          <Line tone="dim">{msg("localUsage.terminal.pageOpened")}</Line>
+          <Line
+            tone="dim"
+            actions={
+              page && (
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  className={`group/action ${ACTION_CLASS}`}
+                  data-terminal-action
+                  data-terminal-first={opened ? undefined : ""}
+                  aria-label={msg("localUsage.terminal.openPage")}
+                  onClick={openPage}
+                >
+                  <ArrowSquareOut className={`size-3.5 ${OPEN_GLYPH}`} aria-hidden="true" />
+                </Button>
+              )
+            }
+          >
+            {msg(opened ? "localUsage.terminal.pageOpened" : "localUsage.terminal.pressEnter")}
+          </Line>
           {setup.userCode && (
             <Line
               tone="dim"
@@ -282,12 +325,12 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
               <Button
                 size="icon-xs"
                 variant="ghost"
-                className={ACTION_CLASS}
+                className={`group/action ${ACTION_CLASS}`}
                 data-terminal-action
                 aria-label={msg("localUsage.setup.retry")}
                 onClick={() => void setUpClis([cli])}
               >
-                <ArrowClockwise className="size-3.5" aria-hidden="true" />
+                <ArrowClockwise className={`size-3.5 ${RETRY_GLYPH}`} aria-hidden="true" />
               </Button>
             }
           >
@@ -503,7 +546,13 @@ export function CliTerminal({
     // The terminal is keyboard-only, so it takes the keys at once, but never from a text field.
     if (!terminal || typingElsewhere() || terminal.contains(document.activeElement)) return;
     const stops = [...terminal.querySelectorAll<HTMLElement>(STOPS)];
-    (stops.find((stop) => stop.tagName === "INPUT") ?? stops[0])?.focus({ preventScroll: true });
+    (
+      stops.find((stop) => stop.hasAttribute("data-terminal-first")) ??
+      stops.find((stop) => stop.tagName === "INPUT") ??
+      stops[0]
+    )?.focus({
+      preventScroll: true,
+    });
   }, [view, locked]);
 
   return (
@@ -511,6 +560,7 @@ export function CliTerminal({
       <section
         ref={terminalRef}
         onKeyDown={moveFocus}
+        data-cli-terminal
         aria-label={msg("localUsage.terminal.label")}
         data-cli={single}
         className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"
@@ -580,13 +630,13 @@ function ConnectLine({
         <Button
           size="icon-xs"
           variant="ghost"
-          className={ACTION_CLASS}
+          className={`group/action ${ACTION_CLASS}`}
           data-terminal-action
           disabled={locked}
           aria-label={msg(failed ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}
           onClick={() => onPick(cli)}
         >
-          <Icon className="size-3.5" aria-hidden="true" />
+          <Icon className={`size-3.5 ${failed ? RETRY_GLYPH : OPEN_GLYPH}`} aria-hidden="true" />
         </Button>
       }
     >
