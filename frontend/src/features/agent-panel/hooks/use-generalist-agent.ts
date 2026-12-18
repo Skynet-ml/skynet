@@ -64,7 +64,7 @@ import {
   shiftPastDropped,
   stopToolCalls,
 } from "../lib/pending-tool-calls";
-import { editMode, retryMode, rollbackRefused, rollbackTurnsFrom } from "../lib/edit-turn";
+import { editMode, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
 import type {
   ApprovalChoice,
@@ -297,8 +297,6 @@ interface PendingRun {
   mediaCards: Record<string, string>;
   /** The binding the turn gives the chat when it creates it. */
   workspace: ChatWorkspace | null;
-  /** How many of the local CLI's last turns an edit or retry replaces. */
-  rollbackTurns: number;
 }
 
 /** Per-session mutable machinery that must never trigger a render. */
@@ -374,23 +372,15 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
 }
 
 /**
- * The plan-mode and rollback fields of a turn, sent only to a local CLI;
- * another model would refuse them. Plan mode needs the `plan_mode`
- * capability. A local CLI gets the rollback unless it cannot take back turns
- * (T3's Muse): one with `replay_rollback` starts a new session that replays
- * the kept turns, as T3's ACP adapter does.
- * A new fork's first CLI turn needs no field: the server marks the copied session.
+ * The plan-mode field of a turn, sent only to a local CLI that declares
+ * `plan_mode`; another model would refuse it. An edit or a retry needs no
+ * field: the server rewinds the CLI from the turn's stored session index.
  */
 export function cliTurnOptions(
   sent: string | null,
   mode: InteractionMode,
-  rollbackTurns: number,
-): Pick<GeneralistAgentRequest, "interaction_mode" | "rollback_turns"> {
-  const caps = hostCliCapabilities(sent);
-  return {
-    ...(mode === "plan" && caps?.has("plan_mode") ? { interaction_mode: "plan" as const } : {}),
-    ...(rollbackTurns > 0 && caps && !rollbackRefused(caps) ? { rollback_turns: rollbackTurns } : {}),
-  };
+): Pick<GeneralistAgentRequest, "interaction_mode"> {
+  return mode === "plan" && hostCliCapabilities(sent)?.has("plan_mode") ? { interaction_mode: "plan" } : {};
 }
 
 function blankSession(key: string): SessionView {
@@ -941,7 +931,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
         // The mode this turn runs in; a later toggle changes only the next turn.
         const mode = sessionsRef.current.get(key)?.interactionMode ?? "default";
-        const turnOptions = cliTurnOptions(sentModel, mode, run.rollbackTurns);
+        const turnOptions = cliTurnOptions(sentModel, mode);
         return streamGeneralistAgent(
           {
             user_message: run.message,
@@ -1456,7 +1446,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn: { text: string; occurrence: number } | null = null,
       compaction: AgentMessage["compaction"] = undefined,
       sentMedia: AgentMessage["media"] = undefined,
-      rollbackTurns = 0,
     ) => {
       // An edit may take a file out of the message; its original stays out too.
       const media = messageMedia(sentMedia, userMessage);
@@ -1507,7 +1496,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           (media ?? []).flatMap((m) => (m.kind === "document" && m.card ? [[m.id, m.card]] : [])),
         ),
         workspace: ws0,
-        rollbackTurns,
       };
 
       // The meter showed the old turns and the old model's window: an edit, a retry
@@ -1659,7 +1647,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         editUserTurn,
         current[messageIndex]?.compaction,
         current[messageIndex]?.media,
-        rollbackTurnsFrom(current, messageIndex),
       );
       if (rt && held) rt.afterCompact = held;
     },
@@ -1699,7 +1686,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       editUserTurn,
       lastUser.compaction,
       lastUser.media,
-      1,
     );
   }, [requestRun, steerQueueFor]);
 

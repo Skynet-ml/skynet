@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { editMode, editTarget, retryMode, rollbackRefused, rollbackTurnsFrom } = await import(
+const { editMode, editTarget, retryMode, rollbackRefused } = await import(
   "./edit-turn.ts"
 );
 
@@ -57,14 +57,6 @@ test("an edit with no unconfirmed edit targets the displayed turn", () => {
     regenerate: false,
     editUserTurn: { text: "v2", occurrence: 0 },
   });
-});
-
-test("an edit rolls a local CLI back by the user turns from the edited one on, at most 50", () => {
-  assert.equal(rollbackTurnsFrom(chat, 4), 1);
-  assert.equal(rollbackTurnsFrom(chat, 2), 2);
-  assert.equal(rollbackTurnsFrom(chat, 0), 3);
-  const long = Array.from({ length: 60 }, () => ({ role: "user" }));
-  assert.equal(rollbackTurnsFrom(long, 0), 50);
 });
 
 test("a CLI with no rollback refuses edit and retry, as T3's Muse", () => {

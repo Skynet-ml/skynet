@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "Підтвердження не пройшло — спробуйте ще раз",
   "agent.mode.trigger": "Дозволи: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "Дозволи",
   "agent.mode.supervised.label": "Під наглядом",
   "agent.mode.supervised.description": "Запитує перед командами та змінами файлів.",

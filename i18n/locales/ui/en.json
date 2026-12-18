@@ -19,6 +19,7 @@
   "agent.greeting.welcome_name": "Good to see you, {name}.",
   "agent.approval.confirm_failed": "The approval didn't go through — try again",
   "agent.mode.trigger": "Permissions: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "Permissions",
   "agent.mode.supervised.label": "Supervised",
   "agent.mode.supervised.description": "Ask before commands and file changes.",

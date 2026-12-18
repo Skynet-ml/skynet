@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "لم تُسجَّل الموافقة — حاول مرة أخرى",
   "agent.mode.trigger": "الأذونات: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "الأذونات",
   "agent.mode.supervised.label": "تحت الإشراف",
   "agent.mode.supervised.description": "يسأل قبل الأوامر وتغييرات الملفات.",

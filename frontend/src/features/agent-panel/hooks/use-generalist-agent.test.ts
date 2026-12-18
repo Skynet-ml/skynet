@@ -1076,19 +1076,14 @@ test("a turn's plan is a proposal only when that turn was sent in plan mode", as
   }
 });
 
-test("a turn sends plan mode only to a CLI that declares it, and rollback to a CLI that can roll back", () => {
-  assert.deepEqual(cliTurnOptions(null, "plan", 3), {});
+test("a turn sends plan mode only to a CLI that declares it", () => {
+  assert.deepEqual(cliTurnOptions(null, "plan"), {});
   Object.assign(globalThis, { cliCaps: new Set(["fork"]) });
   try {
-    // T3's Muse: canRollbackThread is false, so no rollback goes to the CLI.
-    assert.deepEqual(cliTurnOptions("cli", "plan", 3), {});
-    // T3's ACP rollback: a CLI with no native rollback starts a new session that replays the kept turns.
-    Object.assign(globalThis, { cliCaps: new Set(["replay_rollback"]) });
-    assert.deepEqual(cliTurnOptions("cli", "plan", 3), { rollback_turns: 3 });
+    assert.deepEqual(cliTurnOptions("cli", "plan"), {});
     Object.assign(globalThis, { cliCaps: new Set(["rollback", "plan_mode"]) });
-    assert.deepEqual(cliTurnOptions("cli", "default", 0), {});
-    assert.deepEqual(cliTurnOptions("cli", "default", 1), { rollback_turns: 1 });
-    assert.deepEqual(cliTurnOptions("cli", "plan", 2), { interaction_mode: "plan", rollback_turns: 2 });
+    assert.deepEqual(cliTurnOptions("cli", "default"), {});
+    assert.deepEqual(cliTurnOptions("cli", "plan"), { interaction_mode: "plan" });
   } finally {
     Object.assign(globalThis, { cliCaps: undefined });
   }

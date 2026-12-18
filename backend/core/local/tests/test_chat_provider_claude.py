@@ -574,6 +574,36 @@ async def test_a_stop_before_the_process_starts_sends_no_prompt(fake_cli: Path, 
     assert not [row for row in _stdin_if_logged(fake_cli) if row.get("type") == "user"]
 
 
+async def test_a_steer_waits_for_the_prompt_and_ends_with_a_stop(fake_cli: Path, tmp_path: Path) -> None:
+    """A steer before the turn's own prompt, or after a Stop, is refused, so it stays for the next turn.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    send = session._send
+    took: list[bool] = []
+
+    async def steer_at_start(message: dict[str, Any]) -> None:
+        """Try a steer when the CLI starts, before the prompt goes out.
+
+        Args:
+            message: The line to write.
+        """
+        if message.get("request", {}).get("subtype") == "initialize":
+            took.append(await session.steer("early"))
+        await send(message)
+
+    session._send = steer_at_start  # type: ignore[method-assign]
+    async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
+        if isinstance(event, TextDelta):
+            await session.interrupt()
+            took.append(await session.steer("late"))
+    await session.close()
+    assert took == [False, False]
+
+
 async def test_close_kills_process(fake_cli: Path, tmp_path: Path) -> None:
     """close() stops the CLI's process group, removes the MCP file and is safe to call twice.
 

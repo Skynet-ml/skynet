@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "La aprobación no se registró — inténtalo de nuevo",
   "agent.mode.trigger": "Permisos: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "Permisos",
   "agent.mode.supervised.label": "Supervisado",
   "agent.mode.supervised.description": "Pregunta antes de comandos y cambios en archivos.",

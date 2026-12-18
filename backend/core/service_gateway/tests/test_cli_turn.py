@@ -266,18 +266,25 @@ async def _turn(
 async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """A slash command goes to the CLI with no wrapper, unless a new session must get the history first.
 
+    The chat then stores no turn count, as the command may start no CLI turn.
+
     Args:
         monkeypatch: Installs the fake provider.
         tmp_path: The chat's folder.
     """
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
     history = [{"role": "user", "content": "earlier"}]
-    await _turn(_program(), tmp_path, [], history=history, message="/goal ship it")
-    await _turn(_program(), tmp_path, [], history=history, message="/compact")
+    first: list[dict[str, Any]] = []
+    second: list[dict[str, Any]] = []
+    await _turn(_program(), tmp_path, first, history=history, message="/goal ship it")
+    await _turn(_program(), tmp_path, second, history=history, message="/compact")
     wrapped, typed = (session.prompts[0] for session in factory.sessions)
     assert "earlier" in wrapped
     assert "<user_message>\n/goal ship it\n</user_message>" in wrapped
     assert typed == "/compact"
+    # A slash command may start no CLI turn, so the chat keeps no turn count after it.
+    assert [event["event"] for event in first].count("cli_session") == 1
+    assert "cli_session" not in [event["event"] for event in second]
 
 
 async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

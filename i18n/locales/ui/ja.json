@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "承認が反映されませんでした — もう一度お試しください",
   "agent.mode.trigger": "権限: {mode}",
+  "agent.mode.tooltip": "{trigger}。{description}",
   "agent.mode.menu_title": "権限",
   "agent.mode.supervised.label": "監督あり",
   "agent.mode.supervised.description": "コマンドとファイル変更の前に確認します。",

@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "L'approbation n'a pas abouti — réessayez",
   "agent.mode.trigger": "Autorisations : {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "Autorisations",
   "agent.mode.supervised.label": "Supervisé",
   "agent.mode.supervised.description": "Demande avant les commandes et les modifications de fichiers.",

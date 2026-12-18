@@ -449,6 +449,34 @@ async def test_launch_and_turn_permissions_per_mode(
     assert _sent(tmp_path, "initialize")["capabilities"] == {"experimentalApi": True}
 
 
+async def test_a_stop_during_the_setup_sends_no_prompt(tmp_path: Path, fake_codex: Path) -> None:
+    """A Stop before ``turn/start`` ends the turn with no prompt, so no tool runs after it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
+    session = codex.CodexChatSession(str(fake_codex))
+    ensure_thread = session._ensure_thread
+
+    async def stop_after_thread(config: SessionConfig) -> None:
+        """Take the user's Stop while the setup runs.
+
+        Args:
+            config: The session config.
+        """
+        await ensure_thread(config)
+        await session.interrupt()
+
+    session._ensure_thread = stop_after_thread  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(_run(session, _config(tmp_path, "text")), 10)
+    finally:
+        await session.close()
+    assert events == [TurnCompleted("thr_1", "interrupted")]
+    assert "turn/start" not in [message.get("method") for message in _log(tmp_path)]
+
+
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) -> None:
     """Deltas and tool items become chat events, in order.
 

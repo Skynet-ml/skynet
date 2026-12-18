@@ -1015,6 +1015,7 @@
   "agent.greeting.welcome_name": "{name}，好高興見到你。",
   "agent.approval.confirm_failed": "審批未能完成 — 請再試一次",
   "agent.mode.trigger": "權限：{mode}",
+  "agent.mode.tooltip": "{trigger}。{description}",
   "agent.mode.menu_title": "權限",
   "agent.mode.supervised.label": "監督模式",
   "agent.mode.supervised.description": "執行指令同改檔案之前會問。",

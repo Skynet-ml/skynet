@@ -19,6 +19,7 @@
   "agent.greeting.welcome_name": "טוב לראות אותך, {name}.",
   "agent.approval.confirm_failed": "אישור הפעולה לא נקלט — נסו שוב",
   "agent.mode.trigger": "הרשאות: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "הרשאות",
   "agent.mode.supervised.label": "בפיקוח",
   "agent.mode.supervised.description": "שואל לפני פקודות ושינויי קבצים.",

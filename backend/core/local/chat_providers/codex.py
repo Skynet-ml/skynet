@@ -1605,6 +1605,10 @@ class CodexChatSession:
         """
         try:
             await self._ensure_thread(config)
+            if self._interrupting:
+                # A Stop during the setup sends no prompt, so no tool runs after it.
+                yield TurnCompleted(self._thread_id or config.resume_id, "interrupted")
+                return
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()

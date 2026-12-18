@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "Onay geçmedi — tekrar deneyin",
   "agent.mode.trigger": "İzinler: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "İzinler",
   "agent.mode.supervised.label": "Denetimli",
   "agent.mode.supervised.description": "Komutlardan ve dosya değişikliklerinden önce sorar.",

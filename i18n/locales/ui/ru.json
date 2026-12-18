@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "Подтверждение не прошло — попробуйте снова",
   "agent.mode.trigger": "Разрешения: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "Разрешения",
   "agent.mode.supervised.label": "Под контролем",
   "agent.mode.supervised.description": "Спрашивает перед командами и изменением файлов.",

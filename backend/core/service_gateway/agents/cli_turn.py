@@ -1477,6 +1477,7 @@ async def _run_host_cli_turn(
     server = _ToolServer(react, token)
     completed: TurnCompleted | None = None
     resumed = False
+    typed = False
     with tempfile.TemporaryDirectory(prefix="skynet-cli-files-") as folder:
         attachments = await asyncio.to_thread(_write_files, Path(folder), turn.files)
         note = "" if "attachments" in capabilities else _files_note(attachments)
@@ -1488,7 +1489,8 @@ async def _run_host_cli_turn(
                 # A resumed session already holds the earlier turns.
                 prompt = turn_prompt([] if resume else history, fields)
                 message = str(list(fields.values())[-1]) if fields else ""
-                if message.startswith("/") and (resume or not history):
+                typed = message.startswith("/") and bool(resume or not history)
+                if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message
                 config = SessionConfig(
@@ -1550,9 +1552,10 @@ async def _run_host_cli_turn(
         logger.warning("%s turn failed: %s", factory.label, detail)
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
-    if lost_steer:
+    if lost_steer or typed:
         # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
-        # few; with no count, a rewind over the session replays the kept history instead.
+        # few, and a slash command may start no CLI turn; with no count, a rewind over the session replays
+        # the kept history instead.
         session, turns = None, None
     steered = await asyncio.to_thread(_last_steered_turn, state_file, session, turns, took_steer)
     await asyncio.to_thread(

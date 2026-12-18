@@ -2576,7 +2576,7 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
 async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str, takes_notices: bool
 ) -> None:
-    """A CLI slash command reaches the CLI as typed, so the job notices wait for the next turn.
+    """A CLI slash command reaches the CLI as typed and may have no reply; the job notices wait for the next turn.
 
     Args:
         monkeypatch: Replaces the MCP session, the notices and the CLI turn.
@@ -2619,10 +2619,10 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
             **_kwargs: Ignored.
 
         Returns:
-            The reply.
+            The reply; a slash command such as ``/compact`` streams no text.
         """
         sent.append(fields["user_message"])
-        return "Done."
+        return "" if message.startswith("/") else "Done."
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))

@@ -54,19 +54,6 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
 }
 
 /**
- * How many of the chat's user turns an edit or retry from `messageIndex`
- * replaces. For a local CLI a count above 0 only signals a rewind: the
- * server counts the CLI's own turns from the kept turn's stored session
- * index, as T3 counts provider turns. The backend accepts 0 to 50.
- */
-export function rollbackTurnsFrom(
-  messages: ReadonlyArray<{ role: string }>,
-  messageIndex: number,
-): number {
-  return Math.min(50, messages.slice(messageIndex).filter((m) => m.role === "user").length);
-}
-
-/**
  * Whether a chat's local CLI cannot take back turns, so an edit or a
  * regenerate of a finished turn is refused. T3 refuses a rollback when the provider declares
  * `canRollbackThread: false` (Muse). `caps` is null for a model that is not

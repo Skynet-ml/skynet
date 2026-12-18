@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "تأیید ثبت نشد — دوباره تلاش کنید",
   "agent.mode.trigger": "مجوزها: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "مجوزها",
   "agent.mode.supervised.label": "تحت نظارت",
   "agent.mode.supervised.description": "پیش از فرمان‌ها و تغییر فایل‌ها می‌پرسد.",

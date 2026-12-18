@@ -240,7 +240,7 @@ def test_every_chat_request_takes_the_four_chat_modes(sent: str, mode: str) -> N
 def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Plan mode, rollback, effort and fast mode reach the CLI turn's settings.
+    """Plan mode, effort and fast mode reach the CLI turn's settings.
 
     Args:
         client: The test client.
@@ -268,23 +268,17 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "wizard_state": {},
         "model": _PICK,
         "interaction_mode": "plan",
-        "rollback_turns": 3,
         "reasoning_effort": "high",
         "fast_mode": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
-    assert seen[0]["cli_settings"] == CliTurnSettings(
-        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=3
-    )
-    too_far = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 51})
-    assert too_far.status_code == 422
-    assert len(seen) == 1
+    assert seen[0]["cli_settings"] == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The route reads the kept turn's stored CLI index, so the client's count is only a signal.
+    """The route reads the kept turn's stored CLI index, so the edit alone rewinds the CLI.
 
     T3 counts provider turns. A turn that ran three CLI turns (a plan, its follow-ups)
     still rewinds to its own index, not one turn per shown user message.
@@ -316,7 +310,6 @@ def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
     cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
     client.post("/optimizations/generalist-agent", json={**body, "user_message": "two", "conversation_id": cid})
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
-    # An older client sends no rollback count; the edit itself rewinds the CLI.
     assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert [call["cli_settings"].keep for call in seen] == [None, None, ("k", 3)]
     assert seen[-1]["cli_settings"].rollback_turns > 0
@@ -360,13 +353,10 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
     session_file.parent.mkdir(parents=True, exist_ok=True)
     session = {"provider": "muse", "cwd": "/repo", "resume_id": "m-1", "session": "k", "turns": 1}
     session_file.write_text(json.dumps(session), encoding="utf-8")
-    refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
-    assert refused.status_code == 422
-    # The detail is readable text, not the bare key.
-    assert "does not support reverting" in refused.text
-    # The edit flag alone is enough: a client that sends no count is refused too.
     edit = client.post("/optimizations/generalist-agent", json={**body, "edit_user_text": "hi"})
     assert edit.status_code == 422
+    # The detail is readable text, not the bare key.
+    assert "does not support reverting" in edit.text
     retry = client.post("/optimizations/generalist-agent", json={**body, "regenerate": True})
     assert retry.status_code == 422
     assert len(seen) == 1
@@ -596,7 +586,7 @@ def test_a_muse_retry_that_drops_no_session_turn_runs(
     )
     retry = client.post(
         "/optimizations/generalist-agent",
-        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True, "rollback_turns": 1},
+        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True},
     )
     assert retry.status_code == 200, retry.text
     assert len(seen) == 2
@@ -607,7 +597,7 @@ def test_a_muse_retry_that_drops_no_session_turn_runs(
     )
     regenerate = client.post(
         "/optimizations/generalist-agent",
-        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True, "rollback_turns": 1},
+        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True},
     )
     assert regenerate.status_code == 422
     assert len(seen) == 2

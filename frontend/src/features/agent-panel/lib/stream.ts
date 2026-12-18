@@ -68,8 +68,6 @@ export interface GeneralistAgentRequest {
   workspace?: RawWorkspace;
   /** A local CLI model with `plan_mode`: "plan" makes the CLI write a plan and change nothing. */
   interaction_mode?: InteractionMode;
-  /** A local CLI model with `rollback`: how many of the CLI's last turns to drop first (0..50). */
-  rollback_turns?: number;
 }
 
 interface ConversationMetaPayload {
@@ -116,7 +114,7 @@ export interface GeneralistAgentHandlers {
   onTodoUpdate?: (ev: TodoList) => void;
   /** A local CLI's token use and context window. */
   onContextUsage?: (ev: ContextUsage) => void;
-  /** A local CLI condensed its own context; `summary` may be empty. */
+  /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
   onProviderNotice?: (ev: ProviderNotice) => void;

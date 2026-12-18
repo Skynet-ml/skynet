@@ -46,7 +46,10 @@ export function ChatModeControl({ mode, onChange, className }: ChatModeControlPr
           <button
             type="button"
             aria-label={formatMsg("agent.mode.trigger", { mode: label })}
-            title={`${formatMsg("agent.mode.trigger", { mode: label })}. ${CHAT_MODE_DESCRIPTION[mode]()}`}
+            title={formatMsg("agent.mode.tooltip", {
+              trigger: formatMsg("agent.mode.trigger", { mode: label }),
+              description: CHAT_MODE_DESCRIPTION[mode](),
+            })}
             className={cn(
               "inline-flex size-9 shrink-0 items-center justify-center rounded-lg",
               "min-h-[44px] transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] cursor-pointer md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",

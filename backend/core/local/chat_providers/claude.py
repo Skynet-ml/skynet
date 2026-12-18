@@ -935,6 +935,8 @@ class ClaudeCodeSession:
         self._permission_mode = PERMISSION_MODES[ChatMode.SUPERVISED]
         self._session_id: str | None = None
         self._interrupted = False
+        # A steer waits for the turn's own prompt, so the CLI reads the user's messages in order.
+        self._prompted = False
         self._turn_done = False
         self._closed = False
 
@@ -996,6 +998,7 @@ class ClaudeCodeSession:
             yield TurnCompleted(resume_id=self._session_id or resume_id, stop_reason="interrupted")
             return
         await self._send(self._user_message(content))
+        self._prompted = True
         final: TurnCompleted | None = None
         while final is None:
             line = await self._read_line(_TAIL_POLL_SECONDS if self._tails else None)
@@ -1077,7 +1080,9 @@ class ClaudeCodeSession:
             Whether the CLI took the message.
         """
         proc = self._proc
-        if self._turn_done or proc is None or proc.returncode is not None or proc.stdin is None:
+        if not self._prompted or self._interrupted or self._turn_done:
+            return False
+        if proc is None or proc.returncode is not None or proc.stdin is None:
             return False
         if proc.stdin.is_closing():
             return False

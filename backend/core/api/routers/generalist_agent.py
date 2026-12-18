@@ -345,16 +345,6 @@ class GeneralistAgentRequest(BaseModel):
             "Other models ignore it."
         ),
     )
-    rollback_turns: int = Field(
-        default=0,
-        ge=0,
-        le=50,
-        description=(
-            "Above 0, the turn rewinds a host CLI's resumed session to the turns the edit or "
-            "regenerate keeps; an edit or a regenerate rewinds it also at 0. The server counts the "
-            "CLI's own turns from the stored session index. Models without rollback ignore it."
-        ),
-    )
     steer_key: str | None = Field(
         default=None,
         min_length=1,
@@ -2074,16 +2064,16 @@ def _with_media_references(
 def _rewinds(req: GeneralistAgentRequest) -> bool:
     """Tell whether a turn takes back stored turns, so a host CLI must rewind its session.
 
-    The server decides from the edit and regenerate fields, not from the client's count:
-    a client that sends no count must not leave the dropped turns in the CLI's context.
+    The server counts the CLI's own turns from the stored session index, so the edit and
+    regenerate fields are the whole signal.
 
     Args:
         req: The turn request.
 
     Returns:
-        ``True`` for an edit, a regenerate or a rollback count above 0.
+        ``True`` for an edit or a regenerate.
     """
-    return req.rollback_turns > 0 or req.edit_user_text is not None or req.regenerate
+    return req.edit_user_text is not None or req.regenerate
 
 
 def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMediaModel]) -> CliTurnSettings:
@@ -2102,7 +2092,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         effort=req.reasoning_effort,
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
-        rollback_turns=req.rollback_turns or int(_rewinds(req)),
+        rollback_turns=int(_rewinds(req)),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
 

@@ -6008,7 +6008,9 @@ async def _drive_generalist_agent(
         except TurnInterruptedError as stop:
             # T3 marks a cancelled turn interrupted, so an empty reply is no error here.
             return stop.reply
-        _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
+        if not slash:
+            # A CLI slash command such as /compact can work and still stream no text.
+            _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
         return reply_text
 
 

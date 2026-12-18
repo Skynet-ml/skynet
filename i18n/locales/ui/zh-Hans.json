@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "审批未生效——请重试",
   "agent.mode.trigger": "权限：{mode}",
+  "agent.mode.tooltip": "{trigger}。{description}",
   "agent.mode.menu_title": "权限",
   "agent.mode.supervised.label": "监督",
   "agent.mode.supervised.description": "执行命令和修改文件前先询问。",

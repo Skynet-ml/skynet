@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "승인이 처리되지 않았습니다 — 다시 시도하세요",
   "agent.mode.trigger": "권한: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "권한",
   "agent.mode.supervised.label": "감독",
   "agent.mode.supervised.description": "명령과 파일 변경 전에 묻습니다.",

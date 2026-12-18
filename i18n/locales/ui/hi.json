@@ -1747,6 +1747,7 @@
   "workflow.inspector.flex_tools_placeholder": "search, fetch",
   "agent.approval.confirm_failed": "अनुमोदन पूरा नहीं हुआ — फिर से कोशिश करें",
   "agent.mode.trigger": "अनुमतियाँ: {mode}",
+  "agent.mode.tooltip": "{trigger}. {description}",
   "agent.mode.menu_title": "अनुमतियाँ",
   "agent.mode.supervised.label": "निगरानी में",
   "agent.mode.supervised.description": "कमांड और फ़ाइल बदलाव से पहले पूछता है।",
