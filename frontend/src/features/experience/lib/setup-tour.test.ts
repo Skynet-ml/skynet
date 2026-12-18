@@ -61,8 +61,8 @@ test("the theme comes first and every settings question is asked once", () => {
   assert.deepEqual([...asked].sort(), ["theme", ...INTAKE_LLM_PHASES].sort());
 });
 
-test("the last stop is the new-optimization entry finishing opens", () => {
-  assert.equal(SETUP_STOPS[SETUP_STOPS.length - 1]!.anchor, "new-optimization");
+test("the last stop is the New chat button finishing opens", () => {
+  assert.equal(SETUP_STOPS[SETUP_STOPS.length - 1]!.anchor, "new-chat");
 });
 
 test("every stop's anchor is on a real part of the app", () => {

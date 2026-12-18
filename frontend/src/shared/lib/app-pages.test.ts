@@ -67,10 +67,14 @@ test("the Mac app search hides Storage only for the Mac's own data, hosted searc
   const localIds = searchablePages(true, false).map((page) => page.id);
   assert.ok(!localIds.includes("download"));
   assert.ok(!localIds.includes("storage"));
-  assert.equal(localIds.length, APP_PAGES.length - 2);
+  assert.ok(!localIds.includes("submit"));
+  assert.equal(localIds.length, APP_PAGES.length - 3);
   const webIds = searchablePages(true, true).map((page) => page.id);
   assert.ok(!webIds.includes("download"));
   assert.ok(webIds.includes("storage"));
-  assert.equal(webIds.length, APP_PAGES.length - 1);
-  assert.deepEqual(searchablePages(false, false), APP_PAGES);
+  assert.equal(webIds.length, APP_PAGES.length - 2);
+  assert.deepEqual(
+    searchablePages(false, false),
+    APP_PAGES.filter((page) => page.id !== "submit"),
+  );
 });

@@ -294,26 +294,6 @@ export function GoalLine({ goal, working }: { goal: GoalUpdate; working: boolean
   );
 }
 
-/** The composer's plan-mode switch, for a local CLI that has a plan mode. */
-export function PlanModeToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
-  return (
-    <button
-      type="button"
-      aria-pressed={on}
-      aria-label={msg("agent.plan_mode.label")}
-      title={msg(on ? "agent.plan_mode.on" : "agent.plan_mode.off")}
-      onClick={() => onChange(!on)}
-      className={cn(
-        "inline-flex size-9 shrink-0 items-center justify-center rounded-lg",
-        "min-h-[44px] transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] cursor-pointer md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-        on ? "bg-primary/10 text-primary" : "text-muted-foreground",
-      )}
-    >
-      <ListChecks className="size-4" aria-hidden="true" />
-    </button>
-  );
-}
-
 /** The action under a plan-mode turn's plan: the next turn carries it out. */
 export function RunPlanButton({ onRun, disabled }: { onRun: () => void; disabled?: boolean }) {
   return (

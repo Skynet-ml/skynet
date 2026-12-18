@@ -1081,19 +1081,6 @@ html body[data-scroll-locked] {
   --removed-body-scroll-bar-size: 0px;
 }
 
-/* A held answer card lands: it settles back from the press with a small overshoot. */
-@keyframes choice-confirm {
-  0% {
-    transform: scale(0.985);
-  }
-  60% {
-    transform: scale(1.012);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 /* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
 @keyframes choice-tile-pop {
   0% {
@@ -2597,6 +2584,46 @@ table {
   .swap-in {
     animation-name: docs-fade-in;
     animation-duration: 160ms;
+  }
+}
+
+/* The sidebar's Chats | Optimizations views stay mounted and swap by
+   display, which restarts this animation on each switch. Each view slides in
+   from the side of its tab, so the content follows the thumb. The same holds
+   for every state inside: rows, skeleton or empty state. */
+.mode-pane-start,
+.mode-pane-end {
+  animation: mode-pane-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mode-pane-start {
+  --mode-pane-from: -10px;
+}
+
+.mode-pane-end {
+  --mode-pane-from: 10px;
+}
+
+[dir="rtl"] .mode-pane-start {
+  --mode-pane-from: 10px;
+}
+
+[dir="rtl"] .mode-pane-end {
+  --mode-pane-from: -10px;
+}
+
+@keyframes mode-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--mode-pane-from));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-pane-start,
+  .mode-pane-end {
+    animation-name: docs-fade-in;
+    animation-duration: 140ms;
   }
 }
 

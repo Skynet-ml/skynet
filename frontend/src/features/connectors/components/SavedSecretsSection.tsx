@@ -151,9 +151,7 @@ export function SavedSecretsSection() {
 
       {loadFailed ? (
         <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>
-      ) : secrets && secrets.length === 0 ? (
-        <p className="text-sm text-muted-foreground">{msg("settings.secrets.empty")}</p>
-      ) : (
+      ) : secrets && secrets.length === 0 ? null : (
         <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {(secrets ?? []).map((secret) => (
             <li

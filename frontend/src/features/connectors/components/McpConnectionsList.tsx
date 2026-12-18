@@ -764,9 +764,12 @@ function CustomServerForm({
  */
 export function McpConnectionsList({
   focusProvider = null,
+  showHeading = true,
 }: {
   /** Deep-linked from an import of this provider: show its row or its connect step. */
   focusProvider?: string | null;
+  /** False inside the Connectors tabs, where the tab already names the list. */
+  showHeading?: boolean;
 }) {
   const { connections, loading, error, replace, refetch } = useMcpConnections();
   const links = useConnectors();
@@ -1085,18 +1088,20 @@ export function McpConnectionsList({
   return (
     <section
       ref={listRef}
-      aria-labelledby="mcp-connections-heading"
+      aria-labelledby={showHeading ? "mcp-connections-heading" : undefined}
       className="flex flex-col gap-2.5"
     >
       {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
       <div className="flex flex-col gap-0.5">
-        <h4
-          id="mcp-connections-heading"
-          className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground"
-        >
-          <Plug className="size-3.5 shrink-0" aria-hidden="true" />
-          {msg("connectors.mcp.heading")}
-        </h4>
+        {showHeading && (
+          <h4
+            id="mcp-connections-heading"
+            className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground"
+          >
+            <Plug className="size-3.5 shrink-0" aria-hidden="true" />
+            {msg("connectors.mcp.heading")}
+          </h4>
+        )}
         <p className="text-xs text-muted-foreground">{msg("connectors.mcp.subtitle")}</p>
       </div>
 
@@ -1122,9 +1127,7 @@ export function McpConnectionsList({
           <p className="text-sm text-muted-foreground">{msg("connectors.mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />
         </div>
-      ) : connections.length === 0 && linkedOnly.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{msg("connectors.mcp.empty")}</p>
-      ) : (
+      ) : connections.length === 0 && linkedOnly.length === 0 ? null : (
         <ul className="flex flex-col gap-2.5">
           {connections.map((connection) => {
             const provider = datasetProvider(connection);

@@ -301,22 +301,15 @@ void test("a file change shows its path, its kind and its diff lines in color", 
   await view.unmount();
 });
 
-void test("the plan controls call back", async () => {
-  const toggled: boolean[] = [];
+void test("the plan button and goal line call back", async () => {
   let ran = 0;
   const view = await mount(
     <>
-      <parts.PlanModeToggle on={false} onChange={(on) => toggled.push(on)} />
       <parts.RunPlanButton onRun={() => ran++} />
       <parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} working />
     </>,
   );
   const buttons = [...view.container.querySelectorAll("button")];
-  const toggle = view.container.querySelector("button[aria-pressed]");
-  assert.equal(toggle?.getAttribute("aria-pressed"), "false");
-  assert.equal(toggle?.getAttribute("aria-label"), "Plan mode");
-  await click(toggle);
-  assert.deepEqual(toggled, [true]);
   await click(buttons.find((b) => b.textContent === "Run this plan"));
   assert.equal(ran, 1);
   assert.match(view.container.textContent ?? "", /Pursuing goalShip the parser/);

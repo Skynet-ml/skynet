@@ -201,7 +201,6 @@ import {
   hasCliTurnParts,
   GoalLine,
   NoticeRow,
-  PlanModeToggle,
   RunPlanButton,
 } from "./CliTurnParts";
 import { UserInputCard } from "./UserInputCard";
@@ -1520,7 +1519,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ) : null,
     [lastMessage, activeBusy],
   );
-  const planModeShown = cliCaps?.has("plan_mode") === true;
   const rollbackBlocked = rollbackRefused(cliCaps);
 
   // Every call is a step in the turn's activity group except the ones the
@@ -2145,12 +2143,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
             <ChatModeControl mode={trustMode} onChange={setTrustMode} />
-            {planModeShown && (
-              <PlanModeToggle
-                on={agent.interactionMode === "plan"}
-                onChange={(on) => agent.setInteractionMode(on ? "plan" : "default")}
-              />
-            )}
             {setupChat && modelMenuNode}
             {/* As in Claude, the environment is picked before the first message and then hides. */}
             {!setupChat && agent.messages.length === 0 && (

@@ -1,5 +1,5 @@
 /*
- * Mounts ChatModeControl in jsdom: its menu, its pick and its live region.
+ * Mounts ChatModeControl in jsdom: its tap, its wrap-around and its live region.
  * chat-mode-control.render.test.ts runs this file through jiti inside
  * `npm run test:unit`. To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
@@ -46,19 +46,20 @@ const { createRoot } = await import("react-dom/client");
 const { ChatModeControl } = await import("./ChatModeControl");
 const { CHAT_MODE_LABEL } = await import("@/shared/lib/chat-mode");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
+const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 
 after(() => dom.window.close());
 
-const ITEMS = '[role="menuitemradio"]';
-
-void test("the menu lists the four T3 modes, checks the current one, and a pick reports and announces it", async () => {
+void test("a tap moves to the next of the four modes and announces it", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   const picks: string[] = [];
-  const view = (mode: "supervised" | "full_access") => (
+  const view = (mode: "supervised" | "auto_accept_edits" | "full_access") => (
     <LocaleProvider initialLocale="en">
-      <ChatModeControl mode={mode} onChange={(m) => picks.push(m)} />
+      <TooltipProvider>
+        <ChatModeControl mode={mode} onChange={(m) => picks.push(m)} />
+      </TooltipProvider>
     </LocaleProvider>
   );
   await React.act(async () => root.render(view("supervised")));
@@ -69,25 +70,22 @@ void test("the menu lists the four T3 modes, checks the current one, and a pick 
   assert.ok(live, container.innerHTML);
   assert.equal(live.textContent, "");
 
-  await React.act(async () => {
-    trigger.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-  });
-  const items = [...document.querySelectorAll<HTMLElement>(ITEMS)];
-  assert.deepEqual(
-    items.map((i) => i.querySelector("span > span")?.textContent),
-    ["Supervised", "Auto-accept edits", "Auto", "Full access"],
+  await React.act(async () => trigger.click());
+  assert.deepEqual(picks, ["auto_accept_edits"]);
+  await React.act(async () => root.render(view("auto_accept_edits")));
+  assert.equal(
+    container.querySelector('[aria-live="polite"]')?.textContent,
+    CHAT_MODE_LABEL.auto_accept_edits(),
   );
-  assert.deepEqual(
-    items.map((i) => i.getAttribute("aria-checked")),
-    ["true", "false", "false", "false"],
+  assert.equal(
+    container.querySelector("button")?.getAttribute("aria-label"),
+    "Permissions: Auto-accept edits",
   );
-  assert.match(items[3]!.textContent ?? "", /without prompts/);
 
-  await React.act(async () => items[3]!.click());
-  assert.deepEqual(picks, ["full_access"]);
+  // Full access wraps back to the strictest mode.
   await React.act(async () => root.render(view("full_access")));
-  assert.equal(container.querySelector('[aria-live="polite"]')?.textContent, CHAT_MODE_LABEL.full_access());
-  assert.equal(container.querySelector("button")?.getAttribute("aria-label"), "Permissions: Full access");
+  await React.act(async () => container.querySelector("button")!.click());
+  assert.deepEqual(picks, ["auto_accept_edits", "supervised"]);
 
   await React.act(async () => root.unmount());
   container.remove();

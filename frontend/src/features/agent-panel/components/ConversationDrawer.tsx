@@ -51,6 +51,8 @@ export interface ConversationListProps {
   sortBy?: ConversationSortField;
   /** The empty-state title; the default says that no chat exists. */
   emptyTitle?: string;
+  /** An icon for the empty state. With one, the empty state matches the sidebar's optimizations list. */
+  emptyIcon?: React.ComponentType<{ className?: string }>;
   /**
    * Set when the user orders the rows by hand. The list then shows the rows in the given
    * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
@@ -153,6 +155,7 @@ export function ConversationList({
   waitingIds,
   sortBy = "updatedAt",
   emptyTitle,
+  emptyIcon,
   onReorder,
   flat = false,
   hideWorkspace = false,
@@ -180,7 +183,13 @@ export function ConversationList({
   if (conversations.length === 0) {
     return (
       <EmptyState
-        variant="list"
+        {...(emptyIcon
+          ? {
+              icon: emptyIcon,
+              iconWrap: "tile" as const,
+              className: "px-1 py-10 [&_p]:text-balance",
+            }
+          : { variant: "list" as const })}
         title={emptyTitle ?? msg("auto.features.agent.panel.components.conversationdrawer.empty")}
       />
     );

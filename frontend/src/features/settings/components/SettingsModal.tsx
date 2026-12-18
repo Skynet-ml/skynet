@@ -174,7 +174,14 @@ function HelpRows({ onLeave }: { onLeave: () => void }) {
   const { locale } = useLocale();
   return (
     <>
-      <HelpRow icon={BookOpen} label={msg("app.shell.account.docs")} href={docsPathForLocale(locale)} onLeave={onLeave} />
+      <HelpRow
+        icon={BookOpen}
+        label={msg("app.shell.account.docs")}
+        href={docsPathForLocale(locale)}
+        target="_blank"
+        rel="noopener noreferrer"
+        onLeave={onLeave}
+      />
       <HelpRow
         icon={GithubLogo}
         label={msg("legal.source_link")}

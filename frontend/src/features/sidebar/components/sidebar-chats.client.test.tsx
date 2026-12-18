@@ -82,14 +82,14 @@ async function mount(active = false) {
   };
 }
 
-void test("the Chats heading shows New chat and no New optimization button", async () => {
+void test("the Chats heading shows its own New chat and not the tour's one", async () => {
   const view = await mount();
   try {
     assert.ok(
       view.container.querySelector('button[aria-label="New chat"]'),
       view.container.innerHTML,
     );
-    assert.equal(view.container.querySelector('[data-setup="new-optimization"]'), null);
+    assert.equal(view.container.querySelector('[data-setup="new-chat"]'), null);
   } finally {
     view.unmount();
   }

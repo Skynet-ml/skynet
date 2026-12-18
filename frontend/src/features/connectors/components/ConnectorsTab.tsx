@@ -2,11 +2,22 @@
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import { motion, useReducedMotion } from "motion/react";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { finishOAuth } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { forgetOAuthReturn, takeOAuthReturn } from "@/shared/lib/oauth-return";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { Desktop, Plug } from "@/shared/ui/icons";
+import {
+  UNDERLINE_TABS_LIST_CLASS,
+  UNDERLINE_TABS_TRIGGER_CLASS,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from "@/shared/ui/primitives/tabs";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { useSettingsModal } from "@/features/settings";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
@@ -94,13 +105,76 @@ export function ConnectorsTab() {
   useConnectorErrorParam();
   const finishing = useOAuthFinishFragment();
 
+  if (!isLocalMode()) {
+    return (
+      <div data-setup="connectors" className="space-y-4">
+        {finishing ? <LoadingState /> : <McpConnectionsList focusProvider={focusProvider} />}
+        <LocalGitAccess />
+      </div>
+    );
+  }
+
   return (
     <div data-setup="connectors" className="space-y-4">
-      <p className="text-xs text-muted-foreground">{msg("connectors.subtitle")}</p>
-      {finishing ? <LoadingState /> : <McpConnectionsList focusProvider={focusProvider} />}
-      <LocalMcpServers />
-
+      <ServerTabs
+        remoteFirst={Boolean(focusProvider) || finishing}
+        remote={
+          finishing ? (
+            <LoadingState />
+          ) : (
+            <McpConnectionsList focusProvider={focusProvider} showHeading={false} />
+          )
+        }
+      />
       <LocalGitAccess />
     </div>
+  );
+}
+
+type ServerTab = "local" | "remote";
+
+/**
+ * Local and remote MCP servers as two tabs. The underline slides like the
+ * dashboard's Optimizations and Usage tabs.
+ */
+function ServerTabs({ remote, remoteFirst }: { remote: React.ReactNode; remoteFirst: boolean }) {
+  const [tab, setTab] = React.useState<ServerTab>(remoteFirst ? "remote" : "local");
+  // A deep link or a finished sign-in is about a remote server, so show that tab.
+  React.useEffect(() => {
+    if (remoteFirst) setTab("remote");
+  }, [remoteFirst]);
+  const reduceMotion = useReducedMotion();
+  const pillTransition = reduceMotion
+    ? { duration: 0 }
+    : { type: "tween" as const, duration: 0.2, ease: [0.2, 0.8, 0.2, 1] as const };
+
+  const trigger = (value: ServerTab, Icon: typeof Plug, label: string) => (
+    <TabsTrigger value={value} className={UNDERLINE_TABS_TRIGGER_CLASS}>
+      {tab === value && (
+        <motion.span
+          layoutId="connectorsTabPill"
+          transition={pillTransition}
+          className="absolute inset-x-0 -bottom-px z-0 h-0.5 bg-primary"
+          aria-hidden="true"
+        />
+      )}
+      <span className="relative z-10 inline-flex items-center gap-1.5">
+        <Icon className="size-3.5" />
+        {label}
+      </span>
+    </TabsTrigger>
+  );
+
+  return (
+    <Tabs value={tab} onValueChange={(value) => setTab(value as ServerTab)} className="gap-4">
+      <TabsList className={UNDERLINE_TABS_LIST_CLASS}>
+        {trigger("local", Desktop, msg("connectors.tabs.local"))}
+        {trigger("remote", Plug, msg("connectors.tabs.remote"))}
+      </TabsList>
+      <TabsContent value="local">
+        <LocalMcpServers />
+      </TabsContent>
+      <TabsContent value="remote">{remote}</TabsContent>
+    </Tabs>
   );
 }

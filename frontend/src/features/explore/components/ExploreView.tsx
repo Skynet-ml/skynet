@@ -236,7 +236,7 @@ export function ExploreView() {
             iconWrap="tile"
             title={msg("explore.empty.title")}
             description={msg("explore.empty.hint")}
-            action={{ label: msg("explore.empty.cta"), href: "/submit", icon: Plus }}
+            action={{ label: msg("explore.empty.cta"), href: "/chat?new=1", icon: Plus }}
             className="mt-3.5"
           />
         ) : (
@@ -338,7 +338,7 @@ function ListPane({
           icon={PaperPlaneTilt}
           iconWrap="tile"
           title={msg("explore.corpus.mine.empty")}
-          action={{ label: msg("explore.empty.cta"), href: "/submit", icon: Plus }}
+          action={{ label: msg("explore.empty.cta"), href: "/chat?new=1", icon: Plus }}
           className="mt-3.5"
         />
       );

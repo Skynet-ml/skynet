@@ -4,10 +4,10 @@
 
 .bui-tooltip[data-state="delayed-open"],
 .bui-tooltip[data-state="instant-open"] {
-  animation: bui-tooltip-in 200ms ease-out;
+  animation: bui-tooltip-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bui-tooltip[data-state="closed"] {
-  animation: bui-tooltip-out 150ms ease-in forwards;
+  animation: bui-tooltip-out 100ms ease-in forwards;
 }
 @keyframes bui-tooltip-in {
   from {
