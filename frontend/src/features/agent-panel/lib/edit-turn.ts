@@ -60,7 +60,7 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
  * index, as T3 counts provider turns. The backend accepts 0 to 50.
  */
 export function rollbackTurnsFrom(
-  messages: ReadonlyArray<{ role: string; hidden?: boolean }>,
+  messages: ReadonlyArray<{ role: string }>,
   messageIndex: number,
 ): number {
   return Math.min(50, messages.slice(messageIndex).filter((m) => m.role === "user").length);

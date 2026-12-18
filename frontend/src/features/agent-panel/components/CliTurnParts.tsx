@@ -257,9 +257,20 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
   );
 }
 
+/** T3 Code's goal titles; an active goal, or a status T3 does not name, reads "Goal". */
+const GOAL_TITLES = {
+  paused: "agent.cli.goal_paused",
+  blocked: "agent.cli.goal_blocked",
+  usage_limited: "agent.cli.goal_usage_limited",
+  budget_limited: "agent.cli.goal_budget_limited",
+  complete: "agent.cli.goal_complete",
+  completed: "agent.cli.goal_complete",
+} as const;
+
 /** The chat's Codex goal, as one line. */
 export function GoalLine({ goal }: { goal: GoalUpdate }) {
   const complete = goal.status === "complete" || goal.status === "completed";
+  const title = GOAL_TITLES[goal.status as keyof typeof GOAL_TITLES] ?? "agent.cli.goal";
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" data-status={goal.status}>
       {complete ? (
@@ -267,7 +278,7 @@ export function GoalLine({ goal }: { goal: GoalUpdate }) {
       ) : (
         <Target className="size-3.5 shrink-0" aria-hidden="true" />
       )}
-      <span className="shrink-0 font-medium text-foreground/80">{msg("agent.cli.goal")}</span>
+      <span className="shrink-0 font-medium text-foreground/80">{msg(title)}</span>
       <span dir="auto" className="min-w-0 truncate" title={goal.objective}>
         {goal.objective}
       </span>

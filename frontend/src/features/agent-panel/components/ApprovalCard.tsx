@@ -150,7 +150,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       )}
       {/* A CLI that cannot remember the choice for the chat gets no "for this chat" answer. */}
       <ApprovalChoices
-        allowLabel={meta.confirmLabel}
+        allowLabel={payload.kind ? msg("agent.approval.approve") : meta.confirmLabel}
         chatRule={payload.chat_rule === true && payload.session_scope !== false}
         // A local CLI's approval carries its kind; its answers read as T3 Code's.
         chatLabel={payload.kind ? msg("agent.approval.allow_session") : undefined}

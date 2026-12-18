@@ -2110,7 +2110,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
 def _auto_review_sender(
     model_config: ModelConfig, username: str, engine: Any
 ) -> Callable[[dict[str, Any]], bytes] | None:
-    """Choose whether a turn's Auto and Auto-accept edits calls get the paid Jev review.
+    """Choose whether a turn's Auto calls get the paid Jev review.
 
     The review is a managed call that reserves on the wallet before it runs.
     A BYOK or local turn has no managed wallet route, so it gets no

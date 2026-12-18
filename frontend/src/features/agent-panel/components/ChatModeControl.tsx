@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Check, Lightning, Lock, PencilSimpleLine, ShieldCheck } from "@/shared/ui/icons";
+import { Check, Lock, PencilSimpleLine, ShieldCheck, ShieldSlash } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import {
@@ -28,7 +28,7 @@ const ICONS: Record<ChatMode, React.ComponentType<{ className?: string }>> = {
   supervised: Lock,
   auto_accept_edits: PencilSimpleLine,
   auto: ShieldCheck,
-  full_access: Lightning,
+  full_access: ShieldSlash,
 };
 
 /** The composer's permission control: a chip that opens the four modes, as in T3 Code. */

@@ -33,6 +33,7 @@ from ...config import settings
 from ...models import ModelConfig
 from ...service_gateway.agents import approval_choices
 from ...service_gateway.agents import auto_review as review_mod
+from ...service_gateway.agents import generalist as generalist_module
 from ...service_gateway.agents.approval_choices import (
     DECLINE_NOTE_MAX_CHARS,
     post_approval_choice,
@@ -50,6 +51,7 @@ from ...service_gateway.agents.generalist import (
     _NO_CHAT_RULE_TOOLS,
     CHAT_RULES_MAX_TOOLS,
     ApprovalRegistry,
+    WizardState,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
@@ -1091,6 +1093,44 @@ def _review_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(settings, "openrouter_api_key", SecretStr("synthetic-platform-key"))
+
+
+@pytest.mark.parametrize(("mode", "reviewed"), [("auto", True), ("auto_accept_edits", False), ("supervised", False)])
+async def test_only_auto_gets_the_paid_review(monkeypatch: pytest.MonkeyPatch, mode: str, reviewed: bool) -> None:
+    """As T3, only Auto sends calls to the auto-review; Auto-accept edits runs its edits with no paid review.
+
+    Args:
+        monkeypatch: Replaces the turn's agent loop and its model.
+        mode: The turn's chat mode.
+        reviewed: Whether the turn gets a reviewer.
+    """
+    seen: list[AutoReviewer | None] = []
+
+    async def fake_drive(**kwargs: Any) -> str:
+        """Record the turn's reviewer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Returns:
+            A fixed reply.
+        """
+        seen.append(kwargs.get("auto_review"))
+        return "ok"
+
+    monkeypatch.setattr(generalist_module, "_drive_generalist_agent", fake_drive)
+    monkeypatch.setattr(generalist_module, "_build_generalist_lm", object)
+    async for _event in generalist_module.run_generalist_agent(
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="rename my run",
+        locale="en",
+        trust_mode=mode,  # type: ignore[arg-type]
+        auto_review_send=lambda _body: b"",
+    ):
+        pass
+    assert len(seen) == 1
+    assert (seen[0] is not None) is reviewed
 
 
 @pytest.mark.usefixtures("_review_settings")

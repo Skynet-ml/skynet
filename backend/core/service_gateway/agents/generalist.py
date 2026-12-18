@@ -350,8 +350,8 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
 # ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
 # ``save_secret_from_command`` runs a Mac command too, and saves its output as a secret.
-# Deleting or re-hosting a saved secret asks in Supervised mode, and goes to the auto-review in
-# Auto and Auto-accept edits.
+# Deleting or re-hosting a saved secret asks in Supervised and Auto-accept edits, and goes to the
+# auto-review in Auto.
 SET_ENVIRONMENT_TOOL = "set_environment"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
@@ -753,13 +753,13 @@ class _TurnAuthoringFlag:
         # Tools the user allowed for this chat (SKY-706), already filtered by
         # :func:`chat_rule_allowed`; an "allow for this chat" choice adds to it.
         self.chat_allowed: set[str] = set()
-        # Reviews the safe mutations that Auto and Auto-accept edits would run without a
-        # prompt; ``None`` when the turn has no auto-review.
+        # Reviews the safe mutations that Auto would run without a prompt; ``None`` when the turn
+        # has no auto-review.
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
-        # Tools that Auto and Auto-accept edits ask for when ``auto_review`` is ``None``, instead of
-        # running them unreviewed.
+        # Tools that Auto and Auto-accept edits ask for when ``auto_review`` is ``None`` (always, in
+        # Auto-accept edits), instead of running them unreviewed.
         self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
         # Reads the hosts that a ``set_secret_hosts`` call's secret has now; a call that adds a host asks in
         # every chat mode.
@@ -5565,8 +5565,8 @@ async def _drive_generalist_agent(
             model sees as image input; ``None`` adds no image field.
         chat_allowed_tools: Tool names the user allowed earlier in this chat;
             :func:`chat_rules` drops every name a rule may not cover.
-        auto_review: Reviews the safe mutations that the Auto and Auto-accept edits modes
-            would run without a prompt, or ``None``.
+        auto_review: Reviews the safe mutations that the Auto mode would run without a
+            prompt, or ``None``.
         file_tools: The chat's ``exec_command`` and ``write_stdin`` tools,
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
@@ -6233,9 +6233,8 @@ async def run_generalist_agent(
             only when the model accepts image input.
         chat_allowed_tools: Tool names the user allowed earlier in this chat.
         auto_review_send: Sends one paid TypeSafe Jev review through the
-            protected dispatch of a managed turn. When set in the Auto or
-            Auto-accept edits mode, Jev reviews each safe mutation before it runs. ``None`` turns the
-            review off.
+            protected dispatch of a managed turn. When set in the Auto mode, Jev
+            reviews each safe mutation before it runs. ``None`` turns the review off.
         file_tools: The chat's tools that read its attached files, or ``None``.
         change_environment: Stores the chat's new binding for
             ``set_environment``, or ``None``.
@@ -6270,9 +6269,10 @@ async def run_generalist_agent(
     emit: Callable[[dict], None] = partial(_emit_to_queue_threadsafe, loop, out_queue)
     reply_language = _reply_language(locale)
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
+    # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
     reviewer = (
         AutoReviewer(send=auto_review_send, request=user_message)
-        if trust_mode in (ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO) and auto_review_send is not None
+        if trust_mode == ChatMode.AUTO and auto_review_send is not None
         else None
     )
 

@@ -321,6 +321,10 @@ void test("the plan controls call back", async () => {
   assert.equal(ran, 1);
   assert.match(view.container.textContent ?? "", /GoalShip the parser/);
   await view.unmount();
+  // As T3 Code, a goal that is not active says its status.
+  const paused = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "paused" }} />);
+  assert.match(paused.container.textContent ?? "", /^Goal pausedShip the parser$/);
+  await paused.unmount();
 });
 
 const request: UserInputRequestPayload = {
