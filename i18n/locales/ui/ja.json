@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "このサインイン要求は不完全です。Mac アプリでもう一度サインインしてください。",
   "desktop_link.error.invalid_redirect": "このサインイン要求は Mac アプリから送られたものではないため、停止しました。Mac アプリでもう一度サインインしてください。",
   "desktop_link.error.invalid_scope": "Mac アプリが利用できないアクセスを要求しました。Mac アプリを更新してから、もう一度お試しください。",
-  "desktop_link.error.too_many_links": "このアカウントはすでに {limit} 台の Mac でサインインしており、上限に達しています。使わなくなった Mac を設定から削除してから、もう一度お試しください。",
   "desktop_link.error.rate_limit": "サインインの試行回数が多すぎます。しばらくしてからもう一度お試しください。",
   "desktop_link.error.generic": "サインインできませんでした。もう一度お試しください。",
   "mcp_consent.page_title": "AI エージェントを接続",

@@ -99,8 +99,21 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert len(query["code_challenge"]) == 43
     assert query["scope"] == "identity balance:read sync models connectors web"
     assert query["device_name"] == "Test Mac"
+    assert "device_hash" not in query
     assert "v" not in query
     assert len(query["state"]) > 40
+
+
+def test_start_sends_the_device_hash(hosted: FakeHosted) -> None:
+    """The authorize URL carries the Mac's hashed hardware id, also for a provider (SKY-1302).
+
+    Args:
+        hosted: The fake hosted server.
+    """
+    device_hash = "a" * 64
+    for provider in (None, "google"):
+        url = hosted_link.start_link(_USER, device_name="Test Mac", device_hash=device_hash, provider=provider)
+        assert parse_qs(urlsplit(url).query)["device_hash"] == [device_hash]
 
 
 def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
@@ -146,11 +159,12 @@ def test_email_code_signs_the_mac_in(engine: Engine, hosted: FakeHosted) -> None
     assert hosted.email_requests == ["dana@example.test"]
 
     view = hosted_link.verify_email_sign_in(
-        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac"
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac", device_hash="b" * 64
     )
 
     assert view.account_label == "dana@example.test"
     assert hosted_link.link_status(engine, _USER) is not None
+    assert hosted.email_verify_bodies[-1]["device_hash"] == "b" * 64
 
 
 def test_email_sign_in_passes_the_step_through(engine: Engine, hosted: FakeHosted) -> None:

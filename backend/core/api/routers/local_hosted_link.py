@@ -7,7 +7,9 @@ never return a desktop token; only :mod:`core.local.hosted_link` reads it.
 
 from __future__ import annotations
 
+import hashlib
 import platform
+import re
 import subprocess
 from typing import Annotated, Any, Literal
 
@@ -21,6 +23,7 @@ from .local_runtime import require_local_mode
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 _LOCAL_ONLY = [Depends(require_local_mode)]
+_PLATFORM_UUID = re.compile(r'"IOPlatformUUID" = "([0-9A-Fa-f-]+)"')
 
 
 # Request body of POST /local/hosted-link/start.
@@ -73,6 +76,33 @@ def _mac_name() -> str:
     return (name or platform.node().removesuffix(".local") or "Mac")[:100]
 
 
+def _device_hash() -> str | None:
+    """Return the hashed hardware id of this Mac, or None when it cannot be read.
+
+    Hosted keeps one live link per hash (SKY-1302). Only the salted SHA-256
+    leaves this function: the raw IOPlatformUUID is never sent or logged.
+
+    Returns:
+        The SHA-256 hex digest of ``"skynet-desktop:" + IOPlatformUUID``, or
+        None off macOS or when ``ioreg`` fails.
+    """
+    try:
+        out = subprocess.run(
+            ["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=2,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = _PLATFORM_UUID.search(out)
+    if found is None:
+        return None
+    return hashlib.sha256(f"skynet-desktop:{found.group(1)}".encode()).hexdigest()
+
+
 def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
     """Build the local hosted-link router.
 
@@ -102,7 +132,10 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         """
         device_name = (body.device_name if body else None) or _mac_name()
         provider = body.provider if body else None
-        return {"authorize_url": hosted_link.start_link(user.username, device_name=device_name, provider=provider)}
+        url = hosted_link.start_link(
+            user.username, device_name=device_name, device_hash=_device_hash(), provider=provider
+        )
+        return {"authorize_url": url}
 
     @router.post("/local/hosted-link/finish", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def finish(user: AuthenticatedUserDep, body: HostedLinkFinishRequest) -> dict[str, Any]:
@@ -148,6 +181,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             email=body.email,
             code=body.code,
             device_name=_mac_name(),
+            device_hash=_device_hash(),
             totp_code=body.totp_code,
             recovery_code=body.recovery_code,
         )

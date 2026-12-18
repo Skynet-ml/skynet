@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "Diese Anmeldeanfrage ist unvollständig. Melde dich in der Mac-App erneut an.",
   "desktop_link.error.invalid_redirect": "Diese Anmeldeanfrage kam nicht von der Mac-App und wurde deshalb gestoppt. Melde dich in der Mac-App erneut an.",
   "desktop_link.error.invalid_scope": "Die Mac-App hat einen Zugriff angefragt, der nicht verfügbar ist. Aktualisiere die Mac-App und versuche es erneut.",
-  "desktop_link.error.too_many_links": "Dein Konto ist bereits auf {limit} Macs angemeldet, das Maximum. Entferne in den Einstellungen einen Mac, den du nicht mehr nutzt, und versuche es erneut.",
   "desktop_link.error.rate_limit": "Zu viele Anmeldeversuche. Versuche es später erneut.",
   "desktop_link.error.generic": "Die Anmeldung hat nicht geklappt. Versuche es erneut.",
   "mcp_consent.page_title": "KI-Agenten verbinden",

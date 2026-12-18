@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "این درخواست ورود کامل نیست. دوباره در برنامهٔ Mac وارد شوید.",
   "desktop_link.error.invalid_redirect": "این درخواست ورود از برنامهٔ Mac نیامده است، بنابراین متوقف شد. دوباره در برنامهٔ Mac وارد شوید.",
   "desktop_link.error.invalid_scope": "برنامه Mac دسترسی‌ای خواست که در دسترس نیست. برنامه Mac را به‌روز کنید و دوباره امتحان کنید.",
-  "desktop_link.error.too_many_links": "حساب شما از قبل در {limit} Mac وارد شده است که حداکثر مجاز است. یک Mac را که دیگر استفاده نمی‌کنید در تنظیمات حذف کنید و دوباره امتحان کنید.",
   "desktop_link.error.rate_limit": "تلاش‌های ورود بیش از حد. بعداً دوباره امتحان کنید.",
   "desktop_link.error.generic": "ورود انجام نشد. دوباره امتحان کنید.",
   "mcp_consent.page_title": "اتصال یک عامل هوش مصنوعی",

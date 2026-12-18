@@ -470,26 +470,27 @@ def test_code_exchange_during_account_deletion_leaves_no_link(
             other_side_holds.set()
             time.sleep(DELETION_HOLD_SECONDS)
 
-    live_link_count = desktop_link._live_link_count
+    mint_pair = desktop_link._mint_pair
 
-    def hold_exchange(session: Session, username: str, now: Any) -> int:
+    def hold_exchange(session: Session, link: Any, parent_hash: str | None, now: Any) -> Any:
         """Hold the first exchange transaction open while it locks the code.
 
         Args:
             session: Exchange session.
-            username: Code owner.
+            link: The new link.
+            parent_hash: Hash of the replaced refresh token, if any.
             now: Current UTC time.
 
         Returns:
-            The real live link count.
+            The real token pair.
         """
         if not other_side_holds.is_set():
             other_side_holds.set()
             time.sleep(MAC_HOLD_SECONDS)
-        return live_link_count(session, username, now)
+        return mint_pair(session, link, parent_hash, now)
 
     if pause == "during-exchange":
-        monkeypatch.setattr(desktop_link, "_live_link_count", hold_exchange)
+        monkeypatch.setattr(desktop_link, "_mint_pair", hold_exchange)
     else:
         event.listen(full_database, "after_cursor_execute", hold_deletion)
     results: dict[str, Any] = {}
@@ -681,25 +682,25 @@ def test_account_deletion_during_an_authorize_removes_the_new_code(
     monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: None)
     client = _client(full_database)
     authorize_holds = threading.Event()
-    live_link_count = desktop_link._live_link_count
+    add_link_code = desktop_link._add_link_code
 
-    def hold_authorize(session: Session, username: str, now: Any) -> int:
+    def hold_authorize(session: Session, username: str, **kwargs: Any) -> str:
         """Hold the authorize transaction open after its account check.
 
         Args:
             session: Authorize session.
             username: Signed-in user.
-            now: Current UTC time.
+            kwargs: The code fields.
 
         Returns:
-            The real live link count.
+            The real link code.
         """
         if not authorize_holds.is_set():
             authorize_holds.set()
             time.sleep(MAC_HOLD_SECONDS)
-        return live_link_count(session, username, now)
+        return add_link_code(session, username, **kwargs)
 
-    monkeypatch.setattr(desktop_link, "_live_link_count", hold_authorize)
+    monkeypatch.setattr(desktop_link, "_add_link_code", hold_authorize)
     results: dict[str, Any] = {}
 
     def browser() -> None:

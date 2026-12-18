@@ -77,6 +77,7 @@ class FakeHosted:
     email_code: str = "424242"
     totp_code: str | None = None
     email_requests: list[str] = field(default_factory=list)
+    email_verify_bodies: list[dict[str, Any]] = field(default_factory=list)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def transport(self) -> httpx.MockTransport:
@@ -277,6 +278,7 @@ class FakeHosted:
         Returns:
             The response.
         """
+        self.email_verify_bodies.append(body)
         if body["code"] != self.email_code:
             return self._problem(400, "desktop.invalid_code")
         if self.totp_code is not None:

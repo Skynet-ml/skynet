@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "Bu oturum açma isteği eksik. Mac uygulamasında yeniden oturum açın.",
   "desktop_link.error.invalid_redirect": "Bu oturum açma isteği Mac uygulamasından gelmedi, bu yüzden durduruldu. Mac uygulamasında yeniden oturum açın.",
   "desktop_link.error.invalid_scope": "Mac uygulaması kullanılamayan bir erişim istedi. Mac uygulamasını güncelleyin ve tekrar deneyin.",
-  "desktop_link.error.too_many_links": "Hesabınızda zaten {limit} Mac’te oturum açık; bu, izin verilen en yüksek sayıdır. Artık kullanmadığınız bir Mac’i Ayarlar’dan kaldırın ve tekrar deneyin.",
   "desktop_link.error.rate_limit": "Çok fazla oturum açma denemesi. Daha sonra tekrar deneyin.",
   "desktop_link.error.generic": "Oturum açılamadı. Tekrar deneyin.",
   "mcp_consent.page_title": "Bir yapay zekâ ajanı bağlayın",

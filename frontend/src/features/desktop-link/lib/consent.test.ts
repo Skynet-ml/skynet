@@ -102,6 +102,10 @@ test("incomplete or wrong requests are refused", () => {
     { state: null },
     { device_name: "   " },
     { device_name: "x".repeat(129) },
+    { device_hash: "" },
+    { device_hash: "abc" },
+    { device_hash: "A".repeat(64) },
+    { device_hash: "0".repeat(65) },
   ]) {
     assert.deepEqual(
       parseLinkRequest(macQuery(overrides)),
@@ -109,6 +113,16 @@ test("incomplete or wrong requests are refused", () => {
       JSON.stringify(overrides),
     );
   }
+});
+
+test("the Mac's device hash is read from the URL, and is optional", () => {
+  const hash = "0123456789abcdef".repeat(4);
+  const parsed = parseLinkRequest(macQuery({ device_hash: hash }));
+  assert.ok(parsed.ok);
+  assert.equal(parsed.request.deviceHash, hash);
+  const old = parseLinkRequest(macQuery());
+  assert.ok(old.ok);
+  assert.equal("deviceHash" in old.request, false);
 });
 
 test("unknown, empty or badly spaced scopes are refused", () => {
@@ -144,7 +158,7 @@ test("no callback URL is built for a foreign redirect", () => {
 });
 
 test("error codes map to message keys", () => {
-  assert.equal(errorMessageKey("desktop.too_many_links", 409), "desktop_link.error.too_many_links");
+  assert.equal(errorMessageKey("desktop.too_many_links", 409), "desktop_link.error.generic");
   assert.equal(errorMessageKey("desktop.invalid_redirect", 400), "desktop_link.error.invalid_redirect");
   assert.equal(errorMessageKey("invalid_redirect"), "desktop_link.error.invalid_redirect");
   assert.equal(errorMessageKey("desktop.invalid_scope", 400), "desktop_link.error.invalid_scope");
