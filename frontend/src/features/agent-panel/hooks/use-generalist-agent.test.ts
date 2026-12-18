@@ -858,10 +858,29 @@ test("the activity label names what the turn still waits for", async () => {
     assert.equal(agent().statusLabel, waitingApproval, "a2 still waits");
     await act(() => h.onUserInputRequest!({ requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] }));
     assert.equal(agent().statusLabel, waitingApproval, "the approval comes first");
+    // Claude Code runs calls in parallel, so a call can start and end while an approval waits.
+    await act(() => h.onToolStart!({ id: "c1", tool: "Read", arguments: {} } as never));
+    assert.equal(agent().statusLabel, waitingApproval, "a parallel call start keeps the wait");
+    await act(() => h.onToolEnd!({ id: "c1", tool: "Read", status: "ok", result: "" } as never));
+    assert.equal(agent().statusLabel, waitingApproval, "a parallel call end keeps the wait");
     await act(() => h.onApprovalExpired!("a2"));
     assert.equal(agent().statusLabel, "agent.input.waiting");
+    await act(() => h.onMessagePatch!("partial"));
+    assert.equal(agent().statusLabel, "agent.input.waiting", "reply text keeps the question wait");
     await act(() => h.onUserInputResolved!("q1"));
     assert.equal(agent().statusLabel, "auto.features.agent.panel.hooks.use.generalist.agent.literal.3");
+  } finally {
+    await unmount();
+  }
+});
+
+test("the turn model stays the model the turn started with after a chip change", async () => {
+  const { agent, act, unmount } = await mount();
+  try {
+    await act(() => agent().setModel("codex/gpt-5"));
+    await act(() => agent().send("fix it"));
+    await act(() => agent().setModel("claude/sonnet"));
+    assert.equal(agent().turnModel, "codex/gpt-5");
   } finally {
     await unmount();
   }

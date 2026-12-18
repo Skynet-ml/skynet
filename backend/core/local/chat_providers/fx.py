@@ -98,6 +98,16 @@ _EOF = object()
 class FxRpcError(RuntimeError):
     """fx answered with a JSON-RPC error, or went away."""
 
+    def __init__(self, message: str, code: int | None = None) -> None:
+        """Keep the JSON-RPC error code, which tells a refused steer apart.
+
+        Args:
+            message: The error text.
+            code: The JSON-RPC error code, or ``None`` when fx sent none.
+        """
+        super().__init__(message)
+        self.code = code
+
 
 class FxResumeError(FxRpcError):
     """fx could not load or resume ``SessionConfig.resume_id``."""
@@ -742,6 +752,9 @@ class FxChatSession:
         # T3 marks a removed plan superseded, so the last steps of each plan id stay known.
         self._plans: dict[str, tuple[PlanStep, ...]] = {}
         self._steers: list[asyncio.Task[None]] = []
+        self._prompt_seq = 0
+        self._turn_ended = False
+        self._interrupting = False
         self._steering = False
         self._images = False
         self._effort: str | None = None
@@ -876,7 +889,8 @@ class FxChatSession:
             if future is not None and not future.done():
                 error = message.get("error")
                 if error is not None:
-                    future.set_exception(FxRpcError(str((error or {}).get("message") or error)))
+                    code = error.get("code") if isinstance(error, dict) else None
+                    future.set_exception(FxRpcError(str((error or {}).get("message") or error), code))
                 else:
                     future.set_result(message.get("result"))
             return
@@ -1259,28 +1273,51 @@ class FxChatSession:
             text = "\n\n".join(part for part in (text, "Attached files:\n" + "\n".join(paths)) if part)
         return [{"type": "text", "text": text}, *images] if text else images
 
-    async def _prompt(self, blocks: list[dict[str, Any]]) -> None:
-        """Run ``session/prompt`` and queue the turn's end when fx answers.
+    async def _prompt(self, blocks: list[dict[str, Any]], seq: int, meta: dict[str, Any] | None = None) -> None:
+        """Run one ``session/prompt``; the answer of the turn's latest prompt queues the turn's end.
+
+        T3 ``steersWithPrompt``: fx ends a steered prompt and carries the turn on under the steer.
 
         Args:
             blocks: The prompt's content blocks.
+            seq: The prompt's number; a steer prompt supersedes the earlier ones of its turn.
+            meta: The steer prompt's ``_meta``; ``None`` for a plain prompt.
         """
+        params: dict[str, Any] = {"sessionId": self._session_id, "prompt": blocks}
+        if meta is not None:
+            params["_meta"] = meta
         try:
-            result = await self._request("session/prompt", {"sessionId": self._session_id, "prompt": blocks}, None)
+            result = await self._request("session/prompt", params, None)
         except FxRpcError as exc:
-            self._queue_closed_tools(True)
-            self._events.put_nowait(TurnCompleted(self._session_id, "error", self._failure(str(exc))))
+            if seq != self._prompt_seq:
+                return
+            if meta is not None and exc.code == -32600 and self._in_turn and not self._interrupting:
+                # T3: the turn ended before it took the steer, so the steer starts the next prompt.
+                await self._prompt(blocks, seq)
+                return
+            self._end(TurnCompleted(self._session_id, "error", self._failure(str(exc))), True)
+            return
+        if seq != self._prompt_seq:
             return
         stop = (result or {}).get("stopReason")
         if stop == "cancelled":
-            self._queue_closed_tools(True, interrupted=True)
-            self._events.put_nowait(TurnCompleted(self._session_id, "interrupted"))
+            self._end(TurnCompleted(self._session_id, "interrupted"), True, interrupted=True)
         elif stop in ("end_turn", "max_tokens", "max_turn_requests"):
-            self._queue_closed_tools(False)
-            self._events.put_nowait(TurnCompleted(self._session_id))
+            self._end(TurnCompleted(self._session_id), False)
         else:
-            self._queue_closed_tools(True)
-            self._events.put_nowait(TurnCompleted(self._session_id, "error", f"fx stopped: {stop}"))
+            self._end(TurnCompleted(self._session_id, "error", f"fx stopped: {stop}"), True)
+
+    def _end(self, completed: TurnCompleted, failed: bool, interrupted: bool = False) -> None:
+        """Queue the turn's open tools' ends and then its ``TurnCompleted``; later steers are refused.
+
+        Args:
+            completed: The turn's end.
+            failed: Whether the prompt failed or was cancelled.
+            interrupted: Whether the prompt was cancelled.
+        """
+        self._turn_ended = True
+        self._queue_closed_tools(failed, interrupted=interrupted)
+        self._events.put_nowait(completed)
 
     def _close_open_tools(self, failed: bool, interrupted: bool = False) -> list[ToolFinished]:
         """End the turn's open tools when its prompt ends.
@@ -1342,7 +1379,10 @@ class FxChatSession:
         self._tools = {}
         self._compactions = {}
         self._in_turn = True
-        prompt_task = asyncio.create_task(self._prompt(blocks))
+        self._turn_ended = False
+        self._interrupting = False
+        self._prompt_seq += 1
+        prompt_task = asyncio.create_task(self._prompt(blocks, self._prompt_seq))
         try:
             while True:
                 event = await self._events.get()
@@ -1357,8 +1397,9 @@ class FxChatSession:
                     return
         finally:
             self._in_turn = False
-            if not prompt_task.done():
-                prompt_task.cancel()
+            steers, self._steers = self._steers, []
+            for task in (prompt_task, *steers):
+                task.cancel()
 
     def _failure(self, reason: str) -> str:
         """Add the stderr tail to a failure reason.
@@ -1414,31 +1455,23 @@ class FxChatSession:
             text: The message.
 
         Returns:
-            Whether fx took it; ``False`` with no running turn or when fx does not advertise steering.
+            Whether fx took it; ``False`` with no running turn, a turn that ended or stops, or when fx
+            does not advertise steering.
         """
-        if not self._in_turn or not self._steering or self._session_id is None:
+        if not self._in_turn or self._turn_ended or self._interrupting or not self._steering:
             return False
-        params = {
-            "sessionId": self._session_id,
-            "prompt": [{"type": "text", "text": text}],
-            "_meta": {"fx": {"steer": True}},
-        }
-        self._steers.append(asyncio.create_task(self._steer(params)))
+        if self._session_id is None:
+            return False
+        self._prompt_seq += 1
+        blocks = [{"type": "text", "text": text}]
+        self._steers.append(asyncio.create_task(self._prompt(blocks, self._prompt_seq, {"fx": {"steer": True}})))
         return True
-
-    async def _steer(self, params: dict[str, Any]) -> None:
-        """Send one steering prompt; the main prompt's answer ends the turn, so this answer is ignored.
-
-        Args:
-            params: The ``session/prompt`` parameters.
-        """
-        with contextlib.suppress(FxRpcError):
-            await self._request("session/prompt", params, None)
 
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
         if not self._in_turn or self._session_id is None:
             return
+        self._interrupting = True
         pending, self._pending = self._pending, {}
         for request in pending.values():
             await self._reply(request.rpc_id, {"outcome": {"outcome": "cancelled"}})

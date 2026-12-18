@@ -45,7 +45,7 @@ from core.local.chat_providers.base import (
 # The fake replays fx 0.0.20's ACP lines (T3's recorded fx transcripts and a live `fx acp` handshake).
 _FAKE = textwrap.dedent(
     """
-    import json, os, subprocess, sys
+    import json, os, subprocess, sys, time
 
     log = open(os.environ["FAKE_FX_LOG"], "a")
     scenario = os.environ.get("FAKE_FX_SCENARIO", "text")
@@ -148,7 +148,18 @@ _FAKE = textwrap.dedent(
             if state["prompt"] is not None:
                 finish("cancelled")
         elif method == "session/prompt" and (params.get("_meta") or {}).get("fx", {}).get("steer"):
-            send({"id": message["id"], "result": {"stopReason": "end_turn"}})
+            # T3 steersWithPrompt: fx ends the steered prompt and carries the turn on under the steer.
+            finish("end_turn")
+            if scenario == "steerlate":
+                send({"id": message["id"], "error": {"code": -32600, "message": "no turn to steer"}})
+            else:
+                # Skynet must not end the turn on the steered prompt's answer, even with time to read it.
+                time.sleep(0.2)
+                state["prompt"] = message["id"]
+                update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "steered"})
+                finish("end_turn")
+        elif method == "session/prompt" and scenario == "steerlate" and state.get("started"):
+            state["prompt"] = message["id"]
             update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "steered"})
             finish("end_turn")
         elif method == "session/prompt":
@@ -245,7 +256,8 @@ _FAKE = textwrap.dedent(
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
                 if scenario == "opentool":
                     finish("end_turn")
-            elif scenario == "interrupt":
+            elif scenario in ("interrupt", "steerlate"):
+                state["started"] = True
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
             elif scenario == "hang":
                 child = subprocess.Popen(["sleep", "60"])
@@ -999,6 +1011,29 @@ async def test_steer_joins_the_running_turn(tmp_path: Path, fake_fx: Path) -> No
         "sessionId": "sess-1",
         "prompt": [{"type": "text", "text": "also this"}],
         "_meta": {"fx": {"steer": True}},
+    }
+
+
+async def test_a_steer_fx_refuses_after_its_turn_ended_runs_as_a_plain_prompt(tmp_path: Path, fake_fx: Path) -> None:
+    """fx refuses a steer with -32600 when its turn ended first; T3 sends the steer again with no ``_meta``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "steerlate"), "hi"):
+            events.append(event)
+            if event == TextDelta("started"):
+                assert await session.steer("also this")
+    finally:
+        await session.close()
+    assert events == [TextDelta("started"), TextDelta("steered"), TurnCompleted("sess-1")]
+    assert _calls(tmp_path, "session/prompt")[2] == {
+        "sessionId": "sess-1",
+        "prompt": [{"type": "text", "text": "also this"}],
     }
 
 

@@ -187,8 +187,13 @@ _FAKE = textwrap.dedent(
                 return self.answer([
                     {"info": {"id": "msg_u1", "role": "user"}, "parts": []},
                     {"info": {"id": "msg_a1", "role": "assistant"}, "parts": []},
-                    {"info": {"id": "msg_u2", "role": "user"}, "parts": []},
-                    {"info": {"id": "msg_a2", "role": "assistant"}, "parts": []}])
+                    {"info": {"id": "msg_u2", "role": "user"}, "parts": [{"type": "text", "text": "go"}]},
+                    {"info": {"id": "msg_a2", "role": "assistant"}, "parts": []},
+                    {"info": {"id": "msg_c", "role": "user"}, "parts": [{"type": "compaction", "auto": True}]},
+                    {"info": {"id": "msg_s", "role": "assistant", "summary": True}, "parts": []},
+                    {"info": {"id": "msg_k", "role": "user"},
+                     "parts": [{"type": "text", "text": "Continue", "synthetic": True}]},
+                    {"info": {"id": "msg_a3", "role": "assistant"}, "parts": []}])
             if match and match.group(2) == "/fork":
                 return self.answer({"id": "ses_fork"})
             if match and match.group(2) == "/prompt_async":

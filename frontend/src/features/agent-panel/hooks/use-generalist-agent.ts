@@ -110,6 +110,8 @@ export interface GeneralistAgentState {
   pendingInputs: UserInputRequestPayload[];
   /** The local CLI's latest token use in this chat, or null. */
   contextUsage: ContextUsage | null;
+  /** The chip's model when this chat's last turn started, or null before its first turn. */
+  turnModel: string | null;
   /** Prompts the local CLI suggests for the next turn. */
   promptSuggestions: string[];
   /** The Codex goal of this chat, or null. */
@@ -262,6 +264,8 @@ interface SessionView {
   contextUsage: ContextUsage | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
+  /** The chip's model when the chat's last turn started. */
+  turnModel: string | null;
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
@@ -401,6 +405,7 @@ function blankSession(key: string): SessionView {
     pendingInputs: [],
     contextUsage: null,
     contextUsageModel: null,
+    turnModel: null,
     promptSuggestions: [],
     goal: null,
     compacting: null,
@@ -840,6 +845,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, {
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
+        turnModel: modelRef.current,
         error: null,
         errorCode: null,
         pendingApprovals: [],
@@ -920,13 +926,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const hosted = source === "hosted";
       const turnModel = modelRef.current;
       // The label names what the turn still waits for: an approval, then a question, else it goes on.
-      const waitLabel = () => {
+      const waitLabel = (busy = msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3")) => {
         const session = sessionsRef.current.get(key);
         if (session?.pendingApprovals.length) {
           return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2");
         }
         if (session?.pendingInputs.length) return msg("agent.input.waiting");
-        return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3");
+        return busy;
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
@@ -1104,9 +1110,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchSession(key, {
-                statusLabel: formatMsg(
-                  "auto.features.agent.panel.hooks.use.generalist.agent.template.1",
-                  { p1: tool },
+                statusLabel: waitLabel(
+                  formatMsg("auto.features.agent.panel.hooks.use.generalist.agent.template.1", {
+                    p1: tool,
+                  }),
                 ),
               });
               const row = pendingToolCall(tool, pendingSeq++, Date.now());
@@ -1132,9 +1139,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               // after it opens a new "Thought for" row below the tool.
               patchThinking(key, (segments) => closeThinking(segments, Date.now()));
               patchSession(key, {
-                statusLabel: formatMsg(
-                  "auto.features.agent.panel.hooks.use.generalist.agent.template.1",
-                  { p1: ev.tool },
+                statusLabel: waitLabel(
+                  formatMsg("auto.features.agent.panel.hooks.use.generalist.agent.template.1", {
+                    p1: ev.tool,
+                  }),
                 ),
               });
               pushToolCall(key, {
@@ -1159,7 +1167,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
               });
               patchSession(key, {
-                statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
+                statusLabel: waitLabel(msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1")),
               });
               if (ev.status === "ok") {
                 if (OPTIMIZATION_MUTATING_TOOLS.has(ev.tool)) {
@@ -1215,8 +1223,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               }
               if (rt.replyBuf === "") {
                 patchSession(key, {
-                  statusLabel: msg(
-                    "auto.features.agent.panel.hooks.use.generalist.agent.literal.4",
+                  statusLabel: waitLabel(
+                    msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.4"),
                   ),
                 });
                 patchThinking(key, (segments) => closeThinking(segments, Date.now()));
@@ -2133,6 +2141,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     pendingInputs: active.pendingInputs,
     // Another model's window and tokens say nothing about the chip's model.
     contextUsage: active.contextUsageModel === model ? active.contextUsage : null,
+    turnModel: active.turnModel,
     promptSuggestions: active.promptSuggestions,
     goal: active.goal,
     conversationId: active.conversationId,

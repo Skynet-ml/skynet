@@ -1372,8 +1372,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ? agent.model
     : localMenu.models?.[0]?.value;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
-  // T3 shows a subagent's Stop only for a CLI that can stop one subagent.
-  const subagentStoppable = cliCaps?.has("stop_subagent") === true;
+  // T3 shows a subagent's Stop only for a CLI that can stop one subagent. The subagent runs on
+  // the CLI of the turn that started it, which a later chip change does not change.
+  const turnPick = agent.turnModel ?? agent.model;
+  const turnCliModel = cliRows?.some((m) => m.value === turnPick) ? turnPick : localMenu.models?.[0]?.value;
+  const subagentStoppable = localMenu.capabilities?.get(turnCliModel ?? "")?.has("stop_subagent") === true;
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.

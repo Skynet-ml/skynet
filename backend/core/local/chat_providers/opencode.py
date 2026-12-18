@@ -310,6 +310,26 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _typed_user_message(entry: Any) -> bool:
+    """Tell a turn the user typed from the user-role messages OpenCode adds itself.
+
+    A compaction request carries a ``compaction`` part, and the follow-up after an auto
+    compaction holds only synthetic text (T3 ``isOpenCodeCompaction``).
+
+    Args:
+        entry: One entry of ``GET /session/{id}/message``.
+
+    Returns:
+        Whether the entry is a user turn that a rewind counts.
+    """
+    if not isinstance(entry, dict) or (entry.get("info") or {}).get("role") != "user":
+        return False
+    parts = [part for part in entry.get("parts") or [] if isinstance(part, dict)]
+    if any(part.get("type") == "compaction" for part in parts):
+        return False
+    return not parts or any(part.get("type") != "text" or not part.get("synthetic") for part in parts)
+
+
 def _error_message(error: Any) -> str:
     """Read a readable message from an OpenCode error (T3 ``openCodeErrorMessage``).
 
@@ -528,11 +548,7 @@ class OpenCodeSession:
         body: dict[str, Any] = {}
         if rollback_turns > 0:
             messages = await self._call("GET", f"/session/{session_id}/message") or []
-            users = [
-                str(entry["info"]["id"])
-                for entry in messages
-                if isinstance(entry, dict) and (entry.get("info") or {}).get("role") == "user"
-            ]
+            users = [str(entry["info"]["id"]) for entry in messages if _typed_user_message(entry)]
             if len(users) < rollback_turns:
                 raise OpenCodeError("The OpenCode fork or rewind boundary is no longer available.")
             body["messageID"] = users[-rollback_turns]

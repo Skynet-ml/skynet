@@ -153,6 +153,16 @@ _FAKE = textwrap.dedent(
             ok(steer)
             delta("text_delta", "got " + steer["message"])
             end()
+        elif scenario == "steerlate":
+            delta("text_delta", "working")
+            steer = read()
+            # Pi settled before it read the steer, so the steer starts a new run.
+            end()
+            ok(steer)
+            send({"type": "agent_start"})
+            send({"type": "message_start", "message": {"role": "assistant"}})
+            delta("text_delta", "got " + steer["message"])
+            end()
         elif scenario == "features":
             send({"type": "message_update", "message": {"role": "assistant"},
                   "assistantMessageEvent": {"type": "start"},
@@ -633,6 +643,26 @@ async def test_steer_joins_the_running_turn(tmp_path: Path, fake_pi: Path) -> No
         ("hi", "steer"),
         ("also this", "steer"),
     ]
+
+
+async def test_a_steer_that_pi_reads_after_it_settled_runs_in_the_same_turn(tmp_path: Path, fake_pi: Path) -> None:
+    """An ``agent_settled`` while a steer waits for its answer does not end the turn (T3 settle generation).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "steerlate"), "hi"):
+            events.append(event)
+            if event == TextDelta("working"):
+                assert await session.steer("also this") is True
+        assert not session._unsolicited
+    finally:
+        await session.close()
+    assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
 
 
 async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:

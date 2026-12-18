@@ -973,6 +973,9 @@ class PiChatSession:
         self._session_file: str | None = None
         # Set when Pi started work outside a turn; that process is stopped (T3 ``unsolicitedActivityDetected``).
         self._unsolicited = False
+        # Steers that wait for Pi's answer; an agent_settled meanwhile is held until they are answered.
+        self._open_steers: set[str] = set()
+        self._settle_held = False
         self._reset()
 
     def _reset(self) -> None:
@@ -1060,12 +1063,15 @@ class PiChatSession:
             except (ConnectionError, RuntimeError) as exc:
                 raise PiRpcError("pi closed its input") from exc
 
-    async def _request(self, command: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS) -> Any:
+    async def _request(
+        self, command: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS, steer: bool = False
+    ) -> Any:
         """Send a command and wait for its ``response``.
 
         Args:
             command: The command without ``id``.
             wait: Seconds to wait.
+            steer: Whether the command is a steer, which holds an ``agent_settled`` until Pi answers it.
 
         Returns:
             The response's ``data``.
@@ -1077,6 +1083,8 @@ class PiChatSession:
         rpc_id = f"skynet-{self._next_id}"
         future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
         self._waiters[rpc_id] = future
+        if steer:
+            self._open_steers.add(rpc_id)
         try:
             await self._send({**command, "id": rpc_id})
             return await asyncio.wait_for(future, wait)
@@ -1084,6 +1092,21 @@ class PiChatSession:
             raise PiRpcError(f"{command['type']} timed out") from exc
         finally:
             self._waiters.pop(rpc_id, None)
+            if rpc_id in self._open_steers:
+                self._steer_answered(rpc_id, False)
+
+    def _steer_answered(self, rpc_id: str, took: bool) -> None:
+        """Release a held ``agent_settled`` when no steer that Pi took can start a new run.
+
+        Args:
+            rpc_id: The steer's request id.
+            took: Whether Pi took the steer; a steer it read after it settled starts a new run.
+        """
+        self._open_steers.discard(rpc_id)
+        if took:
+            self._settle_held = False
+        elif self._settle_held and not self._open_steers and self._in_turn:
+            self._end_turn()
 
     async def _read_stdout(self) -> None:
         """Route every Pi line until the process closes stdout."""
@@ -1119,6 +1142,8 @@ class PiChatSession:
         """
         kind = message.get("type")
         if kind == "response":
+            if str(message.get("id")) in self._open_steers:
+                self._steer_answered(str(message.get("id")), message.get("success") is not False)
             future = self._waiters.get(str(message.get("id")))
             if future is not None and not future.done():
                 if message.get("success") is False:
@@ -1177,9 +1202,17 @@ class PiChatSession:
         elif kind in ("compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end"):
             self._on_recovery(kind, event)
         elif kind == "agent_settled":
-            # The turn ends here, not when the reader of the queue sees it, so a later agent_start is unsolicited.
-            self._in_turn = False
-            self._events.put_nowait(_SETTLED)
+            if self._open_steers:
+                # Pi settled before it read the steer, which then starts a new run (T3 settle generation).
+                self._settle_held = True
+                return
+            self._end_turn()
+
+    def _end_turn(self) -> None:
+        """End the turn here, not when the reader of the queue sees it, so a later agent_start is unsolicited."""
+        self._settle_held = False
+        self._in_turn = False
+        self._events.put_nowait(_SETTLED)
 
     def _on_stream(self, kind: str, update: dict[str, Any]) -> None:
         """Track a text or thinking block like T3's Pi stream items.
@@ -1644,6 +1677,8 @@ class PiChatSession:
             self._items = {}
             self._turn_args = {}
             self._follow_ups.clear()
+            self._open_steers.clear()
+            self._settle_held = False
             self._in_turn = True
             if self._unsolicited:
                 self._unsolicited = False
@@ -1769,7 +1804,7 @@ class PiChatSession:
         if not self._in_turn:
             return False
         try:
-            await self._request({"type": "prompt", "message": text, "streamingBehavior": "steer"})
+            await self._request({"type": "prompt", "message": text, "streamingBehavior": "steer"}, steer=True)
         except PiRpcError:
             return False
         return True
