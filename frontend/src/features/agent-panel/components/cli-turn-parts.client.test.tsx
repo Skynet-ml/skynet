@@ -410,6 +410,15 @@ void test("a CLI question card shows each question in turn and sends every answe
 void test("a CLI question card picks with digit keys and dismisses with no answer", async () => {
   const sent: AskAnswer[][] = [];
   const view = await mount(<InputHarness sent={sent} />);
+  // A digit typed in a dialog over the chat is the dialog's key.
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  document.body.append(dialog);
+  await React.act(async () => {
+    dialog.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  dialog.remove();
   await React.act(async () => {
     document.body.dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }),

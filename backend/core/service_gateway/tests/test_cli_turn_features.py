@@ -641,6 +641,50 @@ def _wait_for_steer(script_end: ProviderEvent) -> Script:
     return script
 
 
+async def test_a_cli_request_with_no_question_gets_an_empty_answer_at_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A request with no question shows no card, so the CLI gets no answers at once instead of waiting.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[Any] = []
+
+    async def ask_input(questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Record a question the user would see.
+
+        Args:
+            questions: The event's questions.
+
+        Returns:
+            No answers.
+        """
+        asked.append(questions)
+        return {}
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask with no question, and end after a short wait.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The request and the end of the turn.
+        """
+        yield UserInputRequested(request_id="r1", questions=())
+        # The empty answer goes back at once; this wait only keeps the turn open for it.
+        await asyncio.sleep(0.2)
+        yield TurnCompleted(resume_id="s")
+
+    factory = _install(monkeypatch, script, frozenset({"user_input"}))
+    await asyncio.wait_for(_turn(tmp_path, [], ask_input=ask_input), 5)
+    assert asked == []
+    assert factory.sessions[0].inputs == {"r1": {}}
+
+
 async def test_a_steer_reaches_the_running_cli_turn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """With ``steer``, a waiting message goes into the turn, is stored, and gets ``steer_applied``.
 
@@ -1594,3 +1638,26 @@ async def test_a_source_turn_waits_while_its_fork_takes_the_source_session(
     release.set()
     await asyncio.gather(fork_turn, source_turn)
     assert started == [fork, source]
+
+
+def test_a_rewind_is_refused_only_when_the_no_rollback_session_would_resume(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A pending fork, or a session in another folder, starts a new session, so it refuses no rewind.
+
+    Args:
+        monkeypatch: Installs the fake provider with no rollback.
+        tmp_path: The chat's folder.
+    """
+    _install(monkeypatch, _events(), frozenset())
+    state_file = tmp_path / cli_turn.CLI_SESSION_FILE
+    state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 4}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3)) is True
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 4)) is False
+    # The CLI turn knows its folder: a session of another folder does not resume.
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3), tmp_path / "other") is False
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3), tmp_path) is True
+    marker = {"resume_id": "s-1", "session": "k", "keep_turns": 3, "source": str(tmp_path / "source.json")}
+    state_file.with_name(cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 2)) is False

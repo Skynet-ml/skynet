@@ -932,7 +932,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             locale: getActiveLocale(),
             model: sentModel ?? undefined,
             reasoning_effort:
-              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
+              localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
+              undefined,
             fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             ...turnOptions,
@@ -1747,8 +1748,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               conversation_id: saved?.id ?? null,
               model: sentModel ?? undefined,
               reasoning_effort:
-                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ??
-                undefined,
+                localAgentEffort(modelRef.current, effortRef.current, sentModel, hosted) ?? undefined,
               fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
               ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
             },

@@ -610,3 +610,61 @@ def test_a_muse_retry_that_drops_no_session_turn_runs(
     )
     assert regenerate.status_code == 422
     assert len(seen) == 2
+
+
+def test_a_cli_rewind_stores_its_turn_under_the_chat_lock(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI rewind checks and stores its turn under the chat's lock, after a stopping turn wrote its session.
+
+    Args:
+        client: The test client.
+        tmp_path: Holds the chat folders.
+        monkeypatch: Turns the Mac app mode on and records the lock.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
+    locked: list[Path | None] = []
+
+    class _Lock:
+        """Record which chat's lock the route holds."""
+
+        def __init__(self, state_file: Path | None) -> None:
+            """Keep the chat's session file.
+
+            Args:
+                state_file: The chat's session file.
+            """
+            self.state_file = state_file
+
+        async def __aenter__(self) -> None:
+            """Record the lock."""
+            locked.append(self.state_file)
+
+        async def __aexit__(self, *_args: object) -> None:
+            """Release nothing.
+
+            Args:
+                *_args: Unused.
+            """
+
+    async def fake_turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Answer the turn.
+
+        Args:
+            **_kwargs: Unused.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "muse/m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    monkeypatch.setattr(agent_mod, "chat_lock", _Lock)
+    body = {"user_message": "first", "chat_history": [], "wizard_state": {}, "model": "muse/m"}
+    first = client.post("/optimizations/generalist-agent", json=body)
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    assert locked == []
+    retry = client.post("/optimizations/generalist-agent", json={**body, "conversation_id": cid, "regenerate": True})
+    assert retry.status_code == 200, retry.text
+    assert locked == [agent_mod.local_workspace(cid) / CLI_SESSION_FILE]

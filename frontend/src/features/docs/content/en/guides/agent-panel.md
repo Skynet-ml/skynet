@@ -49,26 +49,21 @@ Destructive actions include:
 > [!NOTE]
 > Web tools (search, fetch a URL, crawl a site) are available only when the server has a web search key set up. If you do not see them, your Skynet instance does not offer them.
 
-## Trust modes
+## Permission modes
 
-The trust mode sets which actions need your approval. Click the trust toggle in the composer to change it. The toggle cycles through the three modes.
+The permission mode sets which actions need your approval. Click the **Permissions** button in the composer and choose a mode.
 
-| Mode             | Description                                 | Safe actions  | Destructive actions |
-| ---------------- | ------------------------------------------- | ------------- | ------------------- |
-| **Ask**          | Asks for confirmation before every action.  | Need approval | Need approval       |
-| **Automatic**    | Performs safe actions without confirmation. | Run at once   | Need approval       |
-| **Unrestricted** | Performs everything without confirmation.   | Run at once   | Run at once         |
+| Mode                  | Description                                                 |
+| --------------------- | ----------------------------------------------------------- |
+| **Supervised**        | Asks before commands and file changes.                      |
+| **Auto-accept edits** | Approves file edits, and asks before other actions.         |
+| **Auto**              | Supported providers approve routine actions. Others ask.    |
+| **Full access**       | Runs commands and edits with no prompts.                    |
 
-The default mode is **Ask**. Read-only tools never need approval.
+The default mode is **Supervised**. Read-only tools never need approval. The mode you choose stays for your next chats.
 
 > [!WARNING]
-> In **Unrestricted** mode, the agent can delete runs or submit paid runs with no approval. Use this mode only when you trust the task.
-
-### Set the default mode
-
-1. Open **Settings**.
-2. Open the **Agent panel** tab.
-3. Under **Agent trust level**, choose **Ask first**, **Automatic for safe actions only** or **No prior approval**.
+> In **Full access** mode, the agent can delete runs, submit paid runs or change files with no approval. Use this mode only when you trust the task.
 
 ### Approve an action
 

@@ -929,11 +929,7 @@ class FxChatSession:
         raw = tool_call.get("rawInput")
         raw_input = raw if isinstance(raw, dict) else {}
         title = str(
-            raw_input.get("command")
-            or raw_input.get("path")
-            or tool_call.get("title")
-            or tool_call.get("name")
-            or "fx requests permission"
+            raw_input.get("command") or raw_input.get("path") or tool_call.get("title") or tool_call.get("name") or ""
         )
         server, tool = mcp_name(str(tool_call.get("name") or ""))
         self._events.put_nowait(

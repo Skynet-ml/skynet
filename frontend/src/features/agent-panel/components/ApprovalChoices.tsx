@@ -97,7 +97,7 @@ export function ApprovalChoices({
       const next = (focus + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
       setFocus(next);
       rows.current[next]?.focus();
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" && options.includes("decline")) {
       e.preventDefault();
       void resolve(false);
     }
@@ -110,12 +110,7 @@ export function ApprovalChoices({
   };
 
   return (
-    <div
-      role="group"
-      aria-label={msg("agent.approval.choices")}
-      onKeyDown={onKey}
-      className="flex flex-col gap-0.5"
-    >
+    <div role="group" aria-label={msg("agent.approval.choices")} onKeyDown={onKey} className="flex flex-col gap-0.5">
       {options.map((option, i) => {
         const warning = option === "conversation" ? chatWarning : undefined;
         return (
@@ -176,7 +171,11 @@ export function ApprovalChoices({
             className="h-8 min-w-0 flex-1 text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>
-            {busy ? <Spinner /> : msg("agent.approval.send_note")}
+            {busy ? (
+              <Spinner />
+            ) : (
+              msg("agent.approval.send_note")
+            )}
           </Button>
         </form>
       )}

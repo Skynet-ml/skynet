@@ -366,3 +366,10 @@ void test("a local CLI's approval with no title is named by its kind", async () 
   assert.match(container.textContent ?? "", /Run a command/);
   await React.act(async () => root.unmount());
 });
+
+void test("Escape sends nothing when the CLI offers no decline", async () => {
+  const { container, calls, root } = await mount({ tool: "cli_tool", kind: "command", options: ["accept"] });
+  await press(container, "Escape");
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
+});

@@ -41,6 +41,18 @@ test("a notice goes before the first top-level call that started after it", () =
   assert.deepEqual(trailingNotices(message), [late, unknown]);
 });
 
+test("a notice skips an error call that a later run of its tool replaced", () => {
+  const retry = notice("retry", 150);
+  const message: AgentMessage = {
+    role: "assistant",
+    content: "",
+    toolCalls: [{ ...call("failed", 200), status: "error" }, call("again", 300)],
+    notices: [retry],
+  };
+  assert.deepEqual(noticesBeforeCalls([message]).get("again"), [retry]);
+  assert.deepEqual(trailingNotices(message), []);
+});
+
 test("a retry reads as recovered once the turn goes on, but not after a later error", () => {
   const retry = notice("retry", 100);
   const base: AgentMessage = { role: "assistant", content: "", notices: [retry] };

@@ -16,6 +16,8 @@ import { advanceInput, inputAnswered, inputComplete, pickInputOption } from "../
 const AUTO_ADVANCE_MS = 200;
 
 /** Focus is in a text field, where a bare digit types. */
+const LAYERS = '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+
 function isEditable(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLElement &&
@@ -56,6 +58,7 @@ export function UserInputCard({
   const timer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   /** The answers the pending auto-advance picked; any other change cancels it. */
   const picked = React.useRef<AskAnswer[] | null>(null);
+  const card = React.useRef<HTMLElement>(null);
   const questionId = React.useId();
 
   const cancelAdvance = () => {
@@ -98,6 +101,9 @@ export function UserInputCard({
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      // A dialog or menu open over the chat keeps its own keys.
+      const layer = event.target instanceof Element ? event.target.closest(LAYERS) : null;
+      if (layer && !layer.contains(card.current)) return;
       let digit: number;
       if (isEditable(event.target)) {
         if (!event.altKey) return;
@@ -123,6 +129,7 @@ export function UserInputCard({
 
   return (
     <section
+      ref={card}
       aria-label={msg("agent.input.title")}
       data-testid="user-input-card"
       className="flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"

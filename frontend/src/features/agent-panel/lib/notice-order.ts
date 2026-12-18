@@ -10,9 +10,15 @@ export function noticesBeforeCalls(messages: readonly AgentMessage[]): Map<strin
   for (const m of messages) {
     const calls = m.toolCalls ?? [];
     const ids = new Set(calls.map((c) => c.id));
-    const topLevel = calls.filter((c) => {
+    // The bubble hides nested calls and an error call that a later run of its tool replaced,
+    // so a notice anchored to one of them would show nowhere.
+    const topLevel = calls.filter((c, i) => {
       const parent = c.payload?.parentId;
-      return typeof parent !== "string" || parent === c.id || !ids.has(parent);
+      if (typeof parent === "string" && parent !== c.id && ids.has(parent)) return false;
+      return !(
+        c.status === "error" &&
+        calls.slice(i + 1).some((later) => later.tool === c.tool && (later.status === "done" || later.status === "running"))
+      );
     });
     for (const n of m.notices ?? []) {
       const at = n.at;

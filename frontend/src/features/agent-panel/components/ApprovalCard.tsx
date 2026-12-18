@@ -36,32 +36,19 @@ export function ApprovalCard({ payload, onResolve, onCancel, className }: Approv
   }
   // A switch to a folder through set_environment opens a folder of the user's too, so it asks the same way.
   const folderSwitch =
-    payload.tool === "set_environment" &&
-    String(payload.arguments?.kind ?? "")
-      .trim()
-      .toLowerCase() === "folder";
+    payload.tool === "set_environment" && String(payload.arguments?.kind ?? "").trim().toLowerCase() === "folder";
   if ((payload.tool === "use_folder" || folderSwitch) && !payload.auto_review?.denied) {
     return <FolderAccessCard payload={payload} onResolve={onResolve} className={className} />;
   }
   if (payload.auto_review?.denied) {
     return <AutoReviewDeniedRow payload={payload} onResolve={onResolve} className={className} />;
   }
-  return (
-    <ToolApprovalCard
-      payload={payload}
-      onResolve={onResolve}
-      onCancel={onCancel}
-      className={className}
-    />
-  );
+  return <ToolApprovalCard payload={payload} onResolve={onResolve} onCancel={onCancel} className={className} />;
 }
 
 /** The setup a launch starts: its title, step progress and budget (SKY-1164). */
 function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
-  const progress = formatMsg("agent.tool.setup_card.progress", {
-    done: summary.done,
-    total: summary.total,
-  });
+  const progress = formatMsg("agent.tool.setup_card.progress", { done: summary.done, total: summary.total });
   const budget = summary.budgetUncapped
     ? msg("agent.approval.setup_budget_uncapped")
     : summary.budgetCents === null
@@ -131,9 +118,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       styles={SEVERITY_STYLES[severity]}
       className={className}
     >
-      {payload.tool === "launch_optimization" && summary && (
-        <LaunchSetupSummary summary={summary} />
-      )}
+      {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
       {shownReason && (
         <p
           dir="auto"

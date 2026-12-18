@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import dataclasses
 import logging
 import re
@@ -64,6 +65,7 @@ from ...service_gateway.agents.cli_turn import (
     CLI_SESSION_FILE,
     AttachedFile,
     CliTurnSettings,
+    chat_lock,
     forget_cli_session,
     get_subagent_stops,
     rollback_refused,
@@ -1767,9 +1769,10 @@ async def _wrap_with_persistence(
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)
-            if name == "pending_approval":
+            # A CLI question waits on the user as an approval does.
+            if name in ("pending_approval", "user_input_request"):
                 await _mark(ACTIVITY_APPROVAL)
-            elif name in ("approval_resolved", "approval_expired"):
+            elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
                 await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
@@ -2729,7 +2732,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # Model routing can refuse the turn with a 4xx. Store nothing before it
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
-            conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            # A CLI rewind waits for a turn of the chat that still stops, so its refusal reads the session
+            # that turn writes, before the edit deletes any stored turn.
+            store_lock = (
+                chat_lock(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
+                if cli_turn and _rewinds(req) and req.persist and req.conversation_id and settings.local_mode
+                else contextlib.nullcontext()
+            )
+            async with store_lock:
+                conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
             if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
                 # A resumed CLI session holds only the turns that it ran, so a turn on another
                 # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.

@@ -1890,7 +1890,7 @@ class AcpChatProvider:
             await self._send({"id": rpc_id, "result": _outcome(option_id)})
             return
         kind = request_kind(request)
-        title = str(tool_call.get("title") or params.get("title") or kind)
+        title = str(tool_call.get("title") or params.get("title") or "")
         request_id = str(rpc_id)
         self._pending[request_id] = (rpc_id, options)
         mcp = self.mcp_identity(tool_call) or ("", "")

@@ -349,27 +349,39 @@ def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> boo
     return event.mcp_server == MCP_SERVER_NAME and event.mcp_tool in tools
 
 
-def rollback_refused(pick: str | None, state_file: Path | None, keep: tuple[str, int] | None) -> bool:
+def rollback_refused(
+    pick: str | None, state_file: Path | None, keep: tuple[str, int] | None, cwd: Path | None = None
+) -> bool:
     """Tell whether a rewind must be refused, as T3's ``ensureRollback`` refuses Muse.
 
     Only a session that cannot take back turns blocks a rewind, and only when the
-    rewind drops a turn that the session holds. With no such session (a failed
-    turn deletes it), the turn starts a new session that gets the kept history.
+    turn would resume it and drop a turn that it holds. With no such session (a
+    failed turn deletes it), or with a pending fork that the CLI cannot fork, the
+    turn starts a new session that gets the kept history.
 
     Args:
         pick: The composer's model pick.
         state_file: The chat's session file, or ``None`` for a chat that is not stored.
         keep: The session index of the last kept turn, or ``None`` when no kept turn has one.
+        cwd: The turn's folder; ``None`` when the caller does not know it yet, which also
+            refuses for a session of another folder, as T3 refuses every Muse rewind.
 
     Returns:
-        True when the pick's CLI declares no rollback, the chat holds a session of that CLI,
-        and the kept turns are not all of that session's turns.
+        True when the pick's CLI declares no rollback, the turn would resume that CLI's
+        session, and the kept turns are not all of that session's turns.
     """
     resolved = registry.resolve(pick)
     if resolved is None or resolved[0].capabilities & ROLLBACK_CAPABILITIES or state_file is None:
         return False
     state = read_cli_file(state_file) or {}
-    if not state.get("resume_id") or state.get("provider") != resolved[0].provider_id:
+    resume_id = state.get("resume_id")
+    if not resume_id or state.get("provider") != resolved[0].provider_id:
+        return False
+    if cwd is not None and state.get("cwd") != str(cwd):
+        return False
+    # A rewind of a pending fork resumes only through a rollback, which this CLI does not have.
+    marker = read_cli_file(state_file.with_name(CLI_FORK_FILE)) or {}
+    if marker.get("resume_id") == resume_id:
         return False
     return keep is None or keep != (state.get("session"), state.get("turns"))
 
@@ -533,7 +545,7 @@ async def forget_cli_session(state_file: Path) -> None:
     Args:
         state_file: The chat's session file.
     """
-    async with _chat_lock(state_file):
+    async with chat_lock(state_file):
         await asyncio.to_thread(_remove_cli_session, state_file)
 
 
@@ -630,7 +642,8 @@ async def _answer_input(provider: ChatProvider, event: UserInputRequested, ask_i
         event: The CLI's request.
         ask_input: Asks the user; ``None`` answers with no answers, so the CLI does not wait.
     """
-    answers = await ask_input(_questions(event)) if ask_input is not None else {}
+    # A request with no question shows no card, so it gets no answers at once instead of waiting.
+    answers = await ask_input(_questions(event)) if ask_input is not None and event.questions else {}
     try:
         await provider.respond_input(event.request_id, answers)
     except Exception:
@@ -1164,24 +1177,25 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
-    if (
-        turn_settings
-        and turn_settings.rollback_turns
-        and await asyncio.to_thread(rollback_refused, model, state_file, turn_settings.keep)
-    ):
-        # T3's CommandPolicy.ensureRollback refuses before the provider runs.
-        raise ServiceError(
-            f"{factory.label} cannot satisfy rollback: conversation rollback is unavailable.",
-            code="agent.cli.rollback_unavailable",
-        )
     if not await asyncio.to_thread(factory.available):
         raise ServiceError(f"{factory.label} is not installed on this Mac.")
     async with contextlib.AsyncExitStack() as held:
-        await held.enter_async_context(_chat_lock(state_file))
+        await held.enter_async_context(chat_lock(state_file))
+        # T3's CommandPolicy.ensureRollback refuses before the provider runs. The check runs under
+        # the lock, so a turn of the chat that still stops has written its session.
+        if (
+            turn_settings
+            and turn_settings.rollback_turns
+            and await asyncio.to_thread(rollback_refused, model, state_file, turn_settings.keep, cwd)
+        ):
+            raise ServiceError(
+                f"{factory.label} cannot satisfy rollback: conversation rollback is unavailable.",
+                code="agent.cli.rollback_unavailable",
+            )
         # A fork's first turn also holds its source chat, so no source turn starts between the
         # fork's count and the CLI's fork. A busy source already gives the fork a new session.
         source = await asyncio.to_thread(_fork_source, state_file)
-        if source is not None and not (source_lock := _chat_lock(source)).locked():
+        if source is not None and not (source_lock := chat_lock(source)).locked():
             await held.enter_async_context(source_lock)
         if state_file is not None:
             with _RUNNING_LOCK:
@@ -1210,7 +1224,7 @@ async def run_host_cli_turn(
                     _RUNNING_TURNS.discard(str(state_file))
 
 
-def _chat_lock(state_file: Path | None) -> asyncio.Lock:
+def chat_lock(state_file: Path | None) -> asyncio.Lock:
     """Return the lock that lets one CLI turn of a chat run at a time.
 
     Args:

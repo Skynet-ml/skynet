@@ -112,7 +112,6 @@ import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
 import { subagentChildren } from "../lib/subagent-calls";
-import { PLAN_IMPLEMENTATION_PROMPT_PREFIX } from "../lib/proposed-plan";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
@@ -205,7 +204,6 @@ import {
   PlanModeToggle,
   RunPlanButton,
 } from "./CliTurnParts";
-import { ProposedPlanCard } from "./ProposedPlanCard";
 import { UserInputCard } from "./UserInputCard";
 import {
   DatasetUploadCard,
@@ -224,6 +222,14 @@ import { getToolKind, getToolRenderer } from "./tool-renderers";
 import { AGENT_PROMPT_EVENT, takeQueuedAgentPrompt } from "../lib/prompt-queue";
 import { parseAgentNavigation, parseAppearancePatch } from "../lib/settings-actions";
 import { useTitleReloads } from "../lib/title-reload";
+
+// The plan card's Markdown parser stays out of the panel's first-load chunk.
+const ProposedPlanCard = React.lazy(() =>
+  import("./ProposedPlanCard").then((m) => ({ default: m.ProposedPlanCard })),
+);
+
+// T3 Code's prefix for the turn that runs a proposed plan.
+const PLAN_IMPLEMENTATION_PROMPT_PREFIX = "PLEASE IMPLEMENT THIS PLAN:\n";
 
 const REQUEST_DATASET_TOOL = "request_user_dataset_datasets_request_upload_post";
 const REQUEST_LIBRARY_TOOL = "request_user_dataset_from_library";
@@ -1300,8 +1306,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         const { questions, requestId } = pendingInput;
         const answers = withCustomAnswer(inputAnswerList, inputStep, text, questions.length);
         const next = advanceInput(questions, answers, inputStep);
+        // The card keeps the typed answer, so a failed submit brings it back with the card.
+        setInputState({ id: requestId, answers, step: next === "submit" ? inputStep : next });
         if (next === "submit") sendInput(answers);
-        else setInputState({ id: requestId, answers, step: next });
         setDraft("");
         return false;
       }
@@ -1475,17 +1482,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       return (
         <>
           {edits}
-          <ProposedPlanCard planMarkdown={plan}>
-            {message === lastMessage && (
-              <RunPlanButton
-                disabled={activeBusy}
-                onRun={() => {
-                  agentSetInteractionMode("default");
-                  agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
-                }}
-              />
-            )}
-          </ProposedPlanCard>
+          <React.Suspense fallback={null}>
+            <ProposedPlanCard planMarkdown={plan}>
+              {message === lastMessage && (
+                <RunPlanButton
+                  disabled={activeBusy}
+                  onRun={() => {
+                    agentSetInteractionMode("default");
+                    agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
+                  }}
+                />
+              )}
+            </ProposedPlanCard>
+          </React.Suspense>
         </>
       );
     },
