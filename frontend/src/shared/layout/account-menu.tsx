@@ -18,7 +18,6 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useSettingsModal } from "@/features/settings";
-import { DownloadsDialog } from "@/features/downloads";
 import {
   type LinkedAccount,
   unlinkHostedAccount,
@@ -134,7 +133,6 @@ export function AccountMenu({
   const tooltipSide = isRtl ? "left" : "right";
   const { setOpen: setSettingsOpen } = useSettingsModal();
   const [open, setOpen] = React.useState(false);
-  const [downloadsOpen, setDownloadsOpen] = React.useState(false);
   // Read the link again on each open: the sign-in finishes in the browser.
   const [reads, setReads] = React.useState(0);
   const onOpenChange = (next: boolean) => {
@@ -254,19 +252,8 @@ export function AccountMenu({
           {msg("app.shell.account.settings")}
         </button>
 
-        {local ? (
-          <button
-            type="button"
-            onClick={() => {
-              close();
-              setDownloadsOpen(true);
-            }}
-            className={COMPACT_POPOVER_ITEM_CLASS}
-          >
-            <DownloadSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
-            {msg("downloads.title")}
-          </button>
-        ) : (
+        {/* The Mac app updates itself, so it has no Downloads page (SKY-1304). */}
+        {!local && (
           <Link href="/download" onClick={close} className={COMPACT_POPOVER_ITEM_CLASS}>
             <DownloadSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
             {msg("downloads.title")}
@@ -308,8 +295,6 @@ export function AccountMenu({
           </>
         )}
       </PopoverContent>
-      {/* Outside PopoverContent, so the dialog stays mounted after the menu closes. */}
-      {local && <DownloadsDialog open={downloadsOpen} onOpenChange={setDownloadsOpen} />}
     </Popover>
   );
 }

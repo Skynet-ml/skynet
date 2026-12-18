@@ -82,5 +82,12 @@
   "shared.agent.media_next": "Suivant",
   "shared.agent.media_seek": "Se déplacer dans la vidéo",
   "shared.agent.media_speed": "Vitesse de lecture",
-  "shared.agent.media_download_name": "Télécharger {name}"
+  "shared.agent.media_download_name": "Télécharger {name}",
+  "app.update.label": "Mettre à jour",
+  "app.update.tooltip": "Mettre à jour et redémarrer",
+  "app.update.downloading": "Téléchargement de la mise à jour",
+  "app.update.progress": "Téléchargement de la mise à jour : {done} sur {total} ({percent})",
+  "app.update.progress_time": "Téléchargement de la mise à jour : {done} sur {total} ({percent}) · environ {time} restantes",
+  "app.update.installing": "Installation de la mise à jour",
+  "app.update.remind_later": "Me le rappeler dans une heure"
 }

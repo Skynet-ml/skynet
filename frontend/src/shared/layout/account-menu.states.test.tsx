@@ -68,7 +68,7 @@ function menuItem(label: string): { onClick: () => void } {
 
 const ada: LinkedAccount = { linked: true, name: "Ada", email: "ada@example.com", offline: false };
 
-void it("links Downloads on the web and opens it in a dialog in the desktop app", () => {
+void it("links Downloads on the web and shows no Downloads in the desktop app", () => {
   const previousMode = process.env.APP_LOCAL_MODE;
   try {
     process.env.APP_LOCAL_MODE = "0";
@@ -76,7 +76,7 @@ void it("links Downloads on the web and opens it in a dialog in the desktop app"
     process.env.APP_LOCAL_MODE = "1";
     const html = render(ada);
     assert.doesNotMatch(html, /href="\/download"/);
-    assert.match(html, /<button\b[^>]*>(?:(?!<\/button>)[\s\S])*Downloads<\/button>/);
+    assert.doesNotMatch(html, /Downloads/);
   } finally {
     if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
     else process.env.APP_LOCAL_MODE = previousMode;

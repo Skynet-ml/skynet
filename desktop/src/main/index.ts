@@ -38,7 +38,14 @@ import {
   waitFor,
   type OnboardingState,
 } from "./supervisor";
-import { readStamp, startUpdater } from "./updater";
+import {
+  handleUpdateIpc,
+  onUpdateProgress,
+  onUpdateStatus,
+  readStamp,
+  removeUpdateDownload,
+  startUpdater,
+} from "./updater";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -1011,6 +1018,13 @@ ipcMain.handle("clis:on-host", (event) => {
     .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
     .map(([cli]) => cli);
 });
+handleUpdateIpc(ipcMain, fromAppPage);
+onUpdateProgress((progress) => {
+  if (showsWebApp()) win?.webContents.send("updates:progress", progress);
+});
+onUpdateStatus((status) => {
+  if (showsWebApp()) win?.webContents.send("updates:status", status);
+});
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
@@ -1081,6 +1095,7 @@ if (!app.requestSingleInstanceLock()) {
       () => {
         quitting = true;
         setShuttingDown(true);
+        removeUpdateDownload();
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))

@@ -84,5 +84,12 @@
   "shared.agent.media_next": "Seguinte",
   "shared.agent.media_seek": "Procurar no vídeo",
   "shared.agent.media_speed": "Velocidade de reprodução",
-  "shared.agent.media_download_name": "Transferir {name}"
+  "shared.agent.media_download_name": "Transferir {name}",
+  "app.update.label": "Atualizar",
+  "app.update.tooltip": "Atualizar e reiniciar",
+  "app.update.downloading": "A transferir atualização",
+  "app.update.progress": "A transferir atualização: {done} de {total} ({percent})",
+  "app.update.progress_time": "A transferir atualização: {done} de {total} ({percent}) · faltam cerca de {time}",
+  "app.update.installing": "A instalar atualização",
+  "app.update.remind_later": "Lembrar-me daqui a uma hora"
 }
