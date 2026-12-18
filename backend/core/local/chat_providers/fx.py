@@ -1352,10 +1352,11 @@ class FxChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
-        # ACP has no system prompt field that T3 uses; T3 wraps its instructions around each prompt.
+        # ACP has no system prompt field that T3 uses; T3 wraps its instructions around each prompt
+        # except a slash command, which the CLI must read as typed.
         text = (
             f"<instructions>\n{config.system_prompt}\n</instructions>\n\n<user_request>\n{prompt}\n</user_request>"
-            if config.system_prompt
+            if config.system_prompt and not prompt.startswith("/")
             else prompt
         )
         try:

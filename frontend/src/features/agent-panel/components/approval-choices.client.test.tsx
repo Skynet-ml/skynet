@@ -334,6 +334,19 @@ void test("a local CLI's approval shows its reason, and no chat answer when the 
   assert.match(listed?.className ?? "", /max-h-40/);
   assert.equal(listed?.getAttribute("tabindex"), "0");
   await React.act(async () => files.root.unmount());
+  // Claude Code sends no title for a command: the card names the kind and shows the command and reason once.
+  const claude = await mount({
+    ...cli,
+    title: "",
+    reason: "Needs approval",
+    arguments: { command: "npm test", description: "Run the tests" },
+  });
+  const text = claude.container.textContent ?? "";
+  assert.equal(claude.container.querySelector("[data-testid=approval-detail]")?.textContent, "npm test");
+  assert.equal(text.split("Needs approval").length - 1, 1);
+  assert.equal(text.split("npm test").length - 1, 1);
+  assert.match(text, /Run a command/);
+  await React.act(async () => claude.root.unmount());
   const once = await mount({ ...cli, session_scope: false });
   assert.equal(once.container.querySelector("[data-testid=approval-reason]"), null);
   assert.deepEqual(options(once.container), ["once", "decline"]);

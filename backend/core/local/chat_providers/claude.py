@@ -1788,8 +1788,9 @@ class ClaudeCodeSession:
             )
             return events
         command = tool_input.get("command")
+        command = command if isinstance(command, str) and command.strip() else None
         prompt = (
-            (command if isinstance(command, str) and command.strip() else None)
+            command
             or request.get("title")
             or request.get("description")
             or request.get("decision_reason")
@@ -1807,8 +1808,9 @@ class ClaudeCodeSession:
             ApprovalRequested(
                 request_id=request_id,
                 kind=approval_kind(tool_name),
-                title=str(prompt),
-                detail="" if reason == prompt else reason,
+                # The card shows a command in its scroll box, as Codex sends it, so a long one is seen whole.
+                title="" if command else str(prompt),
+                detail=command or ("" if reason == prompt else reason),
                 input=tool_input,
                 reason="" if reason == prompt else reason,
                 session_scope=suppress is not True,

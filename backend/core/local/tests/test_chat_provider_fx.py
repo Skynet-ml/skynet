@@ -437,6 +437,22 @@ async def test_launch_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, fx
     ]
 
 
+async def test_a_slash_command_reaches_fx_as_typed(tmp_path: Path, fake_fx: Path) -> None:
+    """A slash command goes to fx with no instructions around it, so fx runs it as its own command (T3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    try:
+        async for _event in session.run_turn(_config(tmp_path, "text", system_prompt="Be brief."), "/compact"):
+            pass
+    finally:
+        await session.close()
+    assert _calls(tmp_path, "session/prompt")[0]["prompt"] == [{"type": "text", "text": "/compact"}]
+
+
 async def test_old_fx_auto_mode_is_code(tmp_path: Path, fake_fx: Path) -> None:
     """An fx that calls automatic review ``code`` gets ``code``; full access it lacks is an error.
 

@@ -469,8 +469,8 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
     assert approval == ApprovalRequested(
         request_id="perm-1",
         kind="command",
-        title="ls -la",
-        detail="Needs approval",
+        title="",
+        detail="ls -la",
         input={"command": "ls -la"},
         reason="Needs approval",
     )
