@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "تلاش دوباره تا {seconds} ثانیه دیگر",
   "agent.cli.notice_recovered": "ارائه‌دهنده بازیابی شد",
   "agent.cli.goal": "هدف",
+  "agent.cli.goal_active": "در حال پیگیری هدف",
   "agent.cli.goal_paused": "هدف متوقف شده است",
   "agent.cli.goal_blocked": "هدف مسدود شده است",
   "agent.cli.goal_usage_limited": "هدف به محدودیت استفاده رسید",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "ارسال پاسخ",
   "agent.input.submit_all": "ارسال پاسخ‌ها",
   "agent.input.show": "نمایش پرسش و گزینه‌های آن",
-  "agent.input.hide": "پنهان کردن پرسش و گزینه‌های آن",
-  "agent.input.dismiss": "بستن پرسش بدون پاسخ"
+  "agent.input.hide": "پنهان کردن پرسش و گزینه‌های آن"
 }

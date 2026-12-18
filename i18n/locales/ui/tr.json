@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds} sn içinde yeniden deneniyor",
   "agent.cli.notice_recovered": "Sağlayıcı toparlandı",
   "agent.cli.goal": "Hedef",
+  "agent.cli.goal_active": "Hedef üzerinde çalışılıyor",
   "agent.cli.goal_paused": "Hedef duraklatıldı",
   "agent.cli.goal_blocked": "Hedef engellendi",
   "agent.cli.goal_usage_limited": "Hedef bir kullanım sınırına ulaştı",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Yanıtı gönder",
   "agent.input.submit_all": "Yanıtları gönder",
   "agent.input.show": "Soruyu ve seçeneklerini göster",
-  "agent.input.hide": "Soruyu ve seçeneklerini gizle",
-  "agent.input.dismiss": "Soruyu yanıtlamadan kapat"
+  "agent.input.hide": "Soruyu ve seçeneklerini gizle"
 }

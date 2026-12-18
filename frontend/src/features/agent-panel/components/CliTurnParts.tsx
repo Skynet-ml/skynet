@@ -257,8 +257,9 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
   );
 }
 
-/** T3 Code's goal titles; an active goal, or a status T3 does not name, reads "Goal". */
+/** T3 Code's goal titles; a status T3 does not name reads "Goal". */
 const GOAL_TITLES = {
+  active: "agent.cli.goal_active",
   paused: "agent.cli.goal_paused",
   blocked: "agent.cli.goal_blocked",
   usage_limited: "agent.cli.goal_usage_limited",

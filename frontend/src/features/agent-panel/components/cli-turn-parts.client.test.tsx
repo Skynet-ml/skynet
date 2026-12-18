@@ -319,7 +319,7 @@ void test("the plan controls call back", async () => {
   assert.deepEqual(toggled, [true]);
   await click(buttons.find((b) => b.textContent === "Run this plan"));
   assert.equal(ran, 1);
-  assert.match(view.container.textContent ?? "", /GoalShip the parser/);
+  assert.match(view.container.textContent ?? "", /Pursuing goalShip the parser/);
   await view.unmount();
   // As T3 Code, a goal that is not active says its status.
   const paused = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "paused" }} />);
@@ -368,7 +368,6 @@ function InputHarness({ sent }: { sent: AskAnswer[][] }) {
       step={state.step}
       onChange={(answers, step) => setState({ answers, step })}
       onSubmit={(a) => sent.push(a)}
-      onDecline={() => sent.push([])}
     />
   );
 }
@@ -432,7 +431,7 @@ void test("keyboard focus stays on the card's options when it moves to another q
   await view.unmount();
 });
 
-void test("a CLI question card picks with digit keys and dismisses with no answer", async () => {
+void test("a CLI question card picks with digit keys and has no dismiss", async () => {
   const sent: AskAnswer[][] = [];
   const view = await mount(<InputHarness sent={sent} />);
   // A digit typed in a dialog over the chat is the dialog's key.
@@ -478,10 +477,9 @@ void test("a CLI question card picks with digit keys and dismisses with no answe
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "true");
   await pause(250);
   assert.match(view.container.textContent ?? "", /Which checks\?/);
-  await click(
-    view.container.querySelector('[aria-label="Dismiss the question without an answer"]'),
-  );
-  assert.deepEqual(sent, [[]]);
+  // As T3 Code, a CLI's question has no dismiss: the CLI would take a dismiss as an empty answer.
+  assert.equal(view.container.querySelectorAll("header button, section > div:first-child > button").length, 1);
+  assert.deepEqual(sent, []);
   await view.unmount();
 });
 
@@ -511,8 +509,7 @@ void test("a pending auto-advance stops on Previous and on a composer answer", a
         step={state.step}
         onChange={(answers, step) => setState({ answers, step })}
         onSubmit={(a) => sent.push(a)}
-        onDecline={() => sent.push([])}
-      />
+        />
     );
   }
   const view = await mount(<Harness />);
@@ -569,7 +566,6 @@ void test("a CLI question with no header or text is worded in the viewer's langu
       step={0}
       onChange={() => {}}
       onSubmit={() => {}}
-      onDecline={() => {}}
     />,
   );
   const text = view.container.textContent ?? "";

@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "Повтор через {seconds} с",
   "agent.cli.notice_recovered": "Провайдер відновився",
   "agent.cli.goal": "Мета",
+  "agent.cli.goal_active": "Мета виконується",
   "agent.cli.goal_paused": "Мету призупинено",
   "agent.cli.goal_blocked": "Мету заблоковано",
   "agent.cli.goal_usage_limited": "Мета досягла ліміту використання",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Надіслати відповідь",
   "agent.input.submit_all": "Надіслати відповіді",
   "agent.input.show": "Показати питання та варіанти",
-  "agent.input.hide": "Сховати питання та варіанти",
-  "agent.input.dismiss": "Закрити питання без відповіді"
+  "agent.input.hide": "Сховати питання та варіанти"
 }

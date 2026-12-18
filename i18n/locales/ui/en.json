@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "Retrying in {seconds}s",
   "agent.cli.notice_recovered": "Provider recovered",
   "agent.cli.goal": "Goal",
+  "agent.cli.goal_active": "Pursuing goal",
   "agent.cli.goal_paused": "Goal paused",
   "agent.cli.goal_blocked": "Goal blocked",
   "agent.cli.goal_usage_limited": "Goal hit a usage limit",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Submit answer",
   "agent.input.submit_all": "Submit answers",
   "agent.input.show": "Show the question and its options",
-  "agent.input.hide": "Hide the question and its options",
-  "agent.input.dismiss": "Dismiss the question without an answer"
+  "agent.input.hide": "Hide the question and its options"
 }

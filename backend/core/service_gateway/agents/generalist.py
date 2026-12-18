@@ -758,8 +758,8 @@ class _TurnAuthoringFlag:
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
-        # Tools that Auto and Auto-accept edits ask for when ``auto_review`` is ``None`` (always, in
-        # Auto-accept edits), instead of running them unreviewed.
+        # Tools that Auto asks for when ``auto_review`` is ``None``, instead of running them
+        # unreviewed. Auto-accept edits asks for each of them through ``_COMMAND_TOOLS``.
         self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
         # Reads the hosts that a ``set_secret_hosts`` call's secret has now; a call that adds a host asks in
         # every chat mode.
@@ -1388,7 +1388,7 @@ class _ApprovalGatedTool:
                 or self._needs_approval(self._tool_name, self._trust_mode)
                 # With no auto-review, Auto must not run a Mac command or a secret change unchecked.
                 or (
-                    self._trust_mode in (ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO)
+                    self._trust_mode == ChatMode.AUTO
                     and self._authoring_flag.auto_review is None
                     and self._tool_name in self._authoring_flag.ask_without_review
                     and not poll

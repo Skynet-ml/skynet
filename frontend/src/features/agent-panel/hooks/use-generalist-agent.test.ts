@@ -845,6 +845,27 @@ test("a failed approval answer brings no card back to a turn that ended meanwhil
   }
 });
 
+test("a stored chat keeps its plan mode after a switch to another chat and back", async () => {
+  const { agent, act, unmount } = await mount();
+  const loaded = [
+    { role: "user", content: "x" },
+    { role: "assistant", content: "y" },
+  ] as never;
+  try {
+    await act(() => agent().openConversation("local:a", loaded));
+    await act(() => agent().setInteractionMode("plan"));
+    await act(() => agent().openConversation("local:b", [] as never));
+    let back = false;
+    await act(() => {
+      back = agent().activateConversation("local:a");
+    });
+    assert.equal(back, true);
+    assert.equal(agent().interactionMode, "plan");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a failed answer brings no old card into the next queued turn", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as {

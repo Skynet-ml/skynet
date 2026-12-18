@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds}초 후 다시 시도",
   "agent.cli.notice_recovered": "공급자가 복구됨",
   "agent.cli.goal": "목표",
+  "agent.cli.goal_active": "목표 진행 중",
   "agent.cli.goal_paused": "목표 일시 중지됨",
   "agent.cli.goal_blocked": "목표 차단됨",
   "agent.cli.goal_usage_limited": "목표가 사용 한도에 도달함",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "답변 보내기",
   "agent.input.submit_all": "답변 보내기",
   "agent.input.show": "질문과 선택지 표시",
-  "agent.input.hide": "질문과 선택지 숨기기",
-  "agent.input.dismiss": "답변 없이 질문 닫기"
+  "agent.input.hide": "질문과 선택지 숨기기"
 }

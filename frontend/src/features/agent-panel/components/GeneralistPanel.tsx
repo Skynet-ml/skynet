@@ -2009,7 +2009,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 setInputState({ id: pendingInput.requestId, answers, step })
                               }
                               onSubmit={(answers) => sendInput(answers)}
-                              onDecline={() => sendInput([])}
                             />
                           )}
                           {/* A CLI can ask several approvals at once; each card answers its own call. */}

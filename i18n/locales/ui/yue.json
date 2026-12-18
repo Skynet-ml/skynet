@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds} 秒內再試",
   "agent.cli.notice_recovered": "供應商已經恢復",
   "agent.cli.goal": "目標",
+  "agent.cli.goal_active": "進行緊目標",
   "agent.cli.goal_paused": "目標已暫停",
   "agent.cli.goal_blocked": "目標受阻",
   "agent.cli.goal_usage_limited": "目標已達使用上限",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "提交答案",
   "agent.input.submit_all": "提交答案",
   "agent.input.show": "顯示問題同選項",
-  "agent.input.hide": "隱藏問題同選項",
-  "agent.input.dismiss": "唔答就關閉問題"
+  "agent.input.hide": "隱藏問題同選項"
 }

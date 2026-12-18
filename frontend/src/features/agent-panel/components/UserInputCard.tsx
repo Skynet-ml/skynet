@@ -4,7 +4,7 @@ import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { CaretDown, Check, X } from "@/shared/ui/icons";
+import { CaretDown, Check } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Button } from "@/shared/ui/primitives/button";
 import type { AskAnswer } from "@/shared/ui/agent/types";
@@ -37,7 +37,6 @@ export function UserInputCard({
   step,
   onChange,
   onSubmit,
-  onDecline,
 }: {
   request: UserInputRequestPayload;
   answers: AskAnswer[];
@@ -45,7 +44,6 @@ export function UserInputCard({
   step: number;
   onChange: (answers: AskAnswer[], step: number) => void;
   onSubmit: (answers: AskAnswer[]) => void;
-  onDecline: () => void;
 }) {
   const { questions } = request;
   const index = Math.min(Math.max(step, 0), questions.length - 1);
@@ -191,18 +189,6 @@ export function UserInputCard({
               className={cn("size-3 transition-transform", collapsed && "-rotate-90 rtl:rotate-90")}
             />
           </span>
-        </button>
-        <button
-          type="button"
-          aria-label={msg("agent.input.dismiss")}
-          title={msg("agent.input.dismiss")}
-          onClick={() => {
-            cancelAdvance();
-            onDecline();
-          }}
-          className="me-2 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-        >
-          <X aria-hidden className="size-3.5" />
         </button>
       </div>
       {!collapsed && (

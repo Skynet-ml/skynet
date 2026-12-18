@@ -4165,7 +4165,7 @@
   "agent.approval.allow_chat": "نعم، واسمح بهذا الإجراء لبقية هذه المحادثة",
   "agent.approval.allow_session": "السماح دائمًا في هذه الجلسة",
   "agent.approval.approve": "موافقة",
-  "agent.approval.cancel_turn": "إلغاء الدور",
+  "agent.approval.cancel_turn": "إلغاء الجولة",
   "agent.approval.decline_with_note": "لا، أخبر الوكيل بما يفعله بدلاً من ذلك",
   "agent.approval.decline": "رفض",
   "agent.input.choose": "اختر إجابة",
@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "إعادة المحاولة خلال {seconds} ث",
   "agent.cli.notice_recovered": "تعافى المزوّد",
   "agent.cli.goal": "الهدف",
+  "agent.cli.goal_active": "جارٍ السعي نحو الهدف",
   "agent.cli.goal_paused": "الهدف متوقف مؤقتًا",
   "agent.cli.goal_blocked": "الهدف محظور",
   "agent.cli.goal_usage_limited": "بلغ الهدف حد الاستخدام",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "إرسال الإجابة",
   "agent.input.submit_all": "إرسال الإجابات",
   "agent.input.show": "إظهار السؤال وخياراته",
-  "agent.input.hide": "إخفاء السؤال وخياراته",
-  "agent.input.dismiss": "تجاهل السؤال دون إجابة"
+  "agent.input.hide": "إخفاء السؤال وخياراته"
 }

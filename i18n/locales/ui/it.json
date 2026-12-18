@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "Nuovo tentativo tra {seconds} s",
   "agent.cli.notice_recovered": "Il provider si è ripreso",
   "agent.cli.goal": "Obiettivo",
+  "agent.cli.goal_active": "Obiettivo in corso",
   "agent.cli.goal_paused": "Obiettivo in pausa",
   "agent.cli.goal_blocked": "Obiettivo bloccato",
   "agent.cli.goal_usage_limited": "L'obiettivo ha raggiunto un limite di utilizzo",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Invia risposta",
   "agent.input.submit_all": "Invia risposte",
   "agent.input.show": "Mostra la domanda e le opzioni",
-  "agent.input.hide": "Nascondi la domanda e le opzioni",
-  "agent.input.dismiss": "Ignora la domanda senza rispondere"
+  "agent.input.hide": "Nascondi la domanda e le opzioni"
 }

@@ -1834,7 +1834,7 @@
   "agent.compact.done": "Kontext verdichtet",
   "agent.compact.tokens": "{change} Tokens",
   "agent.compact.nothing": "Dieser Chat ist zu kurz zum Verdichten.",
-  "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starte stattdessen einen neuen Chat.",
+  "agent.cli.rollback_unavailable": "Dieser Anbieter kann den Gesprächsverlauf nicht zurücksetzen. Starten Sie stattdessen einen neuen Chat.",
   "agent.compact.failed": "Der Chat konnte nicht verdichtet werden. Versuche es erneut.",
   "agent.compact.wait_reply": "Warte, bis die Antwort fertig ist.",
   "agent.fork.failed": "Der Chat konnte nicht abgezweigt werden. Versuche es erneut.",
@@ -4165,10 +4165,10 @@
   "agent.approval.allow_chat": "Ja, und diese Aktion für den Rest dieses Chats erlauben",
   "agent.approval.allow_session": "In dieser Sitzung immer erlauben",
   "agent.approval.approve": "Genehmigen",
-  "agent.approval.cancel_turn": "Zug abbrechen",
+  "agent.approval.cancel_turn": "Runde abbrechen",
   "agent.approval.decline_with_note": "Nein, dem Agenten sagen, was er stattdessen tun soll",
   "agent.approval.decline": "Ablehnen",
-  "agent.input.choose": "Wähle eine Antwort",
+  "agent.input.choose": "Wählen Sie eine Antwort",
   "agent.approval.kind.command": "Befehl ausführen",
   "agent.approval.kind.file_change": "Dateien ändern",
   "agent.approval.kind.file_read": "Dateien lesen",
@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "Neuer Versuch in {seconds} s",
   "agent.cli.notice_recovered": "Anbieter wiederhergestellt",
   "agent.cli.goal": "Ziel",
+  "agent.cli.goal_active": "Ziel wird verfolgt",
   "agent.cli.goal_paused": "Ziel pausiert",
   "agent.cli.goal_blocked": "Ziel blockiert",
   "agent.cli.goal_usage_limited": "Ziel hat ein Nutzungslimit erreicht",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Antwort senden",
   "agent.input.submit_all": "Antworten senden",
   "agent.input.show": "Frage und Optionen anzeigen",
-  "agent.input.hide": "Frage und Optionen ausblenden",
-  "agent.input.dismiss": "Frage ohne Antwort schließen"
+  "agent.input.hide": "Frage und Optionen ausblenden"
 }

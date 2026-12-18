@@ -132,7 +132,7 @@ export interface GeneralistAgentState {
   /** Plan mode for the next turns on a local CLI model with `plan_mode`. */
   interactionMode: InteractionMode;
   setInteractionMode: (mode: InteractionMode) => void;
-  /** Answer the local CLI's question request `requestId`; empty answers decline it. */
+  /** Answer the local CLI's question request `requestId`. */
   answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
    *  Returns false when the chat refuses the turn and the caller keeps its draft. */
@@ -1879,6 +1879,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (isBusy(session) || session.status === "error") continue;
         if (session.conversationId === null && session.messages.length > 0) continue;
         if (steerQueues.get(key)?.hasPending()) continue;
+        // T3 keeps a thread's plan mode; a reload of the chat would start it in the default mode.
+        if (session.interactionMode === "plan") continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);

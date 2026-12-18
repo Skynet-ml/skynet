@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds} सेकंड में फिर से कोशिश",
   "agent.cli.notice_recovered": "प्रदाता ठीक हो गया",
   "agent.cli.goal": "लक्ष्य",
+  "agent.cli.goal_active": "लक्ष्य पर काम जारी है",
   "agent.cli.goal_paused": "लक्ष्य रुका हुआ है",
   "agent.cli.goal_blocked": "लक्ष्य अवरुद्ध है",
   "agent.cli.goal_usage_limited": "लक्ष्य उपयोग सीमा तक पहुँच गया",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "उत्तर भेजें",
   "agent.input.submit_all": "उत्तर भेजें",
   "agent.input.show": "प्रश्न और उसके विकल्प दिखाएँ",
-  "agent.input.hide": "प्रश्न और उसके विकल्प छिपाएँ",
-  "agent.input.dismiss": "बिना उत्तर दिए प्रश्न बंद करें"
+  "agent.input.hide": "प्रश्न और उसके विकल्प छिपाएँ"
 }

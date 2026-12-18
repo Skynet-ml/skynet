@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds} 秒後に再試行",
   "agent.cli.notice_recovered": "プロバイダーが復旧しました",
   "agent.cli.goal": "目標",
+  "agent.cli.goal_active": "目標に取り組み中",
   "agent.cli.goal_paused": "目標は一時停止中",
   "agent.cli.goal_blocked": "目標はブロックされています",
   "agent.cli.goal_usage_limited": "目標が使用量の上限に達しました",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "回答を送信",
   "agent.input.submit_all": "回答を送信",
   "agent.input.show": "質問と選択肢を表示",
-  "agent.input.hide": "質問と選択肢を隠す",
-  "agent.input.dismiss": "回答せずに質問を閉じる"
+  "agent.input.hide": "質問と選択肢を隠す"
 }

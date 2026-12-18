@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "{seconds} 秒后重试",
   "agent.cli.notice_recovered": "提供方已恢复",
   "agent.cli.goal": "目标",
+  "agent.cli.goal_active": "正在推进目标",
   "agent.cli.goal_paused": "目标已暂停",
   "agent.cli.goal_blocked": "目标受阻",
   "agent.cli.goal_usage_limited": "目标已达到使用上限",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "提交答案",
   "agent.input.submit_all": "提交答案",
   "agent.input.show": "显示问题及其选项",
-  "agent.input.hide": "隐藏问题及其选项",
-  "agent.input.dismiss": "不回答并关闭问题"
+  "agent.input.hide": "隐藏问题及其选项"
 }

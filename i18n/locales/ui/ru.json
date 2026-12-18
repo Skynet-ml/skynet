@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "Повтор через {seconds} с",
   "agent.cli.notice_recovered": "Провайдер восстановился",
   "agent.cli.goal": "Цель",
+  "agent.cli.goal_active": "Цель выполняется",
   "agent.cli.goal_paused": "Цель приостановлена",
   "agent.cli.goal_blocked": "Цель заблокирована",
   "agent.cli.goal_usage_limited": "Цель достигла лимита использования",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "Отправить ответ",
   "agent.input.submit_all": "Отправить ответы",
   "agent.input.show": "Показать вопрос и варианты",
-  "agent.input.hide": "Скрыть вопрос и варианты",
-  "agent.input.dismiss": "Закрыть вопрос без ответа"
+  "agent.input.hide": "Скрыть вопрос и варианты"
 }

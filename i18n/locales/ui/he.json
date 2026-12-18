@@ -4866,6 +4866,7 @@
   "agent.cli.notice_retry": "ניסיון חוזר בעוד {seconds} שנ׳",
   "agent.cli.notice_recovered": "הספק התאושש",
   "agent.cli.goal": "מטרה",
+  "agent.cli.goal_active": "המטרה בביצוע",
   "agent.cli.goal_paused": "המטרה מושהית",
   "agent.cli.goal_blocked": "המטרה חסומה",
   "agent.cli.goal_usage_limited": "המטרה הגיעה למגבלת שימוש",
@@ -4891,6 +4892,5 @@
   "agent.input.submit_one": "שליחת התשובה",
   "agent.input.submit_all": "שליחת התשובות",
   "agent.input.show": "הצגת השאלה והאפשרויות שלה",
-  "agent.input.hide": "הסתרת השאלה והאפשרויות שלה",
-  "agent.input.dismiss": "סגירת השאלה בלי תשובה"
+  "agent.input.hide": "הסתרת השאלה והאפשרויות שלה"
 }

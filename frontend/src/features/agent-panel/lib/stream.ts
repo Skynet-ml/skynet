@@ -376,7 +376,7 @@ export async function stopCliSubagent(callId: string, source: ApiSource = "local
   }
 }
 
-/** Send the user's answers to a local CLI's questions; false when the request is gone. */
+/** Send the user's answers to a local CLI's questions; false only when the answer may not have arrived. */
 export async function submitUserInput(
   requestId: string,
   answers: Record<string, string[]>,
