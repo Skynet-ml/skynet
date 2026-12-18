@@ -1,7 +1,14 @@
 import { execFile } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
-import { app, autoUpdater, dialog, Menu, type MenuItemConstructorOptions } from "electron";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
+import { app, autoUpdater, dialog, Menu, net, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -10,6 +17,9 @@ export const HOSTED_API_ORIGINS = {
 } as const;
 
 const CHECK_INTERVAL_MS = 60 * 60 * 1000;
+const PROGRESS_INTERVAL_MS = 250;
+// Squirrel's own download had the system request timeout; ours stops when no byte arrives for this long.
+const DOWNLOAD_IDLE_MS = 60 * 1000;
 
 /** The hosted API this build asks for updates. Same stamp rule as hostedAppOrigin: no stamp means production. */
 export function hostedApiOrigin(stamp: string | null): string {
@@ -86,10 +96,187 @@ export function checkStep(state: Pick<UpdaterState, "offReason" | "downloaded" |
   return "check";
 }
 
+/** What the in-window update button shows. "none" hides it. */
+export type UpdateStatus = "none" | "downloading" | "ready" | "installing";
+
+/** The update button status after an updater event. */
+export function nextUpdateStatus(
+  status: UpdateStatus,
+  event: "available" | "downloaded" | "install" | "error",
+): UpdateStatus {
+  switch (event) {
+    case "available":
+      return "downloading";
+    case "downloaded":
+      return "ready";
+    case "install":
+      return status === "ready" ? "installing" : status;
+    case "error":
+      // A failed download hides the button. A failed install keeps the ready update.
+      if (status === "downloading") return "none";
+      if (status === "installing") return "ready";
+      return status;
+  }
+}
+
+/** How much of the update zip has arrived. `total` is null when the server sends no size. */
+export type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
+
+/** Seconds until the download ends at its average speed so far, or null before the speed is known. */
+export function secondsLeft(received: number, total: number | null, elapsedMs: number): number | null {
+  if (total === null || received <= 0 || elapsedMs < 1000) return null;
+  return Math.max(0, Math.ceil(((total - received) * elapsedMs) / received / 1000));
+}
+
+let updateStatus: UpdateStatus = "none";
+let statusListener: (status: UpdateStatus) => void = () => {};
+let updateProgress: UpdateProgress | null = null;
+let progressListener: (progress: UpdateProgress | null) => void = () => {};
+let progressSentAt = 0;
+
+/** The status the update button shows now. */
+export function currentUpdateStatus(): UpdateStatus {
+  return updateStatus;
+}
+
+/** Call the listener each time the update button status changes. */
+export function onUpdateStatus(listener: (status: UpdateStatus) => void): void {
+  statusListener = listener;
+}
+
+/** The download progress the update button shows now, or null outside a download. */
+export function currentUpdateProgress(): UpdateProgress | null {
+  return updateProgress;
+}
+
+/** Call the listener when the download progress changes, at most four times a second. */
+export function onUpdateProgress(listener: (progress: UpdateProgress | null) => void): void {
+  progressListener = listener;
+}
+
+function moveUpdateProgress(progress: UpdateProgress | null): void {
+  updateProgress = progress;
+  const now = Date.now();
+  const last = progress !== null && progress.received === progress.total;
+  if (progress !== null && !last && now - progressSentAt < PROGRESS_INTERVAL_MS) return;
+  progressSentAt = now;
+  progressListener(progress);
+}
+
+function moveUpdateStatus(event: Parameters<typeof nextUpdateStatus>[1]): void {
+  const next = nextUpdateStatus(updateStatus, event);
+  if (next === updateStatus) return;
+  updateStatus = next;
+  if (next !== "downloading" && updateProgress !== null) moveUpdateProgress(null);
+  statusListener(next);
+}
+
+/** Quit and open the downloaded build. Does nothing when no update is ready. */
+export function installUpdate(): void {
+  if (updateStatus !== "ready") return;
+  moveUpdateStatus("install");
+  autoUpdater.quitAndInstall();
+}
+
+/** The Squirrel.Mac feed answer for a newer build. */
+export type FeedUpdate = { url: string; name?: string; notes?: string; pub_date?: string };
+
+/** Ask the hosted feed for a newer build. Null means no update (HTTP 204). */
+async function fetchFeed(url: string): Promise<FeedUpdate | null> {
+  const res = await net.fetch(url, { cache: "no-store" });
+  if (res.status === 204) return null;
+  if (!res.ok) throw new Error(`the feed answered HTTP ${res.status}`);
+  const body = (await res.json()) as Partial<FeedUpdate> | null;
+  if (typeof body?.url !== "string") throw new Error("the feed answer has no url");
+  return body as FeedUpdate;
+}
+
+/** Download the update zip to `file` and report the bytes as they arrive. Fails when no byte arrives for `idleMs`. */
+export async function downloadZip(
+  url: string,
+  file: string,
+  report: (progress: UpdateProgress) => void,
+  idleMs = DOWNLOAD_IDLE_MS,
+): Promise<void> {
+  const abort = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const touch = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => abort.abort(new Error("the download stalled")), idleMs);
+  };
+  touch();
+  try {
+    const res = await net.fetch(url, { cache: "no-store", signal: abort.signal });
+    if (!res.ok || !res.body) throw new Error(`the download answered HTTP ${res.status}`);
+    const size = Number(res.headers.get("content-length"));
+    const total = Number.isFinite(size) && size > 0 ? size : null;
+    const started = Date.now();
+    let received = 0;
+    report({ received, total, secondsLeft: null });
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, done) {
+        touch();
+        received += chunk.length;
+        report({ received, total, secondsLeft: secondsLeft(received, total, Date.now() - started) });
+        done(null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(res.body as NodeReadableStream), counter, fs.createWriteStream(file), {
+      signal: abort.signal,
+    });
+  } catch (err) {
+    // The stream throws a generic AbortError; the log should say why.
+    throw abort.signal.aborted ? abort.signal.reason : err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Serve the downloaded zip to Squirrel.Mac on a loopback port, the way
+ * electron-updater does. Squirrel has no progress events, so the app
+ * downloads the zip itself and Squirrel only copies it, verifies its
+ * signature and installs it. A random path keeps other local programs from
+ * guessing the URLs.
+ */
+export async function serveToSquirrel(file: string, update: FeedUpdate): Promise<{ feed: string; close: () => void }> {
+  const token = crypto.randomBytes(16).toString("hex");
+  let base = "";
+  const server = http.createServer((req, res) => {
+    if (req.method === "GET" && req.url === `/${token}/feed`) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ...update, url: `${base}/update.zip` }));
+      return;
+    }
+    if (req.method === "GET" && req.url === `/${token}/update.zip`) {
+      // A late request can arrive after cleanup removed the zip; it must not crash the main process.
+      let size: number;
+      try {
+        size = fs.statSync(file).size;
+      } catch {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/zip", "content-length": size });
+      fs.createReadStream(file)
+        .on("error", () => res.destroy())
+        .pipe(res);
+      return;
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/${token}`;
+  return { feed: `${base}/feed`, close: () => server.close() };
+}
+
 /** The app menu: Electron's default menu, plus the update items in the app submenu. */
 function setAppMenu(updater: UpdaterState, check: () => void): void {
   const updateItems: MenuItemConstructorOptions[] = [];
-  if (updater.downloaded) updateItems.push({ label: "Restart to Update", click: () => autoUpdater.quitAndInstall() });
+  if (updater.downloaded) updateItems.push({ label: "Restart to Update", click: installUpdate });
   updateItems.push({ label: "Check for Updates…", click: check });
   const template: MenuItemConstructorOptions[] = [
     {
@@ -121,10 +308,38 @@ function showMessage(message: string): void {
 }
 
 /**
+ * Register the in-window update button's IPC. The page asks for the status
+ * and progress once; later changes come as pushes. Only a trusted sender
+ * reads the state or starts the install.
+ *
+ * Args:
+ *   ipc: where to register the handlers.
+ *   trusted: true when the call comes from the app page.
+ */
+export function handleUpdateIpc(ipc: Pick<IpcMain, "handle">, trusted: (event: IpcMainInvokeEvent) => boolean): void {
+  ipc.handle("updates:status", (event) => (trusted(event) ? currentUpdateStatus() : "none"));
+  ipc.handle("updates:install", (event) => {
+    if (trusted(event)) installUpdate();
+  });
+  ipc.handle("updates:progress", (event) => (trusted(event) ? currentUpdateProgress() : null));
+}
+
+let removeDownload = (): void => {};
+
+/**
+ * Close the loopback feed and remove the downloaded zip. The quit path ends
+ * with `app.exit`, which emits no `will-quit`, so shutdown calls this itself.
+ */
+export function removeUpdateDownload(): void {
+  removeDownload();
+}
+
+/**
  * Set the app menu and, when this build can update, check the hosted feed
- * at start and every hour. Squirrel downloads a newer build in the
- * background; the app menu then shows "Restart to Update". A downloaded
- * build also installs on the next quit.
+ * at start and every hour. The app downloads a newer build in the
+ * background with progress, then hands it to Squirrel; the app menu then
+ * shows "Restart to Update", and the window shows the update button. A
+ * downloaded build also installs on the next quit.
  */
 export async function startUpdater(log: (line: string) => void, resourcesDir: string): Promise<void> {
   const updater: UpdaterState = {
@@ -134,9 +349,46 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
     downloading: false,
     manualCheck: false,
   };
+  let feed = "";
+  let cleanup = (): void => {};
+  removeDownload = () => cleanup();
+  const failed = (err: Error): void => {
+    log(`update check failed: ${err.message}`);
+    cleanup();
+    moveUpdateStatus("error");
+    if (updater.manualCheck) showMessage(`${app.name} could not check for updates. Try again later.`);
+    updater.checking = false;
+    updater.downloading = false;
+    updater.manualCheck = false;
+  };
+  const checkAndDownload = async (): Promise<void> => {
+    const update = await fetchFeed(feed);
+    if (!update) {
+      if (updater.manualCheck) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
+      updater.checking = false;
+      updater.manualCheck = false;
+      return;
+    }
+    log("update available; downloading");
+    updater.downloading = true;
+    moveUpdateStatus("available");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-update-"));
+    let close = (): void => {};
+    cleanup = () => {
+      close();
+      fs.rmSync(dir, { recursive: true, force: true });
+      cleanup = () => {};
+    };
+    const file = path.join(dir, "update.zip");
+    await downloadZip(update.url, file, moveUpdateProgress);
+    const served = await serveToSquirrel(file, update);
+    close = served.close;
+    autoUpdater.setFeedURL({ url: served.feed });
+    autoUpdater.checkForUpdates();
+  };
   const startCheck = (): void => {
     updater.checking = true;
-    autoUpdater.checkForUpdates();
+    checkAndDownload().catch(failed);
   };
   const check = (): void => {
     switch (checkStep(updater)) {
@@ -164,35 +416,22 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
     return;
   }
 
-  const url = feedUrl(hostedApiOrigin(readStamp(resourcesDir)), process.arch, app.getVersion());
-  // The default server type: Squirrel reads 204 as "no update". The "json" type
-  // parses the empty 204 body and fails every check on the newest build.
-  autoUpdater.setFeedURL({ url });
-  autoUpdater.on("error", (err) => {
-    log(`update check failed: ${err.message}`);
-    if (updater.manualCheck) showMessage(`${app.name} could not check for updates. Try again later.`);
-    updater.checking = false;
-    updater.downloading = false;
-    updater.manualCheck = false;
-  });
-  autoUpdater.on("update-available", () => {
-    log("update available; downloading");
-    updater.downloading = true;
-  });
-  autoUpdater.on("update-not-available", () => {
-    if (updater.manualCheck) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
-    updater.checking = false;
-    updater.manualCheck = false;
-  });
+  feed = feedUrl(hostedApiOrigin(readStamp(resourcesDir)), process.arch, app.getVersion());
+  // Squirrel reads only the loopback feed of a zip the app already downloaded.
+  autoUpdater.on("error", failed);
+  // The loopback feed always offers the update, so "not available" means Squirrel rejected it.
+  autoUpdater.on("update-not-available", () => failed(new Error("Squirrel found no update in the loopback feed")));
   autoUpdater.on("update-downloaded", (_event, _notes, name) => {
     log(`update ${name} downloaded; it installs on restart`);
+    cleanup();
     updater.downloaded = true;
     updater.checking = false;
     updater.downloading = false;
     updater.manualCheck = false;
+    moveUpdateStatus("downloaded");
     setAppMenu(updater, check);
   });
-  log(`updater on (team ${teamId}): ${url}`);
+  log(`updater on (team ${teamId}): ${feed}`);
   startCheck();
   setInterval(() => {
     if (checkStep(updater) === "check") startCheck();

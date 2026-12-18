@@ -1,11 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ app: { isPackaged: false }, autoUpdater: {}, dialog: {}, Menu: {} }));
+vi.mock("electron", () => ({
+  app: { isPackaged: false },
+  autoUpdater: {},
+  dialog: {},
+  Menu: {},
+  net: { fetch: (input: string, init?: RequestInit) => fetch(input, init) },
+}));
 
-const { checkStep, feedUrl, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
 describe("updateOffReason", () => {
   it("runs on a packaged app with a Developer ID", () => {
@@ -98,5 +106,112 @@ describe("readStamp", () => {
 
   it("returns null without a stamp", () => {
     expect(readStamp(dir)).toBeNull();
+  });
+});
+
+describe("nextUpdateStatus", () => {
+  it("shows the download, then the ready button", () => {
+    expect(nextUpdateStatus("none", "available")).toBe("downloading");
+    expect(nextUpdateStatus("downloading", "downloaded")).toBe("ready");
+  });
+
+  it("installs only a ready update", () => {
+    expect(nextUpdateStatus("ready", "install")).toBe("installing");
+    expect(nextUpdateStatus("none", "install")).toBe("none");
+    expect(nextUpdateStatus("downloading", "install")).toBe("downloading");
+  });
+
+  it("hides the button after a failed download", () => {
+    expect(nextUpdateStatus("downloading", "error")).toBe("none");
+  });
+
+  it("keeps the ready update after a failed install or a failed later check", () => {
+    expect(nextUpdateStatus("installing", "error")).toBe("ready");
+    expect(nextUpdateStatus("ready", "error")).toBe("ready");
+  });
+});
+
+describe("secondsLeft", () => {
+  it("is unknown without a size or before one second", () => {
+    expect(secondsLeft(10, null, 5000)).toBeNull();
+    expect(secondsLeft(10, 100, 500)).toBeNull();
+    expect(secondsLeft(0, 100, 5000)).toBeNull();
+  });
+
+  it("uses the average speed so far", () => {
+    // 10 MB in 5 s is 2 MB/s, so 30 MB more take 15 s.
+    expect(secondsLeft(10_000_000, 40_000_000, 5000)).toBe(15);
+    expect(secondsLeft(40_000_000, 40_000_000, 5000)).toBe(0);
+  });
+});
+
+describe("own download", () => {
+  let dir: string;
+  let server: http.Server;
+  let base: string;
+  const zip = Buffer.alloc(300_000, 7);
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "updater-test-"));
+    server = http.createServer((req, res) => {
+      if (req.url === "/no-size") {
+        res.writeHead(200);
+        res.end(zip);
+        return;
+      }
+      if (req.url === "/missing") {
+        res.writeHead(403).end();
+        return;
+      }
+      res.writeHead(200, { "content-length": zip.length });
+      res.end(zip);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(() => {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reports the bytes as they arrive and saves the zip", async () => {
+    const file = path.join(dir, "update.zip");
+    const seen: { received: number; total: number | null }[] = [];
+    await downloadZip(`${base}/zip`, file, (p) => seen.push(p));
+    expect(seen[0]).toEqual({ received: 0, total: zip.length, secondsLeft: null });
+    expect(seen.at(-1)?.received).toBe(zip.length);
+    expect(seen.every((p) => p.total === zip.length)).toBe(true);
+    expect(fs.readFileSync(file).equals(zip)).toBe(true);
+  });
+
+  it("has no total when the server sends no size", async () => {
+    const seen: { total: number | null }[] = [];
+    await downloadZip(`${base}/no-size`, path.join(dir, "update.zip"), (p) => seen.push(p));
+    expect(seen.every((p) => p.total === null)).toBe(true);
+  });
+
+  it("fails on an HTTP error", async () => {
+    await expect(downloadZip(`${base}/missing`, path.join(dir, "update.zip"), () => {})).rejects.toThrow("HTTP 403");
+  });
+
+  it("serves Squirrel a feed that points at the local zip", async () => {
+    const file = path.join(dir, "update.zip");
+    fs.writeFileSync(file, zip);
+    const served = await serveToSquirrel(file, { url: "https://s3.example/update.zip", name: "0.2.0" });
+    try {
+      expect(served.feed).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/feed$/);
+      const feed = (await (await fetch(served.feed)).json()) as { url: string; name: string };
+      expect(feed.name).toBe("0.2.0");
+      expect(feed.url).toBe(served.feed.replace(/feed$/, "update.zip"));
+      const body = Buffer.from(await (await fetch(feed.url)).arrayBuffer());
+      expect(body.equals(zip)).toBe(true);
+      const other = await fetch(served.feed.replace(/\/[0-9a-f]{32}\/feed$/, "/feed"));
+      expect(other.status).toBe(404);
+      fs.rmSync(file);
+      expect((await fetch(feed.url)).status).toBe(404);
+    } finally {
+      served.close();
+    }
   });
 });
