@@ -1900,10 +1900,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (isBusy(session) || session.status === "error") continue;
         if (session.conversationId === null && session.messages.length > 0) continue;
         if (steerQueues.get(key)?.hasPending()) continue;
-        // T3 keeps a thread's plan mode; a reload of the chat would start it in the default mode.
-        if (session.interactionMode === "plan") continue;
-        // T3 keeps a thread's goal; the CLI sends it again only when it changes. A cleared goal shows nothing.
-        if (session.goal?.objective.trim()) continue;
+        // T3 keeps a thread's plan mode and goal; a reload of a saved chat would lose them. The CLI
+        // sends a goal again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
+        if (session.conversationId !== null && session.interactionMode === "plan") continue;
+        if (session.conversationId !== null && session.goal?.objective.trim()) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);

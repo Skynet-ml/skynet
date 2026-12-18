@@ -29,7 +29,6 @@ import pytest
 from core.local.chat_providers import acp_registry, antigravity, copilot, gemini, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
-    AcpError,
     acp_disposition,
     bridge_entry,
     changed_paths,
@@ -185,9 +184,6 @@ for line in sys.stdin:
             log.write(json.dumps({"child": child.pid}) + "\n")
             log.flush()
             chunk("agent_message_chunk", "working")
-        elif text == "lost":
-            send({"id": rpc_id, "error": {"code": -32603, "message": "Internal error",
-                  "data": {"details": "session event delivery failed: session not found: s1"}}})
         elif text == "kimi-fail":
             wire = os.path.join(os.environ["KIMI_CODE_HOME"], "sessions", "ws", "s1", "agents", "main", "wire.jsonl")
             os.makedirs(os.path.dirname(wire), exist_ok=True)
@@ -1099,26 +1095,6 @@ def test_registry_finds_each_provider() -> None:
     assert inspect.iscoroutinefunction(copilot.PROVIDER.list_models)
 
 
-async def test_copilot_restarts_after_lost_session(agent: Path, tmp_path: Path) -> None:
-    """A lost Copilot session fails the turn and replaces the process before the next one (T3 ``copilotAcp``).
-
-    Args:
-        agent: The fake ACP agent executable.
-        tmp_path: The test's temporary folder.
-    """
-    provider = copilot.PROVIDER.create()
-    provider._binary = str(agent)
-    config = _config(tmp_path, env=_fake_env())
-    try:
-        lost = await _turn(provider, config, "lost")
-        assert isinstance(lost[-1], TurnCompleted)
-        assert lost[-1].stop_reason == "error"
-        assert any(isinstance(event, TextDelta) for event in await _turn(provider, config, "hello"))
-    finally:
-        await provider.close()
-    assert len(_requests(tmp_path, "initialize")) == 2
-
-
 def _fake_agent_archive(tmp_path: Path, agent: Path) -> bytes:
     """Pack the fake ACP agent as ``bin/fake-acp`` in a tar.gz archive.
 
@@ -1398,15 +1374,6 @@ def _events_ok(events: list[Any]) -> bool:
         Whether the last event is a clean ``TurnCompleted``.
     """
     return isinstance(events[-1], TurnCompleted) and events[-1].error is None
-
-
-def test_acp_error_keeps_rpc_fields() -> None:
-    """``AcpError`` keeps the method, code and data the lost-session check reads."""
-    error = AcpError(
-        "Internal error", "session/prompt", -32603, {"details": "session event delivery failed: session not found: x"}
-    )
-    assert copilot.is_lost_session_error(error)
-    assert not copilot.is_lost_session_error(AcpError("Internal error", "session/new", -32603, error.data))
 
 
 async def test_session_updates_follow_t3_runtime_model(agent: Path, tmp_path: Path) -> None:
@@ -1718,3 +1685,13 @@ def test_tool_changes_reads_v2_changes_and_patch() -> None:
     )
     omitted = {**single, "patch": {"format": "omitted"}}
     assert tool_changes({"content": [single, omitted]}) == (FileChange("new.py", "modify", old_path="old.py"),) * 2
+
+
+async def test_a_steer_after_the_turn_end_is_queued_is_refused() -> None:
+    """A steer between the queued turn end and its read is refused, as T3 refuses a finalized turn."""
+    provider = AcpChatProvider("agent")
+    provider._prompting = True
+    provider._turn = 1
+    provider._queue_end(1, TurnCompleted("s1"))
+    assert provider.steer_with_prompt("late") is False
+    assert provider._prompt_tasks == []

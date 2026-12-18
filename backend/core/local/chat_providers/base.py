@@ -112,15 +112,11 @@ class TurnOptions:
 
     Attributes:
         effort: The reasoning-effort level, in the CLI's own words (for example ``high``).
-        thinking: Whether extended thinking is on, for CLIs that switch it rather than grade it.
         fast_mode: Whether the CLI's fast mode is on.
-        service_tier: The CLI's service tier (for example Codex ``flex`` or ``priority``).
     """
 
     effort: str | None = None
-    thinking: bool | None = None
     fast_mode: bool = False
-    service_tier: str | None = None
 
 
 @dataclass(frozen=True)
@@ -135,7 +131,7 @@ class SessionConfig:
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
-        options: The composer's effort, thinking, fast mode and service tier.
+        options: The composer's effort and fast mode.
         interaction_mode: ``plan`` asks for a plan only.
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
@@ -429,7 +425,7 @@ class ChatProvider(Protocol):
     provider_id: str
 
     def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
-        """Start the CLI (or reuse it), send one user message and stream the turn's events.
+        """Start the CLI, send one user message and stream the turn's events.
 
         Args:
             config: The session settings.
@@ -504,13 +500,25 @@ class ProviderFactory(Protocol):
     """A subset of ``PROVIDER_CAPABILITIES``."""
 
     def available(self) -> bool:
-        """Return whether the CLI binary is on this host."""
+        """Return whether the CLI binary is on this host.
+
+        Returns:
+            Whether the CLI is installed.
+        """
         ...
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return the CLI's models, read from the CLI the way T3 reads them."""
+        """Return the CLI's models, read from the CLI the way T3 reads them.
+
+        Returns:
+            The models the CLI offers.
+        """
         ...
 
     def create(self) -> ChatProvider:
-        """Return a new session object."""
+        """Return a new session object.
+
+        Returns:
+            A new ``ChatProvider`` for one chat turn.
+        """
         ...

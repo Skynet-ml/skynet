@@ -311,6 +311,8 @@ void test("a local CLI's approval shows its reason, and no chat answer when the 
   assert.equal(detail?.textContent, "npm test");
   assert.equal(detail?.closest("[inert]"), null);
   assert.equal(detail?.getAttribute("tabindex"), "0");
+  // The question card leaves the keys typed in the card, on its command box too, to the card.
+  assert.ok(detail?.closest("[data-approval-card]"));
   assert.equal(
     asked.container.querySelector("[data-option=conversation]")?.getAttribute("title"),
     null,

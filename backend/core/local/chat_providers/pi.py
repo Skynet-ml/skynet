@@ -89,17 +89,11 @@ _SHELL_TOOLS = {"bash", "powershell"}
 _FILE_READ_TOOLS = {"read", "grep", "find", "ls"}
 # T3's PI_THINKING_LEVELS; Pi rejects any other `set_thinking_level` value.
 _THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
-# T3's PI_STANDARD_SERVICE_TIER: Standard sends no tier.
-_STANDARD_TIER = "default"
 SERVICE_TIER_COMMAND = "skynet-service-tier"
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
 _EOF = object()
 _SETTLED = object()
-# T3 ``PI_UNSOLICITED_ACTIVITY_ERROR``, without T3's product name.
-UNSOLICITED_ACTIVITY_ERROR = (
-    "Pi started agent work outside an active turn. The session was stopped to prevent invisible tool execution."
-)
 
 EXTENSION_SOURCE = r"""
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -971,8 +965,6 @@ class PiChatSession:
         self._tasks: list[asyncio.Task[None]] = []
         self._folder: str | None = None
         self._session_file: str | None = None
-        # Set when Pi started work outside a turn; that process is stopped (T3 ``unsolicitedActivityDetected``).
-        self._unsolicited = False
         # Steers that wait for Pi's answer; an agent_settled meanwhile is held until they are answered.
         self._open_steers: set[str] = set()
         self._settle_held = False
@@ -1006,10 +998,6 @@ class PiChatSession:
         self._turn_args: dict[str, Any] = {}
         # Content index -> the current assistant message's text and thinking blocks.
         self._items: dict[int, _StreamItem] = {}
-        self._mode: ChatMode | None = None
-        self._model: str | None = None
-        self._thinking: str | None = None
-        self._tier_may_be_set = False
         self._context_window: int | None = None
         self._last_used: int | None = None
         self._tool_args: dict[str, Any] = {}
@@ -1132,8 +1120,13 @@ class PiChatSession:
             state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
         except PiRpcError:
             # T3 ends the turn when the probe fails; a Pi that went away ends it through stdout's end anyway.
-            if generation == self._probe_generation and self._in_turn and not self._settle_held:
-                self._end_turn()
+            if generation != self._probe_generation or not self._in_turn or self._settle_held:
+                return
+            if self._open_steers:
+                # A steer that Pi has not answered yet can still start a run; its answer probes again.
+                self._settle_held = True
+                return
+            self._end_turn()
             return
         if generation != self._probe_generation or not self._in_turn or self._settle_held or self._compacting:
             return
@@ -1206,7 +1199,6 @@ class PiChatSession:
 
     def _stop_unsolicited(self) -> None:
         """Stop Pi when it starts agent work outside a turn, so no tool runs unseen (T3 ``agent_start``)."""
-        self._unsolicited = True
         if self._proc is not None and self._proc.returncode is None:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self._proc.pid, signal.SIGTERM)
@@ -1583,20 +1575,14 @@ class PiChatSession:
             await self._send({"type": "extension_ui_response", "id": dialog_id, **answer})
 
     async def _ensure_process(self, config: SessionConfig) -> None:
-        """Start Pi, or reuse it while the runtime mode is the same.
-
-        The mode lives in Pi's environment, so a new mode restarts Pi on the same session file.
+        """Start Pi on the chat's session file; the runtime mode lives in Pi's environment.
 
         Args:
             config: The session config.
         """
-        alive = self._proc is not None and self._proc.returncode is None and not self._unsolicited
-        if alive and self._mode is config.mode:
-            return
         session_file = self._session_file or config.resume_id
         await self.close()
         self._reset()
-        self._mode = config.mode
         self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
         folder = Path(self._folder)
         (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
@@ -1653,20 +1639,16 @@ class PiChatSession:
             PiRpcError: When Pi rejects a setting.
         """
         thinking = config.options.effort
-        if thinking in _THINKING_LEVELS and thinking != self._thinking:
+        if thinking in _THINKING_LEVELS:
             await self._request({"type": "set_thinking_level", "level": thinking})
-            self._thinking = thinking
-        tier = config.options.service_tier or ("fast" if config.options.fast_mode else None)
-        tier = None if tier == _STANDARD_TIER else tier
-        if tier is None and not self._tier_may_be_set:
+        if not config.options.fast_mode:
+            # A new Pi starts on the standard tier, so only fast mode needs the command.
             return
-        self._tier_may_be_set = True
-        result = await self._request({"type": "prompt", "message": f"/{SERVICE_TIER_COMMAND} {tier or ''}".rstrip()})
+        result = await self._request({"type": "prompt", "message": f"/{SERVICE_TIER_COMMAND} fast"})
         # Pi before 0.99 answers a handled extension command without a disposition.
         disposition = result.get("disposition") if isinstance(result, dict) else None
         if disposition is not None and disposition != "handled":
             raise PiRpcError("Skynet's Pi extension did not apply the service tier")
-        self._tier_may_be_set = tier is not None
 
     async def _select_model(self, model: str) -> None:
         """Select the turn's model; ``default`` keeps Pi's own (T3 ``PI_INHERIT_MODEL_SLUG``).
@@ -1677,15 +1659,12 @@ class PiChatSession:
         Raises:
             PiRpcError: When the id is malformed or Pi rejects it.
         """
-        if not model or model == DEFAULT_MODEL or model == self._model:
+        if not model or model == DEFAULT_MODEL:
             return
         provider, _, model_id = model.partition("/")
         if not provider or not model_id:
             raise PiRpcError(f"unknown pi model {model}")
         selected = await self._request({"type": "set_model", "provider": provider, "modelId": model_id})
-        self._model = model
-        # Pi resets thinking to the new model's default on set_model.
-        self._thinking = None
         self._context_window = _int(selected, "contextWindow") or self._context_window
 
     async def _resume(self, config: SessionConfig) -> None:
@@ -1730,9 +1709,6 @@ class PiChatSession:
             self._settled_once = False
             self._compacting = False
             self._in_turn = True
-            if self._unsolicited:
-                self._unsolicited = False
-                self._events.put_nowait(Notice("error", UNSOLICITED_ACTIVITY_ERROR))
             for notice in self._extension_errors:
                 self._events.put_nowait(notice)
             self._extension_errors.clear()

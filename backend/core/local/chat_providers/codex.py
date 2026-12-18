@@ -1517,7 +1517,7 @@ class CodexChatSession:
             The params.
         """
         effort = config.options.effort if config.options.effort in _EFFORTS else None
-        tier = config.options.service_tier or ("fast" if config.options.fast_mode else None)
+        tier = "fast" if config.options.fast_mode else None
         return {
             "threadId": self._thread_id,
             "input": items,

@@ -757,7 +757,6 @@ class FxChatSession:
         self._interrupting = False
         self._steering = False
         self._images = False
-        self._effort: str | None = None
         self._modes: list[str] = []
         self._mode_id: str | None = None
         self._mode_written = False
@@ -1130,53 +1129,49 @@ class FxChatSession:
         self._events.put_nowait(Notice("error", f"Context compaction failed: {reason}"))
 
     async def _ensure_session(self, config: SessionConfig) -> None:
-        """Start fx and its session once, then keep the mode in step with the runtime mode.
+        """Start fx and its session, then set the turn's effort and mode.
 
         Args:
             config: The session config.
         """
-        # A failed resume leaves the process with no session; the next turn starts a new one.
-        if self._proc is None or self._proc.returncode is not None or self._session_id is None:
-            await self.close()
-            self._reset()
-            initialized = await self._start(config.cwd, {**_env(), **config.env})
-            capabilities = (initialized or {}).get("agentCapabilities") or {}
-            # fx 0.0.18+ advertises steering; a ``session/prompt`` marked ``fx.steer`` then joins the turn.
-            self._steering = ((capabilities.get("_meta") or {}).get("fx") or {}).get("steering") is True
-            self._images = (capabilities.get("promptCapabilities") or {}).get("image") is True
-            mcp = config.mcp
-            # T3 sends HTTP MCP entries only to an agent that advertises them.
-            servers = (
-                [
-                    {
-                        "type": "http",
-                        "name": mcp.name,
-                        "url": mcp.url,
-                        "headers": [{"name": k, "value": v} for k, v in mcp.headers().items()],
-                    }
-                ]
-                if (capabilities.get("mcpCapabilities") or {}).get("http")
-                else []
-            )
-            setup = {"cwd": str(config.cwd), "mcpServers": servers, "_meta": _SESSION_META}
-            resume = "session/load" if capabilities.get("loadSession") else None
-            if resume is None and (capabilities.get("sessionCapabilities") or {}).get("resume") is not None:
-                resume = "session/resume"
-            if config.resume_id and resume is None:
-                raise FxResumeError("ACP agent does not advertise session/load or session/resume support")
-            if config.resume_id and resume:
-                try:
-                    result = await self._request(resume, {"sessionId": config.resume_id, **setup}) or {}
-                except FxRpcError as exc:
-                    raise FxResumeError(str(exc)) from exc
-                self._session_id = config.resume_id
-            else:
-                result = await self._request("session/new", setup)
-                self._session_id = str(result["sessionId"])
-            modes = result.get("modes") or {}
-            self._modes = [str(mode["id"]) for mode in modes.get("availableModes") or []]
-            self._mode_id = modes.get("currentModeId")
-            self._config_options = result.get("configOptions") or []
+        initialized = await self._start(config.cwd, {**_env(), **config.env})
+        capabilities = (initialized or {}).get("agentCapabilities") or {}
+        # fx 0.0.18+ advertises steering; a ``session/prompt`` marked ``fx.steer`` then joins the turn.
+        self._steering = ((capabilities.get("_meta") or {}).get("fx") or {}).get("steering") is True
+        self._images = (capabilities.get("promptCapabilities") or {}).get("image") is True
+        mcp = config.mcp
+        # T3 sends HTTP MCP entries only to an agent that advertises them.
+        servers = (
+            [
+                {
+                    "type": "http",
+                    "name": mcp.name,
+                    "url": mcp.url,
+                    "headers": [{"name": k, "value": v} for k, v in mcp.headers().items()],
+                }
+            ]
+            if (capabilities.get("mcpCapabilities") or {}).get("http")
+            else []
+        )
+        setup = {"cwd": str(config.cwd), "mcpServers": servers, "_meta": _SESSION_META}
+        resume = "session/load" if capabilities.get("loadSession") else None
+        if resume is None and (capabilities.get("sessionCapabilities") or {}).get("resume") is not None:
+            resume = "session/resume"
+        if config.resume_id and resume is None:
+            raise FxResumeError("ACP agent does not advertise session/load or session/resume support")
+        if config.resume_id and resume:
+            try:
+                result = await self._request(resume, {"sessionId": config.resume_id, **setup}) or {}
+            except FxRpcError as exc:
+                raise FxResumeError(str(exc)) from exc
+            self._session_id = config.resume_id
+        else:
+            result = await self._request("session/new", setup)
+            self._session_id = str(result["sessionId"])
+        modes = result.get("modes") or {}
+        self._modes = [str(mode["id"]) for mode in modes.get("availableModes") or []]
+        self._mode_id = modes.get("currentModeId")
+        self._config_options = result.get("configOptions") or []
         await self._apply_effort(config.options.effort)
         await self._apply_mode(config.mode)
 
@@ -1198,18 +1193,15 @@ class FxChatSession:
         A session with no chosen effort starts at medium, or auto when medium is absent.
 
         Args:
-            effort: The composer's effort; ``None`` keeps the current one.
+            effort: The composer's effort; ``None`` takes the default.
         """
         _, values = _select_values(self._config_options, "effort")
         if effort in values:
             target: str | None = effort
-        elif self._effort is None:
-            target = _DEFAULT_EFFORT if _DEFAULT_EFFORT in values else "auto" if "auto" in values else None
         else:
-            target = self._effort
-        if target is not None and target != self._effort:
+            target = _DEFAULT_EFFORT if _DEFAULT_EFFORT in values else "auto" if "auto" in values else None
+        if target is not None:
             await self._set_option("effort", target)
-            self._effort = target
 
     async def _apply_mode(self, mode: ChatMode) -> None:
         """Set fx's mode for the runtime mode (T3 ``withFxSessionMode``).

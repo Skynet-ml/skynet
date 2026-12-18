@@ -120,6 +120,8 @@ export function UserInputCard({
       const target = event.target instanceof Element ? event.target : null;
       const chat = node.closest("[data-agent-chat]");
       if (chat && target && target !== document.body && !chat.contains(target)) return;
+      // A key typed in an approval card belongs to that card, wherever its focus is.
+      if (target?.closest("[data-approval-card]")) return;
       const layer = target?.closest(LAYERS);
       if (layer && !layer.contains(node)) return;
       let digit: number;

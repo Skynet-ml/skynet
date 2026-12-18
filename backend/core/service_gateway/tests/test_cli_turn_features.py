@@ -592,6 +592,22 @@ async def test_ask_user_input_emits_the_request_and_waits_for_the_owner() -> Non
     assert inputs.resolve(request_id, "alice", {}) == "unknown"
 
 
+async def test_a_stopped_turn_closes_its_question_card() -> None:
+    """A turn that stops while a question waits sends ``user_input_resolved``, so the card closes."""
+    inputs = generalist.UserInputRegistry()
+    events: list[dict[str, Any]] = []
+    questions = [{"id": "q1", "question": "Which?", "header": "", "options": [], "multi_select": False}]
+    ask = asyncio.create_task(generalist._ask_user_input(inputs, events.append, "alice", questions))
+    await asyncio.sleep(0)
+    assert events, "the question card is out"
+    ask.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await ask
+    request_id = events[0]["data"]["request_id"]
+    assert events[1:] == [{"event": "user_input_resolved", "data": {"request_id": request_id}}]
+    assert inputs.resolve(request_id, "alice", {}) == "unknown"
+
+
 def _inbox(events: list[dict[str, Any]], stored: list[str]) -> SteerInbox:
     """Build a steer inbox on an in-memory store with one waiting message.
 

@@ -444,12 +444,12 @@ async def test_old_fx_auto_mode_is_code(tmp_path: Path, fake_fx: Path) -> None:
         tmp_path: The test's temporary folder.
         fake_fx: The fake ``fx`` executable.
     """
-    session = fx.FxChatSession(str(fake_fx))
-    try:
-        await _run(session, _config(tmp_path, "old", ChatMode.AUTO))
-        events = await _run(session, _config(tmp_path, "old", ChatMode.FULL_ACCESS))
-    finally:
-        await session.close()
+    for mode in (ChatMode.AUTO, ChatMode.FULL_ACCESS):
+        session = fx.FxChatSession(str(fake_fx))
+        try:
+            events = await _run(session, _config(tmp_path, "old", mode))
+        finally:
+            await session.close()
     assert _calls(tmp_path, "session/set_mode")[0]["modeId"] == "code"
     assert events[-1].stop_reason == "error"
     assert "full-access" in events[-1].error
@@ -677,11 +677,13 @@ async def test_resume_failure_marks_resume_failed(tmp_path: Path, fake_fx: Path,
         scenario: The fake fx scenario: no resume support, or a failed load.
     """
     session = fx.FxChatSession(str(fake_fx))
+    retry_session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, scenario, resume_id="old-id"))
-        retry = await _run(session, _config(tmp_path, scenario))
+        retry = await _run(retry_session, _config(tmp_path, scenario))
     finally:
         await session.close()
+        await retry_session.close()
     assert len(events) == 1
     assert (events[0].resume_id, events[0].stop_reason, events[0].resume_failed) == (None, "error", True)
     assert retry[-1] == TurnCompleted("sess-1")
@@ -760,8 +762,8 @@ async def test_cancelled_probe_kills_process_group(tmp_path: Path, fake_fx: Path
             pytest.fail(f"process {pid} outlived the cancelled probe")
 
 
-async def test_same_backend_model_and_second_turn(tmp_path: Path, fake_fx: Path) -> None:
-    """A model on the current backend writes only the model; a second turn reuses the process and session.
+async def test_same_backend_model(tmp_path: Path, fake_fx: Path) -> None:
+    """A model on the current backend writes only the model.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -770,14 +772,12 @@ async def test_same_backend_model_and_second_turn(tmp_path: Path, fake_fx: Path)
     session = fx.FxChatSession(str(fake_fx))
     try:
         await _run(session, _config(tmp_path, "text", model="gateway:openai/gpt-6"))
-        await _run(session, _config(tmp_path, "text", model="gateway:openai/gpt-6"))
     finally:
         await session.close()
     writes = [(c["configId"], c["value"]) for c in _calls(tmp_path, "session/set_config_option")]
     assert writes == [("effort", "medium"), ("mode", "ask"), ("model", "openai/gpt-6")]
-    assert len([m for m in _log(tmp_path) if "argv" in m]) == 1
     assert len(_calls(tmp_path, "session/new")) == 1
-    assert len(_calls(tmp_path, "session/prompt")) == 2
+    assert len(_calls(tmp_path, "session/prompt")) == 1
 
 
 async def test_list_models(fake_fx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1067,7 +1067,7 @@ async def test_a_steer_refused_after_a_stop_ends_the_turn_as_interrupted(tmp_pat
 
 
 async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
-    """The composer's effort is written once; images go inline and other files go by path.
+    """The composer's effort is written, an unknown one takes the default; images go inline, files by path.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1078,16 +1078,17 @@ async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
     notes = tmp_path / "notes.txt"
     notes.write_text("n")
     attachments = (Attachment(image, "pic.png", "image/png"), Attachment(notes, "notes.txt", "text/plain"))
-    session = fx.FxChatSession(str(fake_fx))
-    try:
-        config = _config(tmp_path, "text", options=TurnOptions(effort="high"), attachments=attachments)
-        await _run(session, config)
-        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="high")))
-        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="ultra")))
-    finally:
-        await session.close()
+    for config in (
+        _config(tmp_path, "text", options=TurnOptions(effort="high"), attachments=attachments),
+        _config(tmp_path, "text", options=TurnOptions(effort="ultra")),
+    ):
+        session = fx.FxChatSession(str(fake_fx))
+        try:
+            await _run(session, config)
+        finally:
+            await session.close()
     writes = [(c["configId"], c["value"]) for c in _calls(tmp_path, "session/set_config_option")]
-    assert writes == [("effort", "high"), ("mode", "ask")]
+    assert writes == [("effort", "high"), ("mode", "ask"), ("effort", "medium"), ("mode", "ask")]
     prompt = _calls(tmp_path, "session/prompt")[0]["prompt"]
     assert prompt == [
         {"type": "text", "text": f"hi\n\nAttached files:\n- notes.txt: {notes}"},

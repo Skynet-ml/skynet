@@ -743,3 +743,68 @@ def test_patch_move_reports_new_path_and_old_path() -> None:
 def test_capabilities_are_known() -> None:
     """Declare only known capabilities."""
     assert opencode.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
+
+
+async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
+    """A steer after the session went idle is refused, as T3 ``steerTurn`` refuses a finalized turn.
+
+    Args:
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    posts = []
+
+    async def nothing(*_args: Any) -> None:
+        """Skip the server start and the session setup."""
+
+    async def open_session(_config: SessionConfig) -> None:
+        """Use a fixed session id.
+
+        Args:
+            _config: Unused.
+        """
+        session._session_id = "ses1"
+
+    async def prompt_options(_config: SessionConfig, _model: Any) -> dict[str, Any]:
+        """Return a prompt body.
+
+        Args:
+            _config: Unused.
+            _model: Unused.
+
+        Returns:
+            The prompt options.
+        """
+        return {"model": {"providerID": "opencode", "modelID": "big-pickle"}}
+
+    async def read_events(connected: asyncio.Future[None]) -> None:
+        """Connect at once.
+
+        Args:
+            connected: Set when the event stream is open.
+        """
+        connected.set_result(None)
+
+    async def call(_method: str, path: str, _body: Any = None) -> None:
+        """Record each request path.
+
+        Args:
+            _method: Unused.
+            path: The request path.
+            _body: Unused.
+        """
+        posts.append(path)
+
+    session._start = nothing  # type: ignore[method-assign]
+    session._open_session = open_session  # type: ignore[method-assign]
+    session._prompt_options = prompt_options  # type: ignore[method-assign]
+    session._read_events = read_events  # type: ignore[method-assign]
+    session._call = call  # type: ignore[method-assign]
+    session._events.put_nowait(
+        {"type": "session.status", "properties": {"sessionID": "ses1", "status": {"type": "busy"}}}
+    )
+    session._events.put_nowait({"type": "session.idle", "properties": {"sessionID": "ses1"}})
+    events = [event async for event in session.run_turn(_config(tmp_path, "plain"), "hi")]
+    assert events[-1] == TurnCompleted("ses1")
+    assert await session.steer("late") is False
+    assert posts == ["/session/ses1/prompt_async"]

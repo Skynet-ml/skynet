@@ -456,6 +456,17 @@ void test("a CLI question card picks with digit keys and has no dismiss", async 
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
   pageButton.remove();
+  // A digit typed anywhere in an approval card, as on its command box, is that card's key.
+  const approval = document.createElement("div");
+  approval.setAttribute("data-approval-card", "");
+  const detail = document.createElement("pre");
+  approval.append(detail);
+  view.container.append(approval);
+  await React.act(async () => {
+    detail.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  approval.remove();
   // Another text field of the chat, as an approval's decline note, keeps its Option+digit.
   const note = document.createElement("textarea");
   view.container.append(note);

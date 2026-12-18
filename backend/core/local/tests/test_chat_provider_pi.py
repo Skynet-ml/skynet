@@ -703,7 +703,8 @@ async def test_a_steer_that_pi_reads_after_it_settled_runs_in_the_same_turn(tmp_
             events.append(event)
             if event == TextDelta("working"):
                 assert await session.steer("also this") is True
-        assert not session._unsolicited
+        assert session._proc is not None
+        assert session._proc.returncode is None
     finally:
         await session.close()
     assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
@@ -728,7 +729,8 @@ async def test_a_settle_probe_while_pi_compacts_keeps_the_turn(tmp_path: Path, f
 
     try:
         await asyncio.wait_for(run(), 10)
-        assert not session._unsolicited
+        assert session._proc is not None
+        assert session._proc.returncode is None
     finally:
         await session.close()
     assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
@@ -757,7 +759,8 @@ async def test_a_settle_probe_waits_for_an_open_steer(tmp_path: Path, fake_pi: P
     try:
         await asyncio.wait_for(run(), 10)
         assert await asyncio.gather(*steers) == [True, True]
-        assert not session._unsolicited
+        assert session._proc is not None
+        assert session._proc.returncode is None
     finally:
         await session.close()
     assert events[-2:] == [TextDelta("got two"), TurnCompleted("/sessions/new.jsonl")]
@@ -888,7 +891,7 @@ async def test_a_stop_while_the_settle_waits_for_a_steer_ends_the_turn(tmp_path:
 
 
 async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:
-    """Effort sets Pi's thinking level, fast mode sets the tier once, and images go as base64 with their paths.
+    """Effort sets Pi's thinking level, fast mode sets the tier, and images go as base64 with their paths.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -899,22 +902,18 @@ async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:
     notes = tmp_path / "notes.txt"
     notes.write_text("n")
     attachments = (Attachment(image, "shot.png", "image/png"), Attachment(notes, "notes.txt", "text/plain"))
-    session = pi.PiChatSession(str(fake_pi))
-    try:
-        await _run(
-            session,
-            _config(tmp_path, "text", options=TurnOptions(effort="high", fast_mode=True), attachments=attachments),
-        )
-        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="high")))
-        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="ultra")))
-    finally:
-        await session.close()
+    for options, files in (
+        (TurnOptions(effort="high", fast_mode=True), attachments),
+        (TurnOptions(effort="ultra"), ()),
+    ):
+        session = pi.PiChatSession(str(fake_pi))
+        try:
+            await _run(session, _config(tmp_path, "text", options=options, attachments=files))
+        finally:
+            await session.close()
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high"]
     prompts = _commands(tmp_path, "prompt")
-    assert [m["message"] for m in prompts if m["message"].startswith("/")] == [
-        "/skynet-service-tier fast",
-        "/skynet-service-tier",
-    ]
+    assert [m["message"] for m in prompts if m["message"].startswith("/")] == ["/skynet-service-tier fast"]
     first = next(m for m in prompts if not m["message"].startswith("/"))
     assert first["message"] == (
         f'hi\n\n[Attached image "shot.png" is saved at: {image}]\n\n[Attached file "notes.txt" is saved at: {notes}]'
@@ -1104,30 +1103,8 @@ async def test_resume_id_and_model(tmp_path: Path, fake_pi: Path) -> None:
     }
 
 
-async def test_second_turn_reuses_process_and_mode_change_restarts(tmp_path: Path, fake_pi: Path) -> None:
-    """A second turn reuses Pi; a new mode restarts it on the same session file.
-
-    Args:
-        tmp_path: The test's temporary folder.
-        fake_pi: The fake ``pi`` executable.
-    """
-    session = pi.PiChatSession(str(fake_pi))
-    try:
-        await _run(session, _config(tmp_path, "text"))
-        await _run(session, _config(tmp_path, "text"))
-        events = await _run(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS))
-    finally:
-        await session.close()
-    assert events[-1] == TurnCompleted("/sessions/new.jsonl")
-    starts = [m for m in _log(tmp_path) if "argv" in m]
-    assert len(starts) == 2
-    assert starts[1]["argv"][2:4] == ["--session", "/sessions/new.jsonl"]
-    assert starts[1]["env"]["SKYNET_PI_RUNTIME_MODE"] == "full-access"
-    assert len(_commands(tmp_path, "prompt")) == 3
-
-
 async def test_extension_errors_become_error_notices(tmp_path: Path, fake_pi: Path) -> None:
-    """An ``extension_error`` is an error notice; one between turns shows in the next turn, as in T3.
+    """An ``extension_error`` in the turn is an error notice, as in T3.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1135,14 +1112,12 @@ async def test_extension_errors_become_error_notices(tmp_path: Path, fake_pi: Pa
     """
     session = pi.PiChatSession(str(fake_pi))
     try:
-        first = await _run(session, _config(tmp_path, "extension_error"))
-        second = await _run(session, _config(tmp_path, "extension_error"))
+        events = await _run(session, _config(tmp_path, "extension_error"))
     finally:
         await session.close()
-    in_turn = Notice("error", "lint failed during tool_call.\n\nbad config")
-    between = Notice("error", "notify failed.\n\n" + "x" * 2000)
-    assert [e for e in first if isinstance(e, Notice)] == [in_turn]
-    assert [e for e in second if isinstance(e, Notice)] == [between, in_turn]
+    assert [e for e in events if isinstance(e, Notice)] == [
+        Notice("error", "lint failed during tool_call.\n\nbad config")
+    ]
 
 
 def test_extension_error_without_path_names_pi_extension() -> None:
@@ -1196,7 +1171,7 @@ async def test_stream_items_restart_and_end_replace_their_text(tmp_path: Path, f
 
 
 async def test_unsolicited_agent_start_stops_pi(tmp_path: Path, fake_pi: Path) -> None:
-    """Agent work outside a turn stops Pi; the next turn starts it again and shows T3's error.
+    """Agent work outside a turn stops Pi, so no tool runs unseen (T3 ``unsolicitedActivityDetected``).
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1204,13 +1179,13 @@ async def test_unsolicited_agent_start_stops_pi(tmp_path: Path, fake_pi: Path) -
     """
     session = pi.PiChatSession(str(fake_pi))
     try:
-        await _run(session, _config(tmp_path, "unsolicited"))
-        events = await _run(session, _config(tmp_path, "text"))
+        events = await _run(session, _config(tmp_path, "unsolicited"))
+        assert session._proc is not None
+        assert await asyncio.wait_for(session._proc.wait(), 5) != 0
     finally:
         await session.close()
-    assert events[0] == Notice("error", pi.UNSOLICITED_ACTIVITY_ERROR)
-    assert events[-1] == TurnCompleted("/sessions/new.jsonl")
-    assert len([m for m in _log(tmp_path) if "argv" in m]) == 2
+    assert isinstance(events[-1], TurnCompleted)
+    assert events[-1].error is None
 
 
 async def test_expired_dialog_gets_no_late_answer(tmp_path: Path, fake_pi: Path) -> None:
@@ -1282,3 +1257,30 @@ def test_rpiv_option_answers_with_its_line() -> None:
     assert values == {"Yes": "1. Yes \u2014 do it"}
     assert route == pi.CustomAnswerRoute(("1. Yes \u2014 do it",), "Type something.", "Go?\n\n1. Yes \u2014 do it\n\n")
     assert pi.rpiv_question("s1", "Stop?", event, args) is None
+
+
+async def test_a_failed_probe_holds_the_settle_for_an_open_steer() -> None:
+    """A get_state probe that fails while a steer is open holds the settle; the steer's answer decides."""
+    session = pi.PiChatSession("pi")
+    session._in_turn = True
+    session._settled_once = True
+    session._open_steers.add("B")
+
+    async def fail(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+        """Fail the probe.
+
+        Args:
+            command: Unused.
+            wait: Unused.
+            steer: Unused.
+
+        Raises:
+            PiRpcError: Always.
+        """
+        raise pi.PiRpcError("get_state timed out")
+
+    session._request = fail  # type: ignore[method-assign]
+    await session._probe_settle()
+    assert session._in_turn
+    assert session._settle_held
+    assert session._events.empty()

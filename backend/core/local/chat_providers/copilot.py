@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from core.local.chat_providers.acp import AcpChatProvider, AcpError, AcpProviderFactory
+from core.local.chat_providers.acp import AcpChatProvider, AcpProviderFactory
 from core.local.chat_providers.base import ContextCompacted, ProviderEvent, ToolFinished, ToolKind
 
 _META_KEY = "github.com/copilot"
@@ -39,12 +39,6 @@ _CLIENT_META = {
 _SEARCH_TOOLS = {"glob", "grep", "rg"}
 _DELTA_KINDS = {"agent_message_chunk": "assistant.message_delta", "agent_thought_chunk": "assistant.reasoning_delta"}
 
-# T3: Copilot keeps failing every prompt with these until its process is replaced.
-_LOST_SESSION_MARKERS = (
-    "session event delivery failed: session not found: ",
-    "session lock unavailable during is_session_generation_current: acquisition timed out",
-)
-
 
 def _is_background(tool: dict[str, Any] | None) -> bool:
     """Tell whether a tool call launches a background subagent task.
@@ -57,25 +51,6 @@ def _is_background(tool: dict[str, Any] | None) -> bool:
     """
     raw = tool.get("rawInput") if tool is not None else None
     return isinstance(raw, dict) and isinstance(raw.get("agent_type"), str) and raw.get("mode") == "background"
-
-
-def is_lost_session_error(error: AcpError) -> bool:
-    """Tell whether a prompt error means Copilot lost its session (T3 ``isCopilotLostSessionError``).
-
-    Args:
-        error: The request error.
-
-    Returns:
-        Whether the process must be replaced.
-    """
-    if error.method != "session/prompt" or error.code != -32603:
-        return False
-    # Older Copilot reports the cause in data.details; its native ACP layer (1.0.105) in the message.
-    details = error.data.get("details") if isinstance(error.data, dict) else None
-    return any(
-        isinstance(text, str) and any(marker in text for marker in _LOST_SESSION_MARKERS)
-        for text in (str(error), details)
-    )
 
 
 class CopilotChatProvider(AcpChatProvider):
@@ -244,17 +219,6 @@ class CopilotChatProvider(AcpChatProvider):
         child = f"copilot-task:{task}"
         self._subagents[child] = task
         return {**params, "sessionId": child}
-
-    def restart_after_prompt_error(self, error: AcpError) -> bool:
-        """Replace the process after a lost session, as T3 does.
-
-        Args:
-            error: The ``session/prompt`` error.
-
-        Returns:
-            Whether the session is lost.
-        """
-        return is_lost_session_error(error)
 
     def normalize_tool(self, tool: dict[str, Any]) -> dict[str, Any]:
         """Keep a background task open after its launch (T3 ``extractCopilotSubagentUpdate``).

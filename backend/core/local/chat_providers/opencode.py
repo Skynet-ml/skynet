@@ -630,6 +630,9 @@ class OpenCodeSession:
                 yield TurnCompleted(self._session_id, "error", self._failure("the OpenCode server stopped"))
                 return
             for out in await self._handle(event):
+                if isinstance(out, TurnCompleted):
+                    # T3 steerTurn refuses a finalized turn; a steer now would start a run that nobody reads.
+                    self._prompt = {}
                 yield out
                 if isinstance(out, TurnCompleted):
                     return

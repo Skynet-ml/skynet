@@ -947,7 +947,8 @@ async def _ask_user_input(
         answers = {}
     finally:
         registry.cancel(call_id)
-    emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
+        # A stopped turn closes its question card too, as an approval gets approval_expired.
+        emit({"event": "user_input_resolved", "data": {"request_id": call_id}})
     return answers
 
 

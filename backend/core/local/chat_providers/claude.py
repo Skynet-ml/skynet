@@ -817,13 +817,11 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The thinking, fast mode and thinking-summary settings.
+        The fast mode and thinking-summary settings.
     """
-    options = config.options
     return {
-        **({"alwaysThinkingEnabled": options.thinking} if options.thinking is not None else {}),
-        **({"fastMode": True} if options.fast_mode else {}),
-        **({"showThinkingSummaries": True} if options.thinking is not False else {}),
+        **({"fastMode": True} if config.options.fast_mode else {}),
+        "showThinkingSummaries": True,
     }
 
 
@@ -878,8 +876,10 @@ def claude_argv(
         "--verbose",
         "--input-format",
         "stream-json",
-        # T3 requests summarized adaptive thinking unless the user turned thinking off.
-        *(["--thinking=adaptive", "--thinking-display", "summarized"] if config.options.thinking is not False else []),
+        # T3 requests summarized adaptive thinking.
+        "--thinking=adaptive",
+        "--thinking-display",
+        "summarized",
         *(["--effort", config.options.effort] if config.options.effort in _EFFORTS else []),
         *(["--settings", json.dumps(settings)] if settings else []),
         *(["--model", config.model] if config.model else []),

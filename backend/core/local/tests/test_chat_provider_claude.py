@@ -651,13 +651,13 @@ def test_capabilities_declared() -> None:
 
 
 async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> None:
-    """Effort, fast mode, thinking off and plan mode map to T3's flags and settings.
+    """Effort, fast mode and plan mode map to T3's flags and settings.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
         tmp_path: The test's temporary folder.
     """
-    options = TurnOptions(effort="xhigh", thinking=False, fast_mode=True)
+    options = TurnOptions(effort="xhigh", fast_mode=True)
     session = claude.PROVIDER.create()
     await _collect(
         session, _config(tmp_path, "text", mode=ChatMode.FULL_ACCESS, options=options, interaction_mode="plan")
@@ -665,8 +665,7 @@ async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> Non
     await session.close()
     argv = _log(fake_cli, "argv")[0]
     assert argv[argv.index("--effort") + 1] == "xhigh"
-    assert json.loads(argv[argv.index("--settings") + 1]) == {"alwaysThinkingEnabled": False, "fastMode": True}
-    assert "--thinking=adaptive" not in argv
+    assert json.loads(argv[argv.index("--settings") + 1]) == {"fastMode": True, "showThinkingSummaries": True}
     assert argv[argv.index("--permission-mode") + 1] == "plan"
     assert "--allow-dangerously-skip-permissions" not in argv
 
