@@ -593,9 +593,6 @@ function signInCard(state: State): Node[] {
     case "unavailable":
       notice(t("sign_in.unavailable"));
       return nodes;
-    case "waiting":
-      nodes.push(el("p", { className: "signin-notice signin-waiting" }, [el("span", { className: "spinner" }), document.createTextNode(t("signin.waiting"))]));
-      break;
     case "declined":
       notice(t("sign_in.declined"));
       break;
