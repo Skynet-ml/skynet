@@ -33,7 +33,7 @@
   "agent.approval.allow_session": "לאשר תמיד בסשן הזה",
   "agent.approval.cancel_turn": "עצירת הסבב",
   "agent.approval.decline_with_note": "לא, ולכתוב לסוכן מה לעשות במקום",
-  "agent.approval.decline": "לא",
+  "agent.approval.decline": "דחייה",
   "agent.input.choose": "בחרו תשובה",
   "agent.approval.kind.command": "הרצת פקודה",
   "agent.approval.kind.file_change": "שינוי קבצים",

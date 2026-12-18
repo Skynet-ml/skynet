@@ -42,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import json
 import logging
 import secrets
@@ -942,6 +943,7 @@ async def _stream_turn(
     ask_input: AskInput | None = None,
     steer_inbox: SteerInbox | None = None,
     stop_owner: str | None = None,
+    on_event: Callable[[], None] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -955,6 +957,7 @@ async def _stream_turn(
         ask_input: Asks the user the CLI's questions, or ``None``.
         steer_inbox: Sends the user's mid-turn messages to the CLI, or ``None``.
         stop_owner: The user who can stop the turn's subagents, or ``None`` when the provider cannot.
+        on_event: Called on each event the CLI sends, before it is handled.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -990,6 +993,8 @@ async def _stream_turn(
         start(_deliver_steers(provider, steer_inbox))
     try:
         while (event := await queue.get()) is not None:
+            if on_event is not None:
+                on_event()
             if isinstance(event, TextDelta):
                 # A subagent's text shows inside its row; only the main agent's text is the reply.
                 if event.phase != "commentary" and event.parent_call_id is None:
@@ -1213,16 +1218,6 @@ async def run_host_cli_turn(
             source_held.append(source_lock)
             held.callback(_release_source, source_held)
 
-        def turn_emit(event: dict) -> None:
-            """Send a turn event; the first one frees the fork's source chat.
-
-            Args:
-                event: The SSE event.
-            """
-            # The CLI sends events only once its session runs, so the fork exists by then.
-            _release_source(source_held)
-            emit(event)
-
         return await _run_host_cli_turn(
             react,
             factory,
@@ -1233,12 +1228,14 @@ async def run_host_cli_turn(
             history=history,
             fields=fields,
             state_file=state_file,
-            emit=turn_emit,
+            emit=emit,
             approve=approve,
             ask_input=ask_input,
             steer_inbox=steer_inbox,
             turn=turn_settings or CliTurnSettings(),
             owner=owner,
+            # The CLI sends events only once its session runs, so the fork exists by its first one.
+            on_event=functools.partial(_release_source, source_held),
         )
 
 
@@ -1311,6 +1308,7 @@ async def _run_host_cli_turn(
     steer_inbox: SteerInbox | None,
     turn: CliTurnSettings,
     owner: str | None,
+    on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
 
@@ -1330,6 +1328,7 @@ async def _run_host_cli_turn(
         steer_inbox: The turn's steer inbox, or ``None``.
         turn: The composer's per-turn options and files.
         owner: The user who can stop the turn's subagents.
+        on_event: Called on each event the CLI sends.
 
     Returns:
         The CLI's reply.
@@ -1412,6 +1411,7 @@ async def _run_host_cli_turn(
                         ask_input=ask_input,
                         steer_inbox=steer_inbox if "steer" in capabilities else None,
                         stop_owner=owner if "stop_subagent" in capabilities else None,
+                        on_event=on_event,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(

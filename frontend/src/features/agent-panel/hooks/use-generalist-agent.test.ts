@@ -34,7 +34,8 @@ const stubs: Record<string, string> = {
     " return globalThis.approvalOk ?? true; };" +
     "export const submitUserInput = async () => true;" +
     "export const stopCliSubagent = async (id) => {" +
-    " (globalThis.subagentStops ??= []).push(id); return globalThis.subagentStopOk ?? true; };",
+    " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
+    " return globalThis.subagentStopOk ?? true; };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
@@ -796,6 +797,38 @@ test("Cancel turn does not stop the next turn when its own turn ended during the
   } finally {
     delete g.approvalCalls;
     delete g.approvalGate;
+    await unmount();
+  }
+});
+
+test("a failed subagent stop does not stop the next turn when its own turn ended meanwhile", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { subagentStopOk?: boolean; subagentGate?: Promise<void> };
+  g.subagentStopOk = false;
+  let open!: () => void;
+  g.subagentGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    const a = calls[0]!;
+    await act(() => a.handlers.onToolStart!({ id: "s1", tool: "Task", arguments: {}, kind: "subagent" }));
+    let stopped!: Promise<void>;
+    await act(() => {
+      stopped = agent().stopSubagent("s1");
+    });
+    await act(() => {
+      a.handlers.onDone!(done);
+      a.close();
+    });
+    await act(() => agent().send("next"));
+    const b = calls[1]!.handlers;
+    open();
+    await React.act(async () => stopped);
+    assert.equal(b.signal.aborted, false);
+  } finally {
+    delete g.subagentStopOk;
+    delete g.subagentGate;
     await unmount();
   }
 });

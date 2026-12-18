@@ -4899,7 +4899,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.approval.cancel_turn": "עצירת הסבב",
   "agent.approval.choices": "תשובות",
   "agent.approval.confirm_failed": "אישור הפעולה לא נקלט — נסו שוב",
-  "agent.approval.decline": "לא",
+  "agent.approval.decline": "דחייה",
   "agent.approval.decline_with_note": "לא, ולכתוב לסוכן מה לעשות במקום",
   "agent.approval.details": "פרטים",
   "agent.approval.keep_denied": "להשאיר חסום",

@@ -1982,11 +1982,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [activeSteerQueue, steerSnapshot],
   );
 
-  const confirmApproval = React.useCallback(
+  /** Send an approval answer; false when it did not arrive and the card is back. */
+  const sendApproval = React.useCallback(
     async (callId: string, approved: boolean, choice?: ApprovalChoice) => {
       const key = activeKeyRef.current;
       const pa = sessionsRef.current.get(key)?.pendingApprovals.find((p) => p.id === callId);
-      if (!pa) return;
+      if (!pa) return true;
       patchApprovals(key, (prev) => prev.filter((p) => p.id !== callId));
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
@@ -1995,10 +1996,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         // different replica) — silently dropping it leaves the tool hanging
         // with no feedback. Restore the card so the user can retry.
         patchApprovals(key, (prev) => (prev.some((p) => p.id === pa.id) ? prev : [...prev, pa]));
-        toast.error(msg("agent.approval.confirm_failed"));
       }
+      return resolved;
     },
     [patchApprovals],
+  );
+
+  const confirmApproval = React.useCallback(
+    async (callId: string, approved: boolean, choice?: ApprovalChoice) => {
+      if (!(await sendApproval(callId, approved, choice))) toast.error(msg("agent.approval.confirm_failed"));
+    },
+    [sendApproval],
   );
 
   const cancelApproval = React.useCallback(
@@ -2007,10 +2015,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       // A turn that ended while the decline was in flight may have let the next queued turn start.
       const turn = runtimesRef.current.get(key)?.controller;
-      await confirmApproval(callId, false, { scope: "cancel" });
+      const sent = await sendApproval(callId, false, { scope: "cancel" });
+      // The stop clears a card that a failed decline brought back, so only a card that stays asks for a retry.
       if (turn && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
+      else if (!sent) toast.error(msg("agent.approval.confirm_failed"));
     },
-    [confirmApproval, stopSession],
+    [sendApproval, stopSession],
   );
 
   const stopSubagent = React.useCallback(
@@ -2019,8 +2029,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const last = sessionsRef.current.get(key)?.messages.at(-1);
       if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
       const source = runtimesRef.current.get(key)?.source ?? "local";
-      // The user asked to stop that work; if the CLI did not, stopping the turn still does.
-      if (!(await stopCliSubagent(callId, source))) stopSession(key);
+      const turn = runtimesRef.current.get(key)?.controller;
+      // The user asked to stop that work; if the CLI did not, stopping the turn still does, unless
+      // that turn ended and a next queued turn runs now.
+      if (!(await stopCliSubagent(callId, source)) && runtimesRef.current.get(key)?.controller === turn) {
+        stopSession(key);
+      }
     },
     [stopSession],
   );

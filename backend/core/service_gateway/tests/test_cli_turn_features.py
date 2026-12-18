@@ -1644,6 +1644,58 @@ async def test_a_fork_holds_its_source_chat_only_until_the_cli_starts(
     await fork_turn
 
 
+async def test_a_fork_frees_its_source_chat_when_its_first_cli_event_asks_the_user(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A question as the CLI's first event, which sends no event of its own, frees the source chat.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: Holds the two chats' folders.
+    """
+    source, fork = tmp_path / "source", tmp_path / "fork"
+    source.mkdir()
+    fork.mkdir()
+    (fork / cli_turn.CLI_FORK_FILE).write_text(
+        json.dumps({"source": str(source / "cli-session.json")}), encoding="utf-8"
+    )
+    answered = asyncio.Event()
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask the fork's question first, and end once the user answers.
+
+        Args:
+            config: The turn's session settings.
+            _provider: Unused.
+
+        Yields:
+            The question, then the end of the turn.
+        """
+        if config.cwd == fork:
+            yield UserInputRequested("q1", (InputQuestion(id="a", question="Pick?"),))
+            await answered.wait()
+        yield TurnCompleted(resume_id="s-1")
+
+    async def ask(_questions: Any) -> dict[str, list[str]]:
+        """Wait for the user's answer.
+
+        Args:
+            _questions: Unused.
+
+        Returns:
+            No answers.
+        """
+        await answered.wait()
+        return {}
+
+    _install(monkeypatch, script, frozenset({"user_input"}))
+    fork_turn = asyncio.create_task(_turn(fork, [], ask_input=ask))
+    await asyncio.sleep(0.2)
+    await asyncio.wait_for(_turn(source, []), 2)
+    answered.set()
+    await fork_turn
+
+
 async def test_a_fork_waits_while_its_source_chat_stores_an_edit(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
