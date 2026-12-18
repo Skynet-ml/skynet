@@ -7,6 +7,7 @@ import { cn } from "@/shared/lib/utils";
 import type { AgentMessage, ProviderNotice, TodoList } from "@/shared/ui/agent/types";
 
 import { noticeRecovered, trailingNotices } from "../lib/notice-order";
+import { diffLineKinds } from "../lib/tool-row-stats";
 import type { FileChange, GoalUpdate } from "../lib/types";
 
 // The parts of a local CLI's turn that T3 Code shows and the agent's own turns
@@ -63,22 +64,24 @@ export function FileChangesList({ changes }: { changes: readonly FileChange[] })
 
 /** A unified diff's text with its added and removed lines colored. */
 function UnifiedDiff({ diff }: { diff: string }) {
+  const lines = diff.replace(/\n$/, "");
+  const kinds = diffLineKinds(lines);
   return (
     <pre
       dir="ltr"
       tabIndex={0}
       className="mt-1 max-h-64 overflow-auto rounded-md border border-border/40 bg-background/70 py-1.5 font-mono text-[0.6875rem]/[1.55]"
     >
-      {diff.replace(/\n$/, "").split("\n").map((line, i) => (
+      {lines.split("\n").map((line, i) => (
         <div
           key={i}
           className={cn(
             "px-2.5 whitespace-pre",
-            line.startsWith("+") && !line.startsWith("+++")
+            kinds[i] === "add"
               ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
-              : line.startsWith("-") && !line.startsWith("---")
+              : kinds[i] === "remove"
                 ? "bg-red-500/10 text-red-700 dark:text-red-300"
-                : line.startsWith("@@")
+                : kinds[i] === "hunk"
                   ? "text-sky-700 dark:text-sky-300"
                   : "text-foreground/80",
           )}
@@ -268,10 +271,14 @@ const GOAL_TITLES = {
   completed: "agent.cli.goal_complete",
 } as const;
 
-/** The chat's Codex goal, as one line. */
-export function GoalLine({ goal }: { goal: GoalUpdate }) {
+/** The chat's Codex goal, as one line; `working` is true while a turn of the chat runs. */
+export function GoalLine({ goal, working }: { goal: GoalUpdate; working: boolean }) {
   const complete = goal.status === "complete" || goal.status === "completed";
-  const title = GOAL_TITLES[goal.status as keyof typeof GOAL_TITLES] ?? "agent.cli.goal";
+  // As T3 Code, an active goal with no turn running reads "Goal set".
+  const title =
+    goal.status === "active" && !working
+      ? "agent.cli.goal_set"
+      : (GOAL_TITLES[goal.status as keyof typeof GOAL_TITLES] ?? "agent.cli.goal");
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" data-status={goal.status}>
       {complete ? (

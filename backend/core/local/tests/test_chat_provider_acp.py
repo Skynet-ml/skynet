@@ -314,7 +314,9 @@ for line in sys.stdin:
             send({"id": state.pop("prompt"), "result": {"stopReason": "cancelled"}})
     elif method is None and rpc_id == "elic-1":
         chunk("agent_message_chunk", json.dumps(message["result"], sort_keys=True))
-        send({"id": state.pop("prompt"), "result": {"stopReason": "end_turn"}})
+        # A cancelled question waits for ``session/cancel``, so the test sees the cancel before close().
+        if message["result"].get("action") != "cancel":
+            send({"id": state.pop("prompt"), "result": {"stopReason": "end_turn"}})
     elif method is None and rpc_id == "perm-1":
         outcome = message["result"]["outcome"]
         if outcome["outcome"] == "selected":

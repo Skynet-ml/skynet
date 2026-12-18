@@ -919,6 +919,15 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // into the live view.
       const hosted = source === "hosted";
       const turnModel = modelRef.current;
+      // The label names what the turn still waits for: an approval, then a question, else it goes on.
+      const waitLabel = () => {
+        const session = sessionsRef.current.get(key);
+        if (session?.pendingApprovals.length) {
+          return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.2");
+        }
+        if (session?.pendingInputs.length) return msg("agent.input.waiting");
+        return msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3");
+      };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
         // The mode this turn runs in; a later toggle changes only the next turn.
@@ -1051,6 +1060,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   ev,
                 ],
               });
+              patchSession(key, { statusLabel: waitLabel() });
             },
             onUserInputResolved: (requestId) => {
               if (ended()) return;
@@ -1059,6 +1069,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   (r) => r.requestId !== requestId,
                 ),
               });
+              patchSession(key, { statusLabel: waitLabel() });
             },
             onTodoUpdate: (todos) => {
               if (ended()) return;
@@ -1179,13 +1190,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               // "Approve anyway" runs the call, so it no longer counts as denied.
               patchMessages(key, (prev) => withApprovalResolved(prev, ev));
               patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== ev.id));
-              patchSession(key, {
-                statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3"),
-              });
+              patchSession(key, { statusLabel: waitLabel() });
             },
             onApprovalExpired: (id) => {
               if (ended()) return;
               patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== id));
+              patchSession(key, { statusLabel: waitLabel() });
             },
             onMessagePatch: (chunk, meta) => {
               if (ended()) return;

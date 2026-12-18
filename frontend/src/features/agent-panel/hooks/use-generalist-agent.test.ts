@@ -845,6 +845,28 @@ test("a failed approval answer brings no card back to a turn that ended meanwhil
   }
 });
 
+test("the activity label names what the turn still waits for", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const ask = (id: string) => ({ id, tool: "Bash", arguments: {}, kind: "command", title: id });
+  const waitingApproval = "auto.features.agent.panel.hooks.use.generalist.agent.literal.2";
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onPendingApproval!(ask("a1")));
+    await act(() => h.onPendingApproval!(ask("a2")));
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    assert.equal(agent().statusLabel, waitingApproval, "a2 still waits");
+    await act(() => h.onUserInputRequest!({ requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] }));
+    assert.equal(agent().statusLabel, waitingApproval, "the approval comes first");
+    await act(() => h.onApprovalExpired!("a2"));
+    assert.equal(agent().statusLabel, "agent.input.waiting");
+    await act(() => h.onUserInputResolved!("q1"));
+    assert.equal(agent().statusLabel, "auto.features.agent.panel.hooks.use.generalist.agent.literal.3");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a stored chat keeps its plan mode after a switch to another chat and back", async () => {
   const { agent, act, unmount } = await mount();
   const loaded = [

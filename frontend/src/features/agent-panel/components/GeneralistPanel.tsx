@@ -1998,7 +1998,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 hint={msg("agent.choices.hint")}
                               />
                             )}
-                          {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} />}
+                          {agent.goal && agent.goal.objective.trim() && <GoalLine goal={agent.goal} working={activeBusy} />}
                           {pendingInput && (
                             <UserInputCard
                               key={pendingInput.requestId}

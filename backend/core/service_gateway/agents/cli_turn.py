@@ -1481,7 +1481,6 @@ async def _run_host_cli_turn(
     if completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
         await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
-    if completed is None or completed.stop_reason != "end_turn":
         detail = (completed.error if completed else None) or (
             "the turn was interrupted" if completed else "the CLI ended with no answer"
         )

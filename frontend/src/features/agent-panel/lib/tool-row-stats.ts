@@ -2,36 +2,45 @@ import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import type { FileChange } from "./types";
 
+/** The kind of each line of a unified diff: an added or removed line, a hunk header, or other text. */
+export function diffLineKinds(diff: string): Array<"add" | "remove" | "hunk" | "other"> {
+  // Lines left in the current hunk, from its "@@ -a,old +b,new @@" header. A
+  // "+++" or "---" line is a file header only outside a hunk; inside one it is
+  // a changed line whose text starts with "++" or "--".
+  let oldLeft = 0;
+  let newLeft = 0;
+  return diff.split("\n").map((line) => {
+    const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+    if (hunk) {
+      oldLeft = Number(hunk[1] ?? 1);
+      newLeft = Number(hunk[2] ?? 1);
+      return "hunk";
+    }
+    const inHunk = oldLeft > 0 || newLeft > 0;
+    if (line.startsWith("+") && (inHunk || !line.startsWith("+++"))) {
+      newLeft -= 1;
+      return "add";
+    }
+    if (line.startsWith("-") && (inHunk || !line.startsWith("---"))) {
+      oldLeft -= 1;
+      return "remove";
+    }
+    if (line.startsWith(" ")) {
+      oldLeft -= 1;
+      newLeft -= 1;
+    }
+    return "other";
+  });
+}
+
 /** Added and removed lines over a call's unified diffs, as T3 Code's diff stat; null with no diff lines. */
 export function diffStat(changes: readonly FileChange[]): { additions: number; deletions: number } | null {
   let additions = 0;
   let deletions = 0;
   for (const c of changes) {
-    // Lines left in the current hunk, from its "@@ -a,old +b,new @@" header. A
-    // "+++" or "---" line is a file header only outside a hunk; inside one it is
-    // a changed line whose text starts with "++" or "--".
-    let oldLeft = 0;
-    let newLeft = 0;
-    for (const line of c.diff.split("\n")) {
-      const hunk = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
-      if (hunk) {
-        oldLeft = Number(hunk[1] ?? 1);
-        newLeft = Number(hunk[2] ?? 1);
-        continue;
-      }
-      const inHunk = oldLeft > 0 || newLeft > 0;
-      if (line.startsWith("+")) {
-        if (!inHunk && line.startsWith("+++")) continue;
-        additions += 1;
-        newLeft -= 1;
-      } else if (line.startsWith("-")) {
-        if (!inHunk && line.startsWith("---")) continue;
-        deletions += 1;
-        oldLeft -= 1;
-      } else if (line.startsWith(" ")) {
-        oldLeft -= 1;
-        newLeft -= 1;
-      }
+    for (const kind of diffLineKinds(c.diff)) {
+      if (kind === "add") additions += 1;
+      else if (kind === "remove") deletions += 1;
     }
   }
   return additions || deletions ? { additions, deletions } : null;

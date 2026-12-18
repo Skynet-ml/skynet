@@ -5,7 +5,7 @@ import test from "node:test";
 
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 
-const { diffStat, elapsedParts, subagentProgress } = await import("./tool-row-stats.ts");
+const { diffLineKinds, diffStat, elapsedParts, subagentProgress } = await import("./tool-row-stats.ts");
 
 test("diffStat counts added and removed lines, not the file headers", () => {
   const diff = "--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,3 @@\n-old\n+new\n+more\n same";
@@ -21,6 +21,11 @@ test("diffStat counts a changed line that starts with +++ or --- inside a hunk",
   // A second file's headers after the first file's hunk are headers again.
   const two = `${diff}\n--- a/y.py\n+++ b/y.py\n@@ -1 +1 @@\n-a\n+b`;
   assert.deepEqual(diffStat([{ path: "x.sql", change: "update", diff: two }]), { additions: 2, deletions: 2 });
+});
+
+test("diffLineKinds marks a +++ or --- line inside a hunk as a change, so the diff view colors it", () => {
+  const diff = "--- a/x.sql\n+++ b/x.sql\n@@ -1,2 +1,2 @@\n--- note\n+++ x\n same";
+  assert.deepEqual(diffLineKinds(diff), ["other", "other", "hunk", "remove", "add", "other"]);
 });
 
 test("elapsedParts gives seconds, then minutes and seconds, then hours and minutes", () => {

@@ -308,7 +308,7 @@ void test("the plan controls call back", async () => {
     <>
       <parts.PlanModeToggle on={false} onChange={(on) => toggled.push(on)} />
       <parts.RunPlanButton onRun={() => ran++} />
-      <parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} />
+      <parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} working />
     </>,
   );
   const buttons = [...view.container.querySelectorAll("button")];
@@ -322,9 +322,13 @@ void test("the plan controls call back", async () => {
   assert.match(view.container.textContent ?? "", /Pursuing goalShip the parser/);
   await view.unmount();
   // As T3 Code, a goal that is not active says its status.
-  const paused = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "paused" }} />);
+  const paused = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "paused" }} working />);
   assert.match(paused.container.textContent ?? "", /^Goal pausedShip the parser$/);
   await paused.unmount();
+  // With no turn running, an active goal is only set.
+  const idle = await mount(<parts.GoalLine goal={{ objective: "Ship the parser", status: "active" }} working={false} />);
+  assert.match(idle.container.textContent ?? "", /^Goal setShip the parser$/);
+  await idle.unmount();
 });
 
 const request: UserInputRequestPayload = {
@@ -462,6 +466,13 @@ void test("a CLI question card picks with digit keys and has no dismiss", async 
     field.dispatchEvent(optionKey("#"));
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  // As T3 Code, Control+digit picks too on a Mac.
+  await React.act(async () => {
+    field.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "2", code: "Digit2", ctrlKey: true, bubbles: true }),
+    );
+  });
+  assert.equal(button(view.container, "Go")?.getAttribute("aria-pressed"), "true");
   await React.act(async () => {
     field.dispatchEvent(optionKey("¡"));
   });

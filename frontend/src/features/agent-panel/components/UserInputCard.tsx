@@ -107,12 +107,12 @@ export function UserInputCard({
   const pickFromKey = React.useEffectEvent(pick);
 
   // Digits pick an option from anywhere in the chat; in a text field, Alt or
-  // Option plus the digit does, so a bare digit still types, as in T3 Code.
+  // Option plus the digit does (Control too, on a Mac), so a bare digit still types, as in T3 Code.
   const shortcuts = collapsed ? 0 : Math.min(question.options.length, 9);
   React.useEffect(() => {
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return;
+      if (event.defaultPrevented || event.metaKey || event.shiftKey) return;
       // A hidden card (a minimized chat), a key typed elsewhere on the page, and a dialog or menu
       // open over the chat keep their keys.
       const node = card.current;
@@ -124,13 +124,15 @@ export function UserInputCard({
       if (layer && !layer.contains(node)) return;
       let digit: number;
       if (isEditable(event.target)) {
-        if (!event.altKey) return;
+        const mac = /Mac/.test(navigator.platform);
+        const optionDigit = event.altKey && !event.ctrlKey;
+        if (!optionDigit && !(mac && event.ctrlKey && !event.altKey)) return;
         // As T3 Code: on a Mac, an Option+digit that types a character (UK "#", German "[") keeps typing.
-        if (/Mac/.test(navigator.platform) && /^[!-/:-~]$/.test(event.key)) return;
+        if (optionDigit && mac && /^[!-/:-~]$/.test(event.key)) return;
         const match = /^Digit([1-9])$/.exec(event.code);
         digit = match ? Number(match[1]) : Number.NaN;
       } else {
-        if (event.altKey) return;
+        if (event.altKey || event.ctrlKey) return;
         digit = Number.parseInt(event.key, 10);
       }
       if (!(digit >= 1 && digit <= shortcuts)) return;
