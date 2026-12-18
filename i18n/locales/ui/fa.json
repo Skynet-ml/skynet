@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "همیشه در این نشست مجاز باشد",
   "agent.approval.cancel_turn": "لغو نوبت",
   "agent.approval.decline_with_note": "نه، به عامل بگو به جای آن چه کند",
+  "agent.approval.decline": "رد کردن",
   "agent.approval.note_label": "عامل به جای آن چه باید بکند",
   "agent.approval.note_placeholder": "برای مثال: به جای آن نامش را تغییر بده",
   "agent.approval.send_note": "ارسال",

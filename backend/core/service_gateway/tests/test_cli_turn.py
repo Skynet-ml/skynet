@@ -887,3 +887,59 @@ async def test_a_subagent_neither_adds_to_nor_resets_the_reply(
     events: list[dict[str, Any]] = []
     assert await _turn(_program(), tmp_path, events) == "Main answer."
     assert "message_reset" not in [e["event"] for e in events]
+
+
+async def test_a_forget_waits_for_a_stopping_turn_of_the_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Forget the session while a CLI turn stops; the stopped turn cannot write it back after the forget."""
+    state = tmp_path / "cli-session.json"
+    calls = {"n": 0}
+    block = asyncio.Event()
+    forgets: list[asyncio.Task[None]] = []
+
+    async def script(_config: Any, _provider: Any) -> AsyncIterator[Any]:
+        """Finish the first turn with a session, and hold the second turn open.
+
+        Args:
+            _config: The turn's config.
+            _provider: The fake provider.
+
+        Yields:
+            The turn's events.
+        """
+        calls["n"] += 1
+        if calls["n"] == 1:
+            yield TextDelta("ok")
+            yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
+            return
+        yield TextDelta("working")
+        await block.wait()
+
+    factory = _install(monkeypatch, script)
+    await _turn(_program(), tmp_path, [])
+    create = factory.create
+
+    def create_with_forget() -> Any:
+        """Return a provider whose stop starts a non-CLI turn's forget.
+
+        Returns:
+            The fake provider.
+        """
+        provider = create()
+
+        async def interrupt() -> None:
+            """Start the forget while the stopped turn has not written its session yet."""
+            forgets.append(asyncio.create_task(cli_turn.forget_cli_session(state)))
+            await asyncio.sleep(0)
+
+        provider.interrupt = interrupt
+        return provider
+
+    factory.create = create_with_forget
+    task = asyncio.create_task(_turn(_program(), tmp_path, []))
+    await asyncio.sleep(0.2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.gather(*forgets)
+    assert forgets
+    assert not state.exists()

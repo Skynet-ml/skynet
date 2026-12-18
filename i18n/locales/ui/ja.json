@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "このセッションでは常に許可",
   "agent.approval.cancel_turn": "ターンをキャンセル",
   "agent.approval.decline_with_note": "いいえ、代わりに何をするかエージェントに伝えます",
+  "agent.approval.decline": "拒否",
   "agent.approval.note_label": "エージェントが代わりにすべきこと",
   "agent.approval.note_placeholder": "例: 代わりに名前を変更する",
   "agent.approval.send_note": "送信",

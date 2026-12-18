@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "Bu oturumda her zaman izin ver",
   "agent.approval.cancel_turn": "Turu iptal et",
   "agent.approval.decline_with_note": "Hayır, ajana bunun yerine ne yapacağını söyle",
+  "agent.approval.decline": "Reddet",
   "agent.approval.note_label": "Ajanın bunun yerine ne yapması gerektiği",
   "agent.approval.note_placeholder": "Örneğin: bunun yerine yeniden adlandır",
   "agent.approval.send_note": "Gönder",

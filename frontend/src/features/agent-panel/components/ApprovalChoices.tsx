@@ -26,9 +26,13 @@ interface ApprovalChoicesProps {
   onResolve: (approved: boolean, choice?: ApprovalChoice) => void | Promise<void>;
   /** T3 Code's "Cancel turn": decline and stop the turn. The option shows only with it. */
   onCancel?: () => void | Promise<void>;
+  /** False when the decline cannot carry a note: a local CLI's own approval takes only the decision. */
+  declineNote?: boolean;
+  /** The rows the CLI offers; a row it did not offer would fail. Missing shows every row. */
+  offered?: readonly Option[];
 }
 
-type Option = "once" | "conversation" | "decline" | "cancel";
+export type Option = "once" | "conversation" | "decline" | "cancel";
 
 /**
  * The numbered answers of an approval prompt (SKY-706), after Codex: allow
@@ -43,13 +47,17 @@ export function ApprovalChoices({
   chatWarning,
   onResolve,
   onCancel,
+  declineNote = true,
+  offered,
 }: ApprovalChoicesProps) {
-  const options: Option[] = [
-    "once",
-    ...(chatRule ? (["conversation"] as const) : []),
-    "decline",
-    ...(onCancel ? (["cancel"] as const) : []),
-  ];
+  const options = (
+    [
+      "once",
+      ...(chatRule ? (["conversation"] as const) : []),
+      "decline",
+      ...(onCancel ? (["cancel"] as const) : []),
+    ] as Option[]
+  ).filter((option) => !offered || offered.includes(option));
   const [focus, setFocus] = React.useState(0);
   const [note, setNote] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -72,7 +80,8 @@ export function ApprovalChoices({
       return;
     }
     if (option === "decline") {
-      setNote((n) => n ?? "");
+      if (declineNote) setNote((n) => n ?? "");
+      else void resolve(false);
       return;
     }
     void resolve(true, { scope: option });
@@ -96,7 +105,7 @@ export function ApprovalChoices({
   const label: Record<Option, string> = {
     once: allowLabel,
     conversation: chatLabel ?? msg("agent.approval.allow_chat"),
-    decline: msg("agent.approval.decline_with_note"),
+    decline: declineNote ? msg("agent.approval.decline_with_note") : msg("agent.approval.decline"),
     cancel: msg("agent.approval.cancel_turn"),
   };
 

@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "Toujours autoriser pour cette session",
   "agent.approval.cancel_turn": "Annuler le tour",
   "agent.approval.decline_with_note": "Non, dire à l'agent quoi faire à la place",
+  "agent.approval.decline": "Refuser",
   "agent.approval.note_label": "Ce que l'agent doit faire à la place",
   "agent.approval.note_placeholder": "Par exemple : renomme-le plutôt",
   "agent.approval.send_note": "Envoyer",

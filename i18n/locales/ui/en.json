@@ -33,6 +33,7 @@
   "agent.approval.allow_session": "Always allow this session",
   "agent.approval.cancel_turn": "Cancel turn",
   "agent.approval.decline_with_note": "No, tell the agent what to do instead",
+  "agent.approval.decline": "Decline",
   "agent.approval.note_label": "What the agent should do instead",
   "agent.approval.note_placeholder": "For example: rename it instead",
   "agent.approval.send_note": "Send",

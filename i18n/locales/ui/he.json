@@ -33,6 +33,7 @@
   "agent.approval.allow_session": "לאשר תמיד בסשן הזה",
   "agent.approval.cancel_turn": "ביטול התור",
   "agent.approval.decline_with_note": "לא, ולכתוב לסוכן מה לעשות במקום",
+  "agent.approval.decline": "לא",
   "agent.approval.note_label": "מה הסוכן צריך לעשות במקום",
   "agent.approval.note_placeholder": "לדוגמה: לשנות את השם במקום",
   "agent.approval.send_note": "שליחה",

@@ -326,3 +326,37 @@ void test("a local CLI's approval reads as T3 Code's, and its fourth answer canc
   assert.doesNotMatch(ownOptions[1]?.textContent ?? "", /this session/);
   await React.act(async () => own.root.unmount());
 });
+
+void test("a local CLI's approval lists its command and reason once, and declines with no note", async () => {
+  const { container, calls, root } = await mount({
+    tool: "cli_tool",
+    kind: "command",
+    title: "Run the suite",
+    detail: "npm test",
+    reason: "Check the change",
+    arguments: { command: "npm test", cwd: "/repo", reason: "Check the change" },
+  });
+  const count = (text: string) => (container.textContent ?? "").split(text).length - 1;
+  assert.equal(count("npm test"), 1);
+  assert.equal(count("Check the change"), 1);
+  assert.equal(count("/repo"), 1);
+  const decline = container.querySelector('[data-option="decline"]');
+  // The CLI takes only the decision, so the answer asks for no note.
+  assert.equal(decline?.textContent?.includes("Decline"), true);
+  await press(container, "2");
+  assert.equal(container.querySelector("input"), null);
+  assert.deepEqual(calls, [[false]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a local CLI's approval shows only the answers the CLI offers", async () => {
+  const { container, calls, root } = await mount(
+    { tool: "cli_tool", kind: "command", chat_rule: true, options: ["accept", "decline"] },
+    () => {},
+  );
+  const rows = [...container.querySelectorAll("[data-option]")].map((row) => row.getAttribute("data-option"));
+  assert.deepEqual(rows, ["once", "decline"]);
+  await press(container, "2");
+  assert.deepEqual(calls, [[false]]);
+  await React.act(async () => root.unmount());
+});

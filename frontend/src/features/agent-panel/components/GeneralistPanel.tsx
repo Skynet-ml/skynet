@@ -2027,8 +2027,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                                 "auto.features.agent.panel.components.generalistpanel.error_retry",
                               )}
                               onRetry={
-                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS ||
-                                rollbackBlocked
+                                agent.errorCode === I18N_KEY.BILLING_INSUFFICIENT_FUNDS
                                   ? undefined
                                   : agent.retry
                               }

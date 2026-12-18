@@ -123,7 +123,6 @@ export function UserInputCard({
 
   return (
     <section
-      dir="auto"
       aria-label={msg("agent.input.title")}
       data-testid="user-input-card"
       className="flex flex-col border-t border-border/40 motion-safe:animate-in motion-safe:fade-in-0"

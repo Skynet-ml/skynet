@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "In dieser Sitzung immer erlauben",
   "agent.approval.cancel_turn": "Zug abbrechen",
   "agent.approval.decline_with_note": "Nein, dem Agenten sagen, was er stattdessen tun soll",
+  "agent.approval.decline": "Ablehnen",
   "agent.approval.note_label": "Was der Agent stattdessen tun soll",
   "agent.approval.note_placeholder": "Zum Beispiel: stattdessen umbenennen",
   "agent.approval.send_note": "Senden",

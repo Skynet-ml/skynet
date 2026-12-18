@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "السماح دائمًا في هذه الجلسة",
   "agent.approval.cancel_turn": "إلغاء الدور",
   "agent.approval.decline_with_note": "لا، أخبر الوكيل بما يفعله بدلاً من ذلك",
+  "agent.approval.decline": "رفض",
   "agent.approval.note_label": "ما الذي يجب أن يفعله الوكيل بدلاً من ذلك",
   "agent.approval.note_placeholder": "مثال: أعد تسميته بدلاً من ذلك",
   "agent.approval.send_note": "إرسال",

@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "इस सत्र में हमेशा अनुमति दें",
   "agent.approval.cancel_turn": "टर्न रद्द करें",
   "agent.approval.decline_with_note": "नहीं, एजेंट को बताएं कि इसके बजाय क्या करना है",
+  "agent.approval.decline": "अस्वीकार करें",
   "agent.approval.note_label": "एजेंट को इसके बजाय क्या करना चाहिए",
   "agent.approval.note_placeholder": "उदाहरण: इसके बजाय इसका नाम बदलें",
   "agent.approval.send_note": "भेजें",

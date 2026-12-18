@@ -475,3 +475,12 @@ void test("a pending auto-advance stops on Previous and on a composer answer", a
   assert.match(text(), /Which language\?/);
   await view.unmount();
 });
+
+void test("a CLI question card takes the page's direction, so a collapsed card keeps its RTL layout", async () => {
+  const view = await mount(<InputHarness sent={[]} />);
+  const card = view.container.querySelector("[data-testid=user-input-card]");
+  assert.ok(card);
+  // `dir="auto"` on the card would resolve to LTR when only "·" and "1/2" are left to read.
+  assert.equal(card.hasAttribute("dir"), false);
+  await view.unmount();
+});

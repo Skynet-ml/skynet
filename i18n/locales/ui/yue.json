@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "呢個工作階段一律允許",
   "agent.approval.cancel_turn": "取消呢一輪",
   "agent.approval.decline_with_note": "唔係，話畀代理知要改做咩",
+  "agent.approval.decline": "拒絕",
   "agent.approval.note_label": "代理應該改做咩",
   "agent.approval.note_placeholder": "例如：改為幫佢改名",
   "agent.approval.send_note": "傳送",

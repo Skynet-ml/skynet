@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
 import secrets
@@ -100,7 +101,7 @@ from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import path_name
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
-from .steering import STEER_APPLIED_EVENT, SteerInbox, claim_delivery
+from .steering import STEER_APPLIED_EVENT, SteerInbox
 
 logger = logging.getLogger(__name__)
 
@@ -519,8 +520,21 @@ def _write_resume_id(
     state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
 
 
-def forget_cli_session(state_file: Path) -> None:
+async def forget_cli_session(state_file: Path) -> None:
     """Remove a chat's CLI session and its pending fork, so the next CLI turn replays the chat.
+
+    A CLI turn of the chat that still runs or stops writes its session when it ends, so the
+    forget waits for the chat's lock and runs after that write.
+
+    Args:
+        state_file: The chat's session file.
+    """
+    async with _chat_lock(state_file):
+        await asyncio.to_thread(_remove_cli_session, state_file)
+
+
+def _remove_cli_session(state_file: Path) -> None:
+    """Delete a chat's session file and its pending fork file.
 
     Args:
         state_file: The chat's session file.
@@ -750,8 +764,11 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
         except Exception:
             logger.exception("Failed to return steer messages the CLI did not take")
         return
-    if not await asyncio.to_thread(claim_delivery, inbox, taken):
-        return
+    try:
+        await asyncio.to_thread(store.mark_delivered, inbox.owner, inbox.steer_key, taken)
+    except Exception:
+        # The CLI already holds the steer, so giving it back would send it twice.
+        logger.exception("Failed to mark steer messages the CLI took as delivered")
     if inbox.on_taken is not None:
         try:
             await asyncio.to_thread(inbox.on_taken, text)
@@ -1274,6 +1291,24 @@ async def _run_host_cli_turn(
     # The plan-use read uses the Claude Code account signed in to Skynet; the chat must use the same one.
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
+    lost_steer = False
+    if steer_inbox is not None and steer_inbox.on_taken is not None:
+        store_steer = steer_inbox.on_taken
+
+        def on_taken(text: str) -> None:
+            """Store a steer the CLI took, and note a failure.
+
+            Args:
+                text: The steer text.
+            """
+            nonlocal lost_steer
+            try:
+                store_steer(text)
+            except Exception:
+                lost_steer = True
+                raise
+
+        steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
     server = _ToolServer(react, token)
     completed: TurnCompleted | None = None
@@ -1341,7 +1376,9 @@ async def _run_host_cli_turn(
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
     await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, completed.resume_id, session, turns)
-    if session is not None and turns is not None:
+    # A steer the CLI holds with no stored row would make a later rewind cut one message too few; with no
+    # index for the turn, a rewind over it replays the kept history instead.
+    if session is not None and turns is not None and not lost_steer:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
 

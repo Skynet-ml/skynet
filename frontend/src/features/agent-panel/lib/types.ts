@@ -217,7 +217,12 @@ export interface PendingApprovalPayload {
   session_scope?: boolean;
   /** A warning on the "for this session" answer only, as T3 Code's Antigravity gives it. */
   session_warning?: string;
+  /** The answers the CLI offers; a missing list offers all four. */
+  options?: ApprovalOffer[];
 }
+
+/** A local CLI's approval answer, as the backend names T3 Code's decisions. */
+export type ApprovalOffer = "accept" | "accept_for_session" | "decline" | "cancel";
 
 export interface ApprovalResolvedPayload {
   id: string;

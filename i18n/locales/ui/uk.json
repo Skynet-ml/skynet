@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "Завжди дозволяти в цьому сеансі",
   "agent.approval.cancel_turn": "Скасувати хід",
   "agent.approval.decline_with_note": "Ні, сказати агенту, що зробити натомість",
+  "agent.approval.decline": "Відхилити",
   "agent.approval.note_label": "Що агенту зробити натомість",
   "agent.approval.note_placeholder": "Наприклад: краще перейменуй його",
   "agent.approval.send_note": "Надіслати",

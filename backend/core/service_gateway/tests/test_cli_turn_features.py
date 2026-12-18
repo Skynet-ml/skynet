@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -677,6 +678,70 @@ async def test_a_steer_the_cli_refuses_stays_for_the_next_turn(monkeypatch: pyte
     assert stored == []
     assert not [event for event in events if event["event"] == STEER_APPLIED_EVENT]
     assert [text for _, text in inbox.store.take("alice", "k1")] == ["use tabs"]
+
+
+async def test_a_steer_the_chat_cannot_store_gets_no_session_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """When the steer row is not stored, the turn writes no ``cli_session`` index, so a later rewind replays.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    factory = _install(
+        monkeypatch, _wait_for_steer(TurnCompleted(resume_id="s-1", stop_reason="end_turn")), frozenset({"steer"})
+    )
+    events: list[dict[str, Any]] = []
+
+    def fail(_text: str) -> None:
+        """Fail as a store error does.
+
+        Args:
+            _text: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("store down")
+
+    inbox = dataclasses.replace(_inbox(events, []), on_taken=fail)
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    assert factory.sessions[0].steers == ["use tabs"]
+    assert not [event for event in events if event["event"] == "cli_session"]
+
+
+async def test_a_steer_the_cli_took_is_not_given_back_when_the_store_cannot_mark_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The CLI already holds the steer, so a failed delivery mark does not send it again next turn.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: The chat's folder.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    _install(monkeypatch, _wait_for_steer(TurnCompleted(resume_id=None)), frozenset({"steer"}))
+    events: list[dict[str, Any]] = []
+    stored: list[str] = []
+    inbox = _inbox(events, stored)
+
+    def fail(*_args: Any) -> None:
+        """Fail as a store error does.
+
+        Args:
+            *_args: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("store down")
+
+    monkeypatch.setattr(inbox.store, "mark_delivered", fail)
+    await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
+    assert stored == ["use tabs"]
+    assert inbox.store.take("alice", "k1") == []
 
 
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

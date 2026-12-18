@@ -4166,6 +4166,7 @@
   "agent.approval.allow_session": "在此会话中始终允许",
   "agent.approval.cancel_turn": "取消本轮",
   "agent.approval.decline_with_note": "否，告诉代理改做什么",
+  "agent.approval.decline": "拒绝",
   "agent.approval.note_label": "代理应改做什么",
   "agent.approval.note_placeholder": "例如：改为重命名它",
   "agent.approval.send_note": "发送",

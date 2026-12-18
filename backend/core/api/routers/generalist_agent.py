@@ -2717,10 +2717,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
-            if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
-                # A resumed CLI session holds only the turns that it ran, so a turn on another
-                # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
-                await asyncio.to_thread(forget_cli_session, local_workspace(req.conversation_id) / CLI_SESSION_FILE)
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (
@@ -2738,6 +2734,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
             conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
+                # A resumed CLI session holds only the turns that it ran, so a turn on another
+                # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
+                # The forget runs once the turn is stored, so a refused turn keeps the session.
+                await forget_cli_session(local_workspace(req.conversation_id) / CLI_SESSION_FILE)
             if cli_settings is not None:
                 cli_settings = dataclasses.replace(cli_settings, keep=keep)
             if "wizard_screen" not in wizard_state:

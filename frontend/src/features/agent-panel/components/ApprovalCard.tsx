@@ -7,14 +7,14 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons";
 
-import { ApprovalChoices } from "./ApprovalChoices";
+import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { getToolMeta } from "../lib/tool-meta";
-import type { ApprovalChoice, ApprovalKind, PendingApprovalPayload } from "../lib/types";
+import type { ApprovalChoice, ApprovalKind, ApprovalOffer, PendingApprovalPayload } from "../lib/types";
 
 interface ApprovalCardProps {
   payload: PendingApprovalPayload;
@@ -83,6 +83,13 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
 }
 
 // A local CLI's own approval names what it asks for; its icon follows that kind.
+const OFFER_ROWS: Record<ApprovalOffer, Option> = {
+  accept: "once",
+  accept_for_session: "conversation",
+  decline: "decline",
+  cancel: "cancel",
+};
+
 const KIND_ICONS: Partial<Record<ApprovalKind, ApprovalShellIcon>> = {
   command: TerminalWindow,
   file_change: PencilSimple,
@@ -95,10 +102,15 @@ type ApprovalShellIcon = React.ComponentProps<typeof ApprovalShell>["icon"];
 function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   const meta = getToolMeta(payload.tool);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
-  // The CLI's detail (the command, the file) comes first, keyed by its kind.
+  // The CLI's detail (the command, the file) comes first, keyed by its kind. An argument that
+  // repeats it, or the reason shown above the answers, is not listed again.
+  const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
+  const shownReason = Boolean(payload.reason?.trim());
   const entries: Array<[string, unknown]> = [
-    ...(payload.detail ? [[payload.kind ?? "detail", payload.detail] as [string, unknown]] : []),
-    ...Object.entries(payload.arguments ?? {}),
+    ...(detailKey ? [[detailKey, payload.detail] as [string, unknown]] : []),
+    ...Object.entries(payload.arguments ?? {}).filter(
+      ([key]) => key !== detailKey && !(shownReason && key === "reason"),
+    ),
   ];
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
@@ -113,7 +125,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       {payload.tool === "launch_optimization" && summary && (
         <LaunchSetupSummary summary={summary} />
       )}
-      {payload.reason?.trim() && (
+      {shownReason && (
         <p
           dir="auto"
           className="mb-1.5 px-2 pt-1 text-[0.75rem] text-muted-foreground"
@@ -131,6 +143,9 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
         chatWarning={payload.session_warning}
         onResolve={onResolve}
         onCancel={payload.kind ? onCancel : undefined}
+        // The CLI takes only the decision, so a note would reach no one.
+        declineNote={!payload.kind}
+        offered={payload.options?.map((offer) => OFFER_ROWS[offer])}
       />
     </ApprovalShell>
   );

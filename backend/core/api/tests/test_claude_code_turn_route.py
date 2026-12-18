@@ -361,7 +361,8 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
     session_file.write_text(json.dumps({"provider": "muse", "cwd": "/repo", "resume_id": "m-1"}), encoding="utf-8")
     refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
     assert refused.status_code == 422
-    assert "agent.cli.rollback_unavailable" in refused.text
+    # The detail is readable text, not the bare key.
+    assert "does not support reverting" in refused.text
     # The edit flag alone is enough: a client that sends no count is refused too.
     edit = client.post("/optimizations/generalist-agent", json={**body, "edit_user_text": "hi"})
     assert edit.status_code == 422

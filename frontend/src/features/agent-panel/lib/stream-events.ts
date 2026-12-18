@@ -1,6 +1,7 @@
 import type { GeneralistAgentHandlers } from "./stream";
 import type {
   ApprovalKind,
+  ApprovalOffer,
   ContextUsage,
   FileChange,
   ProviderNotice,
@@ -24,6 +25,15 @@ const APPROVAL_KINDS: readonly string[] = [
 /** True when `value` names what a local CLI's approval asks for. */
 function isApprovalKind(value: unknown): value is ApprovalKind {
   return typeof value === "string" && APPROVAL_KINDS.includes(value);
+}
+
+const APPROVAL_OFFERS: readonly string[] = ["accept", "accept_for_session", "decline", "cancel"];
+
+/** The known answers a local CLI offers, or undefined when it names none. */
+function offers(value: unknown): ApprovalOffer[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const known = value.filter((v): v is ApprovalOffer => typeof v === "string" && APPROVAL_OFFERS.includes(v));
+  return known.length ? known : undefined;
 }
 
 /** A non-empty string, else undefined. */
@@ -247,6 +257,7 @@ export function dispatchGeneralistEvent(
         ...(text(data.reason) ? { reason: text(data.reason) } : {}),
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
+        ...(offers(data.options) ? { options: offers(data.options) } : {}),
       });
       break;
     case "approval_resolved":

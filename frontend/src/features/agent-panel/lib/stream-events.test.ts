@@ -399,6 +399,17 @@ test("pending_approval passes the reason and a false session scope only", () => 
   ]);
 });
 
+test("pending_approval keeps the CLI's known options and drops an empty list", () => {
+  const calls = dispatch([
+    ["pending_approval", { id: "a", tool: "x", options: ["accept", "bogus", "cancel"] }],
+    ["pending_approval", { id: "b", tool: "x", options: ["bogus"] }],
+  ]);
+  assert.deepEqual(calls, [
+    ["pendingApproval", { id: "a", tool: "x", arguments: {}, options: ["accept", "cancel"] }],
+    ["pendingApproval", { id: "b", tool: "x", arguments: {} }],
+  ]);
+});
+
 test("user_input_request keeps valid questions and drops empty requests", () => {
   const calls = dispatch([
     [
