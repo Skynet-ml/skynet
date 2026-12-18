@@ -1016,10 +1016,18 @@ async def test_turn_thinking_rows_are_saved_with_their_summaries(wrapper_engine:
 
 
 async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_engine: Engine) -> None:
-    """Each ``provider_notice`` is saved with ``at``, as T3 saves its notices, also one after ``done``."""
+    """Each ``provider_notice`` is saved with ``at``, as T3 saves its notices, also one after ``done``.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
 
     async def _notice_turn() -> AsyncIterator[dict[str, Any]]:
-        """Retry, call a tool, reply, then warn after the end."""
+        """Retry, call a tool, reply, then warn after the end.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "provider_notice", "data": {"level": "warning", "kind": "retry", "message": "Retrying"}}
         yield {"event": "tool_start", "data": {"id": "t1", "tool": "command", "arguments": {}}}
         yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": "ok"}}
@@ -1045,10 +1053,18 @@ async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_en
 
 
 async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wrapper_engine: Engine) -> None:
-    """A reload shows the same CLI card (kind, subagent parent, file changes, exit code) and a runnable plan."""
+    """A reload shows the same CLI card (kind, subagent parent, file changes, exit code) and a runnable plan.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
 
     async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
-        """Run a subagent and a command inside it, then propose a plan."""
+        """Run a subagent and a command inside it, then propose a plan.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
         yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
         change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
@@ -1084,10 +1100,18 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
 
 
 async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
-    """A reload shows the CLI's progress text, its last to-do list and its context compaction, as the panel did."""
+    """A reload shows the CLI's progress text, its last to-do list and its context compaction, as the panel did.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
 
     async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
-        """Stream progress text, two to-do lists and a CLI compaction, then reply."""
+        """Stream progress text, two to-do lists and a CLI compaction, then reply.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "message_patch", "data": {"chunk": "Reading fi", "phase": "commentary"}}
         yield {"event": "message_patch", "data": {"chunk": "files", "phase": "commentary", "replace": 2}}
         yield {"event": "todo_update", "data": {"explanation": "", "steps": [{"step": "a", "status": "pending"}]}}
@@ -1111,10 +1135,18 @@ async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_re
 
 
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:
-    """Commentary and subagent text are not the reply, and a replacing patch cuts the text it replaces."""
+    """Commentary and subagent text are not the reply, and a replacing patch cuts the text it replaces.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
 
     async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
-        """Stream progress, subagent text and a restarted reply, then stop with no ``done``."""
+        """Stream progress, subagent text and a restarted reply, then stop with no ``done``.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "message_patch", "data": {"chunk": "Looking around", "phase": "commentary"}}
         yield {"event": "message_patch", "data": {"chunk": "sub text", "parent_id": "s1"}}
         yield {"event": "message_patch", "data": {"chunk": "Hello wor"}}
@@ -1128,7 +1160,11 @@ async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) 
 
 
 async def test_the_cli_session_turn_index_is_saved_on_the_user_row_and_not_sent(wrapper_engine: Engine) -> None:
-    """A fork counts the CLI session's turns from the user rows, so the index goes on the turn's user row."""
+    """A fork counts the CLI session's turns from the user rows, so the index goes on the turn's user row.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
     with Session(wrapper_engine) as session:
         user_row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="hi", router_metadata={"x": 1})
         session.add(user_row)
@@ -1136,7 +1172,11 @@ async def test_the_cli_session_turn_index_is_saved_on_the_user_row_and_not_sent(
         user_id = user_row.id
 
     async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
-        """Reply, then report the session's turn index."""
+        """Reply, then report the session's turn index.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "message_patch", "data": {"chunk": "Done"}}
         yield {"event": "cli_session", "data": {"session": "k-1", "turns": 3}}
         yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
@@ -2281,7 +2321,11 @@ async def test_turn_marks_a_pending_approval_and_its_resolution(wrapper_engine: 
 
 
 async def test_turn_marks_a_cli_question_as_waiting(wrapper_engine: Engine) -> None:
-    """A CLI question stores ``approval``; the chat goes back to ``working`` when no card waits."""
+    """A CLI question stores ``approval``; the chat goes back to ``working`` when no card waits.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
     seen: list[str | None] = []
 
     async def _turn() -> AsyncIterator[dict[str, Any]]:

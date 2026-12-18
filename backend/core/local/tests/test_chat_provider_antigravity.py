@@ -76,7 +76,11 @@ def test_prompt_usage_adds_cached_reads() -> None:
 
 
 def test_attachment_blocks(tmp_path: Path) -> None:
-    """Images, PDFs and text files become native blocks when the agent takes them (T3 ``buildAntigravityPrompt``)."""
+    """Images, PDFs and text files become native blocks when the agent takes them (T3 ``buildAntigravityPrompt``).
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     image, pdf, text, binary = (tmp_path / name for name in ("a.png", "b.pdf", "c.py", "d.bin"))
     image.write_bytes(b"png")
     pdf.write_bytes(b"%PDF")
@@ -108,7 +112,12 @@ def test_attachment_blocks(tmp_path: Path) -> None:
 
 
 def test_oversize_image_fails_the_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An image over the total limit stops the turn, as T3 rejects it."""
+    """An image over the total limit stops the turn, as T3 rejects it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces the total attachment size limit for the test.
+    """
     image = tmp_path / "a.png"
     image.write_bytes(b"png")
     monkeypatch.setattr(antigravity, "_MAX_TOTAL_ATTACHMENT_BYTES", 2)

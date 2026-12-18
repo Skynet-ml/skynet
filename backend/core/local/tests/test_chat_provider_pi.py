@@ -384,7 +384,14 @@ async def _run(session: pi.PiChatSession, config: SessionConfig, decision: Appro
     ],
 )
 async def test_launch_per_mode(tmp_path: Path, fake_pi: Path, mode: ChatMode, runtime: str) -> None:
-    """Each mode reaches the bridge as T3's runtime mode; the token is in the environment only."""
+    """Each mode reaches the bridge as T3's runtime mode; the token is in the environment only.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        mode: The chat mode of the turn.
+        runtime: The expected runtime mode of the bridge.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "text", mode, system_prompt="Be brief."))
@@ -439,7 +446,12 @@ def test_extension_bridges_mcp_and_gates_tools() -> None:
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_pi: Path) -> None:
-    """Deltas and tool executions become chat events, in order."""
+    """Deltas and tool executions become chat events, in order.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "text"))
@@ -477,7 +489,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_pi: Path) -> 
 async def test_approval_round_trip(
     tmp_path: Path, fake_pi: Path, decision: ApprovalDecision, wire: list[dict[str, Any]], asked: int
 ) -> None:
-    """Each decision answers the confirm dialog as T3 does; accept-for-session answers the same ask; cancel aborts."""
+    """Each decision answers the confirm dialog as T3 does; accept-for-session answers the same ask; cancel aborts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        decision: The user's decision.
+        wire: The answers that Pi must get, in order.
+        asked: The number of approvals that the user must see.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "approval"), decision)
@@ -499,7 +519,12 @@ async def test_approval_round_trip(
 
 
 async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
-    """Edit and write are file changes; ``mcp__`` tools are MCP tools."""
+    """Edit and write are file changes; ``mcp__`` tools are MCP tools.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "kinds"), ApprovalDecision.ACCEPT)
@@ -509,7 +534,12 @@ async def test_approval_kinds(tmp_path: Path, fake_pi: Path) -> None:
 
 
 async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Path) -> None:
-    """Select and input dialogs ask the user as T3 does; notify is a notice and gets no answer."""
+    """Select and input dialogs ask the user as T3 does; notify is a notice and gets no answer.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     events = []
     try:
@@ -548,7 +578,12 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
 
 
 async def test_rich_items_usage_compaction_and_notices(tmp_path: Path, fake_pi: Path) -> None:
-    """Tool items, subagent tasks, usage, compaction, retries and custom messages follow T3's Pi adapter."""
+    """Tool items, subagent tasks, usage, compaction, retries and custom messages follow T3's Pi adapter.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "features"))
@@ -577,7 +612,12 @@ async def test_rich_items_usage_compaction_and_notices(tmp_path: Path, fake_pi: 
 
 
 async def test_steer_joins_the_running_turn(tmp_path: Path, fake_pi: Path) -> None:
-    """``steer`` sends a prompt with ``streamingBehavior: steer`` only while a turn runs."""
+    """``steer`` sends a prompt with ``streamingBehavior: steer`` only while a turn runs.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     events = []
     try:
@@ -596,7 +636,12 @@ async def test_steer_joins_the_running_turn(tmp_path: Path, fake_pi: Path) -> No
 
 
 async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:
-    """Effort sets Pi's thinking level, fast mode sets the tier once, and images go as base64 with their paths."""
+    """Effort sets Pi's thinking level, fast mode sets the tier once, and images go as base64 with their paths.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     image = tmp_path / "shot.png"
     image.write_bytes(b"png")
     notes = tmp_path / "notes.txt"
@@ -632,7 +677,14 @@ async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:
     [({"fork": True}, []), ({"rollback_turns": 1}, ["u2"]), ({"rollback_turns": 2}, ["u1"])],
 )
 async def test_fork_and_rollback(tmp_path: Path, fake_pi: Path, extra: dict[str, Any], forks: list[str]) -> None:
-    """A short-lived ``pi --fork`` copies the session; rollback forks before the Nth newest user message."""
+    """A short-lived ``pi --fork`` copies the session; rollback forks before the Nth newest user message.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        extra: The fork or rollback turn options.
+        forks: The expected entry ids of the ``fork`` commands.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "text", resume_id="/sessions/old.jsonl", **extra))
@@ -647,7 +699,12 @@ async def test_fork_and_rollback(tmp_path: Path, fake_pi: Path, extra: dict[str,
 
 
 async def test_rollback_past_history_is_an_error(tmp_path: Path, fake_pi: Path) -> None:
-    """Rolling back more turns than the session has, or with no session, ends the turn with an error."""
+    """Rolling back more turns than the session has, or with no session, ends the turn with an error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "text", resume_id="/sessions/old.jsonl", rollback_turns=3))
@@ -668,7 +725,12 @@ def test_capabilities() -> None:
 
 
 async def test_interrupt(tmp_path: Path, fake_pi: Path) -> None:
-    """``interrupt`` clears the queue, then aborts, and the turn ends interrupted."""
+    """``interrupt`` clears the queue, then aborts, and the turn ends interrupted.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     events = []
     try:
@@ -683,7 +745,12 @@ async def test_interrupt(tmp_path: Path, fake_pi: Path) -> None:
 
 
 async def test_model_error_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None:
-    """An assistant message that stops with an error ends the turn with its message."""
+    """An assistant message that stops with an error ends the turn with its message.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "error"))
@@ -693,7 +760,12 @@ async def test_model_error_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -
 
 
 async def test_rejected_prompt_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None:
-    """A prompt Pi rejects before the agent starts is a turn error."""
+    """A prompt Pi rejects before the agent starts is a turn error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "no_key"))
@@ -703,7 +775,12 @@ async def test_rejected_prompt_ends_turn_with_error(tmp_path: Path, fake_pi: Pat
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None:
-    """A CLI that dies mid-turn ends the turn with an error and its stderr."""
+    """A CLI that dies mid-turn ends the turn with an error and its stderr.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "crash"))
@@ -714,7 +791,11 @@ async def test_crash_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None
 
 
 async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
-    """A missing binary is a turn error, not an exception."""
+    """A missing binary is a turn error, not an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     session = pi.PiChatSession(str(tmp_path / "nope"))
     events = await _run(session, _config(tmp_path, "text"))
     await session.close()
@@ -722,7 +803,12 @@ async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
 
 
 async def test_close_kills_process_group(tmp_path: Path, fake_pi: Path) -> None:
-    """``close`` stops Pi and its children, and is safe twice."""
+    """``close`` stops Pi and its children, and is safe twice.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
         if event == TextDelta("started"):
@@ -742,7 +828,12 @@ async def test_close_kills_process_group(tmp_path: Path, fake_pi: Path) -> None:
 
 
 async def test_resume_id_and_model(tmp_path: Path, fake_pi: Path) -> None:
-    """A resume id opens the old session file; a ``provider/model`` id selects the model."""
+    """A resume id opens the old session file; a ``provider/model`` id selects the model.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(
@@ -762,7 +853,12 @@ async def test_resume_id_and_model(tmp_path: Path, fake_pi: Path) -> None:
 
 
 async def test_second_turn_reuses_process_and_mode_change_restarts(tmp_path: Path, fake_pi: Path) -> None:
-    """A second turn reuses Pi; a new mode restarts it on the same session file."""
+    """A second turn reuses Pi; a new mode restarts it on the same session file.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         await _run(session, _config(tmp_path, "text"))
@@ -779,7 +875,12 @@ async def test_second_turn_reuses_process_and_mode_change_restarts(tmp_path: Pat
 
 
 async def test_extension_errors_become_error_notices(tmp_path: Path, fake_pi: Path) -> None:
-    """An ``extension_error`` is an error notice; one between turns shows in the next turn, as in T3."""
+    """An ``extension_error`` is an error notice; one between turns shows in the next turn, as in T3.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         first = await _run(session, _config(tmp_path, "extension_error"))
@@ -798,7 +899,13 @@ def test_extension_error_without_path_names_pi_extension() -> None:
 
 
 async def test_list_models(fake_pi: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``get_available_models`` rows become ``provider/id`` models after Pi's default, without duplicates."""
+    """``get_available_models`` rows become ``provider/id`` models after Pi's default, without duplicates.
+
+    Args:
+        fake_pi: The fake ``pi`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``pi._env`` so that the fake writes its log in ``tmp_path``.
+    """
     monkeypatch.setattr(pi, "_env", lambda: {"FAKE_PI_LOG": str(tmp_path / "log.jsonl")})
     models = await pi.PiChatSession(str(fake_pi)).list_models()
     assert [(model.id, model.label) for model in models] == [
@@ -811,7 +918,12 @@ async def test_list_models(fake_pi: Path, tmp_path: Path, monkeypatch: pytest.Mo
 
 
 async def test_stream_items_restart_and_end_replace_their_text(tmp_path: Path, fake_pi: Path) -> None:
-    """A restarted block drops its earlier text, and ``*_end`` replaces it, as T3's Pi stream items do."""
+    """A restarted block drops its earlier text, and ``*_end`` replaces it, as T3's Pi stream items do.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _config(tmp_path, "stream"))
@@ -832,7 +944,12 @@ async def test_stream_items_restart_and_end_replace_their_text(tmp_path: Path, f
 
 
 async def test_unsolicited_agent_start_stops_pi(tmp_path: Path, fake_pi: Path) -> None:
-    """Agent work outside a turn stops Pi; the next turn starts it again and shows T3's error."""
+    """Agent work outside a turn stops Pi; the next turn starts it again and shows T3's error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         await _run(session, _config(tmp_path, "unsolicited"))
@@ -845,7 +962,12 @@ async def test_unsolicited_agent_start_stops_pi(tmp_path: Path, fake_pi: Path) -
 
 
 async def test_expired_dialog_gets_no_late_answer(tmp_path: Path, fake_pi: Path) -> None:
-    """A dialog past its ``timeout`` is cancelled and takes no late answer, as T3 expires it."""
+    """A dialog past its ``timeout`` is cancelled and takes no late answer, as T3 expires it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     try:
         async for event in session.run_turn(_config(tmp_path, "expiry"), "hi"):
@@ -870,7 +992,12 @@ def test_dialog_deadline() -> None:
 
 
 async def test_rpiv_question_and_custom_answer(tmp_path: Path, fake_pi: Path) -> None:
-    """The rpiv select becomes its tool's question; a typed answer picks "Type something." and fills the follow-up."""
+    """The rpiv select becomes its tool's question; a typed answer picks "Type something." and fills the follow-up.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
     session = pi.PiChatSession(str(fake_pi))
     asked = []
     try:

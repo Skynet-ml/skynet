@@ -466,7 +466,14 @@ async def _turn(
     ],
 )
 async def test_launch_args_and_text_reasoning_tool_events(factory, args, agent: Path, tmp_path: Path) -> None:
-    """Each flavor starts its CLI with T3's arguments and maps the session updates."""
+    """Each flavor starts its CLI with T3's arguments and maps the session updates.
+
+    Args:
+        factory: The provider factory of the flavor.
+        args: The expected CLI arguments; ``None`` matches any value.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = factory.create()
     provider._binary = str(agent)
     try:
@@ -491,7 +498,12 @@ async def test_launch_args_and_text_reasoning_tool_events(factory, args, agent: 
 
 
 async def test_antigravity_profile_auth_meta_and_http_mcp(agent: Path, tmp_path: Path) -> None:
-    """agy runs on a private profile, signs in, appends the system prompt and gets HTTP MCP."""
+    """agy runs on a private profile, signs in, appends the system prompt and gets HTTP MCP.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     gemini_home = tmp_path / "home" / ".gemini"
     gemini_home.mkdir(parents=True)
     (gemini_home / "GEMINI.md").write_text("rules")
@@ -529,7 +541,14 @@ async def test_antigravity_profile_auth_meta_and_http_mcp(agent: Path, tmp_path:
     ],
 )
 async def test_antigravity_mode_option(mode: ChatMode, expected: list[str], agent: Path, tmp_path: Path) -> None:
-    """agy only takes ``auto``; every other mode stays ``default`` (T3 ``antigravityPermissionMode``)."""
+    """agy only takes ``auto``; every other mode stays ``default`` (T3 ``antigravityPermissionMode``).
+
+    Args:
+        mode: The chat mode of the turn.
+        expected: The ``mode`` values that the provider must set.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = antigravity.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -552,7 +571,14 @@ async def test_antigravity_mode_option(mode: ChatMode, expected: list[str], agen
 async def test_kiro_autopilot_hooks_late_model_and_bridge(
     mode: ChatMode, expected: list[str], agent: Path, tmp_path: Path
 ) -> None:
-    """Kiro runs autopilot only in Full access, waits for its late model option and gets the stdio bridge."""
+    """Kiro runs autopilot only in Full access, waits for its late model option and gets the stdio bridge.
+
+    Args:
+        mode: The chat mode of the turn.
+        expected: The ``autopilot`` values that the provider must set.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     env = _fake_env(options=[_AUTOPILOT_OPTION], late_options=[_MODEL_OPTION])
     provider = kiro.PROVIDER.create()
     provider._binary = str(agent)
@@ -571,7 +597,12 @@ async def test_kiro_autopilot_hooks_late_model_and_bridge(
 
 
 async def test_copilot_always_sets_model_and_skips_unknown_model(agent: Path, tmp_path: Path) -> None:
-    """Copilot sets an offered model even when it looks current; an unknown model is skipped."""
+    """Copilot sets an offered model even when it looks current; an unknown model is skipped.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     models = {"currentModelId": "gpt", "availableModels": [{"modelId": "gpt", "name": "GPT"}]}
     for model in ("gpt", "missing"):
         provider = copilot.PROVIDER.create()
@@ -594,7 +625,14 @@ async def test_copilot_always_sets_model_and_skips_unknown_model(agent: Path, tm
     ],
 )
 async def test_approval_round_trip(decision: ApprovalDecision, text: str, agent: Path, tmp_path: Path) -> None:
-    """A Supervised command approval reaches the user and the decision selects T3's option."""
+    """A Supervised command approval reaches the user and the decision selects T3's option.
+
+    Args:
+        decision: The user's decision.
+        text: The reply text that the fake agent gives for the chosen option.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -606,7 +644,12 @@ async def test_approval_round_trip(decision: ApprovalDecision, text: str, agent:
 
 
 async def test_approval_cancel_interrupts_turn(agent: Path, tmp_path: Path) -> None:
-    """CANCEL answers ``cancelled`` and sends ``session/cancel``."""
+    """CANCEL answers ``cancelled`` and sends ``session/cancel``.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -620,7 +663,12 @@ async def test_approval_cancel_interrupts_turn(agent: Path, tmp_path: Path) -> N
 
 
 async def test_auto_accept_edits_allows_workspace_edit(agent: Path, tmp_path: Path) -> None:
-    """Auto-accept edits answers an edit inside the folder with ``allow_once`` and asks nobody."""
+    """Auto-accept edits answers an edit inside the folder with ``allow_once`` and asks nobody.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     config = _config(tmp_path, ChatMode.AUTO_ACCEPT_EDITS, env=_fake_env())
@@ -649,7 +697,12 @@ def _gone(pid: int) -> bool:
 
 
 async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Path) -> None:
-    """interrupt() ends the turn as interrupted; close() kills the agent and its child."""
+    """interrupt() ends the turn as interrupted; close() kills the agent and its child.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     events = []
@@ -674,7 +727,15 @@ async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Pat
 async def test_prompt_end_closes_open_tools(
     prompt: str, is_error: bool, stop: Literal["end_turn", "interrupted"], agent: Path, tmp_path: Path
 ) -> None:
-    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end."""
+    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end.
+
+    Args:
+        prompt: The prompt that selects the fake scenario.
+        is_error: Whether the open tool must close as an error.
+        stop: The expected stop reason of the turn.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     events = []
@@ -689,7 +750,12 @@ async def test_prompt_end_closes_open_tools(
 
 
 async def test_crash_completes_turn_with_error(agent: Path, tmp_path: Path) -> None:
-    """A CLI that exits mid-turn gives one TurnCompleted(error) with its stderr."""
+    """A CLI that exits mid-turn gives one TurnCompleted(error) with its stderr.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -702,7 +768,11 @@ async def test_crash_completes_turn_with_error(agent: Path, tmp_path: Path) -> N
 
 
 async def test_missing_binary_completes_turn_with_error(tmp_path: Path) -> None:
-    """A missing CLI gives TurnCompleted(error), not an exception."""
+    """A missing CLI gives TurnCompleted(error), not an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(tmp_path / "nope")
     events = await _turn(provider, _config(tmp_path), "hello")
@@ -717,7 +787,15 @@ async def test_missing_binary_completes_turn_with_error(tmp_path: Path) -> None:
     ],
 )
 async def test_resume_id(factory, caps: dict[str, Any], method: str, agent: Path, tmp_path: Path) -> None:
-    """A resume id loads or resumes the session as T3 does, and drops the replayed history."""
+    """A resume id loads or resumes the session as T3 does, and drops the replayed history.
+
+    Args:
+        factory: The provider factory of the flavor.
+        caps: The agent capabilities that the fake agent reports.
+        method: The method that must load or resume the session.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = factory.create()
     provider._binary = str(agent)
     try:
@@ -736,7 +814,15 @@ async def test_resume_id(factory, caps: dict[str, Any], method: str, agent: Path
 async def test_resume_failure_marks_resume_failed(
     caps: dict[str, Any], fail: bool, method: str, agent: Path, tmp_path: Path
 ) -> None:
-    """No load or resume support, or a failed load, ends the turn with ``resume_failed`` (T3 ``AcpRequestError``)."""
+    """No load or resume support, or a failed load, ends the turn with ``resume_failed`` (T3 ``AcpRequestError``).
+
+    Args:
+        caps: The agent capabilities that the fake agent reports.
+        fail: Whether the fake agent fails the session load.
+        method: The method that the provider must call once.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     env = _fake_env(caps=caps, **({"load_fail": True} if fail else {}))
@@ -787,7 +873,12 @@ def _edit(call_id: str, path: str, kind: str | None = "edit") -> dict[str, Any]:
 
 
 async def test_permission_policy_reads_tracked_tool(agent: Path, tmp_path: Path) -> None:
-    """Port of T3 withTrackedChangedPaths and the per-session tool lookup in handleRequestPermission."""
+    """Port of T3 withTrackedChangedPaths and the per-session tool lookup in handleRequestPermission.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     config = _config(tmp_path, ChatMode.AUTO_ACCEPT_EDITS, env=_fake_env())
     inside, outside = str(config.cwd / "a.py"), "/etc/x"
     child = {"sessionUpdate": "subagent_update", "sessionId": "c1", "title": "Explore", "state": {"state": "running"}}
@@ -812,7 +903,12 @@ async def test_permission_policy_reads_tracked_tool(agent: Path, tmp_path: Path)
 
 
 async def test_policy_allow_without_allow_option_cancels(agent: Path, tmp_path: Path) -> None:
-    """Full access with no allow option answers cancelled, as T3 does, and asks nobody."""
+    """Full access with no allow option answers cancelled, as T3 does, and asks nobody.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     options = [{"optionId": "no", "name": "Reject", "kind": "reject_once"}]
@@ -827,7 +923,13 @@ async def test_policy_allow_without_allow_option_cancels(agent: Path, tmp_path: 
 async def test_list_models_reads_model_option_then_available_models(
     agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """list_models reads the model config option first, else ``models.availableModels``."""
+    """list_models reads the model config option first, else ``models.availableModels``.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Sets the fake agent's model options and the provider's launch environment.
+    """
     provider = gemini.GeminiChatProvider(str(agent))
     monkeypatch.setenv("FAKE_OPTIONS", json.dumps([_MODEL_OPTION]))
     monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
@@ -846,7 +948,11 @@ def test_every_acp_agent_rolls_back_by_replay() -> None:
 
 
 def test_changed_paths_and_workspace_policy(tmp_path: Path) -> None:
-    """Port of T3 clientPolicy: unknown diff operations, escapes and symlinks fail closed."""
+    """Port of T3 clientPolicy: unknown diff operations, escapes and symlinks fail closed.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     work = tmp_path / "work"
     work.mkdir()
     (tmp_path / "outside").mkdir()
@@ -876,7 +982,15 @@ def test_changed_paths_and_workspace_policy(tmp_path: Path) -> None:
     ],
 )
 def test_acp_disposition(mode: ChatMode, kind: str, path: str, expected: str, tmp_path: Path) -> None:
-    """The chat mode decides a request as T3 ``acpPermissionDisposition`` does."""
+    """The chat mode decides a request as T3 ``acpPermissionDisposition`` does.
+
+    Args:
+        mode: The chat mode that decides.
+        kind: The kind of the tool call.
+        path: The path that the tool call touches.
+        expected: The expected disposition: ``allow`` or ``ask``.
+        tmp_path: The test's temporary folder.
+    """
     params = {"toolCall": {"kind": kind, "locations": [{"path": path}]}}
     assert acp_disposition(mode, tmp_path, params) == expected
 
@@ -885,6 +999,9 @@ def test_flavor_dispositions(tmp_path: Path) -> None:
     """agy runs Skynet's proxied MCP tools in Auto and asks the rest; Kiro never auto-approves with allow_always only.
 
     A ``Run mcp_skynet_<tool>`` title is not surely Skynet's (a server ``skynet_x`` gives the same title), so it asks.
+
+    Args:
+        tmp_path: The test's temporary folder.
     """
     agy = antigravity.AntigravityChatProvider()
     agy._mcp_name = "skynet"
@@ -981,7 +1098,12 @@ def test_registry_finds_each_provider() -> None:
 
 
 async def test_copilot_restarts_after_lost_session(agent: Path, tmp_path: Path) -> None:
-    """A lost Copilot session fails the turn and replaces the process before the next one (T3 ``copilotAcp``)."""
+    """A lost Copilot session fails the turn and replaces the process before the next one (T3 ``copilotAcp``).
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = copilot.PROVIDER.create()
     provider._binary = str(agent)
     config = _config(tmp_path, env=_fake_env())
@@ -1125,7 +1247,11 @@ def test_platform_distribution_and_paths() -> None:
 
 
 async def test_registry_dedup_and_cache(tmp_path: Path) -> None:
-    """First-class, duplicate and Cursor agents are hidden, and the index survives a failed fetch."""
+    """First-class, duplicate and Cursor agents are hidden, and the index survives a failed fetch.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     ids = ("cursor", "claude-acp", "opencode", "gemini", "github-copilot-cli", "kiro", "devin", "goose")
     index = _registry([_binary_agent(agent_id, b"x") for agent_id in ids])
     catalog, fetched = _catalog(tmp_path, index)
@@ -1140,7 +1266,12 @@ async def test_registry_dedup_and_cache(tmp_path: Path) -> None:
 
 
 async def test_binary_install_rejects_checksum_mismatch(agent: Path, tmp_path: Path) -> None:
-    """A download that does not match its declared SHA-256 is never installed."""
+    """A download that does not match its declared SHA-256 is never installed.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     archive = _fake_agent_archive(tmp_path, agent)
     catalog, _ = _catalog(tmp_path, _registry([_binary_agent("goose", archive, sha256="0" * 64)]), archive)
     await catalog.refresh()
@@ -1152,7 +1283,11 @@ async def test_binary_install_rejects_checksum_mismatch(agent: Path, tmp_path: P
 
 
 async def test_binary_install_rejects_unsafe_archive(tmp_path: Path) -> None:
-    """An archive entry that leaves the install folder stops the install."""
+    """An archive entry that leaves the install folder stops the install.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     archive = tmp_path / "evil.tar.gz"
     payload = tmp_path / "payload"
     payload.write_text("x")
@@ -1168,7 +1303,13 @@ async def test_binary_install_rejects_unsafe_archive(tmp_path: Path) -> None:
 
 
 async def test_registry_agent_installs_and_chats(agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A registry agent installs from its verified archive on first use, then chats over ACP with the full env."""
+    """A registry agent installs from its verified archive on first use, then chats over ACP with the full env.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Sets an API key in the environment for the test.
+    """
     monkeypatch.setenv("SOME_AGENT_API_KEY", "k")
     archive = _fake_agent_archive(tmp_path, agent)
     entry = _binary_agent("goose", archive, args=["--acp"], env={"AGENT_FLAG": "1"})
@@ -1196,7 +1337,12 @@ async def test_registry_agent_installs_and_chats(agent: Path, tmp_path: Path, mo
 
 
 async def test_devin_quirks(agent: Path, tmp_path: Path) -> None:
-    """Devin gets its capability meta, tool titles and subagent routing; ``plan_bypass`` is never answered."""
+    """Devin gets its capability meta, tool titles and subagent routing; ``plan_bypass`` is never answered.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     archive = _fake_agent_archive(tmp_path, agent)
     catalog, _ = _catalog(tmp_path, _registry([_binary_agent("devin", archive)]), archive)
     await catalog.refresh()
@@ -1216,7 +1362,13 @@ async def test_devin_quirks(agent: Path, tmp_path: Path) -> None:
 
 
 async def test_kimi_failed_turn_from_session_log(agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Kimi Code's ``end_turn`` becomes an error when its session log records a failed turn."""
+    """Kimi Code's ``end_turn`` becomes an error when its session log records a failed turn.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Sets ``KIMI_CODE_HOME`` for the test.
+    """
     monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path / "kimi"))
     archive = _fake_agent_archive(tmp_path, agent)
     catalog, _ = _catalog(tmp_path, _registry([_binary_agent("kimi-code", archive)]), archive)
@@ -1256,7 +1408,12 @@ def test_acp_error_keeps_rpc_fields() -> None:
 
 
 async def test_session_updates_follow_t3_runtime_model(agent: Path, tmp_path: Path) -> None:
-    """Plan, plan removal, usage, notice, compaction, subagent, tool output and diffs map as T3's runtime model does."""
+    """Plan, plan removal, usage, notice, compaction, subagent, tool output and diffs map as T3's runtime model does.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -1286,7 +1443,12 @@ async def test_session_updates_follow_t3_runtime_model(agent: Path, tmp_path: Pa
 
 
 async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
-    """A form elicitation becomes questions, and the answers go back typed (T3 elicitationForm.ts)."""
+    """A form elicitation becomes questions, and the answers go back typed (T3 elicitationForm.ts).
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     events = []
@@ -1312,7 +1474,12 @@ async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
 
 
 async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -> None:
-    """interrupt() answers an open question with ``cancel`` before ``session/cancel``."""
+    """interrupt() answers an open question with ``cancel`` before ``session/cancel``.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = gemini.PROVIDER.create()
     provider._binary = str(agent)
     events = []
@@ -1329,7 +1496,12 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
 
 
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
-    """A plan turn sets the plan mode and wraps the prompt; the next default turn restores the mode (T3)."""
+    """A plan turn sets the plan mode and wraps the prompt; the next default turn restores the mode (T3).
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     modes = {"currentModeId": "default", "availableModes": [{"id": "default"}, {"id": "plan"}]}
     thought = {
         "id": "thought",
@@ -1360,7 +1532,12 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
 
 
 async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Path) -> None:
-    """Paths go in the text; an image goes as an image block only when the agent takes images."""
+    """Paths go in the text; an image goes as an image block only when the agent takes images.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     image = tmp_path / "a.png"
     image.write_bytes(b"png")
     caps = {"promptCapabilities": {"image": True}}
@@ -1383,7 +1560,14 @@ async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Pat
 
 @pytest.mark.parametrize(("version", "steers"), [("1.5.0", True), ("1.4.9", False)])
 async def test_antigravity_steers_with_a_second_prompt(version: str, steers: bool, agent: Path, tmp_path: Path) -> None:
-    """agy 1.5.0 and later take a steer as another prompt that carries the turn on (T3 ``steersWithPrompt``)."""
+    """agy 1.5.0 and later take a steer as another prompt that carries the turn on (T3 ``steersWithPrompt``).
+
+    Args:
+        version: The agy version that the fake agent reports.
+        steers: Whether that version takes a steer.
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = antigravity.PROVIDER.create()
     provider._binary = str(agent)
     events = []
@@ -1404,7 +1588,12 @@ async def test_antigravity_steers_with_a_second_prompt(version: str, steers: boo
 
 
 async def test_registry_flavor_failures_usage_and_subagents(agent: Path, tmp_path: Path) -> None:
-    """Vibe's rate limit and retry notice, GLM's prompt usage and Devin's subagent item follow T3."""
+    """Vibe's rate limit and retry notice, GLM's prompt usage and Devin's subagent item follow T3.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     archive = _fake_agent_archive(tmp_path, agent)
     agents = [_binary_agent(agent_id, archive) for agent_id in ("mistral-vibe", "glm-acp-agent", "devin")]
     catalog, _ = _catalog(tmp_path, _registry(agents), archive)
@@ -1448,7 +1637,12 @@ def test_kiro_copilot_hooks() -> None:
 
 
 async def test_copilot_groups_subagent_events_under_task(agent: Path, tmp_path: Path) -> None:
-    """Copilot's raw events put a subagent's text and tools under its task, and end the task (T3 ``copilotAcp``)."""
+    """Copilot's raw events put a subagent's text and tools under its task, and end the task (T3 ``copilotAcp``).
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = copilot.PROVIDER.create()
     provider._binary = str(agent)
     try:
@@ -1469,7 +1663,12 @@ async def test_copilot_groups_subagent_events_under_task(agent: Path, tmp_path: 
 
 
 async def test_copilot_tool_identity_background_task_compaction_and_idle(agent: Path, tmp_path: Path) -> None:
-    """Copilot names MCP and search tools, ends background tasks, compacts and ends at idle (T3 ``copilotAcp``)."""
+    """Copilot names MCP and search tools, ends background tasks, compacts and ends at idle (T3 ``copilotAcp``).
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+    """
     provider = copilot.PROVIDER.create()
     provider._binary = str(agent)
     try:

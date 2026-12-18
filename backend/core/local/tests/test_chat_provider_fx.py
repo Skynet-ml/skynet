@@ -368,7 +368,15 @@ async def _run(session: fx.FxChatSession, config: SessionConfig, decision: Appro
     ],
 )
 async def test_launch_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, fx_mode: str, set_mode: bool) -> None:
-    """Each mode maps to T3's fx mode; MCP rides in ``session/new``; effort starts at medium."""
+    """Each mode maps to T3's fx mode; MCP rides in ``session/new``; effort starts at medium.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        mode: The chat mode of the turn.
+        fx_mode: The expected fx mode.
+        set_mode: Whether the provider must call ``session/set_mode``.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "text", mode, system_prompt="Be brief."))
@@ -409,7 +417,12 @@ async def test_launch_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, fx
 
 
 async def test_old_fx_auto_mode_is_code(tmp_path: Path, fake_fx: Path) -> None:
-    """An fx that calls automatic review ``code`` gets ``code``; full access it lacks is an error."""
+    """An fx that calls automatic review ``code`` gets ``code``; full access it lacks is an error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         await _run(session, _config(tmp_path, "old", ChatMode.AUTO))
@@ -422,7 +435,12 @@ async def test_old_fx_auto_mode_is_code(tmp_path: Path, fake_fx: Path) -> None:
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_fx: Path) -> None:
-    """Session updates become chat events; other sessions' updates are dropped."""
+    """Session updates become chat events; other sessions' updates are dropped.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "text"))
@@ -452,7 +470,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_fx: Path) -> 
 async def test_approval_round_trip(
     tmp_path: Path, fake_fx: Path, decision: ApprovalDecision, outcome: dict[str, Any], stop: str
 ) -> None:
-    """Each decision selects T3's option; ``CANCEL`` answers cancelled and cancels the turn."""
+    """Each decision selects T3's option; ``CANCEL`` answers cancelled and cancels the turn.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        decision: The user's decision.
+        outcome: The expected permission outcome that fx gets.
+        stop: The expected stop reason of the turn.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "permission"), decision)
@@ -486,7 +512,14 @@ def test_permission_outcome_fallbacks() -> None:
     ],
 )
 async def test_permission_policy_per_mode(tmp_path: Path, fake_fx: Path, mode: ChatMode, asked: list[str]) -> None:
-    """Ask mode allows reads alone, auto mode asks for all, full access allows all (T3 ``fxPermissionDisposition``)."""
+    """Ask mode allows reads alone, auto mode asks for all, full access allows all (T3 ``fxPermissionDisposition``).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        mode: The chat mode of the turn.
+        asked: The kinds of tool calls that must ask the user.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "kinds", mode), ApprovalDecision.ACCEPT)
@@ -502,7 +535,12 @@ async def test_permission_policy_per_mode(tmp_path: Path, fake_fx: Path, mode: C
 
 
 async def test_interrupt(tmp_path: Path, fake_fx: Path) -> None:
-    """``interrupt`` sends ``session/cancel`` and the turn ends interrupted."""
+    """``interrupt`` sends ``session/cancel`` and the turn ends interrupted.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     events = []
     try:
@@ -517,7 +555,12 @@ async def test_interrupt(tmp_path: Path, fake_fx: Path) -> None:
 
 
 async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> None:
-    """A JSON-RPC error on ``session/prompt`` ends the turn with that error."""
+    """A JSON-RPC error on ``session/prompt`` ends the turn with that error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "error"))
@@ -528,7 +571,12 @@ async def test_failed_prompt_ends_with_error(tmp_path: Path, fake_fx: Path) -> N
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_fx: Path) -> None:
-    """A crash mid-turn ends the turn with an error that carries stderr."""
+    """A crash mid-turn ends the turn with an error that carries stderr.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "crash"))
@@ -539,7 +587,11 @@ async def test_crash_ends_turn_with_error(tmp_path: Path, fake_fx: Path) -> None
 
 
 async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
-    """A missing binary ends the turn with an error, not an exception."""
+    """A missing binary ends the turn with an error, not an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     session = fx.FxChatSession(str(tmp_path / "nope"))
     events = await _run(session, _config(tmp_path, "text"))
     await session.close()
@@ -547,7 +599,12 @@ async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
 
 
 async def test_close_kills_process_group(tmp_path: Path, fake_fx: Path) -> None:
-    """``close`` stops fx and its children, and is safe twice."""
+    """``close`` stops fx and its children, and is safe twice.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
         if event == TextDelta("started"):
@@ -568,7 +625,14 @@ async def test_close_kills_process_group(tmp_path: Path, fake_fx: Path) -> None:
 
 @pytest.mark.parametrize(("scenario", "method"), [("text", "session/load"), ("noload", "session/resume")])
 async def test_resume_and_model(tmp_path: Path, fake_fx: Path, scenario: str, method: str) -> None:
-    """A resume id loads the session (or resumes it); ``backend:model`` sets the backend, then the model."""
+    """A resume id loads the session (or resumes it); ``backend:model`` sets the backend, then the model.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        scenario: The fake fx scenario.
+        method: The method that must load or resume the session.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, scenario, resume_id="old-id", model="google:gemini-4"))
@@ -584,7 +648,13 @@ async def test_resume_and_model(tmp_path: Path, fake_fx: Path, scenario: str, me
 
 @pytest.mark.parametrize("scenario", ["noresume", "loadfail"])
 async def test_resume_failure_marks_resume_failed(tmp_path: Path, fake_fx: Path, scenario: str) -> None:
-    """No load or resume support, or a failed load, ends the turn with ``resume_failed`` (T3 ``AcpRequestError``)."""
+    """No load or resume support, or a failed load, ends the turn with ``resume_failed`` (T3 ``AcpRequestError``).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        scenario: The fake fx scenario: no resume support, or a failed load.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, scenario, resume_id="old-id"))
@@ -598,7 +668,12 @@ async def test_resume_failure_marks_resume_failed(tmp_path: Path, fake_fx: Path,
 
 
 async def test_policy_allow_without_allow_option_cancels(tmp_path: Path, fake_fx: Path) -> None:
-    """Full access with no allow option answers cancelled, as T3 does, and asks nobody."""
+    """Full access with no allow option answers cancelled, as T3 does, and asks nobody.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "noallow", ChatMode.FULL_ACCESS))
@@ -613,7 +688,15 @@ async def test_policy_allow_without_allow_option_cancels(tmp_path: Path, fake_fx
 async def test_prompt_end_closes_open_tools(
     tmp_path: Path, fake_fx: Path, scenario: str, is_error: bool, stop: Literal["end_turn", "interrupted"]
 ) -> None:
-    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end."""
+    """Port of T3 terminalizeOpenForegroundTools and terminalizeOpenRunOwnedItems at prompt end.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        scenario: The fake fx scenario.
+        is_error: Whether the open tool must close as an error.
+        stop: The expected stop reason of the turn.
+    """
     session = fx.FxChatSession(str(fake_fx))
     events = []
     try:
@@ -627,7 +710,12 @@ async def test_prompt_end_closes_open_tools(
 
 
 async def test_cancelled_probe_kills_process_group(tmp_path: Path, fake_fx: Path) -> None:
-    """A cancelled probe (``list_models`` past its deadline) kills the probe and its children."""
+    """A cancelled probe (``list_models`` past its deadline) kills the probe and its children.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     env = {"FAKE_FX_LOG": str(tmp_path / "log.jsonl"), "FAKE_FX_SLOW_PROBE": "1", "PATH": os.environ["PATH"]}
     probe = asyncio.create_task(session._probe(["status", "--json"], env, str(tmp_path)))
@@ -652,7 +740,12 @@ async def test_cancelled_probe_kills_process_group(tmp_path: Path, fake_fx: Path
 
 
 async def test_same_backend_model_and_second_turn(tmp_path: Path, fake_fx: Path) -> None:
-    """A model on the current backend writes only the model; a second turn reuses the process and session."""
+    """A model on the current backend writes only the model; a second turn reuses the process and session.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         await _run(session, _config(tmp_path, "text", model="gateway:openai/gpt-6"))
@@ -667,7 +760,13 @@ async def test_same_backend_model_and_second_turn(tmp_path: Path, fake_fx: Path)
 
 
 async def test_list_models(fake_fx: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``default`` comes first; then each signed-in backend's models, once each (T3 ``status.ts``)."""
+    """``default`` comes first; then each signed-in backend's models, once each (T3 ``status.ts``).
+
+    Args:
+        fake_fx: The fake ``fx`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``fx._env`` so that the fake writes its log in ``tmp_path``.
+    """
     monkeypatch.setattr(fx, "_env", lambda: {"FAKE_FX_LOG": str(tmp_path / "log.jsonl"), "PATH": os.environ["PATH"]})
     models = await fx.FxChatSession(str(fake_fx)).list_models()
     assert [(model.id, model.label) for model in models] == [
@@ -682,7 +781,12 @@ async def test_list_models(fake_fx: Path, tmp_path: Path, monkeypatch: pytest.Mo
 
 
 async def test_plan_usage_tools_compaction_and_notices(tmp_path: Path, fake_fx: Path) -> None:
-    """Plans, usage, streamed output, diffs, subagents, cancelled calls, compaction and notices map as in T3."""
+    """Plans, usage, streamed output, diffs, subagents, cancelled calls, compaction and notices map as in T3.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "features"))
@@ -717,7 +821,12 @@ async def test_plan_usage_tools_compaction_and_notices(tmp_path: Path, fake_fx: 
 
 
 async def test_cancelled_steps_plan_updates_and_v2_patches(tmp_path: Path, fake_fx: Path) -> None:
-    """A cancelled step drops, ``plan_update`` and ACP v2 ``changes``/``patch`` diffs map as in T3."""
+    """A cancelled step drops, ``plan_update`` and ACP v2 ``changes``/``patch`` diffs map as in T3.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "plans"))
@@ -756,7 +865,12 @@ async def test_cancelled_steps_plan_updates_and_v2_patches(tmp_path: Path, fake_
     ],
 )
 def test_subagent_outcome(text: str, outcome: tuple[bool, str | None] | None) -> None:
-    """Whole and clipped subagent replies parse as in T3 ``fxSubagentOutcome``."""
+    """Whole and clipped subagent replies parse as in T3 ``fxSubagentOutcome``.
+
+    Args:
+        text: The subagent reply text, whole or clipped.
+        outcome: The expected parsed outcome, or ``None``.
+    """
     assert fx.subagent_outcome(text) == outcome
 
 
@@ -811,7 +925,14 @@ _QUESTIONS = (
 async def test_elicitation_round_trip(
     tmp_path: Path, fake_fx: Path, answers: dict[str, list[str]], response: dict[str, Any]
 ) -> None:
-    """A form elicitation becomes questions; answers are typed by the schema, or the form is cancelled."""
+    """A form elicitation becomes questions; answers are typed by the schema, or the form is cancelled.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+        answers: The user's answers by field.
+        response: The expected elicitation response that fx gets.
+    """
     session = fx.FxChatSession(str(fake_fx))
     events = []
     try:
@@ -828,7 +949,12 @@ async def test_elicitation_round_trip(
 
 
 async def test_unaskable_form_is_declined(tmp_path: Path, fake_fx: Path) -> None:
-    """A form with a field T3 cannot ask is declined without asking the user."""
+    """A form with a field T3 cannot ask is declined without asking the user.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     try:
         events = await _run(session, _config(tmp_path, "badform"))
@@ -851,7 +977,12 @@ def _answers_raw(tmp_path: Path) -> dict[str, Any]:
 
 
 async def test_steer_joins_the_running_turn(tmp_path: Path, fake_fx: Path) -> None:
-    """``steer`` sends a ``session/prompt`` marked ``fx.steer``; the running turn takes it and ends once."""
+    """``steer`` sends a ``session/prompt`` marked ``fx.steer``; the running turn takes it and ends once.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     session = fx.FxChatSession(str(fake_fx))
     events = []
     try:
@@ -872,7 +1003,12 @@ async def test_steer_joins_the_running_turn(tmp_path: Path, fake_fx: Path) -> No
 
 
 async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:
-    """The composer's effort is written once; images go inline and other files go by path."""
+    """The composer's effort is written once; images go inline and other files go by path.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
     image = tmp_path / "pic.png"
     image.write_bytes(b"png")
     notes = tmp_path / "notes.txt"

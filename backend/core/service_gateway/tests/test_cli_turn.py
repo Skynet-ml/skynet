@@ -890,7 +890,12 @@ async def test_a_subagent_neither_adds_to_nor_resets_the_reply(
 
 
 async def test_a_forget_waits_for_a_stopping_turn_of_the_chat(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Forget the session while a CLI turn stops; the stopped turn cannot write it back after the forget."""
+    """Forget the session while a CLI turn stops; the stopped turn cannot write it back after the forget.
+
+    Args:
+        monkeypatch: Replaces the registry's providers.
+        tmp_path: The test's temporary folder.
+    """
     state = tmp_path / "cli-session.json"
     calls = {"n": 0}
     block = asyncio.Event()
@@ -948,7 +953,12 @@ async def test_a_forget_waits_for_a_stopping_turn_of_the_chat(monkeypatch: pytes
 async def test_a_turn_that_crashes_forgets_the_chats_cli_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A turn that ends with an unexpected error leaves no session, so the next turn replays the chat."""
+    """A turn that ends with an unexpected error leaves no session, so the next turn replays the chat.
+
+    Args:
+        monkeypatch: Replaces the registry's providers and ``_stream_turn``.
+        tmp_path: The test's temporary folder.
+    """
     state = tmp_path / "cli-session.json"
 
     async def script(_config: Any, _provider: Any) -> AsyncIterator[Any]:

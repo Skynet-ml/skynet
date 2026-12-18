@@ -310,7 +310,12 @@ async def _collect(session: opencode.OpenCodeSession, config: SessionConfig, pro
 
 
 async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Path, tmp_path: Path) -> None:
-    """Map text, reasoning and tool parts; add MCP, create the session, prompt with the system prompt."""
+    """Map text, reasoning and tool parts; add MCP, create the session, prompt with the system prompt.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     config = _config(tmp_path, "text", system_prompt="be brief")
     try:
@@ -387,7 +392,15 @@ def test_approval_kind_matches_t3() -> None:
 async def test_approval_round_trip(
     fake_opencode: Path, tmp_path: Path, decision: ApprovalDecision, reply: str, finished: ToolFinished
 ) -> None:
-    """Raise one approval for this session only and send T3's reply for each decision."""
+    """Raise one approval for this session only and send T3's reply for each decision.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        decision: The user's decision.
+        reply: The expected reply that OpenCode gets.
+        finished: The expected tool result event.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     events: list[Any] = []
     try:
@@ -409,7 +422,12 @@ async def test_approval_round_trip(
 
 
 async def test_cancel_rejects_and_aborts(fake_opencode: Path, tmp_path: Path) -> None:
-    """Reject the request and abort the session, ending the turn as interrupted."""
+    """Reject the request and abort the session, ending the turn as interrupted.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     events: list[Any] = []
     try:
@@ -425,7 +443,12 @@ async def test_cancel_rejects_and_aborts(fake_opencode: Path, tmp_path: Path) ->
 
 
 async def test_interrupt_aborts_the_session(fake_opencode: Path, tmp_path: Path) -> None:
-    """End a waiting turn as interrupted after ``POST /session/{id}/abort``."""
+    """End a waiting turn as interrupted after ``POST /session/{id}/abort``.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     events: list[Any] = []
     try:
@@ -439,7 +462,12 @@ async def test_interrupt_aborts_the_session(fake_opencode: Path, tmp_path: Path)
 
 
 async def test_resume_patches_the_session_permission(fake_opencode: Path, tmp_path: Path) -> None:
-    """Reuse the resume id and update its rules instead of creating a session."""
+    """Reuse the resume id and update its rules instead of creating a session.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         events = await _collect(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, resume_id="ses_old"))
@@ -453,7 +481,12 @@ async def test_resume_patches_the_session_permission(fake_opencode: Path, tmp_pa
 
 
 async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path, tmp_path: Path) -> None:
-    """Turn ``session.error`` into an error with OpenCode's message."""
+    """Turn ``session.error`` into an error with OpenCode's message.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         events = await _collect(session, _config(tmp_path, "error"))
@@ -463,7 +496,12 @@ async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path,
 
 
 async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp_path: Path) -> None:
-    """End the turn with an error when the server dies mid-turn."""
+    """End the turn with an error when the server dies mid-turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         events = await asyncio.wait_for(_collect(session, _config(tmp_path, "crash")), 10)
@@ -474,7 +512,11 @@ async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp
 
 
 async def test_missing_binary_and_bad_model_fail_cleanly(tmp_path: Path) -> None:
-    """Report a failed start as one error event, never an exception."""
+    """Report a failed start as one error event, never an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(tmp_path / "missing"))
     events = await _collect(session, _config(tmp_path, "text"))
     await session.close()
@@ -492,7 +534,12 @@ async def test_missing_binary_and_bad_model_fail_cleanly(tmp_path: Path) -> None
 
 
 async def test_close_kills_the_server_and_is_safe_twice(fake_opencode: Path, tmp_path: Path) -> None:
-    """Kill the server's process group on close."""
+    """Kill the server's process group on close.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     turn = session.run_turn(_config(tmp_path, "approval"), "hi")
     async for event in turn:
@@ -509,13 +556,22 @@ async def test_close_kills_the_server_and_is_safe_twice(fake_opencode: Path, tmp
 
 
 async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None:
-    """List only connected providers' models as ``providerID/modelID``, sorted by name."""
+    """List only connected providers' models as ``providerID/modelID``, sorted by name.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+    """
     models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
     assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
 
 
 async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_opencode: Path, tmp_path: Path) -> None:
-    """Map to-dos, step usage, compaction, a ``task`` subagent's child session, command output and diffs."""
+    """Map to-dos, step usage, compaction, a ``task`` subagent's child session, command output and diffs.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         events = await _collect(session, _config(tmp_path, "features"))
@@ -542,7 +598,12 @@ async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_
 
 
 async def test_plan_mode_effort_and_attachments_shape_the_prompt(fake_opencode: Path, tmp_path: Path) -> None:
-    """Send T3's ``plan`` agent, the effort as a known variant and native file parts only."""
+    """Send T3's ``plan`` agent, the effort as a known variant and native file parts only.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     image = tmp_path / "shot.png"
     image.write_bytes(b"png")
     sheet = tmp_path / "data.csv"
@@ -566,7 +627,12 @@ async def test_plan_mode_effort_and_attachments_shape_the_prompt(fake_opencode: 
 
 
 async def test_unknown_variant_is_dropped(fake_opencode: Path, tmp_path: Path) -> None:
-    """Drop an effort the catalog says the model lacks, as T3 ``resolveOpenCodeVariant`` does."""
+    """Drop an effort the catalog says the model lacks, as T3 ``resolveOpenCodeVariant`` does.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         await _collect(session, _config(tmp_path, "text", options=TurnOptions(effort="max")))
@@ -579,7 +645,15 @@ async def test_unknown_variant_is_dropped(fake_opencode: Path, tmp_path: Path) -
 async def test_rollback_and_fork_copy_the_session(
     fake_opencode: Path, tmp_path: Path, rollback: int, fork: bool, body: dict[str, str]
 ) -> None:
-    """Fork the old session, at the boundary user message for a rollback, and continue in the copy."""
+    """Fork the old session, at the boundary user message for a rollback, and continue in the copy.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        rollback: The number of turns to roll back.
+        fork: Whether the turn forks the session.
+        body: The expected body of the fork request.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     config = _config(tmp_path, "text", resume_id="ses_old", rollback_turns=rollback, fork=fork)
     try:
@@ -592,7 +666,12 @@ async def test_rollback_and_fork_copy_the_session(
 
 
 async def test_rollback_past_the_history_fails(fake_opencode: Path, tmp_path: Path) -> None:
-    """End with an error when the boundary is gone."""
+    """End with an error when the boundary is gone.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     try:
         events = await _collect(session, _config(tmp_path, "text", resume_id="ses_old", rollback_turns=5))
@@ -603,7 +682,12 @@ async def test_rollback_past_the_history_fails(fake_opencode: Path, tmp_path: Pa
 
 
 async def test_question_round_trip_and_steer(fake_opencode: Path, tmp_path: Path) -> None:
-    """Ask T3's questions, steer with another prompt, and reply with answers in question order."""
+    """Ask T3's questions, steer with another prompt, and reply with answers in question order.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
     session = opencode.OpenCodeSession(str(fake_opencode))
     events: list[Any] = []
     try:

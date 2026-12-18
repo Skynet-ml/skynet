@@ -73,11 +73,25 @@ export function UserInputCard({
     if (timer.current && answers !== picked.current) cancelAdvance();
   }, [answers, index]);
 
+  /** Set when focus was in the card as the step changed; the next question's options replace the focused one. */
+  const refocus = React.useRef(false);
+  const moveTo = (all: AskAnswer[], next: number) => {
+    refocus.current = card.current?.contains(document.activeElement) ?? false;
+    onChange(all, next);
+  };
+  // As T3 Code, focus goes to the new question's picked option, else its first option, not to the page.
+  React.useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    const options = card.current?.querySelector('[role="group"]');
+    (options?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? options?.querySelector<HTMLElement>("button"))?.focus();
+  }, [index]);
+
   const go = (all: AskAnswer[]) => {
     cancelAdvance();
     const next = advanceInput(questions, all, index);
     if (next === "submit") onSubmit(all);
-    else onChange(all, next);
+    else moveTo(all, next);
   };
   // The timer fires after a render; it reads the answers and step of that render.
   const advance = React.useEffectEvent(() => go(answers));
@@ -262,7 +276,7 @@ export function UserInputCard({
             {index > 0 && (
               <Button size="sm" variant="outline" onClick={() => {
                   cancelAdvance();
-                  onChange(answers, index - 1);
+                  moveTo(answers, index - 1);
                 }}>
                 {msg("agent.input.previous")}
               </Button>

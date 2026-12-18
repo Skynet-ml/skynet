@@ -412,6 +412,22 @@ void test("a CLI question card shows each question in turn and sends every answe
   await view.unmount();
 });
 
+void test("keyboard focus stays on the card's options when it moves to another question", async () => {
+  const view = await mount(<InputHarness sent={[]} />);
+  const go = button(view.container, "Go")!;
+  go.focus();
+  await click(go);
+  await pause(250);
+  assert.match(view.container.textContent ?? "", /Which checks\?/);
+  assert.ok(document.activeElement === button(view.container, "Lint"), "the auto-advance focuses the first option");
+  button(view.container, "Previous")!.focus();
+  await click(button(view.container, "Previous"));
+  assert.ok(document.activeElement === button(view.container, "Go"), "Previous focuses the picked option");
+  await click(button(view.container, "Next question"));
+  assert.ok(document.activeElement === button(view.container, "Lint"), "Next focuses the first option");
+  await view.unmount();
+});
+
 void test("a CLI question card picks with digit keys and dismisses with no answer", async () => {
   const sent: AskAnswer[][] = [];
   const view = await mount(<InputHarness sent={sent} />);

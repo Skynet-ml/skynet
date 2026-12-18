@@ -402,7 +402,16 @@ async def _run(
 async def test_launch_and_turn_permissions_per_mode(
     tmp_path: Path, fake_codex: Path, mode: ChatMode, policy: Any, reviewer: str, sandbox: str
 ) -> None:
-    """Each mode sends T3's approval policy, reviewer and sandbox; the MCP token stays out of argv and config."""
+    """Each mode sends T3's approval policy, reviewer and sandbox; the MCP token stays out of argv and config.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        mode: The chat mode of the turn.
+        policy: The expected approval policy.
+        reviewer: The expected approvals reviewer.
+        sandbox: The expected sandbox policy type.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "text", mode, system_prompt="Be brief."))
@@ -436,7 +445,12 @@ async def test_launch_and_turn_permissions_per_mode(
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) -> None:
-    """Deltas and tool items become chat events, in order."""
+    """Deltas and tool items become chat events, in order.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "text"))
@@ -468,7 +482,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_codex: Path) 
 async def test_command_approval_round_trip(
     tmp_path: Path, fake_codex: Path, decision: ApprovalDecision, wire: list[str], asked: int
 ) -> None:
-    """Each decision reaches Codex as T3 sends it; accept-for-session answers the next ask; cancel interrupts."""
+    """Each decision reaches Codex as T3 sends it; accept-for-session answers the next ask; cancel interrupts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        decision: The user's decision.
+        wire: The decisions that Codex must get, in order.
+        asked: The number of approvals that the user must see.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "approval"), decision)
@@ -488,7 +510,12 @@ async def test_command_approval_round_trip(
 
 
 async def test_full_access_accepts_commands_without_asking(tmp_path: Path, fake_codex: Path) -> None:
-    """T3 accepts a non-network command approval itself in Full access."""
+    """T3 accepts a non-network command approval itself in Full access.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "approval", ChatMode.FULL_ACCESS))
@@ -499,7 +526,12 @@ async def test_full_access_accepts_commands_without_asking(tmp_path: Path, fake_
 
 
 async def test_file_change_and_legacy_patch_approvals(tmp_path: Path, fake_codex: Path) -> None:
-    """A v2 file change takes the v2 decision; the legacy patch request takes T3's review decision."""
+    """A v2 file change takes the v2 decision; the legacy patch request takes T3's review decision.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "file_change"), ApprovalDecision.DECLINE)
@@ -521,7 +553,14 @@ async def test_file_change_and_legacy_patch_approvals(tmp_path: Path, fake_codex
     ],
 )
 async def test_mcp_elicitation(tmp_path: Path, fake_codex: Path, decision: ApprovalDecision, answer: Any) -> None:
-    """An MCP tool approval asks the user and answers as T3's ``toMcpElicitationResponse``."""
+    """An MCP tool approval asks the user and answers as T3's ``toMcpElicitationResponse``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+        decision: The user's decision.
+        answer: The expected elicitation response that Codex gets.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "elicitation"), decision)
@@ -558,7 +597,12 @@ def test_elicitation_form_answers() -> None:
 
 
 async def test_interrupt(tmp_path: Path, fake_codex: Path) -> None:
-    """``interrupt`` sends ``turn/interrupt`` and the turn ends interrupted."""
+    """``interrupt`` sends ``turn/interrupt`` and the turn ends interrupted.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     events = []
     try:
@@ -573,7 +617,12 @@ async def test_interrupt(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_codex: Path) -> None:
-    """A CLI that dies mid-turn ends the turn with an error and its stderr."""
+    """A CLI that dies mid-turn ends the turn with an error and its stderr.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "crash"))
@@ -585,7 +634,11 @@ async def test_crash_ends_turn_with_error(tmp_path: Path, fake_codex: Path) -> N
 
 
 async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
-    """A missing binary is a turn error, not an exception."""
+    """A missing binary is a turn error, not an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     session = codex.CodexChatSession(str(tmp_path / "nope"))
     events = await _run(session, _config(tmp_path, "text"))
     await session.close()
@@ -593,7 +646,12 @@ async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
 
 
 async def test_close_kills_process_group(tmp_path: Path, fake_codex: Path) -> None:
-    """``close`` stops the app-server and its children, and is safe twice."""
+    """``close`` stops the app-server and its children, and is safe twice.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
         if event == TextDelta("started", "final"):
@@ -613,7 +671,12 @@ async def test_close_kills_process_group(tmp_path: Path, fake_codex: Path) -> No
 
 
 async def test_resume_id(tmp_path: Path, fake_codex: Path) -> None:
-    """A resume id opens the old thread with T3's load permissions."""
+    """A resume id opens the old thread with T3's load permissions.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "text", ChatMode.AUTO, resume_id="thr_old"))
@@ -631,7 +694,12 @@ async def test_resume_id(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_second_turn_reuses_thread(tmp_path: Path, fake_codex: Path) -> None:
-    """A second turn on a live session reuses the process and thread."""
+    """A second turn on a live session reuses the process and thread.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         await _run(session, _config(tmp_path, "text"))
@@ -644,7 +712,13 @@ async def test_second_turn_reuses_thread(tmp_path: Path, fake_codex: Path) -> No
 
 
 async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``model/list`` pages become ``ProviderModel`` rows with the bare slug as id and the model's efforts."""
+    """``model/list`` pages become ``ProviderModel`` rows with the bare slug as id and the model's efforts.
+
+    Args:
+        fake_codex: The fake ``codex`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``codex_env`` so that the fake writes its log in ``tmp_path``.
+    """
     monkeypatch.setattr(codex, "codex_env", lambda: {"FAKE_CODEX_LOG": str(tmp_path / "log.jsonl")})
     models = await codex.CodexChatSession(str(fake_codex)).list_models()
     assert [(model.id, model.label) for model in models] == [("gpt-a", "GPT A"), ("gpt-b", "GPT B")]
@@ -669,7 +743,12 @@ def test_capabilities() -> None:
 
 
 async def test_item_events(tmp_path: Path, fake_codex: Path) -> None:
-    """Phases, plans, output, usage, compaction, notices, goals and retried answers map as in T3."""
+    """Phases, plans, output, usage, compaction, notices, goals and retried answers map as in T3.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "items"))
@@ -695,7 +774,12 @@ async def test_item_events(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) -> None:
-    """A final ``error`` gives the failed turn its message, details first."""
+    """A final ``error`` gives the failed turn its message, details first.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "failed"))
@@ -705,7 +789,12 @@ async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) 
 
 
 async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:
-    """Child-thread events carry the spawning call; each subagent finishes once; strangers are dropped."""
+    """Child-thread events carry the spawning call; each subagent finishes once; strangers are dropped.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "subagent"))
@@ -723,7 +812,12 @@ async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_file_changes_and_auto_review_denial(tmp_path: Path, fake_codex: Path) -> None:
-    """File approvals list the changes; finished changes carry Git patches; a denial explains the decline."""
+    """File approvals list the changes; finished changes carry Git patches; a denial explains the decline.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "file_diff"), ApprovalDecision.ACCEPT)
@@ -760,7 +854,12 @@ def test_file_change_patch_quoting_and_no_final_newline() -> None:
 
 
 async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path) -> None:
-    """Permission and network approvals describe what Codex asks for, with the reason apart."""
+    """Permission and network approvals describe what Codex asks for, with the reason apart.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "permissions"), ApprovalDecision.DECLINE)
@@ -776,7 +875,12 @@ async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path)
 
 
 async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
-    """Questions with no header or text leave the panel to word them; answers go back under Codex's own question ids."""
+    """Questions with no header or text leave the panel to word them; answers go back under Codex's own question ids.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     events = []
     try:
@@ -799,7 +903,12 @@ async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_steer(tmp_path: Path, fake_codex: Path) -> None:
-    """``steer`` sends ``turn/steer`` for the live turn; with no turn it returns False."""
+    """``steer`` sends ``turn/steer`` for the live turn; with no turn it returns False.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     events = []
     try:
@@ -822,7 +931,12 @@ async def test_steer(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_turn_options_and_attachments(tmp_path: Path, fake_codex: Path) -> None:
-    """Effort, fast mode, plan mode and attachments reach ``turn/start`` as T3 sends them."""
+    """Effort, fast mode, plan mode and attachments reach ``turn/start`` as T3 sends them.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     image = tmp_path / "shot.png"
     image.write_bytes(b"png")
     notes = tmp_path / "notes.txt"
@@ -854,7 +968,12 @@ async def test_turn_options_and_attachments(tmp_path: Path, fake_codex: Path) ->
 
 
 async def test_manual_compaction(tmp_path: Path, fake_codex: Path) -> None:
-    """``/compact`` compacts the thread instead of starting a turn, and adopts Codex's turn."""
+    """``/compact`` compacts the thread instead of starting a turn, and adopts Codex's turn.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "text"), prompt=" /COMPACT ")
@@ -866,7 +985,12 @@ async def test_manual_compaction(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
-    """``/goal`` shows, sets, pauses and clears the thread goal as T3's ``runGoalCommand``."""
+    """``/goal`` shows, sets, pauses and clears the thread goal as T3's ``runGoalCommand``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     config = _config(tmp_path, "text")
     try:
@@ -901,7 +1025,12 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_fork_and_rollback(tmp_path: Path, fake_codex: Path) -> None:
-    """A fork copies the thread without turns, then rolls the fork back through paged history."""
+    """A fork copies the thread without turns, then rolls the fork back through paged history.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     config = _config(tmp_path, "text", resume_id="thr_old", fork=True, rollback_turns=3)
     session = codex.CodexChatSession(str(fake_codex))
     try:
@@ -919,7 +1048,12 @@ async def test_fork_and_rollback(tmp_path: Path, fake_codex: Path) -> None:
 
 
 async def test_rollback_stops_on_repeated_cursor(tmp_path: Path, fake_codex: Path) -> None:
-    """A history that repeats a cursor ends the turn with T3's error."""
+    """A history that repeats a cursor ends the turn with T3's error.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "loop", resume_id="thr_old", rollback_turns=1))
@@ -931,7 +1065,12 @@ async def test_rollback_stops_on_repeated_cursor(tmp_path: Path, fake_codex: Pat
 
 
 async def test_rollback_past_history_is_a_failed_resume(tmp_path: Path, fake_codex: Path) -> None:
-    """Rolling back more turns than the thread has fails the resume and sends no prompt."""
+    """Rolling back more turns than the thread has fails the resume and sends no prompt.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         events = await _run(session, _config(tmp_path, "text", resume_id="thr_old", fork=True, rollback_turns=5))
@@ -967,7 +1106,12 @@ def test_a_codex_elicitation_names_the_mcp_tool_only_from_codex_metadata(
 
 
 async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_codex: Path) -> None:
-    """A saved effort that Codex does not name, such as ``ultracode``, is not sent."""
+    """A saved effort that Codex does not name, such as ``ultracode``, is not sent.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_codex: The fake ``codex`` executable.
+    """
     session = codex.CodexChatSession(str(fake_codex))
     try:
         await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="ultracode")))

@@ -378,7 +378,15 @@ async def _collect(session: claude.ClaudeCodeSession, config: SessionConfig, on_
     ],
 )
 async def test_launch_args_per_mode(fake_cli: Path, tmp_path: Path, mode: ChatMode, flag: str, bypass: bool) -> None:
-    """Each mode maps to T3's permission mode, and the MCP token stays off argv."""
+    """Each mode maps to T3's permission mode, and the MCP token stays off argv.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        mode: The chat mode of the turn.
+        flag: The expected ``--permission-mode`` value.
+        bypass: Whether argv must allow the permission bypass.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "text", mode=mode, system_prompt="Be brief."))
     await session.close()
@@ -409,7 +417,12 @@ async def test_launch_args_per_mode(fake_cli: Path, tmp_path: Path, mode: ChatMo
 
 
 async def test_text_and_reasoning(fake_cli: Path, tmp_path: Path) -> None:
-    """Root deltas stream as text and reasoning; subagent deltas are dropped."""
+    """Root deltas stream as text and reasoning; subagent deltas are dropped.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "text"))
     await session.close()
@@ -425,7 +438,13 @@ async def test_text_and_reasoning(fake_cli: Path, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("decision", [ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION])
 async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: ApprovalDecision) -> None:
-    """An accepted tool runs, and accept-for-session adds session rules as T3 does."""
+    """An accepted tool runs, and accept-for-session adds session rules as T3 does.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        decision: The accept decision of the user.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(
         session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, decision)
@@ -467,7 +486,12 @@ async def test_approval_accept(fake_cli: Path, tmp_path: Path, decision: Approva
 
 
 async def test_approval_decline(fake_cli: Path, tmp_path: Path) -> None:
-    """A declined tool gets T3's deny message and the turn continues."""
+    """A declined tool gets T3's deny message and the turn continues.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(
         session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, ApprovalDecision.DECLINE)
@@ -485,7 +509,12 @@ async def test_approval_decline(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_approval_cancel_interrupts(fake_cli: Path, tmp_path: Path) -> None:
-    """Cancel denies with interrupt and also sends the interrupt control request."""
+    """Cancel denies with interrupt and also sends the interrupt control request.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(
         session, _config(tmp_path, "tool"), lambda event: session.respond(event.request_id, ApprovalDecision.CANCEL)
@@ -499,7 +528,12 @@ async def test_approval_cancel_interrupts(fake_cli: Path, tmp_path: Path) -> Non
 
 
 async def test_interrupt(fake_cli: Path, tmp_path: Path) -> None:
-    """interrupt() sends the SDK interrupt and the turn ends as interrupted."""
+    """interrupt() sends the SDK interrupt and the turn ends as interrupted.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = []
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
@@ -512,7 +546,12 @@ async def test_interrupt(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_close_kills_process(fake_cli: Path, tmp_path: Path) -> None:
-    """close() stops the CLI's process group, removes the MCP file and is safe to call twice."""
+    """close() stops the CLI's process group, removes the MCP file and is safe to call twice.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     turn: Any = session.run_turn(_config(tmp_path, "sleep"), "hi")
     assert await anext(turn) == TextDelta(text="working")
@@ -530,7 +569,12 @@ async def test_close_kills_process(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_crash_gives_error(fake_cli: Path, tmp_path: Path) -> None:
-    """A CLI that exits before its result ends the turn with an error and stderr."""
+    """A CLI that exits before its result ends the turn with an error and stderr.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "crash"))
     await session.close()
@@ -540,7 +584,12 @@ async def test_crash_gives_error(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_resume_id(fake_cli: Path, tmp_path: Path) -> None:
-    """A resume id goes to --resume and the CLI's session id comes back."""
+    """A resume id goes to --resume and the CLI's session id comes back.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "text", resume_id="old-sess"))
@@ -551,7 +600,12 @@ async def test_resume_id(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """No installed CLI gives one error TurnCompleted."""
+    """No installed CLI gives one error TurnCompleted.
+
+    Args:
+        monkeypatch: Replaces ``find_claude`` so that no CLI is found.
+        tmp_path: The test's temporary folder.
+    """
     monkeypatch.setattr(claude, "find_claude", lambda: None)
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "text"))
@@ -597,7 +651,12 @@ def test_capabilities_declared() -> None:
 
 
 async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> None:
-    """Effort, fast mode, thinking off and plan mode map to T3's flags and settings."""
+    """Effort, fast mode, thinking off and plan mode map to T3's flags and settings.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     options = TurnOptions(effort="xhigh", thinking=False, fast_mode=True)
     session = claude.PROVIDER.create()
     await _collect(
@@ -614,7 +673,13 @@ async def test_turn_options_and_plan_argv(fake_cli: Path, tmp_path: Path) -> Non
 
 @pytest.mark.parametrize("scoped", [[], [{"display_name": "Fable", "utilization": 40, "resets_at": None}]])
 async def test_overage_included_window(fake_cli: Path, tmp_path: Path, scoped: list[dict[str, Any]]) -> None:
-    """The 7-day model limit notice names the probed model, else says "model" (T3 ``claudeUsageLimits``)."""
+    """The 7-day model limit notice names the probed model, else says "model" (T3 ``claudeUsageLimits``).
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        scoped: The model-scoped limits that the fake CLI reports.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(
         session, _config(tmp_path, "overage", env={"FAKE_SCENARIO": "overage", "FAKE_MODEL_SCOPED": json.dumps(scoped)})
@@ -628,7 +693,12 @@ async def test_overage_included_window(fake_cli: Path, tmp_path: Path, scoped: l
 
 
 async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
-    """Usage, to-dos, subagents, file changes, command output, compaction and notices map as T3 maps them."""
+    """Usage, to-dos, subagents, file changes, command output, compaction and notices map as T3 maps them.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "rich"))
     await session.close()
@@ -688,7 +758,12 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
-    """AskUserQuestion becomes a user-input request, and the answers go back as T3 sends them."""
+    """AskUserQuestion becomes a user-input request, and the answers go back as T3 sends them.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = []
     async for event in session.run_turn(_config(tmp_path, "ask"), "hi"):
@@ -720,7 +795,12 @@ async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_user_input_interrupt(fake_cli: Path, tmp_path: Path) -> None:
-    """An interrupt cancels an open question with T3's message."""
+    """An interrupt cancels an open question with T3's message.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = []
     async for event in session.run_turn(_config(tmp_path, "ask_interrupt"), "hi"):
@@ -737,7 +817,12 @@ async def test_user_input_interrupt(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_plan_mode_proposed_plan(fake_cli: Path, tmp_path: Path) -> None:
-    """ExitPlanMode gives the proposed plan and is denied with T3's message."""
+    """ExitPlanMode gives the proposed plan and is denied with T3's message.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "plan", interaction_mode="plan"))
     await session.close()
@@ -751,7 +836,13 @@ async def test_plan_mode_proposed_plan(fake_cli: Path, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("state", ["started", "discarded"])
 async def test_steer(fake_cli: Path, tmp_path: Path, state: str) -> None:
-    """A steer goes in with priority next; the turn ends after the CLI answers or drops it."""
+    """A steer goes in with priority next; the turn ends after the CLI answers or drops it.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        state: What the fake CLI does with the steer: ``started`` or ``discarded``.
+    """
     session = claude.PROVIDER.create()
     events = []
     config = _config(tmp_path, "steer", env={"FAKE_SCENARIO": "steer", "FAKE_STEER_STATE": state})
@@ -770,7 +861,12 @@ async def test_steer(fake_cli: Path, tmp_path: Path, state: str) -> None:
 
 
 async def test_task_output_tail(fake_cli: Path, tmp_path: Path) -> None:
-    """A foreground Bash task's output file streams as tool output, as T3's tail does."""
+    """A foreground Bash task's output file streams as tool output, as T3's tail does.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     tmpdir = tmp_path / "ctmp"
     tmpdir.mkdir()
     session = claude.PROVIDER.create()
@@ -786,7 +882,12 @@ async def test_task_output_tail(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_stop_subagent(fake_cli: Path, tmp_path: Path) -> None:
-    """A subagent stop sends T3's ``stop_task`` and returns the task's native outcome."""
+    """A subagent stop sends T3's ``stop_task`` and returns the task's native outcome.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     assert await session.stop_subagent("toolu_agent") is None
     stops = [
@@ -803,7 +904,12 @@ async def test_stop_subagent(fake_cli: Path, tmp_path: Path) -> None:
 
 
 async def test_attachments(fake_cli: Path, tmp_path: Path) -> None:
-    """Images and PDFs go as base64 blocks, and every attachment's path goes in the text."""
+    """Images and PDFs go as base64 blocks, and every attachment's path goes in the text.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     png = tmp_path / "a.png"
     png.write_bytes(b"PNG")
     pdf = tmp_path / "b.pdf"
@@ -898,7 +1004,15 @@ def _save_transcript(tmp_path: Path, folder: str) -> Path:
 async def test_rollback_and_fork_argv(
     fake_cli: Path, tmp_path: Path, turns: int, fork: bool, resume_at: str | None
 ) -> None:
-    """Rollback resumes at the cursor from the CLI's transcript."""
+    """Rollback resumes at the cursor from the CLI's transcript.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        turns: The number of turns to roll back.
+        fork: Whether the turn forks the session.
+        resume_at: The expected ``--resume-session-at`` value, or ``None``.
+    """
     _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     config = _config(tmp_path, "text", resume_id="old-sess", rollback_turns=turns, fork=fork)
     session = claude.PROVIDER.create()
@@ -961,7 +1075,12 @@ async def test_a_fork_in_another_folder_copies_the_transcript_into_its_own_proje
 
 
 async def test_fork_argv(fake_cli: Path, tmp_path: Path) -> None:
-    """Fork adds --fork-session next to --resume."""
+    """Fork adds --fork-session next to --resume.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     _save_transcript(tmp_path, claude.project_folder_name(tmp_path))
     session = claude.PROVIDER.create()
     await _collect(session, _config(tmp_path, "text", resume_id="old-sess", fork=True))
@@ -1014,7 +1133,12 @@ def test_an_mcp_tool_name_splits_into_its_server_and_tool(name: str, identity: t
 
 
 async def test_an_effort_claude_does_not_take_is_left_out(fake_cli: Path, tmp_path: Path) -> None:
-    """A saved effort that ``claude --effort`` does not name, such as ``ultracode``, is not sent."""
+    """A saved effort that ``claude --effort`` does not name, such as ``ultracode``, is not sent.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
     session = claude.PROVIDER.create()
     await _collect(session, _config(tmp_path, "text", options=TurnOptions(effort="ultracode")))
     await session.close()

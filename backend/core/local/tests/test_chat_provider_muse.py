@@ -376,7 +376,16 @@ def test_command_ids_are_uuid7() -> None:
 async def test_launch_per_mode(
     tmp_path: Path, fake_muse: Path, mode: ChatMode, args: list[str], approval: str, profile: str
 ) -> None:
-    """Each mode maps to T3's serve flags, approval mode and permission profile; MCP rides in session config."""
+    """Each mode maps to T3's serve flags, approval mode and permission profile; MCP rides in session config.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        mode: The chat mode of the turn.
+        args: The expected ``muse`` arguments.
+        approval: The expected approval mode.
+        profile: The expected permission profile.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "text", mode, system_prompt="Be brief."))
@@ -411,7 +420,12 @@ async def test_launch_per_mode(
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -> None:
-    """Deltas, item revisions and tool items become chat events; other turns' items are dropped."""
+    """Deltas, item revisions and tool items become chat events; other turns' items are dropped.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "text"))
@@ -452,7 +466,15 @@ async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -
 async def test_approval_round_trip(
     tmp_path: Path, fake_muse: Path, decision: ApprovalDecision, choice: str, stop: str
 ) -> None:
-    """Each decision picks T3's choice; the server request gets ``{}``; cancel also interrupts."""
+    """Each decision picks T3's choice; the server request gets ``{}``; cancel also interrupts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        decision: The user's decision.
+        choice: The expected choice id that Muse gets.
+        stop: The expected stop reason of the turn.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "approval"), decision)
@@ -469,7 +491,12 @@ async def test_approval_round_trip(
 
 
 async def test_unoffered_decision_raises_and_keeps_request(tmp_path: Path, fake_muse: Path) -> None:
-    """T3 ``decideApproval`` refuses a decision Muse did not offer and keeps the request open."""
+    """T3 ``decideApproval`` refuses a decision Muse did not offer and keeps the request open.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     events = []
     try:
@@ -500,7 +527,15 @@ async def test_unoffered_decision_raises_and_keeps_request(tmp_path: Path, fake_
 async def test_full_access_accepts_child_approvals(
     tmp_path: Path, fake_muse: Path, scenario: str, mode: ChatMode, asked: bool
 ) -> None:
-    """Full access accepts a workflow child's approval; a failed accept shows it (T3 ``publishRequest``)."""
+    """Full access accepts a workflow child's approval; a failed accept shows it (T3 ``publishRequest``).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        scenario: The fake Muse scenario.
+        mode: The chat mode of the turn.
+        asked: Whether the user must see an approval.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, scenario, mode), ApprovalDecision.ACCEPT)
@@ -512,7 +547,12 @@ async def test_full_access_accepts_child_approvals(
 
 
 async def test_resume_failure_marks_resume_failed(tmp_path: Path, fake_muse: Path) -> None:
-    """A failed ``session/resume`` ends the turn with ``resume_failed``; the retry starts a new session."""
+    """A failed ``session/resume`` ends the turn with ``resume_failed``; the retry starts a new session.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "resumefail", resume_id="old-id"))
@@ -542,7 +582,12 @@ def test_approval_choice_fallbacks() -> None:
 
 
 async def test_approval_kinds(tmp_path: Path, fake_muse: Path) -> None:
-    """File reads, file changes and other subjects map to their kinds."""
+    """File reads, file changes and other subjects map to their kinds.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "kinds"))
@@ -581,6 +626,13 @@ async def test_question_round_trip(
     """A question becomes a question event; labels are selections, other text is free text or a note.
 
     An answer Muse would reject (two picks for one choice, a blank question) cancels the question.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        answers: The user's answers by question id.
+        method: The method that must answer or cancel the question.
+        sent: The expected answers that Muse gets, or ``None`` for a cancel.
     """
     session = muse.MuseChatSession(str(fake_muse))
     events = []
@@ -608,7 +660,12 @@ async def test_question_round_trip(
 
 
 async def test_rich_items_usage_todos_and_notices(tmp_path: Path, fake_muse: Path) -> None:
-    """Usage, to-dos, retries, compaction, subagents, workflows and tool kinds map as T3 maps them."""
+    """Usage, to-dos, retries, compaction, subagents, workflows and tool kinds map as T3 maps them.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "features"))
@@ -640,7 +697,12 @@ async def test_rich_items_usage_todos_and_notices(tmp_path: Path, fake_muse: Pat
 
 
 async def test_steer_joins_the_running_turn(tmp_path: Path, fake_muse: Path) -> None:
-    """``steer`` sends ``turn/steer`` with the running turn id; with no turn it returns ``False``."""
+    """``steer`` sends ``turn/steer`` with the running turn id; with no turn it returns ``False``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     events = []
     steered = []
@@ -661,7 +723,12 @@ async def test_steer_joins_the_running_turn(tmp_path: Path, fake_muse: Path) -> 
 
 
 async def test_joined_turn_is_part_of_this_turn(tmp_path: Path, fake_muse: Path) -> None:
-    """A turn Muse runs first joins this turn: its items show, its end does not end the turn, and Stop stops it."""
+    """A turn Muse runs first joins this turn: its items show, its end does not end the turn, and Stop stops it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     events = []
     try:
@@ -678,7 +745,12 @@ async def test_joined_turn_is_part_of_this_turn(tmp_path: Path, fake_muse: Path)
 
 
 async def test_effort_and_attachments(tmp_path: Path, fake_muse: Path) -> None:
-    """A known effort tier goes as ``reasoningEffort``; images go as base64 parts and every path goes in the text."""
+    """A known effort tier goes as ``reasoningEffort``; images go as base64 parts and every path goes in the text.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     image = tmp_path / "a.png"
     image.write_bytes(b"png")
     note = tmp_path / "n.txt"
@@ -714,7 +786,14 @@ async def test_effort_and_attachments(tmp_path: Path, fake_muse: Path) -> None:
 async def test_unsupported_requests_are_errors(
     tmp_path: Path, fake_muse: Path, extra: dict[str, Any], error: str
 ) -> None:
-    """Plan mode, fork and rollback end the turn with T3's error and start no Muse."""
+    """Plan mode, fork and rollback end the turn with T3's error and start no Muse.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+        extra: The extra turn options that Muse does not support.
+        error: Text that the error must contain.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "text", **extra))
@@ -732,7 +811,12 @@ def test_capabilities() -> None:
 
 
 async def test_interrupt(tmp_path: Path, fake_muse: Path) -> None:
-    """``interrupt`` sends ``turn/interrupt`` for the turn id, and the cancelled turn ends interrupted."""
+    """``interrupt`` sends ``turn/interrupt`` for the turn id, and the cancelled turn ends interrupted.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     events = []
     try:
@@ -749,7 +833,12 @@ async def test_interrupt(tmp_path: Path, fake_muse: Path) -> None:
 
 
 async def test_failed_turn_ends_with_error(tmp_path: Path, fake_muse: Path) -> None:
-    """A failed turn ends with its error message."""
+    """A failed turn ends with its error message.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "error"))
@@ -759,7 +848,12 @@ async def test_failed_turn_ends_with_error(tmp_path: Path, fake_muse: Path) -> N
 
 
 async def test_old_muse_without_session_mcp_is_an_error(tmp_path: Path, fake_muse: Path) -> None:
-    """A Muse that does not grant ``sessionMcp`` cannot take the Skynet MCP server."""
+    """A Muse that does not grant ``sessionMcp`` cannot take the Skynet MCP server.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "old"))
@@ -770,7 +864,12 @@ async def test_old_muse_without_session_mcp_is_an_error(tmp_path: Path, fake_mus
 
 
 async def test_crash_ends_turn_with_error(tmp_path: Path, fake_muse: Path) -> None:
-    """A CLI that dies mid-turn ends the turn with an error and its stderr."""
+    """A CLI that dies mid-turn ends the turn with an error and its stderr.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "crash"))
@@ -781,7 +880,11 @@ async def test_crash_ends_turn_with_error(tmp_path: Path, fake_muse: Path) -> No
 
 
 async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
-    """A missing binary is a turn error, not an exception."""
+    """A missing binary is a turn error, not an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
     session = muse.MuseChatSession(str(tmp_path / "nope"))
     events = await _run(session, _config(tmp_path, "text"))
     await session.close()
@@ -789,7 +892,12 @@ async def test_missing_binary_ends_turn_with_error(tmp_path: Path) -> None:
 
 
 async def test_close_kills_process_group(tmp_path: Path, fake_muse: Path) -> None:
-    """``close`` stops Muse and its children, and is safe twice."""
+    """``close`` stops Muse and its children, and is safe twice.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     async for event in session.run_turn(_config(tmp_path, "hang"), "hi"):
         if event == TextDelta("started"):
@@ -809,7 +917,12 @@ async def test_close_kills_process_group(tmp_path: Path, fake_muse: Path) -> Non
 
 
 async def test_resume_and_model(tmp_path: Path, fake_muse: Path) -> None:
-    """A resume id resumes that session and sets its approval mode; a model id goes to ``session/setModel``."""
+    """A resume id resumes that session and sets its approval mode; a model id goes to ``session/setModel``.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, resume_id="old-id", model="big"))
@@ -829,7 +942,12 @@ async def test_resume_and_model(tmp_path: Path, fake_muse: Path) -> None:
 
 
 async def test_second_turn_reuses_host_and_mode_change_resumes(tmp_path: Path, fake_muse: Path) -> None:
-    """A second turn reuses the host; a new mode starts a new host that resumes the session."""
+    """A second turn reuses the host; a new mode starts a new host that resumes the session.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         first = await _run(session, _config(tmp_path, "text"))
@@ -844,7 +962,13 @@ async def test_second_turn_reuses_host_and_mode_change_resumes(tmp_path: Path, f
 
 
 async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``model/list`` gives the ``meta`` models once each, with T3's label for bare ``muse-`` ids."""
+    """``model/list`` gives the ``meta`` models once each, with T3's label for bare ``muse-`` ids.
+
+    Args:
+        fake_muse: The fake ``muse`` executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Replaces ``muse._env`` so that the fake writes its log in ``tmp_path``.
+    """
     monkeypatch.setattr(muse, "_env", lambda: {"FAKE_MUSE_LOG": str(tmp_path / "log.jsonl")})
     models = await muse.MuseChatSession(str(fake_muse)).list_models()
     assert [(model.id, model.label) for model in models] == [("muse-spark-1", "Muse Spark 1"), ("big", "Big Model")]
@@ -854,7 +978,12 @@ async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.
 
 
 async def test_turn_end_closes_open_tools(tmp_path: Path, fake_muse: Path) -> None:
-    """T3 ``finish``: a tool still open at the turn's end ends with the turn; a subagent outlives it."""
+    """T3 ``finish``: a tool still open at the turn's end ends with the turn; a subagent outlives it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     session = muse.MuseChatSession(str(fake_muse))
     try:
         events = await _run(session, _config(tmp_path, "open"))
@@ -899,7 +1028,12 @@ async def _compact(session: muse.MuseChatSession, config: SessionConfig, stop: b
 
 
 async def test_manual_compact(tmp_path: Path, fake_muse: Path) -> None:
-    """``/compact`` sends ``session/compact``; the compaction item ends the turn (T3 ``compactThread``)."""
+    """``/compact`` sends ``session/compact``; the compaction item ends the turn (T3 ``compactThread``).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
     sessions = [muse.MuseChatSession(str(fake_muse)) for _ in range(3)]
     try:
         done = await _compact(sessions[0], _config(tmp_path, "compact"))
