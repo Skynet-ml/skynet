@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "यह साइन-इन अनुरोध अधूरा है। Mac ऐप में फिर से साइन इन करें।",
   "desktop_link.error.invalid_redirect": "यह साइन-इन अनुरोध Mac ऐप से नहीं आया, इसलिए इसे रोक दिया गया। Mac ऐप में फिर से साइन इन करें।",
   "desktop_link.error.invalid_scope": "Mac ऐप ने ऐसी पहुँच माँगी जो उपलब्ध नहीं है। Mac ऐप अपडेट करें, फिर दोबारा कोशिश करें।",
-  "desktop_link.error.too_many_links": "आपका खाता पहले से {limit} Mac पर साइन इन है, जो अधिकतम सीमा है। सेटिंग्स में किसी ऐसे Mac को हटाएँ जिसे आप अब इस्तेमाल नहीं करते, फिर दोबारा कोशिश करें।",
   "desktop_link.error.rate_limit": "साइन इन करने की बहुत ज़्यादा कोशिशें। बाद में दोबारा कोशिश करें।",
   "desktop_link.error.generic": "साइन इन नहीं हो पाया। दोबारा कोशिश करें।",
   "mcp_consent.page_title": "AI एजेंट कनेक्ट करें",

@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "Questa richiesta di accesso è incompleta. Accedi di nuovo dall’app per Mac.",
   "desktop_link.error.invalid_redirect": "Questa richiesta di accesso non proviene dall’app per Mac, quindi è stata bloccata. Accedi di nuovo dall’app per Mac.",
   "desktop_link.error.invalid_scope": "L’app Mac ha chiesto un accesso non disponibile. Aggiorna l’app Mac e riprova.",
-  "desktop_link.error.too_many_links": "Il tuo account ha già effettuato l’accesso su {limit} Mac, il massimo consentito. Rimuovi nelle Impostazioni un Mac che non usi più e riprova.",
   "desktop_link.error.rate_limit": "Troppi tentativi di accesso. Riprova più tardi.",
   "desktop_link.error.generic": "L’accesso non è riuscito. Riprova.",
   "mcp_consent.page_title": "Collega un agente IA",

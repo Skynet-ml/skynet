@@ -127,12 +127,13 @@ def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
 
 
-def start_link(username: str, *, device_name: str, provider: str | None = None) -> str:
+def start_link(username: str, *, device_name: str, device_hash: str | None = None, provider: str | None = None) -> str:
     """Begin a link and return the hosted consent URL to open in the browser.
 
     Args:
         username: The local user who will own the link.
         device_name: The Mac name shown on the hosted consent screen.
+        device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         provider: ``"google"`` or ``"github"``: sign in with that provider.
 
     Returns:
@@ -159,6 +160,8 @@ def start_link(username: str, *, device_name: str, provider: str | None = None) 
         "scope": SCOPES,
         "device_name": device_name,
     }
+    if device_hash:
+        params["device_hash"] = device_hash
     path = "/desktop/link"
     if provider:
         params["provider"] = provider
@@ -367,6 +370,7 @@ def verify_email_sign_in(
     email: str,
     code: str,
     device_name: str,
+    device_hash: str | None = None,
     totp_code: str = "",
     recovery_code: str = "",
 ) -> ConnectorView:
@@ -378,6 +382,7 @@ def verify_email_sign_in(
         email: The address the code went to.
         code: The emailed code.
         device_name: The Mac name shown in Linked Macs.
+        device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         totp_code: Authenticator code, when hosted asked for one.
         recovery_code: Recovery code, used instead of ``totp_code``.
 
@@ -399,6 +404,7 @@ def verify_email_sign_in(
             "code_challenge_method": "S256",
             "scope": SCOPES,
             "device_name": device_name,
+            "device_hash": device_hash,
         },
     )
     link_code = answer.get("code")

@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "此登录请求不完整。请在 Mac 应用中重新登录。",
   "desktop_link.error.invalid_redirect": "此登录请求并非来自 Mac 应用，因此已被阻止。请在 Mac 应用中重新登录。",
   "desktop_link.error.invalid_scope": "Mac 应用请求的访问权限不可用。请更新 Mac 应用后重试。",
-  "desktop_link.error.too_many_links": "你的帐户已在 {limit} 台 Mac 上登录，已达上限。请在设置中移除一台不再使用的 Mac，然后重试。",
   "desktop_link.error.rate_limit": "登录尝试次数过多。请稍后重试。",
   "desktop_link.error.generic": "登录未成功。请重试。",
   "mcp_consent.page_title": "连接 AI 智能体",
