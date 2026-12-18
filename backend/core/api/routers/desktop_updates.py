@@ -1,8 +1,10 @@
 """Update feed of the Mac app (SKY-1303).
 
 The Mac app asks this feed for a newer build with Electron's ``autoUpdater``
-(Squirrel.Mac, JSON server type). Squirrel reads 204 as "no update" and 200
-as an update whose ``url`` it downloads. The feed is public, like Claude for
+(Squirrel.Mac, default server type). Squirrel reads 204 as "no update" and
+200 as an update whose ``url`` it downloads. Both answers carry
+``Cache-Control: no-store``, because Squirrel's default mode may use the URL
+cache and would then miss a new release. The feed is public, like Claude for
 Mac's: it names only a build that anyone can download.
 
 The release command writes ``darwin/<arch>/latest.json`` and the zip into
@@ -36,6 +38,7 @@ _VERSION_PATTERN = r"^\d{1,6}\.\d{1,6}\.\d{1,6}$"
 _MANIFEST_TTL_SECONDS = 60.0
 # Squirrel starts the download at once; S3 checks the signature only when the download starts.
 _LINK_TTL_SECONDS = 900
+_NO_STORE = {"Cache-Control": "no-store"}
 
 
 class DesktopUpdate(BaseModel):
@@ -93,7 +96,7 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
             credential chain at the first request that needs it.
 
     Returns:
-        The router with the Squirrel JSON feed endpoint.
+        The router with the Squirrel feed endpoint.
     """
     router = APIRouter()
     lock = threading.Lock()
@@ -151,17 +154,19 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
         "/api/desktop/darwin/{arch}/squirrel/update",
         response_model=DesktopUpdate,
         responses={204: {"description": "No newer build"}},
-        summary="Mac app update feed (Squirrel JSON)",
+        summary="Mac app update feed (Squirrel)",
     )
     def squirrel_update(
         arch: Literal["arm64", "x64"],
         version: Annotated[str, Query(pattern=_VERSION_PATTERN, description="Version of the running app")],
+        response: Response,
     ) -> DesktopUpdate | Response:
         """Answer the update check of a Mac app.
 
         Args:
             arch: The CPU architecture of the running app.
             version: The version of the running app.
+            response: The response that FastAPI sends with a 200 answer.
 
         Returns:
             The newer build with a short-lived download link, or 204 when the
@@ -170,12 +175,13 @@ def create_desktop_updates_router(client: Any = None) -> APIRouter:
         bucket = settings.desktop_releases_bucket
         manifest = read_manifest(bucket, arch) if bucket else None
         if manifest is None or _parse_version(manifest["version"]) <= _parse_version(version):
-            return Response(status_code=204)
+            return Response(status_code=204, headers=_NO_STORE)
         url = s3_client().generate_presigned_url(
             "get_object",
             Params={"Bucket": bucket, "Key": manifest["key"]},
             ExpiresIn=_LINK_TTL_SECONDS,
         )
+        response.headers.update(_NO_STORE)
         return DesktopUpdate(url=url, name=manifest["version"], notes=manifest["notes"], pub_date=manifest["pub_date"])
 
     return router

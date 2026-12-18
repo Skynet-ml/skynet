@@ -22,7 +22,7 @@ export function readStamp(resourcesDir: string): string | null {
   return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
 }
 
-/** The Squirrel JSON feed URL, the same shape as Claude for Mac's. */
+/** The Squirrel feed URL, the same shape as Claude for Mac's. */
 export function feedUrl(apiOrigin: string, arch: string, version: string): string {
   return `${apiOrigin}/api/desktop/darwin/${arch}/squirrel/update?${new URLSearchParams({ version })}`;
 }
@@ -165,7 +165,9 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
   }
 
   const url = feedUrl(hostedApiOrigin(readStamp(resourcesDir)), process.arch, app.getVersion());
-  autoUpdater.setFeedURL({ url, serverType: "json" });
+  // The default server type: Squirrel reads 204 as "no update". The "json" type
+  // parses the empty 204 body and fails every check on the newest build.
+  autoUpdater.setFeedURL({ url });
   autoUpdater.on("error", (err) => {
     log(`update check failed: ${err.message}`);
     if (updater.manualCheck) showMessage(`${app.name} could not check for updates. Try again later.`);

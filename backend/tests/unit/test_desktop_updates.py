@@ -147,6 +147,15 @@ def test_versions_compare_as_numbers() -> None:
 
 
 @pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(("running", "status"), [("1.1.9", 200), ("1.2.0", 204)])
+def test_feed_answers_are_not_cached(running: str, status: int) -> None:
+    """Both answers say no-store, so Squirrel's URL cache never hides a new release."""
+    response = _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), running)
+    assert response.status_code == status
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.usefixtures("bucket")
 @pytest.mark.parametrize("running", ["1.2.0", "1.2.1", "2.0.0"])
 def test_same_or_newer_app_gets_no_update(running: str) -> None:
     """An app on the released version or newer gets 204."""
