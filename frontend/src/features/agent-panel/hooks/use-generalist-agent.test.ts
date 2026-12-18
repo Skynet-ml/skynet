@@ -886,6 +886,19 @@ test("the turn model stays the model the turn started with after a chip change",
   }
 });
 
+test("a turn with no pick keeps the first model row after a later pick", async () => {
+  const { agent, act, unmount } = await mount();
+  try {
+    await act(() => agent().setModel(null));
+    await act(() => agent().send("fix it"));
+    await act(() => agent().setModel("codex/gpt-5"));
+    // "" names no row, so the panel uses the first row, which the turn ran.
+    assert.equal(agent().turnModel, "");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a stored chat keeps its plan mode after a switch to another chat and back", async () => {
   const { agent, act, unmount } = await mount();
   const loaded = [

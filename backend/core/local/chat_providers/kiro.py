@@ -43,7 +43,6 @@ class KiroChatProvider(AcpChatProvider):
 
     provider_id = "kiro"
     binary = "kiro-cli"
-    # T3 KIRO_ACP_ARGS: V3 is the engine T3 speaks; ``--auth-method=cli`` keeps tokens inside Kiro.
     model_option_arrives_late = True
 
     def launch_args(self) -> list[str]:
@@ -52,6 +51,7 @@ class KiroChatProvider(AcpChatProvider):
         Returns:
             The arguments.
         """
+        # T3 KIRO_ACP_ARGS: V3 is the engine T3 speaks; ``--auth-method=cli`` keeps tokens inside Kiro.
         return ["acp", "--agent-engine=v3", "--auth-method=cli"]
 
     def client_capabilities(self) -> dict[str, Any]:

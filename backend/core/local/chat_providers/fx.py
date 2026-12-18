@@ -1291,7 +1291,11 @@ class FxChatSession:
         except FxRpcError as exc:
             if seq != self._prompt_seq:
                 return
-            if meta is not None and exc.code == -32600 and self._in_turn and not self._interrupting:
+            if self._interrupting:
+                # A Stop can reach fx before the steer, which fx then refuses: the turn still stopped.
+                self._end(TurnCompleted(self._session_id, "interrupted"), True, interrupted=True)
+                return
+            if meta is not None and exc.code == -32600 and self._in_turn:
                 # T3: the turn ended before it took the steer, so the steer starts the next prompt.
                 await self._prompt(blocks, seq)
                 return

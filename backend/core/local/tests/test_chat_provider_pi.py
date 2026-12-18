@@ -153,6 +153,22 @@ _FAKE = textwrap.dedent(
             ok(steer)
             delta("text_delta", "got " + steer["message"])
             end()
+        elif scenario == "steerhandled":
+            delta("text_delta", "working")
+            steer = read()
+            end()
+            ok(steer, {"disposition": "handled"})
+        elif scenario == "steerstop":
+            delta("text_delta", "working")
+            steer = read()
+            end()
+            # Pi reads the Stop's clear_queue after the steer, which it then takes but runs no more.
+            command = read()
+            ok(steer)
+            while command["type"] != "abort":
+                handle(command)
+                command = read()
+            ok(command)
         elif scenario == "steerlate":
             delta("text_delta", "working")
             steer = read()
@@ -663,6 +679,62 @@ async def test_a_steer_that_pi_reads_after_it_settled_runs_in_the_same_turn(tmp_
     finally:
         await session.close()
     assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
+
+
+async def test_a_handled_steer_after_the_settle_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:
+    """A steer that Pi handles as an extension command after it settled starts no run, so the turn ends.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+
+    async def run() -> None:
+        """Run the turn and steer it once Pi works."""
+        async for event in session.run_turn(_config(tmp_path, "steerhandled"), "hi"):
+            events.append(event)
+            if event == TextDelta("working"):
+                assert await session.steer("/skynet-service-tier fast") is True
+
+    try:
+        await asyncio.wait_for(run(), 10)
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("/sessions/new.jsonl")
+
+
+async def test_a_stop_while_the_settle_waits_for_a_steer_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop while a steer holds Pi's settle ends the turn there (T3 ends an interrupted turn at its settle).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+
+    async def run() -> None:
+        """Run the turn, steer it, and stop it while Pi's settle waits for the steer."""
+        async for event in session.run_turn(_config(tmp_path, "steerstop"), "hi"):
+            events.append(event)
+            if event == TextDelta("working"):
+                steer = asyncio.create_task(session.steer("also this"))
+                # Pi sends its settle once it read the steer; the hold has no event to wait on.
+                for _ in range(500):
+                    if session._settle_held:
+                        break
+                    await asyncio.sleep(0.01)
+                assert session._settle_held
+                await session.interrupt()
+                await steer
+
+    try:
+        await asyncio.wait_for(run(), 10)
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("/sessions/new.jsonl", "interrupted")
 
 
 async def test_options_and_attachments(tmp_path: Path, fake_pi: Path) -> None:

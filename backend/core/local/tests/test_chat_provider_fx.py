@@ -147,7 +147,16 @@ _FAKE = textwrap.dedent(
         elif method == "session/cancel":
             if state["prompt"] is not None:
                 finish("cancelled")
+            if state.get("steer") is not None:
+                send({"id": state.pop("steer"), "error": {"code": -32600, "message": "no turn to steer"}})
         elif method == "session/prompt" and (params.get("_meta") or {}).get("fx", {}).get("steer"):
+            if scenario == "steercancel":
+                # The Stop reaches fx first; fx refuses the steer once it cancelled the turn.
+                if state["prompt"] is None:
+                    send({"id": message["id"], "error": {"code": -32600, "message": "no turn to steer"}})
+                else:
+                    state["steer"] = message["id"]
+                continue
             # T3 steersWithPrompt: fx ends the steered prompt and carries the turn on under the steer.
             finish("end_turn")
             if scenario == "steerlate":
@@ -256,7 +265,7 @@ _FAKE = textwrap.dedent(
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
                 if scenario == "opentool":
                     finish("end_turn")
-            elif scenario in ("interrupt", "steerlate"):
+            elif scenario in ("interrupt", "steerlate", "steercancel"):
                 state["started"] = True
                 update(sessionUpdate="agent_message_chunk", content={"type": "text", "text": "started"})
             elif scenario == "hang":
@@ -1035,6 +1044,26 @@ async def test_a_steer_fx_refuses_after_its_turn_ended_runs_as_a_plain_prompt(tm
         "sessionId": "sess-1",
         "prompt": [{"type": "text", "text": "also this"}],
     }
+
+
+async def test_a_steer_refused_after_a_stop_ends_the_turn_as_interrupted(tmp_path: Path, fake_fx: Path) -> None:
+    """A steer that fx refuses because a Stop cancelled the turn first leaves the turn interrupted, not failed.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_fx: The fake ``fx`` executable.
+    """
+    session = fx.FxChatSession(str(fake_fx))
+    events = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "steercancel"), "hi"):
+            events.append(event)
+            if event == TextDelta("started"):
+                assert await session.steer("also this")
+                await session.interrupt()
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("sess-1", "interrupted")
 
 
 async def test_effort_and_attachments(tmp_path: Path, fake_fx: Path) -> None:

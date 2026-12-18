@@ -1095,17 +1095,32 @@ class PiChatSession:
             if rpc_id in self._open_steers:
                 self._steer_answered(rpc_id, False)
 
-    def _steer_answered(self, rpc_id: str, took: bool) -> None:
+    def _steer_answered(self, rpc_id: str, took: bool, data: Any = None) -> None:
         """Release a held ``agent_settled`` when no steer that Pi took can start a new run.
 
         Args:
             rpc_id: The steer's request id.
             took: Whether Pi took the steer; a steer it read after it settled starts a new run.
+            data: The answer's ``data``; an extension command that Pi handled starts no run.
         """
         self._open_steers.discard(rpc_id)
-        if took:
+        if not self._settle_held or not self._in_turn:
+            return
+        handled = isinstance(data, dict) and data.get("disposition") == "handled"
+        if took and not handled:
+            # T3 scheduleSettleProbe: the steer's run settles the turn, or get_state shows that none runs.
             self._settle_held = False
-        elif self._settle_held and not self._open_steers and self._in_turn:
+            self._tasks.append(asyncio.create_task(self._probe_settle()))
+        elif not self._open_steers:
+            self._end_turn()
+
+    async def _probe_settle(self) -> None:
+        """End the turn when Pi streams nothing after it took a steer that it read after it settled."""
+        try:
+            state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
+        except PiRpcError:
+            return
+        if self._in_turn and not self._settle_held and isinstance(state, dict) and state.get("isStreaming") is False:
             self._end_turn()
 
     async def _read_stdout(self) -> None:
@@ -1143,7 +1158,7 @@ class PiChatSession:
         kind = message.get("type")
         if kind == "response":
             if str(message.get("id")) in self._open_steers:
-                self._steer_answered(str(message.get("id")), message.get("success") is not False)
+                self._steer_answered(str(message.get("id")), message.get("success") is not False, message.get("data"))
             future = self._waiters.get(str(message.get("id")))
             if future is not None and not future.done():
                 if message.get("success") is False:
@@ -1202,7 +1217,7 @@ class PiChatSession:
         elif kind in ("compaction_start", "compaction_end", "auto_retry_start", "auto_retry_end"):
             self._on_recovery(kind, event)
         elif kind == "agent_settled":
-            if self._open_steers:
+            if self._open_steers and not self._interrupting:
                 # Pi settled before it read the steer, which then starts a new run (T3 settle generation).
                 self._settle_held = True
                 return
@@ -1801,7 +1816,7 @@ class PiChatSession:
         Returns:
             Whether Pi took the message.
         """
-        if not self._in_turn:
+        if not self._in_turn or self._interrupting:
             return False
         try:
             await self._request({"type": "prompt", "message": text, "streamingBehavior": "steer"}, steer=True)

@@ -60,7 +60,7 @@ The permission mode sets which actions need your approval. Click the permissions
 | **Auto**              | Supported providers approve routine actions. Others ask.    |
 | **Full access**       | Runs commands and edits with no prompts.                    |
 
-The default mode is **Supervised**. For Skynet's own tools, **Auto-accept edits** asks only before commands, changes to saved secrets, and actions that delete runs, start or stop paid runs, or create a repository. **Auto** asks only before these delete, run and repository actions, so it runs commands with no prompt. In the Mac app, **Auto** also asks before a command on your Mac or a change to a saved secret. Skynet's read-only tools never need approval. A CLI can still ask before it reads a file. The mode you choose stays for your next chats.
+The default mode is **Supervised**. For Skynet's own tools, **Auto-accept edits** asks before commands, changes to saved secrets, and actions that delete runs or artifacts, start or stop paid runs, create a repository, or change account settings. **Auto** asks before these delete, run, repository and settings actions, so it runs commands with no prompt. In the Mac app, **Auto** also asks before a command on your Mac or a change to a saved secret. Every mode, **Full access** too, asks before a change to sign-in or security settings, a request for a secret, or access to a folder on your Mac. Skynet's read-only tools never need approval. A CLI can still ask before it reads a file. The mode you choose stays for your next chats.
 
 > [!WARNING]
 > In **Full access** mode, the agent can delete runs, submit paid runs or change files with no approval. Use this mode only when you trust the task.

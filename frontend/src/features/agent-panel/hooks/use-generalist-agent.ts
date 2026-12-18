@@ -110,7 +110,10 @@ export interface GeneralistAgentState {
   pendingInputs: UserInputRequestPayload[];
   /** The local CLI's latest token use in this chat, or null. */
   contextUsage: ContextUsage | null;
-  /** The chip's model when this chat's last turn started, or null before its first turn. */
+  /**
+   * The chip's pick when this chat's last turn started: "" for a turn with no pick, which runs the
+   * first model row, and null before the chat's first turn.
+   */
   turnModel: string | null;
   /** Prompts the local CLI suggests for the next turn. */
   promptSuggestions: string[];
@@ -264,7 +267,7 @@ interface SessionView {
   contextUsage: ContextUsage | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
-  /** The chip's model when the chat's last turn started. */
+  /** The chip's pick when the chat's last turn started; "" for a turn with no pick. */
   turnModel: string | null;
   promptSuggestions: string[];
   goal: GoalUpdate | null;
@@ -845,7 +848,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, {
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
-        turnModel: modelRef.current,
+        turnModel: modelRef.current ?? "",
         error: null,
         errorCode: null,
         pendingApprovals: [],
