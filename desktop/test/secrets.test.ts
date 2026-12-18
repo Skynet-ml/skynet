@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
 import { buildChildEnv } from "../src/main/shell-env";
-import { PG_PASSWORD_VAR, PG_VOLUME, pgVolume, setPasswordArgs } from "../src/main/postgres";
+import { PG_PASSWORD_VAR, PG_VOLUME, pgContainer, pgVolume, setPasswordArgs, usePostgresNames } from "../src/main/postgres";
 
 let dir: string;
 
@@ -131,6 +131,19 @@ describe("pgVolume", () => {
   it("uses the default, or a plain volume name from SKYNET_DESKTOP_PG_VOLUME", () => {
     expect(pgVolume({})).toBe(PG_VOLUME);
     expect(pgVolume({ SKYNET_DESKTOP_PG_VOLUME: "skynet-e2e.vol_1" })).toBe("skynet-e2e.vol_1");
+  });
+
+  it("gives the staging app its own container and volume", () => {
+    try {
+      usePostgresNames(true);
+      expect(pgContainer()).toBe("skynet-local-postgres-staging");
+      expect(pgVolume({})).toBe(`${PG_VOLUME}-staging`);
+      expect(pgVolume({ SKYNET_DESKTOP_PG_VOLUME: "skynet-e2e" })).toBe("skynet-e2e");
+    } finally {
+      usePostgresNames(false);
+    }
+    expect(pgContainer()).toBe("skynet-local-postgres");
+    expect(pgVolume({})).toBe(PG_VOLUME);
   });
 
   it("refuses a path, so no host folder is bind-mounted", () => {

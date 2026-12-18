@@ -79,7 +79,7 @@ Object.assign(globalThis, {
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = {
   __APP_MESSAGES__: unknown;
-  __APP_ENV__?: { localMode?: true };
+  __APP_ENV__?: { localMode?: true; appUrlScheme?: string };
   skynetDesktop?: unknown;
 };
 const testWindow = dom.window as unknown as TestWindow;
@@ -808,6 +808,26 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
   assert.ok(!finish?.url.includes(handle));
   for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+// SKY-1303: the staging app has its own URL scheme, so its sign-in comes back to it.
+void test("staging mac: connect sends client mac-staging", async () => {
+  fakeMac();
+  testWindow.__APP_ENV__ = { localMode: true, appUrlScheme: "skynet-staging" };
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? { body: { connection: connection({ status: "pending" }), authorize_url: "https://linear.app/auth" } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    preset: "linear",
+    client: "mac-staging",
+  });
 });
 
 void test("mac: a failed event refreshes the list and shows the error on the row", async () => {

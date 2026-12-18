@@ -778,6 +778,18 @@ def test_the_state_names_the_client_app(oauth_server: OAuthServerState, connecti
     assert refused.value.code == "mcp_connection.invalid_request"
 
 
+def test_the_state_names_the_staging_mac_app(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Tell the staging Mac app's sign-in from the release app's, so each gets its own result (SKY-1303)."""
+    url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=client.CLIENT_MAC_STAGING)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    assert client.callback_client(state) == "mac-staging"
+    assert client.callback_client("mac-staging") == client.callback_client("mac-staging-x.y") == "web"
+    for refused_client in ("mac-dev", "skynet-staging", "MAC"):
+        with pytest.raises(client.McpOAuthError) as refused:
+            client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=refused_client)
+        assert refused.value.code == "mcp_connection.invalid_request"
+
+
 def test_the_callback_keeps_the_code_encrypted_without_a_token_request(
     oauth_server: OAuthServerState, connections: Any
 ) -> None:

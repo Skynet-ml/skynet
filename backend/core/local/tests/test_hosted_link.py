@@ -131,6 +131,47 @@ def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None
     assert view.account_label == "dana@example.test"
 
 
+def test_app_callback_follows_the_build_stamp(tmp_path: Path) -> None:
+    """Only a staging stamp gives the staging app's ``skynet-staging://`` callback (SKY-1303).
+
+    Args:
+        tmp_path: Folder for the stamp files.
+    """
+    stamp = tmp_path / "hosted_target.txt"
+    assert hosted_link.app_callback_uri(stamp) == "skynet://link/callback"
+    for text, expected in [
+        ("staging\n", "skynet-staging://link/callback"),
+        (" Staging ", "skynet-staging://link/callback"),
+        ("production\n", "skynet://link/callback"),
+        ("", "skynet://link/callback"),
+    ]:
+        stamp.write_text(text, encoding="utf-8")
+        assert hosted_link.app_callback_uri(stamp) == expected, text
+
+
+def test_staging_app_link_returns_to_its_own_scheme(
+    engine: Engine, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staging app's link sends the result to ``skynet-staging://`` and the exchange repeats it.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+        tmp_path: Folder for the stamp file.
+        monkeypatch: Points the link at a staging stamp.
+    """
+    stamp = tmp_path / "hosted_target.txt"
+    stamp.write_text("staging\n", encoding="utf-8")
+    callback_of = hosted_link.app_callback_uri
+    monkeypatch.setattr(hosted_link, "app_callback_uri", lambda: callback_of(stamp))
+
+    redirect, code, state = hosted.authorize(hosted_link.start_link(_USER, device_name="Test Mac"))
+
+    assert redirect == "skynet-staging://link/callback"
+    view = hosted_link.finish_link(engine, code=code, state=state)
+    assert view.account_label == "dana@example.test"
+
+
 def test_start_with_a_provider_asks_the_hosted_pages_for_it(hosted: FakeHosted) -> None:
     """A provider button opens the hosted provider redirect; the plain sign-in opens the link page.
 

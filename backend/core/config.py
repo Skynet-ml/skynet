@@ -938,6 +938,12 @@ class Settings(BaseSettings):
         alias="SKYNET_TREE_BUCKET",
         description="S3 bucket that holds the agent step log packs and tree objects",
     )
+    desktop_releases_bucket: str = Field(
+        default="",
+        alias="DESKTOP_RELEASES_BUCKET",
+        description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
+        "check with no update.",
+    )
     step_log_flush_window_seconds: float = Field(
         default=0.5,
         gt=0,

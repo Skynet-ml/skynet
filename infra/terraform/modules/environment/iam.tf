@@ -104,3 +104,24 @@ resource "aws_iam_role_policy" "task_exec" {
   role   = aws_iam_role.task[each.key].id
   policy = data.aws_iam_policy_document.task_exec.json
 }
+
+# The Mac app update feed reads the release manifest and signs links to the
+# zips (SKY-1303). Without ListBucket, S3 answers a missing manifest with 403,
+# not NoSuchKey, and the feed logs a warning before the first release.
+data "aws_iam_policy_document" "desktop_releases_backend" {
+  statement {
+    actions   = ["s3:ListBucket"]
+    resources = [aws_s3_bucket.desktop_releases.arn]
+  }
+
+  statement {
+    actions   = ["s3:GetObject"]
+    resources = ["${aws_s3_bucket.desktop_releases.arn}/*"]
+  }
+}
+
+resource "aws_iam_role_policy" "desktop_releases_backend" {
+  name   = "desktop-releases-read"
+  role   = aws_iam_role.task["backend"].id
+  policy = data.aws_iam_policy_document.desktop_releases_backend.json
+}

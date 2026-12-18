@@ -594,6 +594,37 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
     assert bad.status_code == 422
 
 
+def test_staging_mac_app_gets_its_own_callback(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Send the staging Mac app's sign-in back through skynet-staging:// only (SKY-1303)."""
+    added = _add(api, oauth_server, client="mac-staging")
+    answer = api.get("/mcp/connections/callback", params=_approve(added["authorize_url"]))
+
+    assert answer.status_code == 303
+    location = urlsplit(answer.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == "skynet-staging://connectors/callback"
+    callback = {key: values[0] for key, values in parse_qs(location.query).items()}
+    assert (callback["status"], callback["connection"]) == ("authorized", added["connection"]["id"])
+    connection_id = added["connection"]["id"]
+    finished = api.post(f"/mcp/connections/{connection_id}/finish", json={"handle": callback["handle"]})
+    assert finished.json()["status"] == "connected"
+
+    again = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac-staging"})
+    declined = api.get(
+        "/mcp/connections/callback",
+        params={"error": "access_denied", "state": _approve(again.json()["authorize_url"])["state"]},
+    )
+    assert declined.headers["location"].startswith("skynet-staging://connectors/callback?")
+
+
+@pytest.mark.parametrize("client", ["mac-dev", "skynet-staging", "MAC"])
+def test_unknown_client_app_is_refused(api: TestClient, oauth_server: OAuthServerState, client: str) -> None:  # noqa: F811
+    """Refuse a client app with no fixed callback, so no other scheme gets a sign-in result."""
+    connection_id = _connect(api, oauth_server)
+    assert api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": client}).status_code == 422
+    added = api.post("/mcp/connections", json={"name": "other", "url": f"{oauth_server.base}/mcp", "client": client})
+    assert added.status_code == 422
+
+
 def test_reconnect_without_a_body_signs_in_on_the_web(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

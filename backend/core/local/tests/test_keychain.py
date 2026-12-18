@@ -74,6 +74,16 @@ def test_names_follow_codex_server_name_and_url_hash() -> None:
     assert account == account.upper()
 
 
+def test_staging_build_uses_its_own_keychain_service(tmp_path: Path) -> None:
+    """The staging stamp gives the staging app its own items; no stamp means the release service."""
+    stamp = tmp_path / "hosted_target.txt"
+    assert keychain.service_name(stamp) == "Skynet MCP"
+    stamp.write_text("staging\n", encoding="utf-8")
+    assert keychain.service_name(stamp) == "Skynet Staging MCP"
+    stamp.write_text("production\n", encoding="utf-8")
+    assert keychain.service_name(stamp) == "Skynet MCP"
+
+
 def test_keychain_round_trip_never_puts_the_secret_on_the_command_line(tmp_path: Path) -> None:
     """Save, load and delete go to the Keychain; the secret goes only through stdin."""
     security = FakeSecurity()
