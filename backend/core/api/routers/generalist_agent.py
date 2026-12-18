@@ -2092,7 +2092,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         effort=req.reasoning_effort,
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
-        rollback_turns=int(_rewinds(req)),
+        rewind=_rewinds(req),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
 

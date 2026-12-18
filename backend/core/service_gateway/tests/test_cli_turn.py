@@ -488,6 +488,55 @@ async def test_a_session_allowance_covers_the_same_action_in_later_turns(
     assert factory.sessions[1].answers["r1"] == ApprovalDecision.ACCEPT_FOR_SESSION
 
 
+async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An allowance does not carry to another folder or another chat mode (T3 keys it by thread and mode).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[str] = []
+
+    async def script(config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for the same command each turn.
+
+        Args:
+            config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The approval request, then the end of the turn.
+        """
+        yield ApprovalRequested("r1", "command", "", "rm -rf build", {"command": "rm -rf build"})
+        while not provider.answers:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the command for the session.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            The answer.
+        """
+        asked.append(pending["detail"])
+        return True, "conversation"
+
+    _install(monkeypatch, script)
+    other = tmp_path / "repo"
+    other.mkdir()
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, cwd=other), 10)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, mode=ChatMode.AUTO), 10)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    assert asked == ["rm -rf build"] * 3
+
+
 async def test_a_session_allowance_asks_again_when_the_cli_offers_no_session_answer(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

@@ -70,6 +70,7 @@ _START_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # T3 aborts with a 10 s budget.
 _ABORT_TIMEOUT_SECONDS = 10.0
+_COMMAND = re.compile(r"/(\S+)(?:\s+([\s\S]*))?")
 _STOP_GRACE_SECONDS = 1.0
 _OUTPUT_TAIL = 4000
 _LISTENING = re.compile(r"server listening on\s+(https?://\S+)", re.IGNORECASE)
@@ -452,13 +453,14 @@ class OpenCodeSession:
         tail = self._output.decode(errors="replace").strip().splitlines()
         return f"{reason}: {tail[-1]}" if tail else reason
 
-    async def _call(self, method: str, path: str, body: Any = None) -> Any:
+    async def _call(self, method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
         """Send one request to the server.
 
         Args:
             method: The HTTP method.
             path: The route.
             body: The JSON body, if any.
+            wait: Wait with no time limit, for a route that answers only when the turn ends.
 
         Returns:
             The JSON answer, or ``None`` for an empty answer.
@@ -469,7 +471,10 @@ class OpenCodeSession:
         if self._client is None:
             raise OpenCodeError("the OpenCode server is not running")
         try:
-            response = await self._client.request(method, path, json=body)
+            if wait:
+                response = await self._client.request(method, path, json=body, timeout=None)
+            else:
+                response = await self._client.request(method, path, json=body)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise OpenCodeError(f"{method} {path} failed: {exc}") from exc
@@ -618,8 +623,11 @@ class OpenCodeSession:
             await self._open_session(config)
             self._prompt = await self._prompt_options(config, model)
             parts = [{"type": "text", "text": prompt}, *file_parts(config.attachments)]
+            command = await self._find_command(prompt)
             sent = not self._interrupted
-            if sent:
+            if sent and command:
+                self._tasks.append(asyncio.create_task(self._send_command(*command, parts)))
+            elif sent:
                 await self._call("POST", f"/session/{self._session_id}/prompt_async", {**self._prompt, "parts": parts})
         except (OpenCodeError, OSError, TimeoutError, KeyError, TypeError, ValueError) as exc:
             failed = isinstance(exc, OpenCodeResumeError)
@@ -642,6 +650,52 @@ class OpenCodeSession:
                 yield out
                 if isinstance(out, TurnCompleted):
                     return
+
+    async def _find_command(self, prompt: str) -> tuple[str, str] | None:
+        """Match a ``/name args`` prompt to a server command, as T3's adapter does.
+
+        Args:
+            prompt: The user's message.
+
+        Returns:
+            The command name and its arguments, or ``None`` for a plain prompt.
+        """
+        match = _COMMAND.match(prompt.strip())
+        if not match:
+            return None
+        try:
+            commands = await asyncio.wait_for(self._call("GET", "/command"), _ABORT_TIMEOUT_SECONDS)
+        except (OpenCodeError, TimeoutError):
+            return None
+        names = {entry.get("name") for entry in commands or [] if isinstance(entry, dict)}
+        return (match.group(1), match.group(2) or "") if match.group(1) in names else None
+
+    async def _send_command(self, name: str, arguments: str, parts: list[dict[str, Any]]) -> None:
+        """Run a server command in the session (T3 ``session.command``).
+
+        OpenCode answers only when the command's generation ends, so the event
+        stream reports the turn, and only a failed request ends it here.
+
+        Args:
+            name: The command name.
+            arguments: The text after the name.
+            parts: The prompt parts; only the files go with the command.
+        """
+        model = self._prompt["model"]
+        body: dict[str, Any] = {
+            "command": name,
+            "arguments": arguments,
+            "model": f"{model['providerID']}/{model['modelID']}",
+            "parts": [part for part in parts if part.get("type") == "file"],
+        }
+        body.update({key: self._prompt[key] for key in ("agent", "variant") if key in self._prompt})
+        try:
+            await self._call("POST", f"/session/{self._session_id}/command", body, wait=True)
+        except OpenCodeError as exc:
+            error = {"name": "UnknownError", "data": {"message": str(exc)}}
+            self._events.put_nowait(
+                {"type": "session.error", "properties": {"sessionID": self._session_id, "error": error}}
+            )
 
     async def steer(self, text: str) -> bool:
         """Send another prompt to the busy session, as T3 ``steerTurn`` does.

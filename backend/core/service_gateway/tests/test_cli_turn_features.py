@@ -1004,7 +1004,7 @@ async def test_turn_settings_reach_the_session_config_only_when_declared(
     key = json.loads((tmp_path / "cli-session.json").read_text())["session"]
     # A provider without any rollback refuses a rollback; test_a_cli_that_cannot_roll_back covers it.
     settings = cli_turn.CliTurnSettings(
-        effort="high", fast_mode=True, interaction_mode="plan", rollback_turns=1 if capable else 0, keep=(key, 1)
+        effort="high", fast_mode=True, interaction_mode="plan", rewind=capable, keep=(key, 1)
     )
     await _turn(tmp_path, [], settings=settings)
     first, resumed = factory.sessions[0].configs[0], factory.sessions[3].configs[0]
@@ -1037,7 +1037,7 @@ async def test_a_rollback_without_cli_rollback_replays_the_kept_history_in_a_new
     state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 4}
     (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
     events: list[dict[str, Any]] = []
-    settings = cli_turn.CliTurnSettings(rollback_turns=rollback_turns)
+    settings = cli_turn.CliTurnSettings(rewind=bool(rollback_turns))
     await _turn(tmp_path, events, settings=settings, history=_HISTORY)
     config, prompt = factory.sessions[0].configs[0], factory.sessions[0].prompts[0]
     stored = json.loads((tmp_path / "cli-session.json").read_text())
@@ -1069,7 +1069,7 @@ async def test_a_cli_that_cannot_roll_back_refuses_the_rollback(
     state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 4}
     (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
     with pytest.raises(ServiceError) as caught:
-        await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=1), history=_HISTORY)
+        await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rewind=True), history=_HISTORY)
     assert caught.value.code == "agent.cli.rollback_unavailable"
     assert factory.sessions == []
     assert json.loads((tmp_path / "cli-session.json").read_text()) == state
@@ -1148,7 +1148,7 @@ async def test_a_forks_first_turn_forks_and_rolls_back_the_source_sessions_later
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="child")), frozenset({"fork", "rollback"}))
     _fork_chat(tmp_path, 3, source_turns=63)
     events: list[dict[str, Any]] = []
-    settings = cli_turn.CliTurnSettings(rollback_turns=1, keep=("k", 1))
+    settings = cli_turn.CliTurnSettings(rewind=True, keep=("k", 1))
     await _turn(tmp_path, events, settings=settings, history=_HISTORY)
     first = factory.sessions[0].configs[0]
     assert (first.resume_id, first.fork, first.rollback_turns) == ("parent", True, 62)
@@ -1266,7 +1266,7 @@ async def test_each_turn_stores_and_reports_its_session_turn_index(
     for edit in (False, False, True):
         events: list[dict[str, Any]] = []
         keep = (reports[0]["session"], 1) if reports else None
-        await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(rollback_turns=1, keep=keep) if edit else None)
+        await _turn(tmp_path, events, settings=cli_turn.CliTurnSettings(rewind=True, keep=keep) if edit else None)
         reports += [e["data"] for e in events if e["event"] == "cli_session"]
     assert [r["turns"] for r in reports] == [1, 2, 2]
     assert reports[0]["session"] == reports[1]["session"] != reports[2]["session"]
@@ -1293,7 +1293,7 @@ async def test_a_rewind_whose_kept_turns_are_not_in_the_session_replays_the_hist
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-2")), frozenset({"rollback"}))
     state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
     (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
-    settings = cli_turn.CliTurnSettings(rollback_turns=2, keep=keep)
+    settings = cli_turn.CliTurnSettings(rewind=True, keep=keep)
     await _turn(tmp_path, [], settings=settings, history=_HISTORY)
     config = factory.sessions[0].configs[0]
     assert (config.resume_id, config.rollback_turns) == (None, 0)
@@ -1312,7 +1312,7 @@ async def test_a_rewind_drops_the_session_turns_after_the_kept_index_not_one_per
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")), frozenset({"rollback"}))
     state = {"provider": "fake", "cwd": str(tmp_path), "resume_id": "s-1", "session": "k", "turns": 2}
     (tmp_path / "cli-session.json").write_text(json.dumps(state), encoding="utf-8")
-    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=2, keep=("k", 1)), history=_HISTORY)
+    await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)), history=_HISTORY)
     config = factory.sessions[0].configs[0]
     assert (config.resume_id, config.rollback_turns) == ("s-1", 1)
 
@@ -1321,7 +1321,7 @@ async def test_a_rewind_drops_the_session_turns_after_the_kept_index_not_one_per
     ("settings", "kept"),
     [
         (cli_turn.CliTurnSettings(), {"provider": "fake", "resume_id": "s-1"}),
-        (cli_turn.CliTurnSettings(rollback_turns=1, keep=("k", 1)), None),
+        (cli_turn.CliTurnSettings(rewind=True, keep=("k", 1)), None),
     ],
     ids=["plain-resume", "rollback"],
 )
@@ -1685,7 +1685,7 @@ async def test_a_cli_that_cannot_roll_back_retries_in_a_new_session(
         tmp_path: The chat's folder.
     """
     factory = _install(monkeypatch, _events(TextDelta("ok"), TurnCompleted(resume_id="s-2")), frozenset({"fork"}))
-    reply = await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=1), history=_HISTORY)
+    reply = await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rewind=True), history=_HISTORY)
     assert reply == "ok"
     assert factory.sessions[0].configs[0].resume_id is None
 

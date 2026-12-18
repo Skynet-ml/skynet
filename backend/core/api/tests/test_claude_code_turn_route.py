@@ -312,7 +312,7 @@ def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
     assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert [call["cli_settings"].keep for call in seen] == [None, None, ("k", 3)]
-    assert seen[-1]["cli_settings"].rollback_turns > 0
+    assert seen[-1]["cli_settings"].rewind
 
 
 def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
@@ -388,7 +388,7 @@ def test_the_cli_settings_carry_the_attached_files(tmp_path: Path) -> None:
     request = agent_mod.GeneralistAgentRequest(user_message="hi", chat_history=[], wizard_state={}, media_ids=["m1"])
     settings = agent_mod._cli_settings(engine, request, [row])
     assert settings.files == (AttachedFile("a.pdf", "application/pdf", b"pdf"),)
-    assert (settings.interaction_mode, settings.rollback_turns) == ("default", 0)
+    assert (settings.interaction_mode, settings.rewind) == ("default", False)
     engine.dispose()
 
 

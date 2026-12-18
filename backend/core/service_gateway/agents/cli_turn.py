@@ -122,7 +122,8 @@ CLI_FORK_FILE = "cli-fork.json"
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
-# The actions each stored chat's user allowed for the session, by session file (T3 ``acceptForSession``).
+# The actions each stored chat's user allowed for the session, by session file, folder and mode
+# (T3 ``acceptForSession`` holds for one thread in one runtime mode).
 # T3 keeps one CLI process for all turns; Skynet starts one for each turn, so the chat keeps them until the app stops.
 _SESSION_ALLOWED: dict[str, set[str]] = {}
 # One turn of a chat at a time: an edit sent while the stopped turn still ends must read the
@@ -171,7 +172,7 @@ class CliTurnSettings:
         effort: The reasoning-effort pick, or ``None`` for the CLI's default.
         fast_mode: Whether the CLI's fast mode is on.
         interaction_mode: ``plan`` asks the CLI for a plan only.
-        rollback_turns: Above 0, the turn rewinds the resumed session to the turns that ``keep`` names.
+        rewind: Whether the turn rewinds the resumed session to the turns that ``keep`` names.
             A CLI without ``rollback`` starts a new session with the kept history instead.
         keep: For a rewind, the session key and completed turns of the last kept turn (T3 counts
             provider turns, and a steer runs inside its turn). ``None`` replays the kept history
@@ -182,7 +183,7 @@ class CliTurnSettings:
     effort: str | None = None
     fast_mode: bool = False
     interaction_mode: InteractionMode = "default"
-    rollback_turns: int = 0
+    rewind: bool = False
     keep: tuple[str, int] | None = None
     files: tuple[AttachedFile, ...] = ()
 
@@ -1278,7 +1279,7 @@ async def run_host_cli_turn(
         # the lock, so a turn of the chat that still stops has written its session.
         if (
             turn_settings
-            and turn_settings.rollback_turns
+            and turn_settings.rewind
             and await asyncio.to_thread(rollback_refused, model, state_file, turn_settings.keep, cwd)
         ):
             raise ServiceError(
@@ -1520,7 +1521,9 @@ async def _run_host_cli_turn(
                         steer_inbox=steer_inbox if "steer" in capabilities else None,
                         stop_owner=owner if "stop_subagent" in capabilities else None,
                         on_event=on_event,
-                        allowed=_SESSION_ALLOWED.setdefault(str(state_file), set()) if state_file else None,
+                        allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
+                        if state_file
+                        else None,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(
@@ -1601,7 +1604,7 @@ def _rewind_turns(start: SessionStart, turn: CliTurnSettings) -> int | None:
     Returns:
         The count, 0 for a turn that does not rewind, or ``None`` when the kept turns are not in the session.
     """
-    if not turn.rollback_turns:
+    if not turn.rewind:
         return 0
     keep = turn.keep
     if keep is None or start.session != keep[0] or start.turns is None or start.turns < keep[1]:

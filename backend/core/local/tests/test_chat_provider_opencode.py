@@ -194,6 +194,11 @@ _FAKE = textwrap.dedent(
                     {"info": {"id": "msg_k", "role": "user"},
                      "parts": [{"type": "text", "text": "Continue", "synthetic": True}]},
                     {"info": {"id": "msg_a3", "role": "assistant"}, "parts": []}])
+            if url.path == "/command":
+                return self.answer([{"name": "review", "template": "Review $ARGUMENTS"}])
+            if match and match.group(2) == "/command":
+                threading.Thread(target=run).start()
+                return self.answer({"info": {"id": "msg_cmd"}, "parts": []})
             if match and match.group(2) == "/fork":
                 return self.answer({"id": "ses_fork"})
             if match and match.group(2) == "/prompt_async":
@@ -357,6 +362,38 @@ async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Pat
         "parts": [{"type": "text", "text": "hi"}],
         "system": "be brief",
     }
+
+
+async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
+    """Send a known ``/name args`` through ``/command`` and an unknown one as a prompt, as T3 does.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    config = _config(tmp_path, "text")
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, config, "/review the diff\nplease")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    assert _request(tmp_path, "POST", "/session/ses_new/command")["body"] == {
+        "command": "review",
+        "arguments": "the diff\nplease",
+        "model": "opencode/big-pickle",
+        "parts": [],
+    }
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+
+    other = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(other, _config(tmp_path, "text"), "/unknown x")
+    finally:
+        await other.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    prompt = _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
+    assert prompt["parts"] == [{"type": "text", "text": "/unknown x"}]
 
 
 def test_permission_rules_follow_the_t3_runtime_policy() -> None:
@@ -822,13 +859,14 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
         """
         connected.set_result(None)
 
-    async def call(method: str, path: str, body: Any = None) -> Any:
+    async def call(method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
         """Record each request path.
 
         Args:
             method: Unused.
             path: The request path.
             body: Unused.
+            wait: Unused.
 
         Returns:
             Nothing.
