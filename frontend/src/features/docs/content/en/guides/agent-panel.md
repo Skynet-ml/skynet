@@ -71,6 +71,10 @@ When an action needs approval, the panel shows an approval card. The card has a 
 
 If you do not answer within 15 minutes, the agent treats the action as declined.
 
+When the chat runs on a CLI on your Mac, the card shows the command or the files, and the answers the CLI offers: allow once, **Always allow this session**, **Decline** or **Cancel turn**. Press a number key to pick an answer. When the CLI asks you a question, the panel shows a question card. Pick an option, or type your own answer in the composer.
+
+Turn on **Plan mode** in the composer to get a plan first. When the plan is ready, click **Run this plan** to carry it out.
+
 ## Attach a file
 
 You can attach files to a message. Each file can be up to 20 MB. You can attach one dataset at a time.
@@ -107,7 +111,7 @@ Agent chats on Skynet credits use your balance. If your available balance is too
 > Ask the agent to explain a run before you change it. For example: "Why did run 42 score lower than run 41?"
 
 > [!TIP]
-> Use **Ask** mode when you try a new kind of request. Change to **Automatic** when you know what the agent will do.
+> Use **Supervised** mode when you try a new kind of request. Change to **Auto** when you know what the agent will do.
 
 ## Other ways to use an agent
 

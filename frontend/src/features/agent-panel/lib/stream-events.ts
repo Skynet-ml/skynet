@@ -71,7 +71,7 @@ function fileChanges(value: unknown): FileChange[] {
     return [
       {
         path,
-        change: String(item.change ?? "update"),
+        change: String(item.change ?? "modify"),
         diff: String(item.diff ?? ""),
         ...(oldPath ? { oldPath } : {}),
       },

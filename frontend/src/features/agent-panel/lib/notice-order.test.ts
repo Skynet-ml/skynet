@@ -24,25 +24,27 @@ const notice = (kind: string, at: number | undefined, level: ProviderNotice["lev
   at,
 });
 
-test("a notice goes before the first top-level call that started after it", () => {
-  const early = notice("retry", 150);
-  const late = notice("rate_limit", 500);
-  const unknown = notice("retry", undefined);
+test("an info notice goes before the first top-level call that started after it", () => {
+  const early = notice("compaction", 150, "info");
+  const late = notice("compaction", 500, "info");
+  const unknown = notice("compaction", undefined, "info");
+  const warning = notice("retry", 150);
   const message: AgentMessage = {
     role: "assistant",
     content: "",
     toolCalls: [call("a", 100), call("child", 200, { parentId: "b" }), call("b", 300)],
-    notices: [early, late, unknown],
+    notices: [early, late, unknown, warning],
   };
   const before = noticesBeforeCalls([message]);
   // The subagent's own call never takes a notice; its parent does.
   assert.deepEqual([...before.keys()], ["b"]);
   assert.deepEqual(before.get("b"), [early]);
-  assert.deepEqual(trailingNotices(message), [late, unknown]);
+  // A warning stays at the turn's end, where no closed step group can hide it.
+  assert.deepEqual(trailingNotices(message), [late, unknown, warning]);
 });
 
 test("a notice skips an error call that a later run of its tool replaced", () => {
-  const retry = notice("retry", 150);
+  const retry = notice("retry", 150, "info");
   const message: AgentMessage = {
     role: "assistant",
     content: "",

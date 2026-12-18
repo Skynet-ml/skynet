@@ -252,7 +252,8 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
   const text = sub.container.textContent ?? "";
   assert.match(text, /1\/2/);
   assert.match(text, /1m 0[5-9]s/);
-  assert.ok(sub.container.querySelector("[aria-label='1 of 2 steps done']"));
+  // A screen reader reads the words, not the bare count.
+  assert.match(sub.container.querySelector(".sr-only")?.textContent ?? "", /1 of 2 steps done/);
   await click(sub.container.querySelector("button"));
   const stop = [...sub.container.querySelectorAll("button")].find(
     (b) => b.textContent === "Stop subagent",
@@ -278,6 +279,10 @@ void test("a file change shows its path, its kind and its diff lines in color", 
     ["src/app.py", "notes.md", "b.md", "c.md"],
   );
   assert.deepEqual(parts.fileChangesOf({ changes: "x" }), []);
+  // A stored change with missing fields reads as a modified file with no diff, so the chat still renders.
+  assert.deepEqual(parts.fileChangesOf({ changes: [{ path: "old.py" }] }), [
+    { path: "old.py", change: "modify", diff: "" },
+  ]);
   const view = await mount(<parts.FileChangesList changes={changes} />);
   const text = view.container.textContent ?? "";
   assert.match(text, /Changed/);

@@ -69,4 +69,4 @@ Yes. Generate an API token in Settings, then send it as `Authorization: Bearer <
 
 ### Can the agent panel delete my runs?
 
-Only if you allow it. In the default **Ask** mode, the agent asks before every action. In **Automatic** mode, it still asks before destructive actions, such as delete or submit. See [Agent panel](/docs/guides/agent-panel).
+Only if you allow it. In the default **Supervised** mode, the agent asks before commands and file changes. In every mode but **Full access**, it still asks before destructive actions, such as delete or submit. See [Agent panel](/docs/guides/agent-panel).

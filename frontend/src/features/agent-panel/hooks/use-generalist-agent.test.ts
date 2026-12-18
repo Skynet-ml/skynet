@@ -13,7 +13,7 @@ const stubs: Record<string, string> = {
     "export const localModelRefusalMessage = () => null;" +
     "export const useLocalStatus = () => ({});" +
     "export const hostCliCapabilities = () => globalThis.cliCaps ?? null;" +
-    "export const hostCliTurnModel = (pick) => pick;",
+    "export const hostCliTurnModel = (pick) => pick ?? globalThis.cliTurnModel ?? null;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const rememberComposerPick = () => {};",
@@ -277,7 +277,14 @@ test("the context meter stays for a follow-up and resets for a retry or an edit"
     await act(() => calls[2]!.handlers.onDone!(done));
     await act(() => void agent().editAndResend(0, "one, edited"));
     assert.equal(agent().contextUsage, null, "an edit resets it");
+    // With no pick, a local CLI turn reports the CLI model that the chip shows; the meter stays.
+    Object.assign(globalThis, { cliTurnModel: "cli/default" });
+    await act(() => calls[3]!.handlers.onContextUsage!(usage));
+    await act(() => calls[3]!.handlers.onDone!({ ...done, model: "cli/default" }));
+    await act(() => agent().send("three"));
+    assert.deepEqual(agent().contextUsage, usage, "a follow-up on the shown CLI model keeps the meter");
   } finally {
+    delete (globalThis as { cliTurnModel?: string }).cliTurnModel;
     await unmount();
   }
 });
@@ -796,6 +803,38 @@ test("Cancel turn does not stop the next turn when its own turn ended during the
     assert.equal(b.signal.aborted, false);
   } finally {
     delete g.approvalCalls;
+    delete g.approvalGate;
+    await unmount();
+  }
+});
+
+test("a failed approval answer brings no card back to a turn that ended meanwhile", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalOk?: boolean; approvalGate?: Promise<void> };
+  g.approvalCalls = [];
+  g.approvalOk = false;
+  let open!: () => void;
+  g.approvalGate = new Promise((resolve) => {
+    open = resolve;
+  });
+  try {
+    await act(() => agent().send("fix it"));
+    const a = calls[0]!;
+    await act(() => a.handlers.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    let answered!: Promise<void>;
+    await act(() => {
+      answered = agent().confirmApproval("a1", true);
+    });
+    await act(() => {
+      a.handlers.onDone!(done);
+      a.close();
+    });
+    open();
+    await React.act(async () => answered);
+    assert.deepEqual(agent().pendingApprovals, []);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalOk;
     delete g.approvalGate;
     await unmount();
   }

@@ -25,10 +25,19 @@ const CHANGE_KEYS = {
 export function fileChangesOf(payload: Record<string, unknown> | undefined): FileChange[] {
   const raw = payload?.changes;
   if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (c): c is FileChange =>
-      typeof c === "object" && c !== null && typeof (c as FileChange).path === "string",
-  );
+  // A stored change from an older or broken turn may miss fields; it must not break the chat.
+  return raw.flatMap((c) => {
+    if (typeof c !== "object" || c === null || typeof c.path !== "string") return [];
+    const { path, change, diff, oldPath } = c as Partial<FileChange>;
+    return [
+      {
+        path: path as string,
+        change: typeof change === "string" ? change : "modify",
+        diff: typeof diff === "string" ? diff : "",
+        ...(typeof oldPath === "string" && oldPath ? { oldPath } : {}),
+      },
+    ];
+  });
 }
 
 /** Each changed file with its kind of change and its unified diff, as T3 Code's file-change item. */

@@ -1488,7 +1488,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The meter showed the old turns and the old model's window: an edit, a retry
       // or another model makes it wrong until the turn reports its own usage.
       const lastModel = [...history].reverse().find((m) => m.role === "assistant")?.model ?? null;
-      const usageStays = !regenerate && !editUserTurn && lastModel === modelRef.current;
+      // A local CLI turn reports the model it ran; with no pick, that is the CLI's first row.
+      const usageStays =
+        !regenerate &&
+        !editUserTurn &&
+        (lastModel === modelRef.current || lastModel === hostCliTurnModel(modelRef.current));
       commit((draft) => {
         const cur = draft.get(key);
         if (!cur) return;
@@ -1994,7 +1998,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging
-        // with no feedback. Restore the card so the user can retry.
+        // with no feedback. Restore the card so the user can retry, while the turn still runs.
+        const session = sessionsRef.current.get(key);
+        if (!session || !isBusy(session)) return true;
         patchApprovals(key, (prev) => (prev.some((p) => p.id === pa.id) ? prev : [...prev, pa]));
       }
       return resolved;

@@ -754,6 +754,40 @@ async def test_a_steer_the_chat_cannot_store_gets_no_session_index(
     await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
     assert factory.sessions[0].steers == ["use tabs"]
     assert not [event for event in events if event["event"] == "cli_session"]
+    # The session file keeps no count either, so a later rewind or fork cannot trust it.
+    assert "turns" not in json.loads((tmp_path / cli_turn.CLI_SESSION_FILE).read_text(encoding="utf-8"))
+
+
+async def test_a_fork_replays_when_a_later_source_turn_took_a_steer(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A steered source turn after the fork's kept turns holds one more user message than the rollback counts.
+
+    Args:
+        monkeypatch: Installs the fake provider and a short poll.
+        tmp_path: Holds the two chats' folders.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    source, fork = tmp_path / "source", tmp_path / "fork"
+    source.mkdir()
+    fork.mkdir()
+    source_file = source / cli_turn.CLI_SESSION_FILE
+    source_file.write_text(
+        json.dumps({"provider": "fake", "cwd": str(source), "resume_id": "s-1", "session": "k", "turns": 2}),
+        encoding="utf-8",
+    )
+    _install(monkeypatch, _wait_for_steer(TurnCompleted(resume_id="s-1")), frozenset({"steer"}))
+    stored: list[str] = []
+    await asyncio.wait_for(_turn(source, [], steer_inbox=_inbox([], stored)), 5)
+    state = json.loads(source_file.read_text(encoding="utf-8"))
+    assert (state["turns"], state["steered"]) == (3, 3)
+    fork_file = fork / cli_turn.CLI_SESSION_FILE
+    fork_file.write_text(json.dumps({**state, "cwd": str(fork)}), encoding="utf-8")
+    marker = {"resume_id": "s-1", "session": "k", "keep_turns": 2, "source": str(source_file)}
+    (fork / cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
+    assert cli_turn.read_session_start(fork_file, "fake", fork).resume_id is None
+    (fork / cli_turn.CLI_FORK_FILE).write_text(json.dumps({**marker, "keep_turns": 3}), encoding="utf-8")
+    assert cli_turn.read_session_start(fork_file, "fake", fork).resume_id == "s-1"
 
 
 async def test_a_steer_the_cli_took_is_not_given_back_when_the_store_cannot_mark_it(
@@ -1552,7 +1586,7 @@ async def test_a_second_turn_of_the_chat_waits_until_the_first_ends(
 async def test_a_turn_the_user_cancelled_keeps_the_chats_cli_session(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A Cancel on an approval interrupts the CLI; the next turn still resumes the chat's session.
+    """A Cancel on an approval interrupts the CLI with no error; the next turn still resumes the chat's session.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -1574,8 +1608,8 @@ async def test_a_turn_the_user_cancelled_keeps_the_chats_cli_session(
 
     _install(monkeypatch, script)
     await _turn(tmp_path, [])
-    with pytest.raises(ServiceError):
-        await _turn(tmp_path, [])
+    # As T3 marks the turn interrupted, the user sees no error.
+    await _turn(tmp_path, [])
     stored = json.loads((tmp_path / "cli-session.json").read_text(encoding="utf-8"))
     assert stored["resume_id"] == "s-1"
     assert "turns" not in stored or stored["turns"] is None

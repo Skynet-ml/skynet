@@ -503,7 +503,9 @@ def read_session_start(state_file: Path | None, provider_id: str, cwd: Path) -> 
     ):
         return SessionStart(None)
     source_turns = _count(source.get("turns"))
-    if source_turns is None or source_turns < keep:
+    # A source turn after the kept ones that took a steer holds one more user message than the rollback
+    # counts, so the fork replays its history instead.
+    if source_turns is None or source_turns < keep or (_count(source.get("steered")) or 0) > keep:
         return SessionStart(None)
     return SessionStart(resume_id, source_turns - keep, key, keep)
 
@@ -515,6 +517,7 @@ def _write_resume_id(
     resume_id: str | None,
     session: str | None = None,
     turns: int | None = None,
+    steered: int = 0,
 ) -> None:
     """Store the provider session id for the next turn, or forget it, and end a pending fork.
 
@@ -528,6 +531,7 @@ def _write_resume_id(
         resume_id: The id to keep; ``None`` removes the file.
         session: The key of the session's turn count, or ``None`` when the count is unknown.
         turns: The session's completed turns.
+        steered: The last of those turns that took a steer, or 0 for none.
     """
     if state_file is None:
         return
@@ -538,6 +542,8 @@ def _write_resume_id(
         state: dict[str, Any] = {"provider": provider_id, "cwd": str(cwd), "resume_id": resume_id}
         if session is not None and turns is not None:
             state |= {"session": session, "turns": turns}
+            if steered:
+                state["steered"] = steered
         state_file.write_text(json.dumps(state), encoding="utf-8")
     state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
 
@@ -1239,6 +1245,28 @@ async def run_host_cli_turn(
         )
 
 
+def _last_steered_turn(state_file: Path | None, session: str | None, turns: int | None, took_steer: bool) -> int:
+    """Find the last turn of the session that took a steer, for a later fork's count.
+
+    Args:
+        state_file: The chat's session file, or ``None``.
+        session: The session's count key after this turn, or ``None`` when the count is unknown.
+        turns: The session's completed turns after this turn.
+        took_steer: Whether this turn took a steer.
+
+    Returns:
+        The turn number, or 0 for none.
+    """
+    if session is None or turns is None:
+        return 0
+    if took_steer:
+        return turns
+    state = (read_cli_file(state_file) if state_file is not None else None) or {}
+    earlier = _count(state.get("steered")) or 0
+    # A new key (a rollback, a new session) starts a new count; a rollback can also drop the steered turn.
+    return earlier if state.get("session") == session and earlier <= turns else 0
+
+
 def _end_running(running: str) -> None:
     """Mark a chat's CLI turn as ended.
 
@@ -1353,7 +1381,7 @@ async def _run_host_cli_turn(
     # The plan-use read uses the Claude Code account signed in to Skynet; the chat must use the same one.
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
-    lost_steer = False
+    lost_steer = took_steer = False
     if steer_inbox is not None and steer_inbox.on_taken is not None:
         store_steer = steer_inbox.on_taken
 
@@ -1363,12 +1391,13 @@ async def _run_host_cli_turn(
             Args:
                 text: The steer text.
             """
-            nonlocal lost_steer
+            nonlocal lost_steer, took_steer
             try:
                 store_steer(text)
             except Exception:
                 lost_steer = True
                 raise
+            took_steer = True
 
         steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
@@ -1430,9 +1459,11 @@ async def _run_host_cli_turn(
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
     if completed is not None and completed.stop_reason == "interrupted":
-        # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does.
+        # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
+        # as T3 marks the turn interrupted.
         await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
-    elif completed is None or completed.stop_reason != "end_turn":
+        return reply
+    if completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
         await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
     if completed is None or completed.stop_reason != "end_turn":
@@ -1442,10 +1473,15 @@ async def _run_host_cli_turn(
         logger.warning("%s turn failed: %s", factory.label, detail)
         raise ServiceError(f"{factory.label} could not answer: {detail}")
     session, turns = _session_count(start, resumed, own_rollback)
-    await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, completed.resume_id, session, turns)
-    # A steer the CLI holds with no stored row would make a later rewind cut one message too few; with no
-    # index for the turn, a rewind over it replays the kept history instead.
-    if session is not None and turns is not None and not lost_steer:
+    if lost_steer:
+        # A steer the CLI holds with no stored row would make a later rewind or fork cut one message too
+        # few; with no count, a rewind over the session replays the kept history instead.
+        session, turns = None, None
+    steered = await asyncio.to_thread(_last_steered_turn, state_file, session, turns, took_steer)
+    await asyncio.to_thread(
+        _write_resume_id, state_file, factory.provider_id, cwd, completed.resume_id, session, turns, steered
+    )
+    if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
 

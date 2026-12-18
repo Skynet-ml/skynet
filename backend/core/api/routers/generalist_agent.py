@@ -1407,12 +1407,15 @@ def _persist_assistant_turn(
 
 
 def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> None:
-    """Replace keys of a saved turn's metadata, for labels and stats that arrived after its ``done``.
+    """Replace keys of a saved message's metadata that arrive after the message is stored.
+
+    Labels and stats arrive after a turn's ``done``; a CLI turn's ``cli_session`` index
+    goes on its user message while the turn runs.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         message_id: The message the metadata belongs to.
-        updates: The keys to replace, e.g. ``thinking`` and ``stats``.
+        updates: The keys to replace, e.g. ``thinking``, ``stats`` or ``cli_session``.
     """
     with Session(job_store.engine) as session:
         message = session.get(AgentMessageModel, message_id)

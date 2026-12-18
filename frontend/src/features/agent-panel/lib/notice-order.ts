@@ -1,9 +1,10 @@
 import type { AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
 
 /**
- * Each CLI notice goes before the first top-level call that started after it,
- * so a turn reads in the order it ran, as T3 Code's work log does. A notice
- * with no later call stays in the turn's trailing parts.
+ * Each CLI info notice goes before the first top-level call that started after
+ * it, so a turn reads in the order it ran, as T3 Code's work log does. A notice
+ * with no later call stays in the turn's trailing parts. So do warnings and
+ * errors: a call can sit in a closed step group, which would hide them.
  */
 export function noticesBeforeCalls(messages: readonly AgentMessage[]): Map<string, ProviderNotice[]> {
   const before = new Map<string, ProviderNotice[]>();
@@ -22,7 +23,7 @@ export function noticesBeforeCalls(messages: readonly AgentMessage[]): Map<strin
     });
     for (const n of m.notices ?? []) {
       const at = n.at;
-      if (at === undefined) continue;
+      if (at === undefined || n.level !== "info") continue;
       const next = topLevel.find((c) => c.startedAt >= at);
       if (!next) continue;
       const list = before.get(next.id);

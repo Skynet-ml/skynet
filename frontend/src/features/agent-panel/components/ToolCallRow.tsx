@@ -155,11 +155,13 @@ export function ToolCallRow({
         <>
           {stat && <DiffStat {...stat} />}
           {progress && (
-            <span
-              className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70"
-              aria-label={formatMsg("agent.subagent.progress", { settled: progress.settled, total: progress.total })}
-            >
-              {progress.settled}/{progress.total}
+            <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
+              <span aria-hidden="true">
+                {progress.settled}/{progress.total}
+              </span>
+              <span className="sr-only">
+                {formatMsg("agent.subagent.progress", { settled: progress.settled, total: progress.total })}
+              </span>
             </span>
           )}
           {elapsed !== null && (
