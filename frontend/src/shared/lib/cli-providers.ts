@@ -6,12 +6,6 @@
  */
 export type CliProvider = "codex" | "claude" | "antigravity";
 
-export const CLI_PROVIDERS: readonly CliProvider[] = ["codex", "claude", "antigravity"];
-
-export function isCliProvider(value: unknown): value is CliProvider {
-  return typeof value === "string" && (CLI_PROVIDERS as readonly string[]).includes(value);
-}
-
 /** A CLI whose subscription a Mac app run can use in its boxes (SKY-1217, SKY-1218). */
 export type SubscriptionCli = "antigravity" | "claude" | "codex";
 

@@ -108,6 +108,6 @@ def test_deletes_are_artifact_tools_and_destructive() -> None:
     """The single delete is an artifact route; both deletes ask outside Yolo."""
     assert "delete_artifact" in _ARTIFACT_TOOLS
     for name in ("delete_artifact", DELETE_ARTIFACTS_TOOL):
-        assert _needs_approval(name, "ask")
-        assert _needs_approval(name, "auto_safe")
-        assert not _needs_approval(name, "yolo")
+        assert _needs_approval(name, "supervised")
+        assert _needs_approval(name, "auto")
+        assert not _needs_approval(name, "full_access")

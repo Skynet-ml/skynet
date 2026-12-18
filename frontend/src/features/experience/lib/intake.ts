@@ -8,18 +8,17 @@
  * coercion and the resumable draft can be tested without a browser.
  */
 
+import { knownChatMode, type ChatMode } from "@/shared/lib/chat-mode";
 import type { AccountExperiencePatch, InterviewOption } from "@/shared/lib/api";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
 import type { ExperienceLevel } from "./abstraction";
 
-export type IntakeTrustMode = "ask" | "auto_safe" | "yolo";
-
 export interface IntakeAnswers {
   /**
    * The interface language picked in the setup, as a locale code; null keeps
    * the active one. Checked against the registry where it is used, so this
-   * module stays free of runtime imports for the unit tests.
+   * module does not load the locale registry.
    */
   language: string | null;
   billing: "platform" | "byok";
@@ -35,7 +34,7 @@ export interface IntakeAnswers {
    * that value: only an answer the user gave is ever written back.
    */
   privacy: ModelDataPolicy | null;
-  trust: IntakeTrustMode | null;
+  trust: ChatMode | null;
   /** Whether setup checks bill the balance only; null keeps the account setting. */
   setup_from_wallet: boolean | null;
 }
@@ -62,7 +61,6 @@ export function emptyIntake(): IntakeAnswers {
 }
 
 const PRIVACY_POLICIES: readonly ModelDataPolicy[] = ["allow", "deny", "zdr"];
-const TRUST_MODES: readonly IntakeTrustMode[] = ["ask", "auto_safe", "yolo"];
 const LOCALE_CODE = /^[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/;
 
 /** A locale-shaped code, or null. */
@@ -93,7 +91,8 @@ export function parseIntakeAnswers(value: unknown): IntakeAnswers | null {
           ? Math.round(raw.spending_limit_cents)
           : base.spending_limit_cents,
     privacy: oneOf(PRIVACY_POLICIES, raw.privacy),
-    trust: oneOf(TRUST_MODES, raw.trust),
+    // An answer saved by the old three-mode question reads as its chat mode; any other value is no answer.
+    trust: knownChatMode(raw.trust),
     setup_from_wallet: typeof raw.setup_from_wallet === "boolean" ? raw.setup_from_wallet : null,
   };
 }

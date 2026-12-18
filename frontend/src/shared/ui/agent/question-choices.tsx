@@ -255,7 +255,11 @@ export function QuestionChoices({
                 {done ? <Check className="size-3" /> : index + 1}
               </span>
               <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium leading-snug text-foreground" dir="auto">
+                <span
+                  className="text-sm font-medium leading-snug text-foreground"
+                  style={option.hue && !(pressed || done) ? { color: option.hue } : undefined}
+                  dir="auto"
+                >
                   {option.label}
                 </span>
                 {option.description && (

@@ -2,6 +2,7 @@
 
 The approval table keeps one boolean for each call. The user can also pick a
 scope ("allow for this chat") and write a note when they decline (SKY-706).
+A host CLI's own approval also takes T3's ``cancel``: decline and stop the turn.
 The confirm call posts these extras to the steer store under
 :func:`approval_choice_key` before it resolves the boolean, so the tool reads
 them on any replica after its wait ends.
@@ -19,7 +20,7 @@ from .steering import get_steer_store
 
 logger = logging.getLogger(__name__)
 
-ApprovalScope = Literal["once", "conversation"]
+ApprovalScope = Literal["once", "conversation", "cancel"]
 
 # The note reaches the agent as user text, so a long paste must not fill its context.
 DECLINE_NOTE_MAX_CHARS = 500
@@ -68,7 +69,8 @@ def post_approval_choice(owner: str, call_id: str, scope: ApprovalScope, note: s
     Args:
         owner: Username of the caller, the same owner the approval key uses.
         call_id: The short id from the ``pending_approval`` event.
-        scope: ``"conversation"`` asks to allow the tool for the rest of the chat.
+        scope: ``"conversation"`` asks to allow the tool for the rest of the chat;
+            ``"cancel"`` declines a host CLI's request and stops its turn.
         note: The decline note, or ``None``.
     """
     text = clean_note(note)
@@ -113,7 +115,8 @@ def take_approval_choice(owner: str | None, call_id: str) -> ApprovalChoice:
         return ApprovalChoice()
     if not isinstance(value, dict):
         return ApprovalChoice()
-    scope: ApprovalScope = "conversation" if value.get("scope") == "conversation" else "once"
+    raw = value.get("scope")
+    scope: ApprovalScope = "conversation" if raw == "conversation" else "cancel" if raw == "cancel" else "once"
     note = value.get("note")
     return ApprovalChoice(scope=scope, note=clean_note(note if isinstance(note, str) else None))
 

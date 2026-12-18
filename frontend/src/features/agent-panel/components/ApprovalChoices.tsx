@@ -6,6 +6,7 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import { Warning } from "@/shared/ui/icons";
 
 import type { ApprovalChoice } from "../lib/types";
 import { Spinner } from "@/shared/ui/spinner";
@@ -18,19 +19,45 @@ interface ApprovalChoicesProps {
   allowLabel: string;
   /** Show "Allow for this chat"; the backend says which tools it may cover. */
   chatRule: boolean;
+  /** The chat-scope answer's label; a local CLI's approval reads T3 Code's "Always allow this session". */
+  chatLabel?: string;
+  /** A warning on the chat-scope answer only (T3 Code's option ``warning``). */
+  chatWarning?: string;
   onResolve: (approved: boolean, choice?: ApprovalChoice) => void | Promise<void>;
+  /** T3 Code's "Cancel turn": decline and stop the turn. The option shows only with it. */
+  onCancel?: () => void | Promise<void>;
+  /** False when the decline cannot carry a note: a local CLI's own approval takes only the decision. */
+  declineNote?: boolean;
+  /** The rows the CLI offers; a row it did not offer would fail. Missing shows every row. */
+  offered?: readonly Option[];
 }
 
-type Option = "once" | "conversation" | "decline";
+export type Option = "once" | "conversation" | "decline" | "cancel";
 
 /**
  * The numbered answers of an approval prompt (SKY-706), after Codex: allow
- * once, allow this tool for the rest of the chat, or decline and tell the
- * agent what to do instead. Keys 1-3 pick, the arrow keys move and Escape
- * declines with no note.
+ * once, allow this tool for the rest of the chat, decline and tell the agent
+ * what to do instead, or cancel the turn. Keys 1-4 pick the shown rows, the
+ * arrow keys move and Escape declines with no note.
  */
-export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalChoicesProps) {
-  const options: Option[] = chatRule ? ["once", "conversation", "decline"] : ["once", "decline"];
+export function ApprovalChoices({
+  allowLabel,
+  chatRule,
+  chatLabel,
+  chatWarning,
+  onResolve,
+  onCancel,
+  declineNote = true,
+  offered,
+}: ApprovalChoicesProps) {
+  const options = (
+    [
+      "once",
+      ...(chatRule ? (["conversation"] as const) : []),
+      "decline",
+      ...(onCancel ? (["cancel"] as const) : []),
+    ] as Option[]
+  ).filter((option) => !offered || offered.includes(option));
   const [focus, setFocus] = React.useState(0);
   const [note, setNote] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -46,58 +73,84 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
     }
   };
   const pick = (option: Option) => {
+    if (option === "cancel") {
+      if (busy || !onCancel) return;
+      setBusy(true);
+      void Promise.resolve(onCancel()).finally(() => setBusy(false));
+      return;
+    }
     if (option === "decline") {
-      setNote((n) => n ?? "");
+      if (declineNote) setNote((n) => n ?? "");
+      else void resolve(false);
       return;
     }
     void resolve(true, { scope: option });
   };
   const onKey = (e: React.KeyboardEvent) => {
-    if (note !== null || busy) return;
-    const n = Number(e.key);
-    if (Number.isInteger(n) && n >= 1 && n <= options.length) {
+    if (/^[0-9]$/.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      // A digit typed in the decline note is text, not an answer.
+      if ((e.target as HTMLElement).tagName === "INPUT") return;
+      // A digit typed in the approval card is its own, so no question card below picks an answer with it.
       e.preventDefault();
-      pick(options[n - 1] as Option);
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      if (note !== null) return;
+      const n = Number(e.key);
+      if (!busy && n >= 1 && n <= options.length) pick(options[n - 1] as Option);
+      return;
+    }
+    if (note !== null || busy) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const next = (focus + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
       setFocus(next);
       rows.current[next]?.focus();
-    } else if (e.key === "Escape") {
+    } else if (e.key === "Escape" && options.includes("decline")) {
       e.preventDefault();
       void resolve(false);
     }
   };
   const label: Record<Option, string> = {
     once: allowLabel,
-    conversation: msg("agent.approval.allow_chat"),
-    decline: msg("agent.approval.decline_with_note"),
+    conversation: chatLabel ?? msg("agent.approval.allow_chat"),
+    decline: declineNote ? msg("agent.approval.decline_with_note") : msg("agent.approval.decline"),
+    cancel: msg("agent.approval.cancel_turn"),
   };
 
   return (
     <div role="group" aria-label={msg("agent.approval.choices")} onKeyDown={onKey} className="flex flex-col gap-0.5">
-      {options.map((option, i) => (
-        <button
-          key={option}
-          ref={(el) => {
-            rows.current[i] = el;
-          }}
-          type="button"
-          data-option={option}
-          disabled={busy}
-          onFocus={() => setFocus(i)}
-          onClick={() => pick(option)}
-          className={cn(
-            "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none transition-colors disabled:cursor-default disabled:opacity-60",
-            focus === i ? "bg-accent text-foreground" : "text-foreground/85 hover:bg-accent/60",
-          )}
-        >
-          <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border font-sans text-[0.6875rem] tabular-nums text-muted-foreground">
-            {i + 1}
-          </kbd>
-          <span className="min-w-0 truncate">{label[option]}</span>
-        </button>
-      ))}
+      {options.map((option, i) => {
+        const warning = option === "conversation" ? chatWarning : undefined;
+        return (
+          <button
+            key={option}
+            ref={(el) => {
+              rows.current[i] = el;
+            }}
+            type="button"
+            data-option={option}
+            title={warning}
+            aria-description={warning}
+            disabled={busy}
+            onFocus={() => setFocus(i)}
+            onClick={() => pick(option)}
+            className={cn(
+              "flex h-8 cursor-pointer items-center gap-2.5 rounded px-2 text-start text-[0.8125rem] outline-none transition-colors disabled:cursor-default disabled:opacity-60",
+              focus === i ? "bg-accent text-foreground" : "text-foreground/85 hover:bg-accent/60",
+            )}
+          >
+            <kbd className="flex size-5 shrink-0 items-center justify-center rounded border border-border font-sans text-[0.6875rem] tabular-nums text-muted-foreground">
+              {i + 1}
+            </kbd>
+            <span className="min-w-0 truncate">{label[option]}</span>
+            {warning && (
+              <Warning
+                aria-hidden
+                data-testid="approval-option-warning"
+                className="size-3 shrink-0 text-amber-600 dark:text-amber-400"
+              />
+            )}
+          </button>
+        );
+      })}
       {note !== null && (
         <form
           className="flex items-center gap-1.5 pt-1.5 ps-9"
@@ -117,7 +170,7 @@ export function ApprovalChoices({ allowLabel, chatRule, onResolve }: ApprovalCho
               if (e.key !== "Escape") return;
               e.preventDefault();
               setNote(null);
-              rows.current[options.length - 1]?.focus();
+              rows.current[options.indexOf("decline")]?.focus();
             }}
             placeholder={msg("agent.approval.note_placeholder")}
             aria-label={msg("agent.approval.note_label")}

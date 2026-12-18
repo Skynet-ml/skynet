@@ -1,6 +1,20 @@
 import { afterEach, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import {
+import { registerHooks } from "node:module";
+import { FULL_TRANSLATION_LOCALES } from "../../../shared/lib/locale.ts";
+
+// intake.ts reads chat modes through the "@/" alias, which node cannot resolve alone.
+const chatModeUrl = new URL("../../../shared/lib/chat-mode.ts", import.meta.url).href;
+const messagesStub = `data:text/javascript,${encodeURIComponent("export const msg = (k) => k;")}`;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "@/shared/lib/chat-mode") return { shortCircuit: true, url: chatModeUrl };
+    if (specifier === "@/shared/lib/messages") return { shortCircuit: true, url: messagesStub };
+    return nextResolve(specifier, context);
+  },
+});
+
+const {
   INTAKE_PHASES,
   clearIntakeDraft,
   coerceSkipPhases,
@@ -17,8 +31,7 @@ import {
   resumeAfterLanguageSwitch,
   takeIntakeResume,
   writeIntakeDraft,
-} from "./intake.ts";
-import { FULL_TRANSLATION_LOCALES } from "../../../shared/lib/locale.ts";
+} = await import("./intake.ts");
 
 /** A Map-backed stand-in for the browser's sessionStorage. */
 function installStorage(): Map<string, string> {

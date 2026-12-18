@@ -817,6 +817,28 @@ export interface MessageMarkdownProps {
   tone?: "user-message";
   /** The reply is still streaming, so its half-typed tail gets repaired. */
   streaming?: boolean;
+  /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
+  headingLevelOffset?: number;
+}
+
+/** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
+function headingComponents(offset: number): Components {
+  const levels = [1, 2, 3, 4, 5, 6] as const;
+  return {
+    ...COMPONENTS,
+    ...Object.fromEntries(
+      levels.map((level) => {
+        const Tag = `h${level}` as const;
+        const Heading = ({
+          node: _node,
+          ...props
+        }: React.ComponentProps<typeof Tag> & ExtraProps) => (
+          <Tag dir="auto" {...props} aria-level={Math.min(level + offset, 6)} />
+        );
+        return [Tag, Heading];
+      }),
+    ),
+  };
 }
 
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
@@ -827,6 +849,7 @@ export function MessageMarkdown({
   allowLink,
   tone,
   streaming,
+  headingLevelOffset = 0,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
   const source = React.useMemo(() => {
@@ -872,30 +895,29 @@ export function MessageMarkdown({
     () => ({ clobberPrefix: `user-content-${footnoteId}-` }),
     [footnoteId],
   );
-  const components = React.useMemo<Components>(
-    () =>
-      allowLink
-        ? {
-            ...COMPONENTS,
-            a: ({ node: _node, ...props }) =>
-              props.href !== undefined && allowLink(props.href) ? (
-                <LinkRenderer {...props} />
-              ) : (
-                <>{props.children}</>
-              ),
-            // A surface that limits links limits remote images too: a click on one also
-            // sends a request to the host in its URL.
-            img: (props) =>
-              typeof props.src === "string" &&
-              (isInlineImageSrc(props.src) || allowLink(props.src)) ? (
-                renderImage(props)
-              ) : (
-                <span>{props.alt}</span>
-              ),
-          }
-        : COMPONENTS,
-    [allowLink],
-  );
+  const components = React.useMemo<Components>(() => {
+    const base = headingLevelOffset > 0 ? headingComponents(headingLevelOffset) : COMPONENTS;
+    return allowLink
+      ? {
+          ...base,
+          a: ({ node: _node, ...props }) =>
+            props.href !== undefined && allowLink(props.href) ? (
+              <LinkRenderer {...props} />
+            ) : (
+              <>{props.children}</>
+            ),
+          // A surface that limits links limits remote images too: a click on one also
+          // sends a request to the host in its URL.
+          img: (props) =>
+            typeof props.src === "string" &&
+            (isInlineImageSrc(props.src) || allowLink(props.src)) ? (
+              renderImage(props)
+            ) : (
+              <span>{props.alt}</span>
+            ),
+        }
+      : base;
+  }, [allowLink, headingLevelOffset]);
   return (
     <MarkdownContext.Provider value={ctx}>
       <ImageGalleryContext.Provider value={gallery}>

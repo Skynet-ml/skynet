@@ -19,13 +19,14 @@ client-owned and re-sent on every turn.
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import dspy
 
 from ...api.model_catalog import agent_model_id
 from ...config import settings
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, ChatMode
 from ...models import ModelConfig
 from .answer_options import normalize_options
 from .code import _build_agent_lm, _reply_language
@@ -41,9 +42,7 @@ INTAKE_MAX_TOKENS = 4000
 
 BILLING = ("platform", "byok")
 PRIVACY = ("allow", "no_training", "zdr")
-# Mirrors ``TrustMode`` in ``agents.generalist``; importing it would pull the
-# whole generalist agent into this module.
-TRUST_MODES = ("ask", "auto_safe", "yolo")
+CHAT_MODES = tuple(ChatMode)
 LEVELS = ("guided", "standard", "expert")
 
 # The privacy setting is stored as ``deny`` (see ``billing.data_policy``); the
@@ -67,11 +66,12 @@ _PHASE_BRIEFS = {
         "'Use the default' naming it, and set no privacy key when they pick it."
     ),
     "trust": (
-        "Learn how freely the assistant may change the wizard for the user: ask "
-        "(asks before every change), auto_safe (makes safe changes, asks for the "
-        "rest) or yolo (makes every change without asking). The default keeps the "
-        "current setting; end the options with 'Use the default' naming it, and set "
-        "no trust key when they pick it."
+        "Learn how freely the assistant may act for the user: supervised (asks "
+        "before commands and file changes), auto_accept_edits (makes edits, asks "
+        "before other actions), auto (approves routine actions, asks for the rest) "
+        "or full_access (acts without asking). The default keeps the current "
+        "setting (supervised for a new account); end the options with 'Use the "
+        "default' naming it, and set no trust key when they pick it."
     ),
 }
 
@@ -108,8 +108,8 @@ class IntakeInterviewTurnSig(dspy.Signature):
     In ``profile_patch_json`` extract every setting the user's own words
     settle so far, for ANY phase of the agenda, omitting keys you do not
     know: billing (platform | byok), byok_provider (one of
-    ``byok_providers``), privacy (allow | no_training | zdr), trust (ask | auto_safe | yolo),
-    level. Never ask the level and
+    ``byok_providers``), privacy (allow | no_training | zdr), trust (supervised |
+    auto_accept_edits | auto | full_access), level. Never ask the level and
     set it only when the user's own words clearly show it: 'guided' when
     they say they are new to machine learning, 'expert' when they name
     optimizers, data splits, metrics, or DSPy/GEPA settings; otherwise omit
@@ -151,7 +151,7 @@ def _truthy(value: Any) -> bool:
     return str(value or "").strip().lower() in {"true", "yes", "1"}
 
 
-def _enum(value: Any, allowed: Iterable[str], aliases: dict[str, str] | None = None) -> str | None:
+def _enum(value: Any, allowed: Iterable[str], aliases: Mapping[str, str] | None = None) -> str | None:
     """Coerce ``value`` onto an enum, tolerating case, spaces and known aliases.
 
     Args:
@@ -186,7 +186,7 @@ def validate_profile_patch(raw: Any, *, provider_slugs: Iterable[str]) -> dict[s
         "billing": lambda v: _enum(v, BILLING),
         "byok_provider": lambda v: v.strip().lower() if isinstance(v, str) and v.strip().lower() in slugs else None,
         "privacy": lambda v: _enum(v, PRIVACY, _PRIVACY_ALIASES),
-        "trust": lambda v: _enum(v, TRUST_MODES),
+        "trust": lambda v: _enum(v, CHAT_MODES, LEGACY_TRUST_MODES),
         "level": lambda v: _enum(v, LEVELS, _LEVEL_ALIASES),
     }
     patch: dict[str, Any] = {}

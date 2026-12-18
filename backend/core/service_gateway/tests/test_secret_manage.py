@@ -136,11 +136,11 @@ def test_delete_removes_only_the_users_own_secret(store: SavedSecretStore) -> No
 def test_the_trust_mode_gates_the_changes() -> None:
     """Ask mode asks for a change, Auto-review and Yolo do not, and reading never asks."""
     for name in (DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL):
-        assert _needs_approval(name, "ask")
-        assert not _needs_approval(name, "auto_safe")
-        assert not _needs_approval(name, "yolo")
+        assert _needs_approval(name, "supervised")
+        assert not _needs_approval(name, "auto")
+        assert not _needs_approval(name, "full_access")
         assert not chat_rule_allowed(name)
-    assert not _needs_approval(LIST_SAVED_SECRETS_TOOL, "ask")
+    assert not _needs_approval(LIST_SAVED_SECRETS_TOOL, "supervised")
 
 
 def test_secret_hosts_added_finds_only_a_new_host(store: SavedSecretStore) -> None:

@@ -17,7 +17,8 @@ from pydantic import BaseModel
 from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
-from ...local import git_access, host_cli
+from ...local import git_access
+from ...local.chat_providers import registry
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -100,16 +101,17 @@ def create_local_runtime_router() -> APIRouter:
 
     @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_models(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """List the models of the user's own signed-in ``claude`` and ``codex`` CLIs (SKY-1286).
+        """List the models of every host CLI chat provider installed on this Mac.
 
         Args:
             user: The signed-in local user.
 
         Returns:
-            ``{models: [{value, label, provider, reasoning_efforts}, ...]}``;
-            a CLI that is not installed or not signed in adds no rows.
+            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
+            grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
+            is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
         """
-        return {"models": await asyncio.to_thread(host_cli.host_cli_models)}
+        return {"models": await registry.host_cli_models()}
 
     @router.get("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_access(user: AuthenticatedUserDep) -> dict[str, Any]:

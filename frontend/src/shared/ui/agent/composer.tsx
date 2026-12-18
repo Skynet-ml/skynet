@@ -121,6 +121,8 @@ interface ComposerProps {
     model?: string | null;
     chatId?: string | null;
     fetcher?: SuggestFetcher;
+    /** A suggestion the agent sent itself (a local CLI's); it shows instead of a fetched one. */
+    provided?: string | null;
   };
   /** False hides the + attach button and turns off file paste. The upload
    *  and transcribe endpoints need sign-in, so public pages (the docs) opt out. */
@@ -316,6 +318,7 @@ export function Composer({
     model: suggest?.model,
     chatId: suggest?.chatId,
     fetcher: suggest?.fetcher,
+    provided: suggest?.provided,
     draft: value,
     streaming: Boolean(streaming),
     // A picker empties the draft for its filter; a suggestion there would
@@ -1034,6 +1037,7 @@ export function Composer({
           {!dictating ? (
             // `contents` keeps the layout; the box only catches hovers on skill tokens.
             <div
+              data-agent-composer=""
               className="contents"
               onPointerOver={skillHover.onPointerOver}
               onPointerOut={skillHover.onPointerOut}

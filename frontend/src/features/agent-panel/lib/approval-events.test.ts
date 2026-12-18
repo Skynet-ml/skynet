@@ -98,3 +98,15 @@ void test("'Approve anyway' clears the denial, so the header counts only calls t
   assert.equal(withAutoReviewDenied(approved, "missing", true), approved);
   assert.equal(withAutoReviewDenied(approved, "b", true), approved);
 });
+
+void test("an approval that the turn's end expired removes its card", () => {
+  const expired: string[] = [];
+  const handlers: GeneralistAgentHandlers = {
+    onApprovalExpired: (id) => expired.push(id),
+    onDone: () => {},
+    onError: () => {},
+  };
+  dispatchGeneralistEvent(handlers, "approval_expired", { id: "a", reason: "Turn ended." }, () => "unknown");
+  dispatchGeneralistEvent(handlers, "approval_expired", { reason: "no id" }, () => "unknown");
+  assert.deepEqual(expired, ["a"]);
+});

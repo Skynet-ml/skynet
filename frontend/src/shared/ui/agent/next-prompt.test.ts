@@ -6,6 +6,7 @@ import test from "node:test";
 import {
   buildSuggestPayload,
   loadSuggestion,
+  providedSuggestion,
   saveSuggestion,
   switchedSuggestion,
   SUGGEST_MAX_TURNS,
@@ -270,4 +271,16 @@ test("a new chat keeps its suggestion when its first turn gives it an id", () =>
   const shown = { signature: "s", text: "next step", dismissed: false };
   assert.deepEqual(switchedSuggestion(storage, { chat: null, state: shown }, "chat-new"), shown);
   assert.deepEqual(loadSuggestion(storage, "chat-new"), shown);
+});
+
+test("providedSuggestion shows the agent's own suggestion only on an empty, idle composer", () => {
+  const idle = { dismissed: "", draft: "", streaming: false, disabled: false };
+  assert.equal(providedSuggestion("  Run the tests ", idle), "Run the tests");
+  assert.equal(providedSuggestion("Run the tests", { ...idle, draft: "x" }), "");
+  assert.equal(providedSuggestion("Run the tests", { ...idle, streaming: true }), "");
+  assert.equal(providedSuggestion("Run the tests", { ...idle, disabled: true }), "");
+  assert.equal(providedSuggestion("Run the tests", { ...idle, dismissed: "Run the tests" }), "");
+  // A new suggestion after a dismissed one shows again.
+  assert.equal(providedSuggestion("Explain it", { ...idle, dismissed: "Run the tests" }), "Explain it");
+  assert.equal(providedSuggestion(null, idle), "");
 });

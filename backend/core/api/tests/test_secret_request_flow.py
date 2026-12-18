@@ -66,7 +66,7 @@ async def _run_card(events: list[dict[str, Any]], answer: Any, arguments: dict[s
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         secret_request_tool(),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),
@@ -128,7 +128,7 @@ def _stored_rows(store: _MemStore) -> str:
 
 def test_request_secret_always_waits_for_the_card() -> None:
     """The card shows in every trust mode, YOLO included."""
-    assert _needs_approval(SECRET_REQUEST_TOOL, "yolo") is True
+    assert _needs_approval(SECRET_REQUEST_TOOL, "full_access") is True
 
 
 async def test_saved_secret_value_reaches_no_agent_event_or_stored_turn(monkeypatch: pytest.MonkeyPatch) -> None:

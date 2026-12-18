@@ -123,7 +123,7 @@ async def _drive(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any]) -> _Scr
         wizard_state=WizardState(**state),
         chat_history=[],
         user_message="Look at the repository.",
-        trust_mode="auto_safe",
+        trust_mode="auto",
         registry=ApprovalRegistry(),
         emit=lambda _event: None,
         lm=lm,
