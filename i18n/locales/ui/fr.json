@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "Cette demande de connexion est incomplète. Reconnectez-vous dans l’app Mac.",
   "desktop_link.error.invalid_redirect": "Cette demande de connexion ne vient pas de l’app Mac, elle a donc été bloquée. Reconnectez-vous dans l’app Mac.",
   "desktop_link.error.invalid_scope": "L’app Mac a demandé un accès qui n’est pas disponible. Mettez à jour l’app Mac, puis réessayez.",
-  "desktop_link.error.too_many_links": "Votre compte est déjà connecté sur {limit} Mac, le maximum autorisé. Supprimez dans les Paramètres un Mac que vous n’utilisez plus, puis réessayez.",
   "desktop_link.error.rate_limit": "Trop de tentatives de connexion. Réessayez plus tard.",
   "desktop_link.error.generic": "La connexion a échoué. Réessayez.",
   "mcp_consent.page_title": "Connecter un agent IA",

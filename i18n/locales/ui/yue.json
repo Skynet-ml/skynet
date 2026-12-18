@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "呢個登入請求唔完整。請喺 Mac app 重新登入。",
   "desktop_link.error.invalid_redirect": "呢個登入請求唔係由 Mac app 發出，所以已經停咗。請喺 Mac app 重新登入。",
   "desktop_link.error.invalid_scope": "Mac app 要求嘅存取權限用唔到。請更新 Mac app，然後再試。",
-  "desktop_link.error.too_many_links": "你嘅帳戶已經喺 {limit} 部 Mac 登入咗，已經係上限。請喺設定移除一部唔再用嘅 Mac，然後再試。",
   "desktop_link.error.rate_limit": "登入嘗試太多次。請遲啲再試。",
   "desktop_link.error.generic": "登入唔成功。請再試。",
   "mcp_consent.page_title": "連接 AI 代理",
