@@ -36,7 +36,6 @@
   "welcome.start": "Get started",
   "signin.continue": "Continue in browser",
   "signin.hint": "Your browser opens skynetml.com. Sign in or create an account there.",
-  "signin.waiting": "Continue in your browser to sign in.",
   "signin.google": "Continue with Google",
   "signin.github": "Continue with GitHub",
   "signin.or": "OR",
