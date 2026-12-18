@@ -26,8 +26,10 @@ mac:
     - target: zip
       arch: [arm64]
   category: public.app-category.developer-tools
-  # "-" is an ad-hoc signature: no Apple Developer ID exists yet. Gatekeeper
-  # quarantines downloaded copies; README.md explains the xattr step.
+  # "-" is an ad-hoc signature, for local builds. Gatekeeper quarantines
+  # downloaded copies; README.md explains the xattr step. The release command
+  # (scripts/release-mac.mjs) passes the Developer ID from the keychain with
+  # -c.mac.identity, because the auto-update needs that signature (SKY-1303).
   identity: "-"
   hardenedRuntime: true
   gatekeeperAssess: false
@@ -38,14 +40,11 @@ mac:
   # plugins need, and the VMs would not start.
   signIgnore:
     - "/Contents/Resources/container/"
-  # The release job turns this on when the Apple secrets exist (.github/workflows/desktop.yml).
+  # The release command turns this on only when APPLE_KEYCHAIN_PROFILE names a
+  # notarytool keychain profile. The release job of .github/workflows/desktop.yml
+  # turns it on when the Apple secrets exist.
   notarize: false
   artifactName: ${productName}-${version}-${arch}.${ext}
 dmg:
   sign: false
   artifactName: ${productName}-${arch}.${ext}
-publish:
-  provider: github
-  owner: Skynet-ml
-  repo: skynet
-  releaseType: draft

@@ -67,6 +67,11 @@ dev:
 test-unit:
     cd backend && {{_dev}}pytest core/ tests/unit/ -v
 
+# Ship a Mac app update: build, sign, notarize, upload (desktop/README.md, "Shipping an update")
+[positional-arguments]
+desktop-release version *args:
+    cd desktop && npm ci && node scripts/release-mac.mjs "$@"
+
 # Requires running server + OPENAI_API_KEY
 test-integration:
     cd backend && {{_dev}}pytest tests/test_llm_integration.py -v

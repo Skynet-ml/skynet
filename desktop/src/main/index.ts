@@ -37,7 +37,7 @@ import {
   waitFor,
   type OnboardingState,
 } from "./supervisor";
-import { startUpdateCheck } from "./updater";
+import { startUpdater } from "./updater";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -1062,7 +1062,7 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
-    startUpdateCheck(log);
+    void startUpdater(log, resourcesDir);
   });
   app.on("window-all-closed", () => app.quit());
   app.on(
