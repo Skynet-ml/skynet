@@ -1,1 +1,1 @@
-export { DownloadsDialog, DownloadsPage } from "./components/downloads-page";
+export { DownloadsPage } from "./components/downloads-page";

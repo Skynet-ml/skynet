@@ -43,7 +43,26 @@ if (window.location.protocol === "file:") {
       if (connectorsListeners.size === 0) pendingConnectorsChange = change;
       for (const listener of connectorsListeners) listener(change);
     });
+    type UpdateStatus = "none" | "downloading" | "ready" | "installing";
+    type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
     contextBridge.exposeInMainWorld("skynetDesktop", {
+      updateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke("updates:status"),
+      installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),
+      onUpdateStatus: (listener: (status: UpdateStatus) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, status: UpdateStatus) => listener(status);
+        ipcRenderer.on("updates:status", handler);
+        return () => {
+          ipcRenderer.removeListener("updates:status", handler);
+        };
+      },
+      updateProgress: (): Promise<UpdateProgress | null> => ipcRenderer.invoke("updates:progress"),
+      onUpdateProgress: (listener: (progress: UpdateProgress | null) => void): (() => void) => {
+        const handler = (_event: IpcRendererEvent, progress: UpdateProgress | null) => listener(progress);
+        ipcRenderer.on("updates:progress", handler);
+        return () => {
+          ipcRenderer.removeListener("updates:progress", handler);
+        };
+      },
       pickFolder: (): Promise<string | null> => ipcRenderer.invoke("folders:pick"),
       createFolder: (name: string): Promise<string | null> => ipcRenderer.invoke("folders:create", name),
       signedOut: (): Promise<void> => ipcRenderer.invoke("account:signed-out"),

@@ -1,6 +1,7 @@
 import { DownloadsPage } from "@/features/downloads";
 import type { Metadata } from "next";
 import { cookies, headers } from "next/headers";
+import { notFound } from "next/navigation";
 import {
   DEFAULT_LOCALE,
   LEGACY_LOCALE_COOKIE,
@@ -12,6 +13,7 @@ import {
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { formatTemplate } from "@/shared/lib/i18n";
 import { APP_NAME } from "@/shared/lib/brand";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 
 const OG_LOCALES = {
   en: "en_US",
@@ -66,5 +68,7 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default function DownloadPage() {
+  // The Mac app updates itself, so it has no Downloads page (SKY-1304).
+  if (isLocalMode()) notFound();
   return <DownloadsPage />;
 }

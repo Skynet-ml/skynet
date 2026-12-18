@@ -34,7 +34,8 @@ headersModule.exports = {
 headersModule.loaded = true;
 jiti.cache[headersId] = headersModule;
 
-const { generateMetadata } = await jiti.import<{
+const { default: DownloadPage, generateMetadata } = await jiti.import<{
+  default: () => React.ReactElement;
   generateMetadata: () => Promise<Metadata>;
 }>(path.join(frontend, "src/app/download/page.tsx"));
 
@@ -98,5 +99,15 @@ void test("Downloads metadata falls back to Accept-Language and then English wit
     }
   } finally {
     Object.assign(request, previous);
+  }
+});
+
+void test("the Mac app has no Downloads page: /download is 404 in local mode (SKY-1304)", () => {
+  assert.ok(DownloadPage());
+  process.env.APP_LOCAL_MODE = "1";
+  try {
+    assert.throws(() => DownloadPage(), (err: { digest?: string }) => String(err.digest).endsWith(";404"));
+  } finally {
+    delete process.env.APP_LOCAL_MODE;
   }
 });

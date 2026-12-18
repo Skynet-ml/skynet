@@ -1,13 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const setFeedURL = vi.fn();
 const checkForUpdates = vi.fn();
+const quitAndInstall = vi.fn();
+const onUpdater = vi.fn<(event: string, handler: (...args: unknown[]) => void) => void>();
+const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
 
 vi.mock("electron", () => ({
   app: { isPackaged: true, name: "Skynet", getVersion: () => "1.2.3" },
-  autoUpdater: { setFeedURL, checkForUpdates, on: vi.fn() },
+  autoUpdater: { setFeedURL, checkForUpdates, quitAndInstall, on: onUpdater },
   dialog: { showMessageBox: vi.fn() },
   Menu: { buildFromTemplate: vi.fn(), setApplicationMenu: vi.fn() },
+  net: { fetch: (url: string, init?: RequestInit) => fetchMock(url, init) },
 }));
 
 vi.mock("node:child_process", () => ({
@@ -15,17 +22,183 @@ vi.mock("node:child_process", () => ({
     done(null, "", "TeamIdentifier=ABCDE12345\n"),
 }));
 
-const { startUpdater } = await import("../src/main/updater");
+const { currentUpdateProgress, currentUpdateStatus, downloadZip, handleUpdateIpc, installUpdate, onUpdateProgress, removeUpdateDownload, startUpdater } =
+  await import("../src/main/updater");
+
+const hostedFeed = `/api/desktop/darwin/${process.arch}/squirrel/update?version=1.2.3`;
+const zipUrl = "https://updates.example.test/Skynet-1.2.4.zip";
+
+/** A body that sends `chunks` chunks of 100 bytes, and then ends only when `end` is true. */
+function chunkedBody(chunks: number, end = true): ReadableStream<Uint8Array> {
+  let sent = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent < chunks) {
+        sent += 1;
+        controller.enqueue(new Uint8Array(100));
+      } else if (end) {
+        controller.close();
+      } else {
+        return new Promise(() => {});
+      }
+    },
+  });
+}
+
+/** Answer the feed with a newer build, and the zip with `zip`. */
+function serveUpdate(zip: () => Response): void {
+  fetchMock.mockImplementation(async (url) =>
+    url.includes(hostedFeed) ? Response.json({ url: zipUrl, name: "1.2.4" }) : zip(),
+  );
+}
+
+/** The handler that the last startUpdater registered for an autoUpdater event. */
+function updaterHandler(event: string): (...args: unknown[]) => void {
+  const call = onUpdater.mock.calls.findLast(([name]) => name === event);
+  if (!call) throw new Error(`no ${event} handler`);
+  return call[1];
+}
+
+/** Start the updater, wait until Squirrel gets the loopback feed, and return the feed URL and temp folder. */
+async function downloadToSquirrel(): Promise<{ feed: string; dir: string }> {
+  const mkdtemp = vi.spyOn(fs, "mkdtempSync");
+  vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+  serveUpdate(() => new Response(new Uint8Array(1000), { headers: { "content-length": "1000" } }));
+  await startUpdater(() => {}, "/nonexistent-resources");
+  await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+  const dir = String(mkdtemp.mock.results[0].value);
+  mkdtemp.mockRestore();
+  return { feed: setFeedURL.mock.calls[0][0].url as string, dir };
+}
+
+describe("downloadZip", () => {
+  it("fails when no byte arrives for the idle time", async () => {
+    fetchMock.mockResolvedValueOnce(new Response(chunkedBody(1, false)));
+    const file = `${fs.mkdtempSync(path.join(os.tmpdir(), "skynet-zip-test-"))}/update.zip`;
+    await expect(downloadZip(zipUrl, file, () => {}, 50)).rejects.toThrow("the download stalled");
+    fs.rmSync(path.dirname(file), { recursive: true, force: true });
+  });
+});
 
 describe("startUpdater", () => {
-  it("uses Squirrel's default server type, which reads 204 as no update", async () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.clearAllMocks();
+  });
+
+  it("installs nothing while no update is ready", () => {
+    installUpdate();
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(currentUpdateStatus()).toBe("none");
+  });
+
+  it("reads the hosted feed itself, and HTTP 204 means no update", async () => {
     vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     await startUpdater(() => {}, "/nonexistent-resources");
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls[0][0]).toContain(hostedFeed);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setFeedURL).not.toHaveBeenCalled();
+    expect(checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  it("downloads a newer build, then gives Squirrel only the loopback feed", async () => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    const zip = new Uint8Array(1000);
+    fetchMock.mockImplementation(async (url) =>
+      url.includes(hostedFeed)
+        ? Response.json({ url: "https://updates.example.test/Skynet-1.2.4.zip", name: "1.2.4" })
+        : new Response(zip, { headers: { "content-length": String(zip.length) } }),
+    );
+    await startUpdater(() => {}, "/nonexistent-resources");
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining(hostedFeed),
+      "https://updates.example.test/Skynet-1.2.4.zip",
+    ]);
     expect(setFeedURL).toHaveBeenCalledTimes(1);
     const [options] = setFeedURL.mock.calls[0];
-    expect(options).toEqual({ url: expect.stringContaining(`/api/desktop/darwin/${process.arch}/squirrel/update?version=1.2.3`) });
+    expect(options).toEqual({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/feed$/) });
     expect(options).not.toHaveProperty("serverType");
-    expect(checkForUpdates).toHaveBeenCalledTimes(1);
-    vi.unstubAllEnvs();
+  });
+
+  it("always sends the last progress, also inside the throttle interval", async () => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    const sent = vi.fn();
+    onUpdateProgress(sent);
+    serveUpdate(() => new Response(chunkedBody(5), { headers: { "content-length": "500" } }));
+    await startUpdater(() => {}, "/nonexistent-resources");
+    await vi.waitFor(() => expect(checkForUpdates).toHaveBeenCalledTimes(1));
+    expect(sent.mock.calls.length).toBeLessThan(6);
+    expect(sent).toHaveBeenLastCalledWith({ received: 500, total: 500, secondsLeft: null });
+    onUpdateProgress(() => {});
+  });
+
+  it("a failed download hides the button and removes the temp folder", async () => {
+    vi.stubEnv("SKYNET_DESKTOP_NO_UPDATE", "");
+    const mkdtemp = vi.spyOn(fs, "mkdtempSync");
+    serveUpdate(() => new Response(null, { status: 500 }));
+    await startUpdater(() => {}, "/nonexistent-resources");
+    await vi.waitFor(() => expect(mkdtemp).toHaveBeenCalledTimes(1));
+    const dir = String(mkdtemp.mock.results[0].value);
+    mkdtemp.mockRestore();
+    await vi.waitFor(() => expect(fs.existsSync(dir)).toBe(false));
+    expect(currentUpdateStatus()).toBe("none");
+    expect(currentUpdateProgress()).toBeNull();
+    expect(checkForUpdates).not.toHaveBeenCalled();
+  });
+
+  it("a Squirrel error closes the loopback server and removes the temp folder", async () => {
+    const { feed, dir } = await downloadToSquirrel();
+    expect((await fetch(feed)).status).toBe(200);
+    expect(currentUpdateStatus()).toBe("downloading");
+    updaterHandler("error")(new Error("signature check failed"));
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(currentUpdateStatus()).toBe("none");
+    await expect(fetch(feed)).rejects.toThrow();
+  });
+
+  it("update-downloaded makes the update ready, cleans up, and the button installs it", async () => {
+    const { feed, dir } = await downloadToSquirrel();
+    updaterHandler("update-downloaded")({}, "", "1.2.4");
+    expect(currentUpdateStatus()).toBe("ready");
+    expect(fs.existsSync(dir)).toBe(false);
+    await expect(fetch(feed)).rejects.toThrow();
+    installUpdate();
+    expect(quitAndInstall).toHaveBeenCalledTimes(1);
+    expect(currentUpdateStatus()).toBe("installing");
+  });
+
+  it("update-not-available resets the state, so the hourly check runs again", async () => {
+    const { feed, dir } = await downloadToSquirrel();
+    updaterHandler("update-not-available")();
+    expect(currentUpdateStatus()).toBe("none");
+    expect(fs.existsSync(dir)).toBe(false);
+    await expect(fetch(feed)).rejects.toThrow();
+  });
+
+  it("a quit during the download removes the temp folder", async () => {
+    const { dir } = await downloadToSquirrel();
+    removeUpdateDownload();
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("only the app page reads the update state or starts the install", async () => {
+    await downloadToSquirrel();
+    updaterHandler("update-downloaded")({}, "", "1.2.4");
+    const handlers = new Map<string, (event: unknown) => unknown>();
+    const ipc = { handle: (channel: string, fn: (event: unknown) => unknown) => void handlers.set(channel, fn) };
+    const page = {};
+    handleUpdateIpc(ipc as never, (event) => event === page);
+    const call = (channel: string, event: unknown) => handlers.get(channel)?.(event);
+    const other = {};
+    expect(call("updates:status", other)).toBe("none");
+    expect(call("updates:progress", other)).toBeNull();
+    call("updates:install", other);
+    expect(quitAndInstall).not.toHaveBeenCalled();
+    expect(call("updates:status", page)).toBe("ready");
+    call("updates:install", page);
+    expect(quitAndInstall).toHaveBeenCalledTimes(1);
   });
 });

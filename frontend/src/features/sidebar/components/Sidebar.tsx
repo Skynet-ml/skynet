@@ -68,6 +68,7 @@ import {
   useHostedRetry,
 } from "@/features/sidebar";
 import { AccountMenu } from "@/shared/layout/account-menu";
+import { UpdateButton } from "@/shared/layout/update-button";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
@@ -867,10 +868,17 @@ export function Sidebar() {
           {/* The Mac's own data has no storage budget (SKY-1187). */}
           {(!isLocalMode() || web) && <StorageMeter collapsed={isCollapsed} />}
           <div
-            className={cn("py-2", isCollapsed ? "flex justify-center px-2" : "px-2")}
+            className={cn(
+              "py-2",
+              isCollapsed ? "flex flex-col items-center gap-2 px-2" : "flex items-center gap-1 px-2",
+            )}
             data-setup="account"
           >
-            <AccountMenu collapsed={isCollapsed} />
+            <div className={isCollapsed ? "contents" : "min-w-0 flex-1"}>
+              <AccountMenu collapsed={isCollapsed} />
+            </div>
+            {/* The Mac app's update control sits at the end of the account row, as in Codex. */}
+            <UpdateButton tooltipSide={isCollapsed ? tooltipSide : "top"} />
           </div>
         </div>
       </div>
