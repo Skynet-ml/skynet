@@ -1,0 +1,204 @@
+"""Tests for the Mac app update feed (SKY-1303)."""
+
+from __future__ import annotations
+
+import io
+import json
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.api.routers.desktop_updates import create_desktop_updates_router
+from core.config import settings
+
+BUCKET = "skynet-staging-desktop-releases"
+FEED = "/api/desktop/darwin/{arch}/squirrel/update"
+
+
+class NoSuchKeyError(Exception):
+    """Stand-in for botocore's ClientError with the NoSuchKey code."""
+
+    response = {"Error": {"Code": "NoSuchKey"}}
+
+
+class FakeS3:
+    """In-memory S3 client with the two calls the feed makes."""
+
+    def __init__(self, objects: dict[str, bytes] | None = None) -> None:
+        """Hold the objects of the releases bucket.
+
+        Args:
+            objects: Object bytes by key.
+        """
+        self.objects = objects or {}
+        self.reads = 0
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:  # noqa: N803 - boto3 argument names
+        """Return one object, or raise like S3 for a missing key.
+
+        Args:
+            Bucket: The bucket name.
+            Key: The object key.
+
+        Returns:
+            The response with a readable ``Body``.
+        """
+        assert Bucket == BUCKET
+        self.reads += 1
+        if Key not in self.objects:
+            raise NoSuchKeyError(Key)
+        return {"Body": io.BytesIO(self.objects[Key])}
+
+    def generate_presigned_url(self, operation: str, Params: dict[str, str], ExpiresIn: int) -> str:  # noqa: N803
+        """Return a fake signed link that names the object and its lifetime.
+
+        Args:
+            operation: The S3 operation.
+            Params: The bucket and key.
+            ExpiresIn: The link lifetime in seconds.
+
+        Returns:
+            The fake link.
+        """
+        assert operation == "get_object"
+        return f"https://s3.example/{Params['Bucket']}/{Params['Key']}?expires={ExpiresIn}"
+
+
+def _manifest(version: str = "1.2.0", **extra: Any) -> bytes:
+    """Encode a release manifest.
+
+    Args:
+        version: The released version.
+        **extra: Fields that replace the defaults.
+
+    Returns:
+        The manifest JSON bytes.
+    """
+    body = {
+        "version": version,
+        "key": f"darwin/arm64/Skynet-{version}-arm64.zip",
+        "notes": "Faster startup.",
+        "pub_date": "2026-12-18T10:00:00Z",
+        "sha512": "abc",
+    }
+    body.update(extra)
+    return json.dumps(body).encode()
+
+
+@pytest.fixture
+def bucket(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point the feed at the test releases bucket."""
+    monkeypatch.setattr(settings, "desktop_releases_bucket", BUCKET)
+
+
+def _client(s3: FakeS3) -> TestClient:
+    """Build a test client for an app with only the feed router.
+
+    Args:
+        s3: The fake S3 client.
+
+    Returns:
+        The test client.
+    """
+    app = FastAPI()
+    app.include_router(create_desktop_updates_router(client=s3))
+    return TestClient(app)
+
+
+def _get(s3: FakeS3, version: str, arch: str = "arm64") -> Any:
+    """Ask the feed for an update.
+
+    Args:
+        s3: The fake S3 client.
+        version: The version of the running app.
+        arch: The architecture of the running app.
+
+    Returns:
+        The HTTP response.
+    """
+    return _client(s3).get(FEED.format(arch=arch), params={"version": version})
+
+
+@pytest.mark.usefixtures("bucket")
+def test_no_manifest_means_no_update() -> None:
+    """Before the first release the feed answers 204."""
+    assert _get(FakeS3(), "0.1.0").status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+def test_older_app_gets_the_newer_build() -> None:
+    """An app older than the manifest gets a signed link to the zip."""
+    response = _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), "1.1.9")
+    assert response.status_code == 200
+    assert response.json() == {
+        "url": f"https://s3.example/{BUCKET}/darwin/arm64/Skynet-1.2.0-arm64.zip?expires=900",
+        "name": "1.2.0",
+        "notes": "Faster startup.",
+        "pub_date": "2026-12-18T10:00:00Z",
+    }
+
+
+@pytest.mark.usefixtures("bucket")
+def test_versions_compare_as_numbers() -> None:
+    """1.10.0 is newer than 1.9.0, though it sorts lower as text."""
+    assert _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.10.0")}), "1.9.0").status_code == 200
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(("running", "status"), [("1.1.9", 200), ("1.2.0", 204)])
+def test_feed_answers_are_not_cached(running: str, status: int) -> None:
+    """Both answers say no-store, so Squirrel's URL cache never hides a new release."""
+    response = _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), running)
+    assert response.status_code == status
+    assert response.headers["cache-control"] == "no-store"
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize("running", ["1.2.0", "1.2.1", "2.0.0"])
+def test_same_or_newer_app_gets_no_update(running: str) -> None:
+    """An app on the released version or newer gets 204."""
+    assert _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), running).status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize("version", ["", "1.2", "1.2.3-beta.1", "v1.2.3", "1.2.3.4", "../1.2.3"])
+def test_bad_version_is_refused(version: str) -> None:
+    """A version that is not plain MAJOR.MINOR.PATCH gets 422."""
+    assert _get(FakeS3(), version).status_code == 422
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize("arch", ["universal", "ia32", "..", "ARM64"])
+def test_bad_arch_is_refused(arch: str) -> None:
+    """Only arm64 and x64 have a feed."""
+    assert _get(FakeS3(), "1.0.0", arch=arch).status_code in (404, 422)
+
+
+def test_unset_bucket_means_no_update(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a releases bucket the feed answers 204 and reads nothing."""
+    monkeypatch.setattr(settings, "desktop_releases_bucket", "")
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("9.0.0")})
+    assert _get(s3, "0.1.0").status_code == 204
+    assert s3.reads == 0
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(
+    "body",
+    [b"not json", b"[]", _manifest("1.2"), _manifest("9.0.0", key=""), _manifest("9.0.0", key=None)],
+)
+def test_malformed_manifest_means_no_update(body: bytes) -> None:
+    """A broken manifest never sends the app a bad link."""
+    assert _get(FakeS3({"darwin/arm64/latest.json": body}), "0.1.0").status_code == 204
+
+
+@pytest.mark.usefixtures("bucket")
+def test_manifest_is_cached() -> None:
+    """Repeated checks within the cache time read the manifest once."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")})
+    client = _client(s3)
+    for _ in range(3):
+        assert client.get(FEED.format(arch="arm64"), params={"version": "1.0.0"}).status_code == 200
+    assert s3.reads == 1

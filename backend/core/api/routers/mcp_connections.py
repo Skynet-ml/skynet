@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError, McpToolsBroker
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
+    CLIENT_MAC_STAGING,
     CLIENT_WEB,
     DEFAULT_MODE_KEY,
     KIND_DATASET,
@@ -85,14 +86,19 @@ from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
 from ..token_hashing import DESKTOP_TOKEN_PREFIX
 
-_MAC_CALLBACK_URL = "skynet://connectors/callback"
+# Each Mac app has its own URL scheme, so the result goes to the app that started
+# the sign-in when the release and the staging app are both installed (SKY-1303).
+_MAC_CALLBACK_URLS = {
+    CLIENT_MAC: "skynet://connectors/callback",
+    CLIENT_MAC_STAGING: "skynet-staging://connectors/callback",
+}
 _AUTHORIZED = "authorized"
 # These failures mean the user must sign in again before the server answers.
 _NEEDS_AUTH_CODES = frozenset(
     {"mcp_connection.not_connected", "mcp_connection.reauth_required", "mcp_connection.vault_key_changed"}
 )
 
-ClientApp = Literal["web", "mac"]
+ClientApp = Literal["web", "mac", "mac-staging"]
 ToolApproval = Literal["auto", "prompt", "approve"]
 ToolName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 # A service account key or a private key in PEM is a few kilobytes.
@@ -306,7 +312,7 @@ def _start(
         url: MCP server URL.
         preset: Preset name, or ``None`` for a URL the user typed.
         title: Name the clients show, or ``None`` for the default.
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
 
     Returns:
         The connection and the authorization URL, or no URL when the server needs no sign-in.
@@ -403,7 +409,7 @@ def _start_dataset(user: AuthenticatedUser, request: Request, provider: str, cli
         user: The caller.
         request: Incoming request, for the provider callback URL.
         provider: Dataset provider slug.
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
 
     Returns:
         The pending connection and the provider's authorization URL.
@@ -496,15 +502,16 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
     token or the server's own error text.
 
     Args:
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
         status: ``authorized`` or ``failed``.
         **params: ``connection`` and ``handle``, or ``error`` with an i18n key and an optional ``connection``.
 
     Returns:
         A 303 redirect to the web app's connectors settings or to the Mac app.
     """
-    if client == CLIENT_MAC:
-        return RedirectResponse(f"{_MAC_CALLBACK_URL}?{urlencode({'status': status, **params})}", status_code=303)
+    mac_callback = _MAC_CALLBACK_URLS.get(client)
+    if mac_callback:
+        return RedirectResponse(f"{mac_callback}?{urlencode({'status': status, **params})}", status_code=303)
     # The handle goes in the fragment, which the browser sends to no server and no log.
     handle = params.pop("handle", None)
     query = urlencode({"settings": "connectors", "mcp": status, **params})
@@ -521,7 +528,7 @@ def end_sign_in(
     registered callback both end here.
 
     Args:
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
         code: Authorization code.
         state: The state from the start step.
         iss: The RFC 9207 issuer of the code, when the server sends one.

@@ -108,6 +108,9 @@ _MAX_TOOL_NAME = 128
 # The app that started a sign-in, so the callback sends the browser back to it.
 CLIENT_WEB = "web"
 CLIENT_MAC = "mac"
+# The staging Mac app has its own URL scheme, so it runs beside the release app (SKY-1303).
+CLIENT_MAC_STAGING = "mac-staging"
+CLIENTS = (CLIENT_WEB, CLIENT_MAC, CLIENT_MAC_STAGING)
 
 NAME_PATTERN = re.compile(r"^[a-z][a-z0-9_-]{0,39}$")
 _STATE_TTL = timedelta(minutes=10)
@@ -1056,7 +1059,7 @@ def start_connection(
         redirect_uri: Skynet's OAuth callback URL.
         preset: Preset the user picked, or ``None`` for a URL they typed.
         title: Name the management UI shows; defaults to the preset title or the name.
-        client: ``web`` or ``mac``: the app the callback sends the browser back to.
+        client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
 
     Returns:
         The authorization URL for the browser, or ``None`` when the server needs no sign-in.
@@ -1071,7 +1074,7 @@ def start_connection(
     """
     validate_name(name)
     _validate_server_url(server_url)
-    if client not in (CLIENT_WEB, CLIENT_MAC):
+    if client not in CLIENTS:
         raise McpOAuthError("mcp_connection.invalid_request", 422)
     if preset is not None:
         entry = PRESETS.get(preset)
@@ -1229,7 +1232,7 @@ def start_dataset_connection(
         provider: Dataset provider slug; it is also the connection name.
         state: The encrypted state of the provider authorize URL.
         title: Name the clients show for a new connection.
-        client: ``web`` or ``mac``: the app the callback sends the browser back to.
+        client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
         verifier: The PKCE verifier inside ``state``, for the token request at finish.
         redirect_uri: The registered callback URL inside ``state``.
 
@@ -1241,7 +1244,7 @@ def start_dataset_connection(
             when a connection of another server holds the provider's name.
     """
     validate_name(provider)
-    if client not in (CLIENT_WEB, CLIENT_MAC):
+    if client not in CLIENTS:
         raise McpOAuthError("mcp_connection.invalid_request", 422)
     now = datetime.now(UTC)
     with Session(_db()) as session:
@@ -1379,9 +1382,12 @@ def callback_client(state: str) -> str:
         state: The ``state`` value from the callback, which may be unknown or forged.
 
     Returns:
-        ``mac`` for a Mac sign-in, else ``web``.
+        ``mac`` or ``mac-staging`` for a sign-in of that Mac app, else ``web``.
     """
-    return CLIENT_MAC if state.startswith(f"{CLIENT_MAC}.") else CLIENT_WEB
+    for client in (CLIENT_MAC, CLIENT_MAC_STAGING):
+        if state.startswith(f"{client}."):
+            return client
+    return CLIENT_WEB
 
 
 def _handle_hash(handle: str) -> str:

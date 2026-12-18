@@ -68,6 +68,9 @@ REFRESH_REUSE_GRACE = timedelta(seconds=30)
 LOW_BALANCE_CENTS = 50
 
 APP_REDIRECT = "skynet://link/callback"
+# The staging Mac app has its own URL scheme, so a link goes back to the app
+# that asked for it when both apps are installed (SKY-1303).
+APP_REDIRECTS = frozenset({APP_REDIRECT, "skynet-staging://link/callback"})
 
 # SHA-256 hex of the Mac's hardware id (SKY-1302). Older Mac apps send none.
 _DEVICE_HASH_PATTERN = r"^[0-9a-f]{64}$"
@@ -80,7 +83,7 @@ BalanceDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("balance:
 
 # Consent-page request; sent with the browser session JWT.
 class LinkAuthorizeRequest(BaseModel):
-    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// callback.")
+    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// or skynet-staging:// callback.")
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
@@ -193,7 +196,7 @@ def _canonical_scopes(raw: str) -> str:
 
 
 def _check_redirect(redirect_uri: str) -> None:
-    """Accept only the Mac app's ``skynet://`` callback.
+    """Accept only a Mac app's ``skynet://`` or ``skynet-staging://`` link callback.
 
     Args:
         redirect_uri: Redirect URI from the request.
@@ -201,7 +204,7 @@ def _check_redirect(redirect_uri: str) -> None:
     Raises:
         DomainError: 400 ``desktop.invalid_redirect`` for any other value.
     """
-    if redirect_uri != APP_REDIRECT:
+    if redirect_uri not in APP_REDIRECTS:
         raise DomainError("desktop.invalid_redirect", status=400)
 
 

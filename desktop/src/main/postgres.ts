@@ -13,13 +13,26 @@ export const PG_VOLUME = "skynet-local-pgdata";
 /** A new ext4 volume holds lost+found, and initdb refuses a non-empty directory, so the data lives one level down. */
 export const PGDATA = "/var/lib/postgresql/data/pgdata";
 
+/** "-staging" in the Skynet Staging app, so it never stops or reads the production app's Postgres (SKY-1303). */
+let nameSuffix = "";
+
+/** Use the Postgres container and volume names of the staging app or of the production app. */
+export function usePostgresNames(staging: boolean): void {
+  nameSuffix = staging ? "-staging" : "";
+}
+
+/** The Postgres container in the container system. */
+export function pgContainer(): string {
+  return `${PG_CONTAINER}${nameSuffix}`;
+}
+
 /**
- * The Postgres volume: PG_VOLUME, or SKYNET_DESKTOP_PG_VOLUME for test runs
+ * The Postgres volume: PG_VOLUME (with the staging suffix), or SKYNET_DESKTOP_PG_VOLUME for test runs
  * that must not touch the real data. Only a plain volume name is accepted,
  * because a path would make `run -v` bind-mount a host folder.
  */
 export function pgVolume(env: NodeJS.ProcessEnv = process.env): string {
-  const name = env.SKYNET_DESKTOP_PG_VOLUME || PG_VOLUME;
+  const name = env.SKYNET_DESKTOP_PG_VOLUME || `${PG_VOLUME}${nameSuffix}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(name)) throw new Error(`SKYNET_DESKTOP_PG_VOLUME is not a Docker volume name: ${name}`);
   return name;
 }
@@ -76,7 +89,7 @@ export function databaseUrl(password: string, socketDir: string): string {
  * empty, which is why the password step below runs on every start.
  */
 export async function startPostgres(ctx: RuntimeCtx, socketDir: string, password: string): Promise<void> {
-  await runCommand(ctx.bin, ["delete", "--force", PG_CONTAINER], { env: ctx.env, timeoutMs: 60_000 });
+  await runCommand(ctx.bin, ["delete", "--force", pgContainer()], { env: ctx.env, timeoutMs: 60_000 });
   const socket = path.join(socketDir, PG_SOCKET);
   fs.rmSync(socket, { force: true });
   const run = await runCommand(
@@ -86,7 +99,7 @@ export async function startPostgres(ctx: RuntimeCtx, socketDir: string, password
       "-d",
       "--rm",
       "--name",
-      PG_CONTAINER,
+      pgContainer(),
       "--publish-socket",
       `${socket}:${PG_VM_SOCKET}`,
       "-v",
@@ -108,7 +121,7 @@ export async function startPostgres(ctx: RuntimeCtx, socketDir: string, password
   await waitFor(
     "Postgres",
     async () => {
-      const res = await runCommand(ctx.bin, ["exec", PG_CONTAINER, "pg_isready", "-U", PG_USER, "-d", PG_DB], {
+      const res = await runCommand(ctx.bin, ["exec", pgContainer(), "pg_isready", "-U", PG_USER, "-d", PG_DB], {
         env: ctx.env,
         timeoutMs: 10_000,
       });
@@ -150,11 +163,11 @@ export const PG_PASSWORD_VAR = "SKYNET_PG_PASSWORD";
  */
 export function setPasswordArgs(): string[] {
   const script = `printf '%s\\n' '\\getenv pw ${PG_PASSWORD_VAR}' "ALTER ROLE CURRENT_USER PASSWORD :'pw';" | psql -X -q -v ON_ERROR_STOP=1 -U ${PG_USER} -d ${PG_DB}`;
-  return ["exec", "-e", PG_PASSWORD_VAR, PG_CONTAINER, "sh", "-c", script];
+  return ["exec", "-e", PG_PASSWORD_VAR, pgContainer(), "sh", "-c", script];
 }
 
 export async function stopPostgres(ctx: RuntimeCtx): Promise<void> {
-  await stopContainer(ctx, PG_CONTAINER);
+  await stopContainer(ctx, pgContainer());
 }
 
 // ---------------------------------------------------------------------------
@@ -370,7 +383,7 @@ async function dumpFromDocker(docker: DockerCtx, dumpDir: string): Promise<strin
 
 /** Restore a dump into the running Postgres VM. */
 async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<void> {
-  const copy = await runCommand(ctx.bin, ["copy", dumpFile, `${PG_CONTAINER}:/tmp/${DUMP_NAME}`], {
+  const copy = await runCommand(ctx.bin, ["copy", dumpFile, `${pgContainer()}:/tmp/${DUMP_NAME}`], {
     env: ctx.env,
     timeoutMs: 30 * 60_000,
   });
@@ -379,7 +392,7 @@ async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<void> {
     ctx.bin,
     [
       "exec",
-      PG_CONTAINER,
+      pgContainer(),
       "pg_restore",
       "--no-owner",
       "--clean",
@@ -395,18 +408,18 @@ async function restoreDump(ctx: RuntimeCtx, dumpFile: string): Promise<void> {
     { env: ctx.env, timeoutMs: 30 * 60_000 },
   );
   if (restore.code !== 0) throw new Error(`pg_restore of the old database failed: ${lastLine(restore.stderr || restore.stdout)}`);
-  await runCommand(ctx.bin, ["exec", PG_CONTAINER, "rm", "-f", `/tmp/${DUMP_NAME}`], { env: ctx.env, timeoutMs: 30_000 });
+  await runCommand(ctx.bin, ["exec", pgContainer(), "rm", "-f", `/tmp/${DUMP_NAME}`], { env: ctx.env, timeoutMs: 30_000 });
 }
 
 /** Dump the running Postgres VM's database to `file` (mode 0600). */
 async function backupDatabase(ctx: RuntimeCtx, file: string): Promise<void> {
-  const dump = await runCommand(ctx.bin, ["exec", PG_CONTAINER, "pg_dump", "-U", PG_USER, "-d", PG_DB, "-Fc", "-f", `/tmp/${BACKUP_NAME}`], {
+  const dump = await runCommand(ctx.bin, ["exec", pgContainer(), "pg_dump", "-U", PG_USER, "-d", PG_DB, "-Fc", "-f", `/tmp/${BACKUP_NAME}`], {
     env: ctx.env,
     timeoutMs: 30 * 60_000,
   });
   if (dump.code !== 0) throw new Error(`pg_dump of the current database failed: ${lastLine(dump.stderr || dump.stdout)}`);
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const copy = await runCommand(ctx.bin, ["copy", `${PG_CONTAINER}:/tmp/${BACKUP_NAME}`, file], { env: ctx.env, timeoutMs: 30 * 60_000 });
+  const copy = await runCommand(ctx.bin, ["copy", `${pgContainer()}:/tmp/${BACKUP_NAME}`, file], { env: ctx.env, timeoutMs: 30 * 60_000 });
   if (copy.code !== 0 || !fs.existsSync(file)) throw new Error(`container copy of the backup failed: ${lastLine(copy.stderr || copy.stdout)}`);
   fs.chmodSync(file, 0o600);
   // The volume is deleted next, so the backup must be on disk, not only in the page cache.
@@ -418,12 +431,12 @@ async function backupDatabase(ctx: RuntimeCtx, file: string): Promise<void> {
     fs.closeSync(fd);
   }
   syncDir(path.dirname(file));
-  await runCommand(ctx.bin, ["exec", PG_CONTAINER, "rm", "-f", `/tmp/${BACKUP_NAME}`], { env: ctx.env, timeoutMs: 30_000 });
+  await runCommand(ctx.bin, ["exec", pgContainer(), "rm", "-f", `/tmp/${BACKUP_NAME}`], { env: ctx.env, timeoutMs: 30_000 });
 }
 
 /** Delete the Postgres VM and its volume. Throws when the volume stays. */
 async function dropVolume(ctx: RuntimeCtx, volume: string): Promise<void> {
-  await runCommand(ctx.bin, ["delete", "--force", PG_CONTAINER], { env: ctx.env, timeoutMs: 60_000 });
+  await runCommand(ctx.bin, ["delete", "--force", pgContainer()], { env: ctx.env, timeoutMs: 60_000 });
   await deleteVolume(ctx, volume);
 }
 

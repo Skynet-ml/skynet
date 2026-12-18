@@ -109,6 +109,8 @@ locals {
       SKYNET_TREE_BUCKET = aws_s3_bucket.trees.id
       # Account deletion deletes the account's user image repository (SKY-894).
       USER_IMAGES_REPOSITORY_PREFIX_URI = local.user_images_prefix_uri
+      # The Mac app update feed (SKY-1303).
+      DESKTOP_RELEASES_BUCKET = aws_s3_bucket.desktop_releases.id
     })
     worker = merge(local.app_common_env, {
       APP_SERVICE_NAME                  = "worker"

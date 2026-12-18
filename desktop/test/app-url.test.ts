@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
+  appScheme,
   appUrlFromArgv,
   appWindowUrl,
   CONNECTORS_CALLBACK,
@@ -8,6 +9,7 @@ import {
   parseConnectorsCallback,
   parseLinkCallback,
   appDocsUrl,
+  useAppScheme,
 } from "../src/main/app-url";
 
 describe("parseLinkCallback", () => {
@@ -142,6 +144,45 @@ describe("appUrlFromArgv", () => {
       "skynet://link/callback?code=c",
     );
     expect(appUrlFromArgv(["/Applications/Skynet.app/Contents/MacOS/Skynet", "--flag"])).toBeNull();
+  });
+});
+
+describe("the staging app's URL scheme", () => {
+  afterEach(() => useAppScheme(null));
+
+  it("picks skynet-staging only for a staging stamp", () => {
+    expect(appScheme()).toBe("skynet");
+    useAppScheme(" Staging\n");
+    expect(appScheme()).toBe("skynet-staging");
+    useAppScheme("production");
+    expect(appScheme()).toBe("skynet");
+    useAppScheme("staging");
+    useAppScheme(null);
+    expect(appScheme()).toBe("skynet");
+  });
+
+  it("handles only skynet-staging:// in the staging app", () => {
+    useAppScheme("staging");
+    expect(parseLinkCallback("skynet-staging://link/callback?code=c&state=s")).toEqual({ kind: "code", code: "c", state: "s" });
+    expect(parseConnectorsCallback("skynet-staging://connectors/callback?status=failed&error=mcp_connection.declined")).toEqual({
+      kind: "connectors-callback",
+      status: "failed",
+      connection: null,
+      error: "mcp_connection.declined",
+      handle: null,
+    });
+    expect(appUrlFromArgv(["Skynet Staging", "skynet-staging://link/callback?code=c"])).toBe("skynet-staging://link/callback?code=c");
+    expect(parseLinkCallback(`${LINK_CALLBACK}?code=c&state=s`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed`)).toBeNull();
+    expect(appUrlFromArgv(["Skynet Staging", "skynet://link/callback?code=c"])).toBeNull();
+  });
+
+  it("ignores skynet-staging:// and other schemes in the release app", () => {
+    for (const scheme of ["skynet-staging", "skynet-dev", "evil"]) {
+      expect(parseLinkCallback(`${scheme}://link/callback?code=c&state=s`), scheme).toBeNull();
+      expect(parseConnectorsCallback(`${scheme}://connectors/callback?status=failed`), scheme).toBeNull();
+      expect(appUrlFromArgv(["Skynet", `${scheme}://link/callback?code=c`]), scheme).toBeNull();
+    }
   });
 });
 
