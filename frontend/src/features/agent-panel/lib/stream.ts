@@ -356,7 +356,10 @@ export async function confirmGeneralistApproval(
   return Boolean(data.resolved);
 }
 
-/** Stop one subagent of a local CLI turn, as T3's `stopSubagent`; false when the CLI did not stop it. */
+/**
+ * Stop one subagent of a local CLI turn, as T3's `stopSubagent`; false when the CLI did not stop it.
+ * A 404 means the subagent ended before the stop arrived, so nothing is left to stop.
+ */
 export async function stopCliSubagent(callId: string, source: ApiSource = "local"): Promise<boolean> {
   try {
     const res = await fetchWithAuthRetry(
@@ -367,7 +370,7 @@ export async function stopCliSubagent(callId: string, source: ApiSource = "local
         body: JSON.stringify({ call_id: callId }),
       },
     );
-    return res.ok;
+    return res.ok || res.status === 404;
   } catch {
     return false;
   }

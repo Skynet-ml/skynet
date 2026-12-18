@@ -1633,11 +1633,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Re-run the most recent user turn (used by the error-banner retry button
   // and by the end-of-conversation regenerate action). Truncates back to the
   // user message so we don't re-feed a failed assistant turn into history.
+  // A failed turn leaves no CLI session to take back turns from, so a CLI with no rollback
+  // (Muse) retries too; the server refuses only when a session holds the turn.
   const retry = React.useCallback(() => {
-    if (rollbackRefused(hostCliCapabilities(modelRef.current))) {
-      toast.error(msg("agent.cli.rollback_unavailable"));
-      return;
-    }
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];
     let lastUserIndex = -1;

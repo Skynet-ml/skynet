@@ -67,8 +67,8 @@ export function rollbackTurnsFrom(
 }
 
 /**
- * Whether a chat's local CLI cannot take back turns, so edit and retry are
- * refused. T3 refuses a rollback when the provider declares
+ * Whether a chat's local CLI cannot take back turns, so an edit or a
+ * regenerate of a finished turn is refused. T3 refuses a rollback when the provider declares
  * `canRollbackThread: false` (Muse). `caps` is null for a model that is not
  * a local CLI, which needs no rollback.
  */

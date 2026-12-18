@@ -18,8 +18,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from ...constants import TOKEN_SOURCE_BYOK
 from ...local.chat_providers import acp_registry
-from ...service_gateway.agents.cli_turn import AttachedFile, CliTurnSettings
+from ...models import ModelConfig
+from ...service_gateway.agents.cli_turn import CLI_SESSION_FILE, AttachedFile, CliTurnSettings
 from ...storage.models import Base, ChatMediaModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -321,17 +323,20 @@ def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
 
 
 def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Muse edit is refused with 422 before the route deletes turns, as T3's ``ensureRollback`` does.
 
-    T3's Muse declares ``canRollbackThread: false``. A plain Muse turn still runs.
+    T3's Muse declares ``canRollbackThread: false``. A plain Muse turn still runs. With no
+    Muse session (a failed turn deletes it), a retry replays the kept turns and needs no rollback.
 
     Args:
         client: The test client.
+        tmp_path: Holds the chat folders.
         monkeypatch: Turns the Mac app mode on and records the turn.
     """
     monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
     seen: list[dict[str, Any]] = []
 
     async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -348,6 +353,12 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
     body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "model": "muse/m"}
+    first = client.post("/optimizations/generalist-agent", json=body)
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    body["conversation_id"] = cid
+    session_file = agent_mod.local_workspace(cid) / CLI_SESSION_FILE
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text(json.dumps({"provider": "muse", "cwd": "/repo", "resume_id": "m-1"}), encoding="utf-8")
     refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
     assert refused.status_code == 422
     assert "agent.cli.rollback_unavailable" in refused.text
@@ -356,9 +367,10 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
     assert edit.status_code == 422
     retry = client.post("/optimizations/generalist-agent", json={**body, "regenerate": True})
     assert retry.status_code == 422
-    assert seen == []
-    assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     assert len(seen) == 1
+    session_file.unlink()
+    assert client.post("/optimizations/generalist-agent", json={**body, "regenerate": True}).status_code == 200
+    assert len(seen) == 2
 
 
 def test_the_cli_settings_carry_the_attached_files(tmp_path: Path) -> None:
@@ -477,3 +489,67 @@ def test_an_edit_that_drops_a_steer_starts_a_new_cli_session(
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
     assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert seen[-1]["cli_settings"].keep is None
+
+
+def test_the_input_route_takes_a_long_question_as_its_id(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code keys each answer by the whole question text, which can be long.
+
+    Args:
+        client: The test client.
+        monkeypatch: Replaces the question registry and turns local mode on.
+    """
+    inputs = _Inputs("resolved")
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: inputs)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    question = "Which database should the service use? " * 8
+    response = client.post(
+        "/optimizations/generalist-agent/input", json={"call_id": "abc123", "answers": {question: ["Postgres"]}}
+    )
+    assert response.status_code == 200
+    assert inputs.calls == [("abc123", _USER, {question: ["Postgres"]})]
+
+
+def test_a_turn_on_another_model_drops_the_chats_cli_session(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A resumed CLI session holds only its own turns, so the next CLI turn replays the chat.
+
+    Args:
+        client: The test client.
+        tmp_path: Holds the chat folders.
+        monkeypatch: Turns the Mac app mode on and records the turns.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "engine_agent_model", lambda job_store, username, model: "openai/gpt-x")
+    monkeypatch.setattr(
+        agent_mod,
+        "route_local_byok_model",
+        lambda picked, **kwargs: ModelConfig(name=picked, token_source=TOKEN_SOURCE_BYOK),
+    )
+    seen: list[dict[str, Any]] = []
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn's arguments and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {"user_message": "hi", "chat_history": [], "wizard_state": {}, "model": _PICK}
+    first = client.post("/optimizations/generalist-agent", json=body)
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    session_file = agent_mod.local_workspace(cid) / CLI_SESSION_FILE
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text(json.dumps({"provider": "claude", "cwd": "/repo", "resume_id": "s-1"}), encoding="utf-8")
+    hosted = {key: value for key, value in body.items() if key != "model"}
+    assert client.post("/optimizations/generalist-agent", json={**hosted, "conversation_id": cid}).status_code == 200
+    assert len(seen) == 2
+    assert not session_file.exists()

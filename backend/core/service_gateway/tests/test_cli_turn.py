@@ -851,3 +851,39 @@ async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatc
     request_id = events[0]["data"]["request_id"]
     assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
     assert inputs.resolve(request_id, "alice", {"q1": ["late"]}) == "unknown"
+
+
+@pytest.mark.parametrize(
+    "middle",
+    [
+        [TextDelta("Subagent report.", parent_call_id="t1"), TextDelta("Main answer.")],
+        [
+            TextDelta("Main answer."),
+            ToolStarted(call_id="c1", name="Read", title="Read", input={}, parent_call_id="t1"),
+            ToolFinished(call_id="c1", output="ok"),
+        ],
+    ],
+    ids=["subagent-text", "subagent-tool-after-the-answer"],
+)
+async def test_a_subagent_neither_adds_to_nor_resets_the_reply(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, middle: list[ProviderEvent]
+) -> None:
+    """A subagent's text and calls show inside its row, so the reply is only the main agent's text.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        middle: The events while the subagent runs.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            ToolStarted(call_id="t1", name="Task", title="Task", input={}, kind="subagent"),
+            *middle,
+            ToolFinished(call_id="t1", output="ok"),
+            TurnCompleted(resume_id="r1"),
+        ),
+    )
+    events: list[dict[str, Any]] = []
+    assert await _turn(_program(), tmp_path, events) == "Main answer."
+    assert "message_reset" not in [e["event"] for e in events]

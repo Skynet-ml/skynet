@@ -359,7 +359,6 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             },
         },
         {"event": "message_patch", "data": {"chunk": "inner", "parent_id": "c2"}},
-        {"event": "message_reset", "data": {}},
         {
             "event": "tool_start",
             "data": {
@@ -1439,3 +1438,94 @@ async def test_a_second_turn_of_the_chat_waits_until_the_first_ends(
     await asyncio.gather(first, second)
     assert resumes == [None, "s-1"]
     assert not cli_turn.cli_turn_running(tmp_path / "cli-session.json")
+
+
+async def test_a_turn_the_user_cancelled_keeps_the_chats_cli_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Cancel on an approval interrupts the CLI; the next turn still resumes the chat's session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    ends = iter([TurnCompleted(resume_id="s-1"), TurnCompleted(resume_id="s-1", stop_reason="interrupted")])
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """End the first turn well and the second as interrupted.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The turn's end.
+        """
+        yield next(ends)
+
+    _install(monkeypatch, script)
+    await _turn(tmp_path, [])
+    with pytest.raises(ServiceError):
+        await _turn(tmp_path, [])
+    stored = json.loads((tmp_path / "cli-session.json").read_text(encoding="utf-8"))
+    assert stored["resume_id"] == "s-1"
+    assert "turns" not in stored or stored["turns"] is None
+
+
+async def test_a_cli_that_cannot_roll_back_retries_in_a_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """With no session to take turns back from (a failed turn deletes it), the retry replays the kept turns.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TextDelta("ok"), TurnCompleted(resume_id="s-2")), frozenset({"fork"}))
+    reply = await _turn(tmp_path, [], settings=cli_turn.CliTurnSettings(rollback_turns=1), history=_HISTORY)
+    assert reply == "ok"
+    assert factory.sessions[0].configs[0].resume_id is None
+
+
+async def test_a_source_turn_waits_while_its_fork_takes_the_source_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No source turn starts between the fork's count of the source turns and the CLI's fork.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: Holds the two chats' folders.
+    """
+    source, fork = tmp_path / "source", tmp_path / "fork"
+    source.mkdir()
+    fork.mkdir()
+    (fork / cli_turn.CLI_FORK_FILE).write_text(
+        json.dumps({"source": str(source / "cli-session.json")}), encoding="utf-8"
+    )
+    release = asyncio.Event()
+    started: list[Path] = []
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Hold the fork's turn open until the test lets it end.
+
+        Args:
+            config: The turn's session settings.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        started.append(config.cwd)
+        if config.cwd == fork:
+            await release.wait()
+        yield TurnCompleted(resume_id="s-1")
+
+    _install(monkeypatch, script)
+    fork_turn = asyncio.create_task(_turn(fork, []))
+    await asyncio.sleep(0.2)
+    source_turn = asyncio.create_task(_turn(source, []))
+    await asyncio.sleep(0.2)
+    assert started == [fork]
+    release.set()
+    await asyncio.gather(fork_turn, source_turn)
+    assert started == [fork, source]

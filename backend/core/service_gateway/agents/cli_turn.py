@@ -348,6 +348,27 @@ def _skynet_tool(event: ApprovalRequested | ToolStarted, tools: set[str]) -> boo
     return event.mcp_server == MCP_SERVER_NAME and event.mcp_tool in tools
 
 
+def rollback_refused(pick: str | None, state_file: Path | None) -> bool:
+    """Tell whether a rewind must be refused, as T3's ``ensureRollback`` refuses Muse.
+
+    Only a session that cannot take back turns blocks a rewind. With no such
+    session (a failed turn deletes it), the turn starts a new session that
+    gets the kept history, so a retry needs no rollback.
+
+    Args:
+        pick: The composer's model pick.
+        state_file: The chat's session file, or ``None`` for a chat that is not stored.
+
+    Returns:
+        True when the pick's CLI declares no rollback and the chat holds a session of that CLI.
+    """
+    resolved = registry.resolve(pick)
+    if resolved is None or resolved[0].capabilities & ROLLBACK_CAPABILITIES or state_file is None:
+        return False
+    state = read_cli_file(state_file) or {}
+    return bool(state.get("resume_id")) and state.get("provider") == resolved[0].provider_id
+
+
 def read_cli_file(path: Path) -> dict[str, Any] | None:
     """Read a session file or a fork marker.
 
@@ -495,6 +516,16 @@ def _write_resume_id(
         if session is not None and turns is not None:
             state |= {"session": session, "turns": turns}
         state_file.write_text(json.dumps(state), encoding="utf-8")
+    state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
+
+
+def forget_cli_session(state_file: Path) -> None:
+    """Remove a chat's CLI session and its pending fork, so the next CLI turn replays the chat.
+
+    Args:
+        state_file: The chat's session file.
+    """
+    state_file.unlink(missing_ok=True)
     state_file.with_name(CLI_FORK_FILE).unlink(missing_ok=True)
 
 
@@ -921,7 +952,8 @@ async def _stream_turn(
     try:
         while (event := await queue.get()) is not None:
             if isinstance(event, TextDelta):
-                if event.phase != "commentary":
+                # A subagent's text shows inside its row; only the main agent's text is the reply.
+                if event.phase != "commentary" and event.parent_call_id is None:
                     if event.replaces:
                         reply[:] = ["".join(reply).removesuffix(event.replaces)]
                     reply.append(event.text)
@@ -929,12 +961,13 @@ async def _stream_turn(
                 text.add(event)
                 continue
             text.flush()
-            if isinstance(event, ToolStarted):
+            if isinstance(event, ToolStarted) and event.parent_call_id is None:
                 # Text with no phase before a tool call is the plan, not the reply.
                 if loose and reply:
                     reply.clear()
                     emit({"event": "message_reset", "data": {}})
                 loose = False
+            if isinstance(event, ToolStarted):
                 if _skynet_tool(event, tools):
                     # The approval wrapper of Skynet's tool sends its own tool_start and tool_end.
                     skynet_calls.add(event.call_id)
@@ -1107,7 +1140,7 @@ async def run_host_cli_turn(
     if resolved is None:
         raise ServiceError(f"No CLI on this Mac runs the model {model}.")
     factory, local_model = resolved
-    if turn_settings and turn_settings.rollback_turns and not factory.capabilities & ROLLBACK_CAPABILITIES:
+    if turn_settings and turn_settings.rollback_turns and await asyncio.to_thread(rollback_refused, model, state_file):
         # T3's CommandPolicy.ensureRollback refuses before the provider runs.
         raise ServiceError(
             f"{factory.label} cannot satisfy rollback: conversation rollback is unavailable.",
@@ -1115,12 +1148,13 @@ async def run_host_cli_turn(
         )
     if not await asyncio.to_thread(factory.available):
         raise ServiceError(f"{factory.label} is not installed on this Mac.")
-    if state_file is None:
-        chat_lock = asyncio.Lock()
-    else:
-        chat_lock = _CHAT_TURN_LOCKS.get(str(state_file)) or asyncio.Lock()
-        _CHAT_TURN_LOCKS[str(state_file)] = chat_lock
-    async with chat_lock:
+    async with contextlib.AsyncExitStack() as held:
+        await held.enter_async_context(_chat_lock(state_file))
+        # A fork's first turn also holds its source chat, so no source turn starts between the
+        # fork's count and the CLI's fork. A busy source already gives the fork a new session.
+        source = await asyncio.to_thread(_fork_source, state_file)
+        if source is not None and not (source_lock := _chat_lock(source)).locked():
+            await held.enter_async_context(source_lock)
         if state_file is not None:
             with _RUNNING_LOCK:
                 _RUNNING_TURNS.add(str(state_file))
@@ -1146,6 +1180,38 @@ async def run_host_cli_turn(
             if state_file is not None:
                 with _RUNNING_LOCK:
                     _RUNNING_TURNS.discard(str(state_file))
+
+
+def _chat_lock(state_file: Path | None) -> asyncio.Lock:
+    """Return the lock that lets one CLI turn of a chat run at a time.
+
+    Args:
+        state_file: The chat's session file, or ``None`` for a chat that is not stored.
+
+    Returns:
+        The chat's lock; a new one for a chat that is not stored.
+    """
+    if state_file is None:
+        return asyncio.Lock()
+    lock = _CHAT_TURN_LOCKS.get(str(state_file)) or asyncio.Lock()
+    _CHAT_TURN_LOCKS[str(state_file)] = lock
+    return lock
+
+
+def _fork_source(state_file: Path | None) -> Path | None:
+    """Return the source chat's session file that a pending fork marker names.
+
+    Args:
+        state_file: The chat's session file, or ``None``.
+
+    Returns:
+        The source's session file, or ``None`` when no fork is pending.
+    """
+    if state_file is None:
+        return None
+    marker = read_cli_file(state_file.with_name(CLI_FORK_FILE)) or {}
+    source = marker.get("source")
+    return Path(source) if isinstance(source, str) else None
 
 
 async def _run_host_cli_turn(
@@ -1250,13 +1316,8 @@ async def _run_host_cli_turn(
                         stop_owner=owner if "stop_subagent" in capabilities else None,
                     )
                 except asyncio.CancelledError:
-                    # The stopped turn may or may not be in the session, so its count is unknown. A
-                    # rollback, fork or new session left the stored id pointing at other turns.
-                    plain = resume is not None and not rollback and start.fork_rollback is None
                     await asyncio.shield(
-                        asyncio.to_thread(
-                            _write_resume_id, state_file, factory.provider_id, cwd, resume if plain else None
-                        )
+                        asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
                     )
                     raise
                 finally:
@@ -1266,9 +1327,13 @@ async def _run_host_cli_turn(
                 if completed is None or not completed.resume_failed:
                     break
                 logger.warning("%s could not resume its session: %s", factory.label, completed.error)
-    if completed is None or completed.stop_reason != "end_turn":
+    if completed is not None and completed.stop_reason == "interrupted":
+        # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does.
+        await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
+    elif completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
         await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)
+    if completed is None or completed.stop_reason != "end_turn":
         detail = (completed.error if completed else None) or (
             "the turn was interrupted" if completed else "the CLI ended with no answer"
         )
@@ -1279,6 +1344,31 @@ async def _run_host_cli_turn(
     if session is not None and turns is not None:
         emit({"event": "cli_session", "data": {"session": session, "turns": turns}})
     return reply
+
+
+def _write_stopped_turn(
+    state_file: Path | None,
+    factory: ProviderFactory,
+    cwd: Path,
+    start: SessionStart,
+    resume: str | None,
+    rollback: int,
+) -> None:
+    """Store the session of a turn that the user stopped.
+
+    The stopped turn may or may not be in the session, so its count is unknown. A
+    rollback, fork or new session left the stored id pointing at other turns.
+
+    Args:
+        state_file: The chat's session file, or ``None``.
+        factory: The CLI's provider factory.
+        cwd: The chat's folder.
+        start: The session the turn continued.
+        resume: The session id the turn resumed, or ``None`` for a new session.
+        rollback: How many of the session's last turns the turn dropped.
+    """
+    plain = resume is not None and not rollback and start.fork_rollback is None
+    _write_resume_id(state_file, factory.provider_id, cwd, resume if plain else None)
 
 
 def _rewind_turns(start: SessionStart, turn: CliTurnSettings) -> int | None:

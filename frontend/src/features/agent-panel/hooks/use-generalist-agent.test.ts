@@ -218,7 +218,7 @@ test("a late title event renames the row and leaves the next turn's edit, status
   }
 });
 
-test("a CLI that cannot roll back refuses an edit or a retry of an earlier turn, as T3's Muse does", async () => {
+test("a CLI that cannot roll back refuses an edit, as T3's Muse does, and leaves a retry to the server", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as { toastErrors?: string[] };
   Object.assign(globalThis, { cliCaps: new Set(["fork"]), cliModel: "cli" });
@@ -236,11 +236,14 @@ test("a CLI that cannot roll back refuses an edit or a retry of an earlier turn,
       kept = agent().editAndResend(0, "one, edited");
     });
     assert.equal(kept, false, "the edit stays open");
+    assert.equal(calls.length, 1, "no turn starts");
+    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable"]);
+    assert.equal(agent().messages.length, 2, "the history stays");
+    // A failed turn leaves no CLI session, so the server lets the retry replay the kept turns.
     await act(() => agent().retry());
     await settle();
-    assert.equal(calls.length, 1, "no turn starts");
-    assert.deepEqual(g.toastErrors, ["agent.cli.rollback_unavailable", "agent.cli.rollback_unavailable"]);
-    assert.equal(agent().messages.length, 2, "the history stays");
+    assert.equal(calls.length, 2, "the retry starts a turn");
+    assert.equal(calls[1]!.req.regenerate, true);
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     delete g.toastErrors;

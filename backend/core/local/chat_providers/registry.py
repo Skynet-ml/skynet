@@ -15,7 +15,7 @@ import logging
 from typing import Any
 
 from core.local.chat_providers import acp_registry
-from core.local.chat_providers.base import ROLLBACK_CAPABILITIES, ProviderFactory
+from core.local.chat_providers.base import ProviderFactory
 
 logger = logging.getLogger(__name__)
 
@@ -76,19 +76,6 @@ def resolve(pick: str | None) -> tuple[ProviderFactory, str] | None:
     if provider is None or not model:
         return None
     return provider, model
-
-
-def cannot_roll_back(pick: str | None) -> bool:
-    """Tell whether a pick names a host CLI that cannot take back turns, as T3's Muse.
-
-    Args:
-        pick: The composer's model pick.
-
-    Returns:
-        Whether a registered provider runs the pick and declares no rollback capability.
-    """
-    resolved = resolve(pick)
-    return resolved is not None and not resolved[0].capabilities & ROLLBACK_CAPABILITIES
 
 
 def is_host_cli_model(pick: str | None) -> bool:

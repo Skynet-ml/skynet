@@ -45,7 +45,7 @@ from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...local.chat_providers.base import LEGACY_TRUST_MODES
-from ...local.chat_providers.registry import cannot_roll_back, is_host_cli_model
+from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
 from ...service_gateway.agents import compaction
@@ -55,11 +55,19 @@ from ...service_gateway.agents.attachment_sandbox import (
     charge_chat_sandbox,
     chat_command_tools,
     chat_runner,
+    local_workspace,
     rewrite_paths,
 )
 from ...service_gateway.agents.auto_review import send_protected_review
 from ...service_gateway.agents.chat_title import with_title_event, write_chat_title
-from ...service_gateway.agents.cli_turn import AttachedFile, CliTurnSettings, get_subagent_stops
+from ...service_gateway.agents.cli_turn import (
+    CLI_SESSION_FILE,
+    AttachedFile,
+    CliTurnSettings,
+    forget_cli_session,
+    get_subagent_stops,
+    rollback_refused,
+)
 from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
@@ -463,7 +471,8 @@ class AnswerInputRequest(BaseModel):
         min_length=1, max_length=24, description="The ``request_id`` from the ``user_input_request`` event."
     )
     answers: dict[
-        Annotated[str, StringConstraints(max_length=200)],
+        # Claude Code's question id is the whole question text.
+        Annotated[str, StringConstraints(max_length=STEER_TEXT_MAX_CHARS)],
         Annotated[list[Annotated[str, StringConstraints(max_length=STEER_TEXT_MAX_CHARS)]], Field(max_length=50)],
     ] = Field(
         max_length=50,
@@ -2671,9 +2680,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 return None, None, None, {}, None
             return cid, ttl, user_message_id, held, keep
 
-        if _rewinds(req) and cannot_roll_back(req.model):
-            # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn.
-            raise DomainError("agent.cli.rollback_unavailable", status=422)
         cli_turn = is_host_cli_model(req.model)
         if not cli_turn:
             # A host CLI turn spends no Skynet credit, so it needs no balance.
@@ -2694,12 +2700,27 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
             # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
             guest = owner != current_user.username
+            # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn. The claim
+            # checked the caller's access, so the chat id names the caller's own chat folder.
+            if (
+                _rewinds(req)
+                and req.persist
+                and req.conversation_id
+                and await asyncio.to_thread(
+                    rollback_refused, req.model, local_workspace(req.conversation_id) / CLI_SESSION_FILE
+                )
+            ):
+                raise DomainError("agent.cli.rollback_unavailable", status=422)
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
             model_config = await _turn_model_config(
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
+            if not cli_turn and req.persist and req.conversation_id and settings.local_mode:
+                # A resumed CLI session holds only the turns that it ran, so a turn on another
+                # model, or its edit, leaves it behind the chat; the next CLI turn replays the chat.
+                await asyncio.to_thread(forget_cli_session, local_workspace(req.conversation_id) / CLI_SESSION_FILE)
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (

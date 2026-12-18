@@ -110,3 +110,25 @@ void describe("ChatTranscript subagent calls", () => {
     );
   });
 });
+
+void describe("ChatTranscript proposed plan", () => {
+  const html = (content: string) =>
+    renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Plan the change" },
+          { role: "assistant", content, plan: "Edit the parser.", proposedPlan: true },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+      />,
+    );
+
+  const answer = 'class="text-sm leading-relaxed text-foreground"';
+
+  // The plan card shows the plan; a reply that only repeats it does not show it again.
+  void it("hides a reply that only repeats the proposed plan", () => {
+    assert.equal(html("Edit the parser.").includes(answer), false);
+    assert.ok(html("I will edit the parser.").includes(answer));
+  });
+});

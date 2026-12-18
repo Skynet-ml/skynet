@@ -126,7 +126,9 @@ export function AgentBubble({
     ? visibleToolCalls.filter(({ call }) => !isStepCall?.(call))
     : visibleToolCalls;
   const hasTools = cardCalls.length > 0 && Boolean(renderToolCall);
-  const hasText = msg.content.trim().length > 0;
+  // A plan-mode turn with no other text replies with its plan, which already shows as the plan card.
+  const repeatsPlan = msg.proposedPlan === true && msg.content.trim() === msg.plan?.trim();
+  const hasText = !repeatsPlan && msg.content.trim().length > 0;
   const hasThinking = thinking.length > 0;
   const withHistory = Boolean(renderToolCall && isStepCall);
   // With a history, a card call (the coding tool) is activity too; without
