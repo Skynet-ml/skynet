@@ -232,6 +232,7 @@ async def _turn(
     cwd: Path | None = None,
     history: list[dict] | None = None,
     mode: ChatMode = ChatMode.SUPERVISED,
+    message: str = "hi",
 ) -> str:
     """Run one turn on the fake provider.
 
@@ -243,6 +244,7 @@ async def _turn(
         cwd: The turn's folder; ``tmp_path`` by default.
         history: The earlier turns.
         mode: The chat mode.
+        message: The user's message.
 
     Returns:
         The reply.
@@ -254,11 +256,28 @@ async def _turn(
         mode=mode,
         system_prompt="Be brief.",
         history=history or [],
-        fields={"user_message": "hi"},
+        fields={"wizard_state": "{}", "user_message": message},
         state_file=tmp_path / "cli-session.json",
         emit=events.append,
         approve=approve,
     )
+
+
+async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A slash command goes to the CLI with no wrapper, unless a new session must get the history first.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    history = [{"role": "user", "content": "earlier"}]
+    await _turn(_program(), tmp_path, [], history=history, message="/goal ship it")
+    await _turn(_program(), tmp_path, [], history=history, message="/compact")
+    wrapped, typed = (session.prompts[0] for session in factory.sessions)
+    assert "earlier" in wrapped
+    assert "<user_message>\n/goal ship it\n</user_message>" in wrapped
+    assert typed == "/compact"
 
 
 async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

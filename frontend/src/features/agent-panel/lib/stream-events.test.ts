@@ -528,7 +528,7 @@ test("a CLI compaction goes to its own handler", () => {
     ["compaction", { summary: "s" }],
   ]);
   assert.deepEqual(calls, [
-    ["cliCompaction", { trigger: "auto", summary: "" }],
+    ["cliCompaction"],
     ["compaction", { summary: "s" }],
   ]);
 });

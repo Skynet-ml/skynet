@@ -380,11 +380,7 @@ export function dispatchGeneralistEvent(
       break;
     case "compaction":
       // A local CLI condensed its own context: no Skynet summary entry to store.
-      if (data.source === "cli")
-        handlers.onCliCompaction?.({
-          trigger: String(data.trigger ?? ""),
-          summary: String(data.summary ?? ""),
-        });
+      if (data.source === "cli") handlers.onCliCompaction?.();
       else handlers.onCompaction?.(data);
       break;
     case "compaction_error":

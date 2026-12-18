@@ -69,7 +69,7 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   );
 }
 
-// A local CLI's own approval names what it asks for; its icon follows that kind.
+// A local CLI's approval offers its own choices; each maps to one of the card's rows.
 const OFFER_ROWS: Record<ApprovalOffer, Option> = {
   accept: "once",
   accept_for_session: "conversation",
@@ -86,6 +86,7 @@ const KIND_TITLES: Record<ApprovalKind, () => string> = {
   other: () => msg("agent.approval.kind.other"),
 };
 
+// A local CLI's approval names what it asks for; its icon follows that kind.
 const KIND_ICONS: Partial<Record<ApprovalKind, ApprovalShellIcon>> = {
   command: TerminalWindow,
   file_change: PencilSimple,

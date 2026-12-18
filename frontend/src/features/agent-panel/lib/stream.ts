@@ -117,7 +117,7 @@ export interface GeneralistAgentHandlers {
   /** A local CLI's token use and context window. */
   onContextUsage?: (ev: ContextUsage) => void;
   /** A local CLI condensed its own context; `summary` may be empty. */
-  onCliCompaction?: (ev: { trigger: string; summary: string }) => void;
+  onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
   onProviderNotice?: (ev: ProviderNotice) => void;
   /** Prompts a local CLI suggests for the next turn. */

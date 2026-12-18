@@ -2572,6 +2572,82 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
     assert reply == ""
 
 
+@pytest.mark.parametrize(("message", "takes_notices"), [("/compact", False), ("run the tests", True)])
+async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str, takes_notices: bool
+) -> None:
+    """A CLI slash command reaches the CLI as typed, so the job notices wait for the next turn.
+
+    Args:
+        monkeypatch: Replaces the MCP session, the notices and the CLI turn.
+        tmp_path: The CLI turn's folder.
+        message: The user's message.
+        takes_notices: Whether the turn takes the notices.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+    taken: list[object] = []
+    sent: list[str] = []
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    def notices(target: object) -> str:
+        """Record that the turn took the notices.
+
+        Args:
+            target: The chat.
+
+        Returns:
+            One notice block.
+        """
+        taken.append(target)
+        return "<job_notices>\n</job_notices>\n\n"
+
+    async def cli_turn(*_args: Any, fields: dict[str, Any], **_kwargs: Any) -> str:
+        """Record the user's message the CLI gets.
+
+        Args:
+            *_args: Ignored.
+            fields: The turn's inputs.
+            **_kwargs: Ignored.
+
+        Returns:
+            The reply.
+        """
+        sent.append(fields["user_message"])
+        return "Done."
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "job_notices_block", notices)
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message=message,
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert bool(taken) is takes_notices
+    assert sent[0].endswith(message)
+    assert sent[0].startswith("<job_notices>") is takes_notices
+
+
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:
     """Build a ``dspy.Tool`` whose async ``func`` returns the given value."""
 

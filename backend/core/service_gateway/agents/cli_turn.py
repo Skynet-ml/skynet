@@ -1487,6 +1487,10 @@ async def _run_host_cli_turn(
             for resume in (resume_id, None) if resume_id else (None,):
                 # A resumed session already holds the earlier turns.
                 prompt = turn_prompt([] if resume else history, fields)
+                message = str(list(fields.values())[-1]) if fields else ""
+                if message.startswith("/") and (resume or not history):
+                    # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
+                    prompt = message
                 config = SessionConfig(
                     model=local_model,
                     cwd=cwd,

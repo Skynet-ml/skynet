@@ -62,7 +62,7 @@ import { downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { ChatHeader } from "./ChatHeader";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
-import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
 import {
   catalogFallbackModel,
   modelDisplayName,

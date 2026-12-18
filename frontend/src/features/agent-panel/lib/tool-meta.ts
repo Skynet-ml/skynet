@@ -353,7 +353,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Gear,
   },
-  // Asks in every trust mode, YOLO included (backend _ALWAYS_CONFIRM_TOOLS).
+  // Asks in every chat mode, Full access included (backend _ALWAYS_CONFIRM_TOOLS).
   change_protected_setting: {
     title: () => msg("agent.tool.change_protected_setting.title"),
     description: () => msg("agent.tool.change_protected_setting.description"),
@@ -413,7 +413,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Globe,
   },
-  // The setup agent's file tools ask only in Ask mode; they change the setup draft, never the repository.
+  // The setup agent's file tools ask only in Supervised mode; they change the setup draft, never the repository.
   write_workspace_file: {
     title: () => msg("agent.tool.write_workspace_file.title"),
     description: () => msg("agent.tool.write_workspace_file.description"),
@@ -428,7 +428,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: PencilSimple,
   },
-  // The setup screen moves ask only in Ask mode (SKY-755); they move the wizard, never start a run.
+  // The setup screen moves ask only in Supervised mode (SKY-755); they move the wizard, never start a run.
   continue_to_next_screen: {
     title: () => msg("agent.tool.continue_to_next_screen.title"),
     description: () => msg("agent.tool.continue_to_next_screen.description"),

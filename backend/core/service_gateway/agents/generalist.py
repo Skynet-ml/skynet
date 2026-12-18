@@ -5954,8 +5954,10 @@ async def _drive_generalist_agent(
             else None
         )
         # A screen turn has no job tools and must keep the automatic message's
-        # prefix, so the notices wait for the next chat turn.
-        notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None else ""
+        # prefix, so the notices wait for the next chat turn. A CLI slash command
+        # must start the text the CLI gets, so its notices wait too.
+        slash = bool(cli_model) and user_message.startswith("/")
+        notices = await asyncio.to_thread(job_notices_block, feedback_target) if screen is None and not slash else ""
         inputs = {
             "wizard_state": json.dumps(screen_snapshot(wizard_state), ensure_ascii=False),
             "reply_language": reply_language,

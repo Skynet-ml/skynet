@@ -628,7 +628,6 @@ class OpenCodeSession:
             return
         if not sent:
             # A Stop during the setup sends no prompt, so no tool runs after it.
-            self._prompt = {}
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
         while True:
