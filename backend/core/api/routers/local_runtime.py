@@ -1,6 +1,7 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
+``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``, the
+``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one),
 ``GET``/``PUT /local/git-access`` and the git-access repository and branch lists exist only in local mode. Hosted deployments answer 404 and leave them out of
 the OpenAPI schema, so the public API contract is the same with or without
 local mode.
@@ -34,6 +35,12 @@ class GitAccessChoice(BaseModel):
     method: git_access.GitMethod | None
 
 
+# One provider's choice in the Mac app; a blank label means the provider's own name.
+class HostCliProviderChoice(BaseModel):
+    enabled: bool = True
+    label: str | None = None
+
+
 def require_local_mode() -> None:
     """Hide a local-only route outside local mode.
 
@@ -49,7 +56,8 @@ def create_local_runtime_router() -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
-        ``GET /local/host-cli/models``, ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
+        ``GET /local/host-cli/models``, the ``/local/host-cli/providers`` routes,
+        ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
         ``GET /local/git-access/branches``.
     """
     router = APIRouter()
@@ -112,6 +120,83 @@ def create_local_runtime_router() -> APIRouter:
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
         """
         return {"models": await registry.host_cli_models()}
+
+    @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the providers for Add provider and the setup tour, with install status only.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{providers: [{id, name, label, kind, binary, installed, enabled, added, login_command,
+            install_url, description}, ...]}``.
+        """
+        return {"providers": await registry.provider_list()}
+
+    @router.get(
+        "/local/host-cli/providers/registry", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def host_cli_registry(user: AuthenticatedUserDep, query: str = Query("", max_length=200)) -> dict[str, Any]:
+        """Search the ACP registry agents that run on this Mac; nothing is installed.
+
+        Args:
+            user: The signed-in local user.
+            query: The search text.
+
+        Returns:
+            ``{agents: [{id, name, description, install_url, installed, added}, ...]}``.
+        """
+        return {"agents": await registry.registry_agents(query)}
+
+    @router.put(
+        "/local/host-cli/providers/{provider_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def save_host_cli_provider(
+        provider_id: str, choice: HostCliProviderChoice, user: AuthenticatedUserDep
+    ) -> dict[str, Any]:
+        """Add a provider, or change whether the composer shows it and its label.
+
+        Args:
+            provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            choice: Whether it shows, and the user's name for it.
+            user: The signed-in local user.
+
+        Returns:
+            ``{providers: [...]}``, the list after the change.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, 422 for a label that is too long.
+        """
+        try:
+            await asyncio.to_thread(registry.save_provider, provider_id, enabled=choice.enabled, label=choice.label)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        return {"providers": await registry.provider_list()}
+
+    @router.delete(
+        "/local/host-cli/providers/{provider_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def remove_host_cli_provider(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Remove an added provider, or put a built-in CLI back to its default.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+
+        Returns:
+            ``{providers: [...]}``, the list after the change.
+
+        Raises:
+            HTTPException: 404 when the Mac app gave no state folder.
+        """
+        try:
+            await asyncio.to_thread(registry.remove_provider, provider_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        return {"providers": await registry.provider_list()}
 
     @router.get("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_access(user: AuthenticatedUserDep) -> dict[str, Any]:

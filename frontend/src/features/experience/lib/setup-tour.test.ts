@@ -172,6 +172,27 @@ test("only the Mac app shows the subscriptions stop", () => {
   }
 });
 
+test("only the Mac app sets up its agents, just before the subscriptions", () => {
+  for (const billing of ["platform", "byok"] as const) {
+    assert.ok(
+      !setupStops(billing, false).some((s) => s.id === "agents"),
+      `${billing}: web shows it`,
+    );
+    const ids = setupStops(billing, true).map((s) => s.id);
+    assert.equal(
+      ids.indexOf("agents") + 1,
+      ids.indexOf("subscriptions"),
+      `${billing}: out of order`,
+    );
+  }
+  const stop = SETUP_STOPS.find((s) => s.id === "agents")!;
+  // The card holds the shared provider setup, so the stop opens no Settings tab and asks nothing.
+  assert.equal(stop.settings, undefined);
+  assert.equal(stop.question, undefined);
+  const host = readFileSync(join(SRC, "features/experience/components/IntakeHost.tsx"), "utf8");
+  assert.ok(host.includes('stop.id === "agents") return <ProviderSetupList />'));
+});
+
 test("the billing question opens the Billing tab in Settings", () => {
   const tabs = readFileSync(join(SRC, "features/settings/lib/tabs.ts"), "utf8");
   const wallet = readFileSync(join(SRC, "features/billing/components/WalletTab.tsx"), "utf8");

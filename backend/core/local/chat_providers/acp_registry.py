@@ -1343,6 +1343,23 @@ class RegistryProviderFactory:
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.runner_available(agent)
 
+    def installed(self) -> bool:
+        """Return whether Skynet already installed this agent's current version.
+
+        Returns:
+            Whether the agent is in the index and its command exists.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return agent is not None and self._catalog.installed(agent)
+
+    def agent(self) -> dict[str, Any] | None:
+        """Return the agent's registry entry.
+
+        Returns:
+            The entry, or ``None`` when the index no longer has it.
+        """
+        return self._catalog.agent(self._agent_id)
+
     async def list_models(self) -> list[ProviderModel]:
         """Return the installed agent's models; an agent not yet installed offers its default model.
 

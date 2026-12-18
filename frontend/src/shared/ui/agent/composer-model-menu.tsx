@@ -16,6 +16,7 @@ import {
   CaretUp,
   Lightning,
   MagnifyingGlass,
+  Plus,
   RocketLaunch,
   SealCheck,
   SquaresFour,
@@ -80,6 +81,8 @@ interface ComposerModelMenuProps {
   side?: MenuSide;
   /** Lets /model and /thinking open the menu: on the model list, or on the effort slider. */
   openRef?: React.Ref<ModelMenuHandle>;
+  /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
+  onAddProvider?: () => void;
 }
 
 /** Opens the model menu from outside, as the slash commands do. */
@@ -135,6 +138,7 @@ export function ComposerModelMenu({
   allModels,
   side,
   openRef,
+  onAddProvider,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -494,6 +498,18 @@ export function ComposerModelMenu({
         </div>
         </div>
       </div>
+      {onAddProvider && (
+        <DropdownMenuItem
+          className="mx-1 mb-1 gap-2 text-sm"
+          onSelect={() => {
+            setOpen(false);
+            onAddProvider();
+          }}
+        >
+          <Plus aria-hidden className="size-4 shrink-0" />
+          {msg("local_providers.add")}
+        </DropdownMenuItem>
+      )}
     </div>
   );
 

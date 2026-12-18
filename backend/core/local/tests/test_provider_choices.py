@@ -1,0 +1,256 @@
+"""Tests for the Mac app's provider choices and the composer's T3 show rule."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.api.routers.local_runtime import create_local_runtime_router
+from core.api.tests.conftest import bypass_auth
+from core.config import settings
+from core.local.chat_providers import acp_registry, provider_choices, registry
+from core.local.chat_providers.base import ProviderModel
+from core.local.chat_providers.provider_choices import ProviderChoice
+
+
+class _FakeCli:
+    """A built-in CLI provider with a fixed install state."""
+
+    capabilities = frozenset({"steer"})
+
+    def __init__(self, provider_id: str, installed: bool) -> None:
+        """Build the fake.
+
+        Args:
+            provider_id: The provider id.
+            installed: Whether its binary is found.
+        """
+        self.provider_id = provider_id
+        self.label = provider_id.title()
+        self.binary = provider_id
+        self._installed = installed
+
+    def available(self) -> bool:
+        """Return the fixed install state.
+
+        Returns:
+            Whether the binary is found.
+        """
+        return self._installed
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Return one model.
+
+        Returns:
+            The models.
+        """
+        return [ProviderModel("m", "Model")]
+
+    def create(self) -> Any:
+        """Never called in these tests."""
+        raise NotImplementedError
+
+
+class _FakeAgent(acp_registry.RegistryProviderFactory):
+    """A registry agent with a fixed install state and no catalog."""
+
+    def __init__(self, agent_id: str, installed: bool) -> None:
+        """Build the fake.
+
+        Args:
+            agent_id: The registry id.
+            installed: Whether Skynet installed it.
+        """
+        self.provider_id = f"acp:{agent_id}"
+        self.label = agent_id.title()
+        self.binary = agent_id
+        self.capabilities = frozenset()
+        self._installed = installed
+        self._id = agent_id
+
+    def available(self) -> bool:
+        """Return that the runner exists.
+
+        Returns:
+            Always ``True``.
+        """
+        return True
+
+    def installed(self) -> bool:
+        """Return the fixed install state.
+
+        Returns:
+            Whether Skynet installed it.
+        """
+        return self._installed
+
+    def agent(self) -> dict[str, Any] | None:
+        """Return a registry entry.
+
+        Returns:
+            The entry.
+        """
+        return {"id": self._id, "name": self.label, "description": f"The {self._id} agent.", "website": None}
+
+    async def list_models(self) -> list[ProviderModel]:
+        """Return the default model.
+
+        Returns:
+            The models.
+        """
+        return [ProviderModel("default", "Default")]
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point the registry at a temporary state folder and fake providers.
+
+    Args:
+        tmp_path: The test folder.
+        monkeypatch: The pytest monkeypatch.
+
+    Returns:
+        The choices file.
+    """
+    monkeypatch.setattr(registry.settings, "local_state_dir", str(tmp_path))
+    fakes = [
+        _FakeCli("claude-code", True),
+        _FakeCli("kiro", False),
+        _FakeAgent("goose", False),
+        _FakeAgent("devin", True),
+    ]
+    monkeypatch.setattr(registry, "PROVIDERS", {p.provider_id: p for p in fakes})
+
+    async def no_refresh() -> None:
+        """Skip the registry fetch."""
+
+    monkeypatch.setattr(registry, "_refresh", no_refresh)
+    return provider_choices.choices_path(str(tmp_path))
+
+
+def test_shows_follows_t3() -> None:
+    """A built-in CLI shows by default; a registry agent shows once added or installed."""
+    assert provider_choices.shows(None, registry_agent=False, installed=False)
+    assert not provider_choices.shows(None, registry_agent=True, installed=False)
+    assert provider_choices.shows(None, registry_agent=True, installed=True)
+    assert provider_choices.shows(ProviderChoice(enabled=True), registry_agent=True, installed=False)
+    assert not provider_choices.shows(ProviderChoice(enabled=False), registry_agent=False, installed=True)
+
+
+def test_load_and_save_round_trip(tmp_path: Path) -> None:
+    """Saved choices read back; a broken file reads as none.
+
+    Args:
+        tmp_path: The test folder.
+    """
+    path = provider_choices.choices_path(str(tmp_path))
+    assert provider_choices.load(path) == {}
+    provider_choices.save_choice(path, "kiro", ProviderChoice(enabled=False, label="Work"))
+    provider_choices.save_choice(path, "acp:goose", ProviderChoice())
+    assert provider_choices.load(path) == {
+        "kiro": ProviderChoice(enabled=False, label="Work"),
+        "acp:goose": ProviderChoice(),
+    }
+    provider_choices.remove_choice(path, "kiro")
+    assert list(provider_choices.load(path)) == ["acp:goose"]
+    path.write_text("not json", encoding="utf-8")
+    assert provider_choices.load(path) == {}
+    assert provider_choices.load(None) == {}
+
+
+def test_clean_label() -> None:
+    """Labels are trimmed, blank means none, and a long one is refused."""
+    assert provider_choices.clean_label("  Work ") == "Work"
+    assert provider_choices.clean_label("   ") is None
+    assert provider_choices.clean_label(None) is None
+    with pytest.raises(ValueError):
+        provider_choices.clean_label("x" * 65)
+
+
+def test_matches_every_word() -> None:
+    """The registry search needs every word in the id, name or description."""
+    agent = {"id": "goose", "name": "Goose", "description": "An open agent by Block."}
+    assert provider_choices.matches(agent, "")
+    assert provider_choices.matches(agent, "goose block")
+    assert not provider_choices.matches(agent, "goose cursor")
+
+
+async def test_models_show_only_installed_and_added(state: Path) -> None:
+    """The composer lists installed CLIs and added or installed agents, with the user's label.
+
+    Args:
+        state: The choices file.
+    """
+    rows = await registry.host_cli_models()
+    assert sorted({row["provider"] for row in rows}) == ["acp:devin", "claude-code"]
+    registry.save_provider("acp:goose", enabled=True, label="My Goose")
+    registry.save_provider("claude-code", enabled=False, label=None)
+    rows = await registry.host_cli_models()
+    assert {row["provider"]: row["provider_label"] for row in rows} == {"acp:goose": "My Goose", "acp:devin": "Devin"}
+    assert provider_choices.load(state)["acp:goose"].label == "My Goose"
+
+
+async def test_provider_list_and_registry_search(state: Path) -> None:
+    """The list has every built-in CLI and only added or installed agents; the search has all.
+
+    Args:
+        state: The choices file.
+    """
+    listed = {entry["id"]: entry for entry in await registry.provider_list()}
+    assert sorted(listed) == ["acp:devin", "claude-code", "kiro"]
+    assert listed["claude-code"]["installed"]
+    assert listed["claude-code"]["enabled"]
+    assert listed["claude-code"]["login_command"] == "claude auth login"
+    assert not listed["kiro"]["installed"]
+    assert listed["kiro"]["install_url"] == "https://kiro.dev"
+    found = await registry.registry_agents("goose")
+    assert [(row["id"], row["added"]) for row in found] == [("acp:goose", False)]
+    registry.save_provider("acp:goose", enabled=True, label=None)
+    assert (await registry.registry_agents("goose"))[0]["added"]
+    assert "acp:goose" in {entry["id"] for entry in await registry.provider_list()}
+    registry.remove_provider("acp:goose")
+    assert "acp:goose" not in {entry["id"] for entry in await registry.provider_list()}
+
+
+def test_save_refuses_unknown_provider(state: Path) -> None:
+    """An unknown id and a long label are refused.
+
+    Args:
+        state: The choices file.
+    """
+    with pytest.raises(KeyError):
+        registry.save_provider("cursor", enabled=True, label=None)
+    with pytest.raises(ValueError):
+        registry.save_provider("kiro", enabled=True, label="x" * 65)
+
+
+def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The provider routes answer 404 outside local mode, and list, add and remove inside it.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    app = FastAPI()
+    app.include_router(create_local_runtime_router())
+    bypass_auth(app)
+    client = TestClient(app)
+    monkeypatch.setattr(settings, "local_mode", False)
+    assert client.get("/local/host-cli/providers").status_code == 404
+    assert client.put("/local/host-cli/providers/acp:goose", json={}).status_code == 404
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    assert "acp:goose" not in {p["id"] for p in client.get("/local/host-cli/providers").json()["providers"]}
+    assert [
+        a["id"] for a in client.get("/local/host-cli/providers/registry", params={"query": "go"}).json()["agents"]
+    ] == ["acp:goose"]
+    added = client.put("/local/host-cli/providers/acp:goose", json={"enabled": True, "label": "Work"})
+    assert {p["id"]: p["label"] for p in added.json()["providers"]}["acp:goose"] == "Work"
+    assert client.put("/local/host-cli/providers/cursor", json={}).status_code == 404
+    assert client.put("/local/host-cli/providers/kiro", json={"label": "x" * 65}).status_code == 422
+    removed = client.delete("/local/host-cli/providers/acp:goose")
+    assert "acp:goose" not in {p["id"] for p in removed.json()["providers"]}

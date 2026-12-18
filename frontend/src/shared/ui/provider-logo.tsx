@@ -2,16 +2,32 @@
 
 import * as React from "react";
 import {
+  Amp,
   Anthropic,
+  Antigravity,
   Cerebras,
+  Cline,
+  CodeBuddy,
   Cohere,
   Crusoe,
+  Cursor,
   DeepInfra,
   DeepSeek,
+  Devin,
   Fireworks,
   Friendli,
   Gemini,
+  GeminiCLI,
+  GithubCopilot,
+  Goose,
+  Grok,
+  IBM,
   Groq,
+  Junie,
+  KiloCode,
+  Kimi,
+  Kiro,
+  LangChain,
   Meta,
   Minimax,
   Mistral,
@@ -21,9 +37,12 @@ import {
   Novita,
   Nvidia,
   OpenAI,
+  OpenCode,
   OpenRouter,
+  Qoder,
   Qwen,
   SambaNova,
+  Snowflake,
   Stepfun,
   Tencent,
   Together,
@@ -33,7 +52,7 @@ import {
   ZAI,
 } from "@lobehub/icons";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
-import { GmiCloud, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
+import { Fx, GmiCloud, Pi, Reflection, ThinkingMachines } from "@/shared/ui/brand-marks";
 import { Plug } from "@/shared/ui/icons";
 
 type LoadedLogo = { url: string; mono: boolean } | null;
@@ -119,11 +138,25 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       </span>
     );
   }
-  const brand = renderBrand(slug, size);
+  const brand = renderBrand(slug, size) ?? renderAgent(slug, size);
   if (brand) {
     return (
       <span dir="ltr" className="inline-flex shrink-0">
         {brand}
+      </span>
+    );
+  }
+  // A local agent with no known mark still gets its own tile: its initial.
+  const agent = agentId(slug);
+  if (agent) {
+    return (
+      <span
+        dir="ltr"
+        aria-hidden="true"
+        className="inline-flex shrink-0 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground uppercase"
+        style={{ width: size, height: size, fontSize: size * 0.5 }}
+      >
+        {agent[0]}
       </span>
     );
   }
@@ -136,6 +169,97 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
       <Plug style={{ width: size * 0.5, height: size * 0.5 }} aria-hidden="true" />
     </span>
   );
+}
+
+// The Mac's own agent CLIs (SKY-1293) that have no company slug, and the ACP
+// registry agents, which reach here as `acp:<registry id>`.
+const HOST_AGENTS = new Set([
+  "antigravity",
+  "gemini-cli",
+  "kiro",
+  "copilot",
+  "opencode",
+  "pi",
+  "muse",
+  "fx",
+]);
+
+/** The local agent id a slug names (`acp:` removed), or null for a model lab. */
+function agentId(slug: string): string | null {
+  if (slug.startsWith("acp:")) return slug.slice(4) || null;
+  return HOST_AGENTS.has(slug) ? slug : null;
+}
+
+/** Return the agent's own mark for a local CLI or ACP registry agent, else null. */
+function renderAgent(slug: string, size: number): React.ReactNode {
+  switch (agentId(slug)) {
+    case "antigravity":
+    case "antigravity-acp":
+      return <Antigravity.Avatar size={size} />;
+    case "opencode":
+    case "opencode-v2":
+      return <OpenCode.Avatar size={size} />;
+    case "gemini-cli":
+    case "gemini":
+      return <GeminiCLI.Avatar size={size} />;
+    case "kiro":
+      return <Kiro.Avatar size={size} />;
+    case "copilot":
+    case "github-copilot-cli":
+      return <GithubCopilot.Avatar size={size} />;
+    // Claude Code and Codex show their company's mark, as their own CLIs do.
+    case "claude-acp":
+      return <Anthropic.Avatar size={size} />;
+    case "codex-acp":
+      return <OpenAI.Avatar size={size} />;
+    case "amp-acp":
+      return <Amp.Avatar size={size} />;
+    case "cline":
+      return <Cline.Avatar size={size} />;
+    case "codebuddy-code":
+      return <CodeBuddy.Avatar size={size} />;
+    case "cortex-code":
+      return <Snowflake.Avatar size={size} />;
+    case "cursor":
+      return <Cursor.Avatar size={size} />;
+    case "deepagents":
+      return <LangChain.Avatar size={size} />;
+    case "devin":
+      return <Devin.Avatar size={size} />;
+    case "glm-acp-agent":
+      return <ZAI.Avatar size={size} />;
+    case "goose":
+      return <Goose.Avatar size={size} />;
+    case "grok-build":
+      return <Grok.Avatar size={size} />;
+    case "junie":
+      return <Junie.Avatar size={size} />;
+    case "kilo":
+      return <KiloCode.Avatar size={size} />;
+    case "kimi":
+    case "kimi-code":
+      return <Kimi.Avatar size={size} />;
+    case "minimax-code":
+      return <Minimax.Avatar size={size} />;
+    case "mistral-vibe":
+      return <Mistral.Avatar size={size} />;
+    case "qoder":
+      return <Qoder.Avatar size={size} />;
+    case "qwen-code":
+      return <Qwen.Avatar size={size} />;
+    case "fx":
+      return <Fx.Avatar size={size} />;
+    case "pi":
+    case "pi-acp":
+      return <Pi.Avatar size={size} />;
+    case "muse":
+    case "muse-code":
+      return <Meta.Avatar size={size} />;
+    case "bob":
+      return <IBM.Avatar size={size} />;
+    default:
+      return null;
+  }
 }
 
 /** Return the brand avatar for a known slug, or null to trigger the fallback tile. */

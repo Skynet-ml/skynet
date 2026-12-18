@@ -17,6 +17,7 @@ import {
   webMenuModels,
   type MenuSide,
 } from "../lib/local-models";
+import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 
 // The last host CLI list the local backend gave; the request path reads it
 // so that it resolves a pick against the rows the menu shows.
@@ -119,10 +120,17 @@ export function useLocalAgentMenuModels(
   const [hostedTries, setHostedTries] = React.useState(0);
   const [cliModels, setCliModels] = React.useState<CatalogModel[] | null>(() => hostCliRows);
   const [cliCaps, setCliCaps] = React.useState(() => hostCliCaps);
+  const [providerChanges, setProviderChanges] = React.useState(0);
+  React.useEffect(() => {
+    if (!local) return;
+    const bump = () => setProviderChanges((n) => n + 1);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, bump);
+  }, [local]);
   React.useEffect(() => {
     if (!local || web) return;
     let active = true;
-    // Each mount and switch to Local reloads it, so a new sign-in shows up.
+    // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
     loadHostCliModels()
       .then((rows) => {
         if (!active) return;
@@ -133,7 +141,7 @@ export function useLocalAgentMenuModels(
     return () => {
       active = false;
     };
-  }, [local, web]);
+  }, [local, web, providerChanges]);
   React.useEffect(() => {
     if (!local) return;
     let active = true;

@@ -31,6 +31,7 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "openai/gpt-5.6-luna": "gpt-5.6-luna",
     },
     "claude": {
+        "anthropic/claude-fable-5.2": "claude-fable-5-2",
         "anthropic/claude-fable-5.1": "claude-fable-5-1",
         "anthropic/claude-fable-5": "claude-fable-5",
         "anthropic/claude-opus-5.5": "claude-opus-5-5",
@@ -73,6 +74,7 @@ CLI_LABELS: dict[CliProvider, dict[str, str]] = {
         "anthropic/claude-opus-5.5": "Opus 5.5",
         "anthropic/claude-sonnet-5.5": "Sonnet 5.5",
         "anthropic/claude-haiku-5.5": "Haiku 5.5",
+        "anthropic/claude-fable-5.2": "Fable 5.2",
         "anthropic/claude-fable-5.1": "Fable 5.1",
         "anthropic/claude-sonnet-5": "Sonnet 5",
         "anthropic/claude-opus-5": "Opus 5",

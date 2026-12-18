@@ -60,6 +60,15 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     title: "experience.setup.runs.title",
     body: "experience.setup.runs.body",
   },
+  // The Mac app's agents, as T3 Code's welcome sets them up: the CLIs on this
+  // Mac, which to use, and Add provider. Its card holds the list, beside the chats.
+  {
+    id: "agents",
+    anchor: "agent",
+    title: "experience.setup.agents.title",
+    body: "experience.setup.agents.body",
+    localOnly: true,
+  },
   // The Mac app's answer to billing: the CLIs whose subscriptions pay for the runs.
   {
     id: "subscriptions",
