@@ -1944,7 +1944,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     changes = [
         {
             "path": c["path"],
-            "change": str(c.get("change") or "update"),
+            "change": str(c.get("change") or "modify"),
             "diff": str(c.get("diff") or ""),
             **({"oldPath": c["old_path"]} if isinstance(c.get("old_path"), str) and c["old_path"] else {}),
         }
