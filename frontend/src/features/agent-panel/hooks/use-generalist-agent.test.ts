@@ -920,6 +920,26 @@ test("a stored chat keeps its plan mode after a switch to another chat and back"
   }
 });
 
+test("a chat keeps its Codex goal after a switch to another chat and back", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => h.onGoalUpdate!({ objective: "Ship it", status: "active" } as never));
+    await act(() => h.onDone!(done));
+    await act(() => agent().openConversation("local:b", [] as never));
+    let back = false;
+    await act(() => {
+      back = agent().activateConversation("c1");
+    });
+    assert.equal(back, true);
+    assert.equal(agent().goal?.objective, "Ship it");
+  } finally {
+    await unmount();
+  }
+});
+
 test("a failed answer brings no old card into the next queued turn", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as {

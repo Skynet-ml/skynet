@@ -43,7 +43,7 @@ from core.local.chat_providers.base import (
 # `{type: "response", id, command, success}` answers, agent events and extension_ui_request dialogs.
 _FAKE = textwrap.dedent(
     """
-    import json, os, subprocess, sys
+    import json, os, subprocess, sys, time
 
     log = open(os.environ["FAKE_PI_LOG"], "a")
     scenario = os.environ.get("FAKE_PI_SCENARIO", "text")
@@ -169,6 +169,22 @@ _FAKE = textwrap.dedent(
                 handle(command)
                 command = read()
             ok(command)
+        elif scenario == "twosteer":
+            delta("text_delta", "working")
+            first = read()
+            second = read()
+            end()
+            ok(first)
+            # Pi is idle when the probe asks, but it has not answered the second steer yet.
+            probe = read()
+            ok(probe, {"sessionFile": SESSION, "isStreaming": False, "isCompacting": False, "pendingMessageCount": 0})
+            # Skynet reads the probe's answer before the second steer's answer comes.
+            time.sleep(0.2)
+            ok(second)
+            send({"type": "agent_start"})
+            send({"type": "message_start", "message": {"role": "assistant"}})
+            delta("text_delta", "got " + second["message"])
+            end()
         elif scenario == "steercompact":
             delta("text_delta", "working")
             steer = read()
@@ -716,6 +732,35 @@ async def test_a_settle_probe_while_pi_compacts_keeps_the_turn(tmp_path: Path, f
     finally:
         await session.close()
     assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
+
+
+async def test_a_settle_probe_waits_for_an_open_steer(tmp_path: Path, fake_pi: Path) -> None:
+    """An idle probe answer while a second steer waits for its answer does not end the turn.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    steers: list[asyncio.Task[bool]] = []
+
+    async def run() -> None:
+        """Run the turn and send two steers once Pi works."""
+        async for event in session.run_turn(_config(tmp_path, "twosteer"), "hi"):
+            events.append(event)
+            if event == TextDelta("working"):
+                steers.append(asyncio.create_task(session.steer("one")))
+                await asyncio.sleep(0)
+                steers.append(asyncio.create_task(session.steer("two")))
+
+    try:
+        await asyncio.wait_for(run(), 10)
+        assert await asyncio.gather(*steers) == [True, True]
+        assert not session._unsolicited
+    finally:
+        await session.close()
+    assert events[-2:] == [TextDelta("got two"), TurnCompleted("/sessions/new.jsonl")]
 
 
 async def test_a_handled_steer_after_the_settle_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:

@@ -456,9 +456,22 @@ void test("a CLI question card picks with digit keys and has no dismiss", async 
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
   pageButton.remove();
-  // In a text field of the chat, Option+digit picks, unless on a Mac it types a character ("#").
+  // Another text field of the chat, as an approval's decline note, keeps its Option+digit.
+  const note = document.createElement("textarea");
+  view.container.append(note);
+  await React.act(async () => {
+    note.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "¡", code: "Digit1", altKey: true, bubbles: true }),
+    );
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  note.remove();
+  // In the composer, Option+digit picks, unless on a Mac it types a character ("#").
+  const composer = document.createElement("div");
+  composer.setAttribute("data-agent-composer", "");
   const field = document.createElement("textarea");
-  view.container.append(field);
+  composer.append(field);
+  view.container.append(composer);
   Object.defineProperty(dom.window.navigator, "platform", { configurable: true, value: "MacIntel" });
   const optionKey = (key: string) =>
     new dom.window.KeyboardEvent("keydown", { key, code: "Digit1", altKey: true, bubbles: true });
@@ -477,7 +490,7 @@ void test("a CLI question card picks with digit keys and has no dismiss", async 
     field.dispatchEvent(optionKey("¡"));
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "true");
-  field.remove();
+  composer.remove();
   await pause(250);
   await click(button(view.container, "Previous"));
   await React.act(async () => {

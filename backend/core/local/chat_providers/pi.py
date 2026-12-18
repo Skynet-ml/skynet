@@ -976,6 +976,8 @@ class PiChatSession:
         # Steers that wait for Pi's answer; an agent_settled meanwhile is held until they are answered.
         self._open_steers: set[str] = set()
         self._settle_held = False
+        # Set when Pi settled while a steer was open; later steer answers then decide the turn's end.
+        self._settled_once = False
         # T3 settleProbeGeneration: Pi activity after a probe was sent makes its answer stale.
         self._probe_generation = 0
         self._compacting = False
@@ -1107,14 +1109,16 @@ class PiChatSession:
             data: The answer's ``data``; an extension command that Pi handled starts no run.
         """
         self._open_steers.discard(rpc_id)
-        if not self._settle_held or not self._in_turn:
+        if not self._settled_once or not self._in_turn:
             return
         handled = isinstance(data, dict) and data.get("disposition") == "handled"
         if took and not handled:
             # T3 scheduleSettleProbe: the steer's run settles the turn, or get_state shows that none runs.
+            # A probe already in flight predates this steer, so its answer is stale.
             self._settle_held = False
+            self._probe_generation += 1
             self._tasks.append(asyncio.create_task(self._probe_settle()))
-        elif not self._open_steers:
+        elif self._settle_held and not self._open_steers:
             self._end_turn()
 
     async def _probe_settle(self) -> None:
@@ -1125,6 +1129,10 @@ class PiChatSession:
         except PiRpcError:
             return
         if generation != self._probe_generation or not self._in_turn or self._settle_held or self._compacting:
+            return
+        if self._open_steers:
+            # T3 settleWhenIdle: a steer that Pi has not answered yet can still start a run; its answer decides.
+            self._settle_held = True
             return
         if not isinstance(state, dict):
             return
@@ -1231,6 +1239,7 @@ class PiChatSession:
             self._on_recovery(kind, event)
         elif kind == "agent_settled":
             if self._open_steers and not self._interrupting:
+                self._settled_once = True
                 # Pi settled before it read the steer, which then starts a new run (T3 settle generation).
                 self._settle_held = True
                 return
@@ -1707,6 +1716,7 @@ class PiChatSession:
             self._follow_ups.clear()
             self._open_steers.clear()
             self._settle_held = False
+            self._settled_once = False
             self._compacting = False
             self._in_turn = True
             if self._unsolicited:

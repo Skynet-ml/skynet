@@ -1037,6 +1037,7 @@ export function Composer({
           {!dictating ? (
             // `contents` keeps the layout; the box only catches hovers on skill tokens.
             <div
+              data-agent-composer=""
               className="contents"
               onPointerOver={skillHover.onPointerOver}
               onPointerOut={skillHover.onPointerOut}

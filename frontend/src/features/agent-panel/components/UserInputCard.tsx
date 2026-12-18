@@ -106,8 +106,8 @@ export function UserInputCard({
   };
   const pickFromKey = React.useEffectEvent(pick);
 
-  // Digits pick an option from anywhere in the chat; in a text field, Alt or
-  // Option plus the digit does (Control too, on a Mac), so a bare digit still types, as in T3 Code.
+  // Digits pick an option from anywhere in the chat; in the composer, Alt or Option plus the digit
+  // does (Control too, on a Mac), so a bare digit still types, as in T3 Code. Other text fields keep their keys.
   const shortcuts = collapsed ? 0 : Math.min(question.options.length, 9);
   React.useEffect(() => {
     if (!shortcuts) return;
@@ -124,6 +124,7 @@ export function UserInputCard({
       if (layer && !layer.contains(node)) return;
       let digit: number;
       if (isEditable(event.target)) {
+        if (!target?.closest("[data-agent-composer]")) return;
         const mac = /Mac/.test(navigator.platform);
         const optionDigit = event.altKey && !event.ctrlKey;
         if (!optionDigit && !(mac && event.ctrlKey && !event.altKey)) return;

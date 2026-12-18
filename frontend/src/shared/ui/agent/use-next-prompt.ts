@@ -116,8 +116,12 @@ export function useNextPrompt({
   }, [streaming, messages?.length]);
 
   const hasProvided = Boolean(provided?.trim());
-  // The CLI's suggestion the user dismissed in each chat, so another chat still shows the same text.
-  const [dismissedProvided, setDismissedProvided] = React.useState<Record<string, string>>({});
+  // The CLI's suggestion the user dismissed, per chat and per turn (the thread's signature), as T3
+  // keys it by run: another chat, or a later turn that suggests the same text, still shows it.
+  const [dismissedProvided, setDismissedProvided] = React.useState<
+    Record<string, { text: string; signature: string }>
+  >({});
+  const dismissedHere = dismissedProvided[chat ?? ""];
   const due = Boolean(messages) && !hasProvided && !streaming && !disabled && !draft.trim();
   React.useEffect(() => {
     const thread = messagesRef.current;
@@ -143,7 +147,7 @@ export function useNextPrompt({
 
   const suggestion = hasProvided
     ? providedSuggestion(provided, {
-        dismissed: dismissedProvided[chat ?? ""] ?? "",
+        dismissed: dismissedHere?.signature === signature ? dismissedHere.text : "",
         draft,
         streaming,
         disabled,
@@ -151,13 +155,13 @@ export function useNextPrompt({
     : visibleSuggestion(state, { signature, draft, streaming, disabled });
   const dismiss = React.useCallback(() => {
     if (hasProvided) {
-      setDismissedProvided((prev) => ({ ...prev, [chat ?? ""]: provided?.trim() ?? "" }));
+      setDismissedProvided((prev) => ({ ...prev, [chat ?? ""]: { text: provided?.trim() ?? "", signature } }));
       return;
     }
     if (!state) return;
     const next = { ...state, dismissed: true };
     setHeld({ chat, state: next });
     saveSuggestion(browserStorage(), chat, next);
-  }, [chat, state, hasProvided, provided]);
+  }, [chat, state, hasProvided, provided, signature]);
   return { suggestion, dismiss };
 }

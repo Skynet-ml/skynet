@@ -1902,6 +1902,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (steerQueues.get(key)?.hasPending()) continue;
         // T3 keeps a thread's plan mode; a reload of the chat would start it in the default mode.
         if (session.interactionMode === "plan") continue;
+        // T3 keeps a thread's goal; the CLI sends it again only when it changes.
+        if (session.goal) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);
