@@ -31,7 +31,9 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async (...args) => {" +
     " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
     " return globalThis.approvalOk ?? true; };" +
-    "export const submitUserInput = async () => true;",
+    "export const submitUserInput = async () => true;" +
+    "export const stopCliSubagent = async (id) => {" +
+    " (globalThis.subagentStops ??= []).push(id); return globalThis.subagentStopOk ?? true; };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
@@ -669,27 +671,35 @@ test("several approvals wait at once, and each answer settles only its own call 
   }
 });
 
-test("Cancel turn declines the approval and stops the turn; a subagent stop stops only a running subagent's turn", async () => {
+test("Cancel turn declines the approval and stops the turn; a subagent stop stops only that running subagent", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const g = globalThis as { approvalCalls?: unknown[][] };
+  const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOk?: boolean };
+  g.subagentStops = [];
   g.approvalCalls = [];
   try {
     await act(() => agent().send("fix it"));
     const h = calls[0]!.handlers;
     await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
     await act(() => void agent().cancelApproval("a1"));
-    assert.deepEqual(g.approvalCalls[0]?.slice(0, 2), ["a1", false]);
+    assert.deepEqual(g.approvalCalls[0], ["a1", false, "local", { scope: "cancel" }]);
     assert.equal(h.signal.aborted, true);
 
     await act(() => agent().send("again"));
     const h2 = calls[1]!.handlers;
     await act(() => h2.onToolStart!({ id: "s1", tool: "Task", arguments: {}, kind: "subagent" }));
-    await act(() => agent().stopSubagent("missing"));
-    assert.equal(h2.signal.aborted, false);
-    await act(() => agent().stopSubagent("s1"));
+    await act(() => void agent().stopSubagent("missing"));
+    assert.deepEqual(g.subagentStops, []);
+    await act(() => void agent().stopSubagent("s1"));
+    assert.deepEqual(g.subagentStops, ["s1"]);
+    assert.equal(h2.signal.aborted, false, "the turn goes on");
+    // A CLI that did not stop the subagent: the turn stops, as the user asked to stop that work.
+    g.subagentStopOk = false;
+    await act(() => void agent().stopSubagent("s1"));
     assert.equal(h2.signal.aborted, true);
   } finally {
     delete g.approvalCalls;
+    delete g.subagentStops;
+    delete g.subagentStopOk;
     await unmount();
   }
 });
@@ -781,6 +791,11 @@ test("a turn's plan is a proposal only when that turn was sent in plan mode", as
     await act(() => agent().setInteractionMode("plan"));
     await act(() => calls[1]!.handlers.onPlan!("1. Fix it"));
     assert.equal(agent().messages.at(-1)?.proposedPlan, undefined);
+
+    // Plan mode belongs to its chat, as T3 keeps it per thread.
+    assert.equal(agent().interactionMode, "plan");
+    await act(() => agent().newSession());
+    assert.equal(agent().interactionMode, "default");
   } finally {
     Object.assign(globalThis, { cliCaps: undefined, cliModel: undefined });
     await unmount();

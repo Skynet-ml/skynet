@@ -26,13 +26,12 @@ import dspy
 
 from ...api.model_catalog import agent_model_id
 from ...config import settings
-from ...local.chat_providers.base import ChatMode
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, ChatMode
 from ...models import ModelConfig
 from .answer_options import normalize_options
 from .code import _build_agent_lm, _reply_language
 from .code_interview import _parse_json, relay_interview_turn
 from .conduct import with_conduct
-from .generalist import LEGACY_TRUST_MODES
 
 AGENDA = ("billing", "privacy", "trust")
 LLM_PHASES = AGENDA

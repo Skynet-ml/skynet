@@ -193,7 +193,8 @@ export type ApprovalScope = "once" | "conversation";
 
 /** What the user picked besides yes or no: the scope, and a note with a decline. */
 export interface ApprovalChoice {
-  scope?: ApprovalScope;
+  /** `cancel` declines a local CLI's request and ends its turn on the server too. */
+  scope?: ApprovalScope | "cancel";
   /** Tells the agent what to do instead; the backend keeps at most 500 characters. */
   note?: string;
 }

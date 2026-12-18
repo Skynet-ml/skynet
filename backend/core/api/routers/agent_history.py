@@ -36,8 +36,8 @@ from ...models import (
     BulkDeleteByIdsSkipped,
 )
 from ...service_gateway.agents.attachment_sandbox import local_workspace, rewrite_paths, stop_chat_runner
-from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, read_cli_file
-from ...service_gateway.agents.generalist import _CLI_SESSION_FILE, ASK_USER_TOOL, cli_scratch_folder
+from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE, read_cli_file
+from ...service_gateway.agents.generalist import ASK_USER_TOOL, cli_scratch_folder
 from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.models import (
@@ -175,6 +175,9 @@ class ConversationMessage(BaseModel):
     plan: str | None = None
     # Whether the plan came from a plan-mode turn, so the user can run it, from router_metadata.
     proposed_plan: bool | None = None
+    # A host CLI's progress text and its last to-do list, from router_metadata.
+    commentary: str | None = None
+    todos: dict[str, Any] | None = None
     # The turn's thinking rows (reasoning, timing, summary), from router_metadata.
     thinking: list[dict[str, Any]] | None = None
     # The host CLI's notices with their arrival time ``at`` (ms), from router_metadata.
@@ -740,7 +743,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             # Only the Mac app runs host CLIs; a hosted chat has no session file.
             if settings.local_mode:
-                _copy_cli_session(conversation_id, row.id, kept_session_index(kept))
+                dropped_steer = any(is_steer(m) for m in msgs[len(kept) :])
+                _copy_cli_session(conversation_id, row.id, kept_session_index(kept, dropped_steer))
             return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
 
     @router.post(
@@ -839,6 +843,8 @@ def conversation_detail(
                 stats=meta.get("stats"),
                 plan=meta.get("plan"),
                 proposed_plan=meta.get("proposed_plan"),
+                commentary=meta.get("commentary"),
+                todos=meta.get("todos"),
                 thinking=meta.get("thinking"),
                 notices=meta.get("notices"),
                 compaction=meta.get("compaction"),
@@ -907,19 +913,25 @@ def _media_ids(m: AgentMessageModel) -> list[str]:
     return [item["id"] for item in media if isinstance(item, dict) and isinstance(item.get("id"), str)]
 
 
-def kept_session_index(kept: list[AgentMessageModel]) -> tuple[str, int] | None:
-    """Return the CLI session turn index that a fork keeps, as T3 counts provider turns.
+def kept_session_index(kept: list[AgentMessageModel], dropped_steer: bool) -> tuple[str, int] | None:
+    """Return the CLI session turn index that a fork or a rewind keeps, as T3 counts provider turns.
 
     The index is on the last kept user turn that is not a steer; a steer runs
     inside the turn before it. A turn that ran on no CLI, or failed, has none.
+    A dropped steer gives no index: the index counts the steer's whole turn,
+    and OpenCode and Pi cut by user messages, where a steer is one more. With
+    no index, the turn starts a new session with the whole kept history.
 
     Args:
-        kept: The turns the fork keeps, oldest first.
+        kept: The turns the fork or the rewind keeps, oldest first.
+        dropped_steer: Whether a steer is among the dropped turns.
 
     Returns:
         The count's key and the session's completed turns at that point, or
         ``None`` when no kept turn has a trusted index.
     """
+    if dropped_steer:
+        return None
     for m in reversed(kept):
         meta = m.router_metadata if isinstance(m.router_metadata, dict) else {}
         if m.role != "user" or meta.get("steer"):
@@ -932,6 +944,19 @@ def kept_session_index(kept: list[AgentMessageModel]) -> tuple[str, int] | None:
             return session, turns
         return None
     return None
+
+
+def is_steer(message: AgentMessageModel) -> bool:
+    """Tell whether a stored row is a steer: a user message sent into a running turn.
+
+    Args:
+        message: The stored row.
+
+    Returns:
+        True for a steer row.
+    """
+    meta = message.router_metadata if isinstance(message.router_metadata, dict) else {}
+    return message.role == "user" and bool(meta.get("steer"))
 
 
 def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | None) -> None:
@@ -955,7 +980,7 @@ def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | Non
     """
     if index is None:
         return
-    source_file = local_workspace(source_id) / _CLI_SESSION_FILE
+    source_file = local_workspace(source_id) / CLI_SESSION_FILE
     state = read_cli_file(source_file)
     source_marker = source_file.with_name(CLI_FORK_FILE)
     has_marker = source_marker.exists()
@@ -973,7 +998,7 @@ def _copy_cli_session(source_id: str, fork_id: str, index: tuple[str, int] | Non
         source = pending["source"]
     if state.get("cwd") == str(cli_scratch_folder(source_id)):
         state["cwd"] = str(cli_scratch_folder(fork_id))
-    target = local_workspace(fork_id) / _CLI_SESSION_FILE
+    target = local_workspace(fork_id) / CLI_SESSION_FILE
     marker = {"resume_id": state.get("resume_id"), "session": session, "keep_turns": keep, "source": source}
     try:
         target.parent.mkdir(parents=True, exist_ok=True)

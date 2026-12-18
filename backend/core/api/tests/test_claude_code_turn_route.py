@@ -314,8 +314,10 @@ def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(
     cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
     client.post("/optimizations/generalist-agent", json={**body, "user_message": "two", "conversation_id": cid})
     edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
-    assert client.post("/optimizations/generalist-agent", json={**edit, "rollback_turns": 1}).status_code == 200
+    # An older client sends no rollback count; the edit itself rewinds the CLI.
+    assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
     assert [call["cli_settings"].keep for call in seen] == [None, None, ("k", 3)]
+    assert seen[-1]["cli_settings"].rollback_turns > 0
 
 
 def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
@@ -349,6 +351,11 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
     refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
     assert refused.status_code == 422
     assert "agent.cli.rollback_unavailable" in refused.text
+    # The edit flag alone is enough: a client that sends no count is refused too.
+    edit = client.post("/optimizations/generalist-agent", json={**body, "edit_user_text": "hi"})
+    assert edit.status_code == 422
+    retry = client.post("/optimizations/generalist-agent", json={**body, "regenerate": True})
+    assert retry.status_code == 422
     assert seen == []
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
     assert len(seen) == 1
@@ -430,3 +437,43 @@ def test_the_input_route_answers_a_waiting_cli_question(
     assert inputs.calls == [("abc123", _USER, {"q1": ["Postgres"]})]
     if status == 200:
         assert response.json() == {"resolved": True}
+
+
+def test_an_edit_that_drops_a_steer_starts_a_new_cli_session(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenCode and Pi cut by user messages and a steer is one more, so the edit replays the kept history.
+
+    Args:
+        client: The test client.
+        tmp_path: The folder of the client's database.
+        monkeypatch: Turns the Mac app mode on and records the turn.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    seen: list[dict[str, Any]] = []
+    turns = iter([1, 2])
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn's arguments, report the session index and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "cli_session", "data": {"session": "k", "turns": next(turns, 3)}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PICK}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {"chat_history": [], "wizard_state": {}, "model": _PICK}
+    first = client.post("/optimizations/generalist-agent", json={**body, "user_message": "one"})
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    client.post("/optimizations/generalist-agent", json={**body, "user_message": "two", "conversation_id": cid})
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    agent_mod._persist_user_turn(_Store(engine), cid, "also check the tests", steer=True)
+    engine.dispose()
+    edit = {**body, "user_message": "two, edited", "conversation_id": cid, "edit_user_text": "two"}
+    assert client.post("/optimizations/generalist-agent", json=edit).status_code == 200
+    assert seen[-1]["cli_settings"].keep is None

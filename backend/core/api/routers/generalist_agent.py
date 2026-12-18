@@ -44,6 +44,7 @@ from ...config import settings
 from ...connectors import github
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
+from ...local.chat_providers.base import LEGACY_TRUST_MODES
 from ...local.chat_providers.registry import cannot_roll_back, is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...models import ModelConfig
@@ -63,7 +64,6 @@ from ...service_gateway.agents.code import _reply_language
 from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
     CHAT_RULES_MAX_TOOLS,
-    LEGACY_TRUST_MODES,
     ThinkingTrail,
     TrustMode,
     WizardState,
@@ -109,6 +109,7 @@ from .agent_history import (
     ConversationWorkspace,
     bind_workspace,
     ends_on_question,
+    is_steer,
     kept_session_index,
     row_activity,
     turn_may_run,
@@ -340,8 +341,8 @@ class GeneralistAgentRequest(BaseModel):
         le=50,
         description=(
             "Above 0, the turn rewinds a host CLI's resumed session to the turns the edit or "
-            "regenerate keeps; the server counts the CLI's own turns from the stored session index. "
-            "Models without rollback ignore it."
+            "regenerate keeps; an edit or a regenerate rewinds it also at 0. The server counts the "
+            "CLI's own turns from the stored session index. Models without rollback ignore it."
         ),
     )
     steer_key: str | None = Field(
@@ -1399,7 +1400,7 @@ def _save_late_metadata(job_store, message_id: int, updates: dict[str, Any]) -> 
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
-        message_id: The assistant message the metadata belongs to.
+        message_id: The message the metadata belongs to.
         updates: The keys to replace, e.g. ``thinking`` and ``stats``.
     """
     with Session(job_store.engine) as session:
@@ -1561,6 +1562,9 @@ async def _wrap_with_persistence(
     thinking = ThinkingTrail()
     # T3 stores each notice as a turn item, so a reload keeps its place among the calls.
     notices: list[dict[str, Any]] = []
+    # The CLI's progress text and its last to-do list, which the panel shows apart from the reply.
+    commentary = ""
+    todos: dict[str, Any] | None = None
     allowed_tools: list[str] | None = None
     tool_schema_hashes: dict[str, str] | None = None
     wizard_state_after: dict[str, Any] = dict(wizard_state_before) if wizard_state_before else {}
@@ -1729,6 +1733,8 @@ async def _wrap_with_persistence(
                         ("stats", turn_stats),
                         ("plan", plan),
                         ("proposed_plan", proposes_plan and plan is not None),
+                        ("commentary", commentary),
+                        ("todos", todos),
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
                     )
@@ -1758,12 +1764,16 @@ async def _wrap_with_persistence(
                 await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
-                # Commentary and a subagent's text are not the reply.
-                if isinstance(chunk, str) and data.get("phase") != "commentary" and not data.get("parent_id"):
-                    replace = data.get("replace")
-                    if isinstance(replace, int) and replace > 0:
-                        assistant_buf[:] = [_cut_utf16("".join(assistant_buf), replace)]
-                    assistant_buf.append(chunk)
+                replace = data.get("replace")
+                cut = replace if isinstance(replace, int) and replace > 0 else 0
+                # A subagent's text is in its card, and commentary is not the reply.
+                if isinstance(chunk, str) and not data.get("parent_id"):
+                    if data.get("phase") == "commentary":
+                        commentary = _cut_utf16(commentary, cut) + chunk
+                    else:
+                        if cut:
+                            assistant_buf[:] = [_cut_utf16("".join(assistant_buf), cut)]
+                        assistant_buf.append(chunk)
             elif name == "message_reset":
                 # The text so far prefaced a tool call; salvaging it on a
                 # dropped stream would persist narration as the reply.
@@ -1843,8 +1853,12 @@ async def _wrap_with_persistence(
                 late_labels = True
             elif name == "turn_stats" and persisted and isinstance(data.get("stats"), dict):
                 late_stats = data["stats"]
-            elif name == "provider_notice":
-                notices.append({**data, "at": int(datetime.now(UTC).timestamp() * 1000)})
+            elif name == "todo_update":
+                todos = {"explanation": data.get("explanation", ""), "steps": data.get("steps", [])}
+            elif name == "provider_notice" or (name == "compaction" and data.get("source") == "cli"):
+                # The panel words a CLI compaction from its kind, in the viewer's language.
+                notice = data if name == "provider_notice" else {"level": "info", "kind": "compaction", "message": ""}
+                notices.append({**notice, "at": int(datetime.now(UTC).timestamp() * 1000)})
                 late_notices = late_notices or persisted
             yield event
     finally:
@@ -2037,6 +2051,21 @@ def _with_media_references(
     return "\n\n".join([user_message, *notes]) if notes else user_message
 
 
+def _rewinds(req: GeneralistAgentRequest) -> bool:
+    """Tell whether a turn takes back stored turns, so a host CLI must rewind its session.
+
+    The server decides from the edit and regenerate fields, not from the client's count:
+    a client that sends no count must not leave the dropped turns in the CLI's context.
+
+    Args:
+        req: The turn request.
+
+    Returns:
+        ``True`` for an edit, a regenerate or a rollback count above 0.
+    """
+    return req.rollback_turns > 0 or req.edit_user_text is not None or req.regenerate
+
+
 def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMediaModel]) -> CliTurnSettings:
     """Collect a host CLI turn's composer options and attached files.
 
@@ -2053,7 +2082,7 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         effort=req.reasoning_effort,
         fast_mode=req.fast_mode,
         interaction_mode=req.interaction_mode,
-        rollback_turns=req.rollback_turns,
+        rollback_turns=req.rollback_turns or int(_rewinds(req)),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
 
@@ -2570,6 +2599,18 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         workspace=req.workspace,
                     )
                     carried = None
+                    # The discard deletes the rows, so the steers are read first.
+                    steers = (
+                        {
+                            m.id
+                            for m in session.query(AgentMessageModel)
+                            .filter(AgentMessageModel.conversation_id == cid)
+                            .all()
+                            if is_steer(m)
+                        }
+                        if _rewinds(req)
+                        else set()
+                    )
                     if req.edit_user_text is not None:
                         found, carried = _discard_from_user_turn(
                             job_store, cid, req.edit_user_text, req.edit_user_occurrence, session=session
@@ -2597,7 +2638,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             session=session,
                         )
                     keep = None
-                    if req.rollback_turns and (req.edit_user_text is not None or req.regenerate):
+                    if _rewinds(req):
                         # T3 counts provider turns: the CLI drops what came after the last kept
                         # turn's own session index, not one turn per shown user message.
                         kept = (
@@ -2606,7 +2647,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             .order_by(AgentMessageModel.id)
                             .all()
                         )
-                        keep = kept_session_index(kept)
+                        keep = kept_session_index(kept, not steers <= {m.id for m in kept})
                     user_message_id = _persist_user_turn(
                         job_store,
                         cid,
@@ -2630,7 +2671,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 return None, None, None, {}, None
             return cid, ttl, user_message_id, held, keep
 
-        if req.rollback_turns and cannot_roll_back(req.model):
+        if _rewinds(req) and cannot_roll_back(req.model):
             # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn.
             raise DomainError("agent.cli.rollback_unavailable", status=422)
         cli_turn = is_host_cli_model(req.model)

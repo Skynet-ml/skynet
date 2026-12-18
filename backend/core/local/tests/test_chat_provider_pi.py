@@ -427,6 +427,8 @@ def test_extension_bridges_mcp_and_gates_tools() -> None:
         '"tools/list"',
         '"tools/call"',
         "ctx.ui.confirm(`Allow ${toolName}?`",
+        "if (isBridgeTool(toolName)) return;",
+        "bridgeTools.add(toolName);",
         "mcp__${SERVER_NAME}__${name}",
         pi.URL_ENV,
         pi.TOKEN_ENV,

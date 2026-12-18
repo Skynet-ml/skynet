@@ -30,7 +30,8 @@ const stubs: Record<string, string> = {
     "export const streamCompaction = (req, handlers) => new Promise((resolve) =>" +
     " globalThis.compactTestCalls.push({ req, handlers, close: resolve }));" +
     "export const confirmGeneralistApproval = async () => true;" +
-    "export const submitUserInput = async () => true;",
+    "export const submitUserInput = async () => true;" +
+    "export const stopCliSubagent = async () => true;",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",
   "../lib/conversation-api":

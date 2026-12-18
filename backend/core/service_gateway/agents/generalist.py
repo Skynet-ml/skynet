@@ -70,7 +70,7 @@ from ...connectors.github import PROVIDER as GITHUB_PROVIDER
 from ...connectors.saved_secrets import SavedSecretStore
 from ...constants import TOKEN_SOURCE_BYOK
 from ...exceptions import ServiceError
-from ...local.chat_providers.base import ChatMode
+from ...local.chat_providers.base import LEGACY_TRUST_MODES, ChatMode
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
@@ -103,7 +103,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
-from .cli_turn import CliTurnSettings, run_host_cli_turn
+from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -252,12 +252,6 @@ def _apply_interactive_timeout(config: ModelConfig) -> None:
 
 # T3 Code's runtime modes (``ChatMode``). One mode drives the Skynet tool approvals and a host CLI's own approvals.
 TrustMode = Literal["supervised", "auto_accept_edits", "auto", "full_access"]
-# The trust modes before the chat modes; a saved pref, an intake answer or an old client may still send one.
-LEGACY_TRUST_MODES: dict[str, TrustMode] = {
-    "ask": "supervised",
-    "auto_safe": "auto",
-    "yolo": "full_access",
-}
 
 
 def chat_mode_of(value: str) -> ChatMode:
@@ -955,10 +949,6 @@ async def _ask_user_input(
     return answers
 
 
-# The chat's host CLI session id, in its workspace (``cli_turn.read_session_start``).
-_CLI_SESSION_FILE = "cli-session.json"
-
-
 def cli_scratch_folder(conversation_id: str) -> Path:
     """Return the folder a stored chat's host CLI runs in when the user picked no folder.
 
@@ -993,7 +983,7 @@ def _cli_folder(wizard_state: WizardState, target: FeedbackTarget | None) -> tup
     if picked is None:
         picked = cli_scratch_folder(target.conversation_id)
         picked.mkdir(parents=True, exist_ok=True)
-    return picked, local_workspace(target.conversation_id) / _CLI_SESSION_FILE
+    return picked, local_workspace(target.conversation_id) / CLI_SESSION_FILE
 
 
 def _serialize_tool_result(v: Any) -> Any:
@@ -5204,6 +5194,11 @@ class ThinkingTrail:
         data = ev.get("data") or {}
         if name == "reasoning_patch":
             chunk = data.get("chunk")
+            replace = data.get("replace")
+            if self._open is not None and isinstance(replace, int) and replace > 0:
+                # A restarted reasoning block replaces the panel's tail; the stored row must match.
+                kept = "".join(self._chunks).encode("utf-16-le")
+                self._chunks = [kept[: max(0, len(kept) - 2 * replace)].decode("utf-16-le", errors="ignore")]
             if isinstance(chunk, str) and chunk:
                 if self._open is None:
                     now = self._now()
@@ -5222,7 +5217,13 @@ class ThinkingTrail:
         if name == "tool_end":
             self._since = self._now()
             return None
-        if name == "message_patch" and not self._replying:
+        # A CLI's commentary and a subagent's text are not the reply, so the panel keeps the row open.
+        if (
+            name == "message_patch"
+            and not self._replying
+            and data.get("phase") != "commentary"
+            and not data.get("parent_id")
+        ):
             self._replying = True
             return self.close()
         if name == STEER_APPLIED_EVENT and str(data.get("text") or "").strip():

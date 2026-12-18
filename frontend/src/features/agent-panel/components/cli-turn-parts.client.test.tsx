@@ -132,6 +132,14 @@ void test("a CLI turn shows its progress text, to-do list and notices before the
   await empty.unmount();
 });
 
+void test("a turn with no CLI parts adds nothing before the answer", () => {
+  const plain: AgentMessage = { role: "assistant", content: "Done" };
+  assert.equal(parts.hasCliTurnParts(plain), false);
+  assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "  " }), false);
+  assert.equal(parts.hasCliTurnParts({ ...plain, commentary: "Reading" }), true);
+  assert.equal(parts.hasCliTurnParts({ ...plain, todos: { explanation: "", steps: [] } }), false);
+});
+
 void test("a retry notice reads as recovered once the turn goes on, and drops its countdown", async () => {
   const retry = {
     level: "warning" as const,

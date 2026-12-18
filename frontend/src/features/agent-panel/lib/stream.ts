@@ -344,7 +344,7 @@ export async function confirmGeneralistApproval(
       body: JSON.stringify({
         call_id: callId,
         approved,
-        ...(choice.scope === "conversation" ? { scope: "conversation" } : {}),
+        ...(choice.scope === "conversation" || choice.scope === "cancel" ? { scope: choice.scope } : {}),
         ...(choice.note ? { note: choice.note } : {}),
       }),
     });
@@ -354,6 +354,23 @@ export async function confirmGeneralistApproval(
   if (!res.ok) return false;
   const data = (await res.json().catch(() => ({ resolved: false }))) as { resolved?: boolean };
   return Boolean(data.resolved);
+}
+
+/** Stop one subagent of a local CLI turn, as T3's `stopSubagent`; false when the CLI did not stop it. */
+export async function stopCliSubagent(callId: string, source: ApiSource = "local"): Promise<boolean> {
+  try {
+    const res = await fetchWithAuthRetry(
+      agentUrl("/optimizations/generalist-agent/subagent-stop", source),
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ call_id: callId }),
+      },
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 /** Send the user's answers to a local CLI's questions; false when the request is gone. */

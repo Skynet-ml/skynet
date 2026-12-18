@@ -10,7 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 import { msg } from "@/shared/lib/messages";
 
-import type { AgentMessage } from "./types";
+import type { AgentMessage, AgentToolCall } from "./types";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -65,5 +65,48 @@ void describe("ChatTranscript edit button", () => {
   void it("hides every edit button when the chat cannot take back turns", () => {
     assert.equal(html(true).split(`aria-label="${label}"`).length - 1, 2);
     assert.equal(html(false).includes(`aria-label="${label}"`), false);
+  });
+
+  void it("hides every regenerate button when the chat cannot take back turns", () => {
+    const regenerate = `aria-label="${msg("shared.agent.regenerate")}"`;
+    assert.ok(html(true).includes(regenerate));
+    assert.equal(html(false).includes(regenerate), false);
+  });
+});
+
+void describe("ChatTranscript subagent calls", () => {
+  const call = (id: string, parentId?: string): AgentToolCall => ({
+    id,
+    tool: parentId ? "Bash" : "Task",
+    reason: "",
+    status: "done",
+    startedAt: 0,
+    endedAt: 1,
+    payload: parentId ? { kind: "command", parentId } : { kind: "subagent" },
+  });
+
+  // T3 shows a subagent's own calls only inside the subagent's row, so the
+  // turn's activity does not list or count them a second time.
+  void it("leaves a subagent's own calls out of the turn's activity", () => {
+    const html = renderToStaticMarkup(
+      <ChatTranscript
+        messages={[
+          { role: "user", content: "Check the repo" },
+          {
+            role: "assistant",
+            content: "Done.",
+            toolCalls: [call("sub-1"), call("child-1", "sub-1"), call("own-1", "missing")],
+          },
+        ]}
+        streaming={false}
+        editAndResend={() => true}
+        renderToolCall={(c) => <span data-call={c.id} />}
+        isStepCall={() => false}
+      />,
+    );
+    assert.deepEqual(
+      [...html.matchAll(/data-call="([^"]*)"/g)].map((m) => m[1]),
+      ["sub-1", "own-1"],
+    );
   });
 });

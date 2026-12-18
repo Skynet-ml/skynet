@@ -11,7 +11,7 @@ import {
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { CaretRight, Lightning, RocketLaunch } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, CaretRight, Lightning, RocketLaunch } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Track height in px; the thumb is a little taller than the track.
@@ -143,10 +143,12 @@ interface EffortSliderProps {
   /** The Ultrafast tier toggle; absent when the model has no Ultrafast endpoint. */
   ultrafast?: { on: boolean; onChange: (on: boolean) => void } | null;
   /**
-   * Set for a model whose default runs without thinking: the track then has
-   * no default stop and starts at the lowest level.
+   * The level reset picks for a model whose default runs without thinking.
+   * Given, the track has no default stop and starts at the lowest level.
    */
   defaultLevel?: string;
+  /** Shows the reset button; the model settings dialog hides it. */
+  showReset?: boolean;
 }
 
 /**
@@ -167,6 +169,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       fast,
       ultrafast,
       defaultLevel,
+      showReset = true,
     },
     ref,
   ) {
@@ -174,6 +177,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     const stops = sliderStops(efforts, withDefault);
     const index = Math.max(0, stops.indexOf(value));
     const level = stops[index] ?? null;
+    const resetTo = defaultLevel ?? null;
     const fill = effortFill(efforts, level, withDefault);
     const motion = fillMotion(fill);
     const charge = effortCharge(efforts, level, useReducedMotion());
@@ -305,6 +309,25 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
             </button>
           ) : (
             <div className="flex min-w-0 flex-1 flex-col items-center">{levelLabel}</div>
+          )}
+          {showReset && (
+            <TooltipButton side="top" tooltip={msg("agent.model_menu.effort_reset")}>
+              <button
+                type="button"
+                aria-label={msg("agent.model_menu.effort_reset")}
+                aria-disabled={level === resetTo}
+                onClick={() => {
+                  if (level !== resetTo) onChange(resetTo);
+                }}
+                className={cn(
+                  "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
+                  "hover:bg-accent/60 hover:text-foreground aria-disabled:opacity-40",
+                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                )}
+              >
+                <ArrowCounterClockwise aria-hidden className="size-4" />
+              </button>
+            </TooltipButton>
           )}
         </div>
 

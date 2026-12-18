@@ -1795,6 +1795,7 @@
   "agent.model_menu.effort_minimal_hint": "ほぼ即時、最小限の思考",
   "agent.model_menu.effort_none": "なし",
   "agent.model_menu.effort_none_hint": "推論オフ — 最速の応答",
+  "agent.model_menu.effort_reset": "モデルのデフォルトに戻す",
   "agent.model_menu.effort_slider_hint": "矢印キーで労力を変更します",
   "agent.model_menu.effort_slider_value": "{level}（{count} 段階中 {index}）",
   "agent.model_menu.effort_ultra": "Ultra",

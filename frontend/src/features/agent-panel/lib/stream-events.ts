@@ -6,7 +6,7 @@ import type {
   ProviderNotice,
   UserInputQuestion,
 } from "./types";
-import type { TodoStep } from "@/shared/ui/agent/types";
+import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -132,15 +132,26 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
   };
 }
 
-/** A stored turn's notices, with the arrival time `at` that places each among the turn's calls. */
-export function storedNotices(raw: unknown): ProviderNotice[] | undefined {
+/**
+ * A stored turn's notices, with the arrival time `at` that places each among the turn's calls.
+ * A CLI compaction is stored with no text: `compacted` words it in the viewer's language.
+ */
+export function storedNotices(raw: unknown, compacted: string): ProviderNotice[] | undefined {
   const notices = list(raw).flatMap((item) => {
     const data = record(item);
     const notice = providerNotice(data);
     const at = num(data.at);
-    return notice.message ? [{ ...notice, ...(at !== null ? { at } : {}) }] : [];
+    const message = notice.message || (notice.kind === "compaction" ? compacted : "");
+    return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
+}
+
+/** A stored turn's last to-do list; none when it has no step. */
+export function storedTodos(raw: unknown): TodoList | undefined {
+  const data = record(raw);
+  const steps = todoSteps(data.steps);
+  return steps.length ? { explanation: String(data.explanation ?? ""), steps } : undefined;
 }
 
 /**

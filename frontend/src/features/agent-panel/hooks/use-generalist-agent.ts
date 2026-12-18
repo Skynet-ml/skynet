@@ -40,6 +40,7 @@ import {
   confirmGeneralistApproval,
   streamCompaction,
   streamGeneralistAgent,
+  stopCliSubagent,
   submitUserInput,
   type GeneralistAgentRequest,
   type ReconnectProgress,
@@ -151,10 +152,10 @@ export interface GeneralistAgentState {
   /** T3 Code's "Cancel turn" answer: decline the approval `callId`, then stop the turn. */
   cancelApproval: (callId: string) => Promise<void>;
   /**
-   * Stop the running subagent call `callId`. The CLIs give no per-subagent
-   * interrupt to the backend yet, so this stops the whole turn.
+   * Stop the running subagent call `callId` of a local CLI that declares
+   * `stop_subagent`; the turn goes on. When the CLI does not stop it, the turn stops.
    */
-  stopSubagent: (callId: string) => void;
+  stopSubagent: (callId: string) => Promise<void>;
   /** Start a fresh empty chat; every other chat keeps streaming untouched. */
   newSession: () => void;
   /**
@@ -261,6 +262,8 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
+  /** Plan mode for the chat's next turns; T3 keeps it per thread. */
+  interactionMode: InteractionMode;
 }
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
@@ -397,6 +400,7 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
+    interactionMode: "default",
   };
 }
 
@@ -506,12 +510,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     ultrafastRef.current = next;
     setUltrafastModeState(next);
   }, []);
-  const [interactionMode, setInteractionModeState] = React.useState<InteractionMode>("default");
-  const interactionRef = React.useRef<InteractionMode>("default");
-  const setInteractionMode = React.useCallback((next: InteractionMode) => {
-    interactionRef.current = next;
-    setInteractionModeState(next);
-  }, []);
 
   // Effect ordering guarantees this snapshot is current at send time: this
   // child hook's effects run before the parent panel's, so any same-commit
@@ -575,6 +573,17 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       commit((draft) => {
         const cur = draft.get(key);
         if (cur) draft.set(key, { ...cur, ...patch });
+      });
+    },
+    [commit],
+  );
+
+  const setInteractionMode = React.useCallback(
+    (next: InteractionMode) => {
+      // A chat the user has not sent in yet has no session; the toggle starts it.
+      const key = activeKeyRef.current;
+      commit((draft) => {
+        draft.set(key, { ...(draft.get(key) ?? blankSession(key)), interactionMode: next });
       });
     },
     [commit],
@@ -907,7 +916,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
         // The mode this turn runs in; a later toggle changes only the next turn.
-        const turnOptions = cliTurnOptions(sentModel, interactionRef.current, run.rollbackTurns);
+        const mode = sessionsRef.current.get(key)?.interactionMode ?? "default";
+        const turnOptions = cliTurnOptions(sentModel, mode, run.rollbackTurns);
         return streamGeneralistAgent(
           {
             user_message: run.message,
@@ -1991,17 +2001,20 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     async (callId: string) => {
       // The user may switch chats while the decline is in flight; stop the approval's own chat.
       const key = activeKeyRef.current;
-      await confirmApproval(callId, false);
+      await confirmApproval(callId, false, { scope: "cancel" });
       stopSession(key);
     },
     [confirmApproval, stopSession],
   );
 
   const stopSubagent = React.useCallback(
-    (callId: string) => {
+    async (callId: string) => {
       const key = activeKeyRef.current;
       const last = sessionsRef.current.get(key)?.messages.at(-1);
-      if (last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) stopSession(key);
+      if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
+      const source = runtimesRef.current.get(key)?.source ?? "local";
+      // The user asked to stop that work; if the CLI did not, stopping the turn still does.
+      if (!(await stopCliSubagent(callId, source))) stopSession(key);
     },
     [stopSession],
   );
@@ -2084,7 +2097,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
-    interactionMode,
+    interactionMode: active.interactionMode,
     setInteractionMode,
     answerInput,
     send,

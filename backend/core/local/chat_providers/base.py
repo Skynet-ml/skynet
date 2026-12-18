@@ -25,6 +25,14 @@ class ChatMode(enum.StrEnum):
     FULL_ACCESS = "full_access"
 
 
+# The trust modes before the chat modes; a saved pref, an intake answer or an old client may still send one.
+LEGACY_TRUST_MODES: dict[str, ChatMode] = {
+    "ask": ChatMode.SUPERVISED,
+    "auto_safe": ChatMode.AUTO,
+    "yolo": ChatMode.FULL_ACCESS,
+}
+
+
 class ApprovalDecision(enum.StrEnum):
     """T3's four answers to an approval request. ``cancel`` also interrupts the turn."""
 

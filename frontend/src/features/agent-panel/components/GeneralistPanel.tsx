@@ -199,6 +199,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ApprovalCard } from "./ApprovalCard";
 import {
   CliTurnParts,
+  hasCliTurnParts,
   GoalLine,
   NoticeRow,
   PlanModeToggle,
@@ -1357,17 +1358,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [agent.messages],
   );
   const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
-  const nestedCallIds = React.useMemo(
-    () => new Set([...subagentCalls.values()].flat().map((c) => c.id)),
-    [subagentCalls],
-  );
   const agentStopSubagent = agent.stopSubagent;
+  // T3 shows a subagent's Stop only for a CLI that can stop one subagent.
+  const subagentStoppable = localMenu.capabilities?.get(agent.model ?? "")?.has("stop_subagent") === true;
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.
       if (replacedArtifacts.has(call.id)) return null;
-      // A local CLI subagent's own calls show inside its row, as in T3 Code.
-      if (nestedCallIds.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
         if (confirmedUploadCalls.has(call.id)) return null;
         // Intentionally NOT gated on ``streaming``: the agent's expected
@@ -1418,7 +1415,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           awaitingApproval={pendingApprovalIds.has(c.id)}
           nested={subagentCalls.get(c.id)?.map((child) => row(child, false))}
           subagentCalls={subagentCalls.get(c.id)}
-          onStop={c.payload?.kind === "subagent" ? () => agentStopSubagent(c.id) : undefined}
+          onStop={
+            subagentStoppable && c.payload?.kind === "subagent" ? () => void agentStopSubagent(c.id) : undefined
+          }
         />
       );
       return row(call, ctx.isRetry);
@@ -1426,9 +1425,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [
       pendingApprovalIds,
       replacedArtifacts,
-      nestedCallIds,
       subagentCalls,
       agentStopSubagent,
+      subagentStoppable,
       confirmedUploadCalls,
       handleDatasetConfirm,
       handleLibraryPick,
@@ -1493,9 +1492,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSetInteractionMode, agentSend],
   );
   const renderBeforeAnswer = React.useCallback(
-    (message: AgentMessage) => (
-      <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
-    ),
+    (message: AgentMessage) =>
+      hasCliTurnParts(message) ? (
+        <CliTurnParts message={message} streaming={message === lastMessage && activeBusy} />
+      ) : null,
     [lastMessage, activeBusy],
   );
   const planModeShown = localMenu.capabilities?.get(agent.model ?? "")?.has("plan_mode") === true;

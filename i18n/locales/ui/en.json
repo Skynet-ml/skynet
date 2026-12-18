@@ -176,6 +176,7 @@
   "agent.model_menu.effort_minimal_hint": "Near-instant, minimal thinking",
   "agent.model_menu.effort_none": "None",
   "agent.model_menu.effort_none_hint": "Reasoning off — fastest replies",
+  "agent.model_menu.effort_reset": "Reset to the model default",
   "agent.model_menu.effort_slider_hint": "Use the arrow keys to change the effort",
   "agent.model_menu.effort_slider_value": "{level}, {index} of {count}",
   "agent.model_menu.effort_ultra": "Ultra",

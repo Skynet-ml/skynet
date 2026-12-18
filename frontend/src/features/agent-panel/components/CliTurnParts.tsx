@@ -80,12 +80,17 @@ function UnifiedDiff({ diff }: { diff: string }) {
   );
 }
 
+/** Whether a turn has CLI parts to show, so an empty turn adds no wrapper and no gap. */
+export function hasCliTurnParts(message: AgentMessage): boolean {
+  return Boolean(message.commentary?.trim() || message.todos?.steps.length || trailingNotices(message).length);
+}
+
 /** A local CLI turn's progress text, to-do list and notices, shown before its answer. */
 export function CliTurnParts({ message, streaming = false }: { message: AgentMessage; streaming?: boolean }) {
   const commentary = message.commentary?.trim();
   // A notice with a later call shows before that call; the rest show here.
   const notices = trailingNotices(message);
-  if (!commentary && !message.todos?.steps.length && !notices.length) return null;
+  if (!hasCliTurnParts(message)) return null;
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
       {commentary && (

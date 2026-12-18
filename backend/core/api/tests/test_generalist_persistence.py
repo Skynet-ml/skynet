@@ -1083,6 +1083,33 @@ async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wra
         assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
 
 
+async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
+    """A reload shows the CLI's progress text, its last to-do list and its context compaction, as the panel did."""
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Stream progress text, two to-do lists and a CLI compaction, then reply."""
+        yield {"event": "message_patch", "data": {"chunk": "Reading fi", "phase": "commentary"}}
+        yield {"event": "message_patch", "data": {"chunk": "files", "phase": "commentary", "replace": 2}}
+        yield {"event": "todo_update", "data": {"explanation": "", "steps": [{"step": "a", "status": "pending"}]}}
+        steps = [{"step": "a", "status": "completed"}]
+        yield {"event": "todo_update", "data": {"explanation": "Done", "steps": steps}}
+        yield {"event": "compaction", "data": {"source": "cli", "trigger": "auto", "summary": ""}}
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+
+    await _drain(_cli_turn(), wrapper_engine)
+
+    meta = _assistant_rows(wrapper_engine)[0].router_metadata or {}
+    assert meta["commentary"] == "Reading files"
+    assert meta["todos"] == {"explanation": "Done", "steps": [{"step": "a", "status": "completed"}]}
+    assert [(n["level"], n["kind"]) for n in meta["notices"]] == [("info", "compaction")]
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        message = conversation_detail(session, conversation).messages[-1]
+    assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
+
+
 async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:
     """Commentary and subagent text are not the reply, and a replacing patch cuts the text it replaces."""
 

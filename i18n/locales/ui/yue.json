@@ -1067,6 +1067,7 @@
   "agent.model_menu.effort_minimal_hint": "接近即時回應，極少思考",
   "agent.model_menu.effort_none": "無",
   "agent.model_menu.effort_none_hint": "關閉推理 — 最快回應",
+  "agent.model_menu.effort_reset": "重設為模型預設",
   "agent.model_menu.effort_slider_hint": "用方向鍵調整思考程度",
   "agent.model_menu.effort_slider_value": "{level}，第 {index} 級，共 {count} 級",
   "agent.model_menu.effort_ultra": "Ultra",

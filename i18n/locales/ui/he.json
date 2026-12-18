@@ -176,6 +176,7 @@
   "agent.model_menu.effort_minimal_hint": "כמעט מיידית, חשיבה מזערית",
   "agent.model_menu.effort_none": "ללא",
   "agent.model_menu.effort_none_hint": "ללא חשיבה — התגובות המהירות ביותר",
+  "agent.model_menu.effort_reset": "חזרה לברירת המחדל של המודל",
   "agent.model_menu.effort_slider_hint": "השתמשו במקשי החצים כדי לשנות את רמת המאמץ",
   "agent.model_menu.effort_slider_value": "{level}, {index} מתוך {count}",
   "agent.model_menu.effort_ultra": "אולטרה",

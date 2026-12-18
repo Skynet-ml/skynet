@@ -1795,6 +1795,7 @@
   "agent.model_menu.effort_minimal_hint": "شبه فوري، بأدنى قدر من التفكير",
   "agent.model_menu.effort_none": "بلا",
   "agent.model_menu.effort_none_hint": "الاستدلال مُعطَّل — أسرع الردود",
+  "agent.model_menu.effort_reset": "إعادة إلى الإعداد الافتراضي للنموذج",
   "agent.model_menu.effort_slider_hint": "استخدم مفاتيح الأسهم لتغيير الجهد",
   "agent.model_menu.effort_slider_value": "{level}، {index} من {count}",
   "agent.model_menu.effort_ultra": "ألترا",

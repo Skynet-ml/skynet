@@ -1795,6 +1795,7 @@
   "agent.model_menu.effort_minimal_hint": "تقریباً آنی، با حداقل تفکر",
   "agent.model_menu.effort_none": "هیچ",
   "agent.model_menu.effort_none_hint": "استدلال خاموش — سریع‌ترین پاسخ‌ها",
+  "agent.model_menu.effort_reset": "بازنشانی به پیش‌فرض مدل",
   "agent.model_menu.effort_slider_hint": "برای تغییر تلاش از کلیدهای جهت‌نما استفاده کنید",
   "agent.model_menu.effort_slider_value": "{level}، {index} از {count}",
   "agent.model_menu.effort_ultra": "اولترا",

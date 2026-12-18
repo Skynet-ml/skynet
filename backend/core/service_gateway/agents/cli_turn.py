@@ -24,7 +24,7 @@ is metered.
 * **Approvals.** The CLI's own approval requests go to the user through the
   caller's ``approve`` callback; several can wait at the same time. The CLI's
   questions go to the user through ``ask_input`` the same way. A card that
-  still waits when the turn ends gets ``approval_expired`` with T3's reason.
+  still waits when the turn ends gets ``approval_expired``, as in T3.
 * **Events.** Every provider event maps to one chat stream event. Text deltas
   are coalesced as T3's ``ProviderTextDeltaCoalescer`` does, so the UI does
   not get one event per token.
@@ -48,6 +48,7 @@ import socket
 import tempfile
 import threading
 import uuid
+import weakref
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,6 +111,8 @@ Approve = Callable[[dict[str, Any]], Awaitable[tuple[bool, str]]]
 # The user's answers to the CLI's questions: question id to the picked labels or the typed text.
 AskInput = Callable[[list[dict[str, Any]]], Awaitable[dict[str, list[str]]]]
 
+# The chat's host CLI session, in its workspace (``read_session_start``).
+CLI_SESSION_FILE = "cli-session.json"
 # Next to a forked chat's session file:
 # ``{"resume_id": <the copied id>, "session": <count key>, "keep_turns": <n>, "source": <source session file>}``.
 CLI_FORK_FILE = "cli-fork.json"
@@ -117,6 +120,9 @@ CLI_FORK_FILE = "cli-fork.json"
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
+# One turn of a chat at a time: an edit sent while the stopped turn still ends must read the
+# session that turn leaves, and two turns must not resume one CLI session together.
+_CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
 
 # T3's Claude adapter flushes coalesced text every 50 ms.
 _TEXT_FLUSH_SECONDS = 0.05
@@ -126,10 +132,6 @@ _INTERRUPT_GRACE_SECONDS = 3.0
 _STEER_POLL_SECONDS = 0.5
 # The stop route waits a little longer than the provider's own two-second wait for the outcome.
 _SUBAGENT_STOP_WAIT_SECONDS = 5.0
-# T3's reasons when a turn ends with an approval still open (``responseCapability.not_resumable``).
-_APPROVAL_INTERRUPTED = "The run was interrupted."
-_APPROVAL_SESSION_FAILED = "Provider session failed before this runtime request was resolved."
-_APPROVAL_SESSION_CLOSED = "Provider session was closed before this runtime request was resolved."
 
 
 @dataclass(frozen=True)
@@ -900,7 +902,6 @@ async def _stream_turn(
     completed: TurnCompleted | None = None
     waiting: set[str] = set()
     subagents: set[str] = set()
-    stopped = False
     text = _TextCoalescer(emit)
     queue: asyncio.Queue[ProviderEvent | None] = asyncio.Queue()
     pump = asyncio.create_task(_pump(provider, config, prompt, queue))
@@ -992,7 +993,6 @@ async def _stream_turn(
                     emit(payload)
         text.flush()
     except asyncio.CancelledError:
-        stopped = True
         text.flush()
         await _interrupt(provider, pump)
         raise
@@ -1003,16 +1003,9 @@ async def _stream_turn(
         await asyncio.gather(pump, *helpers, return_exceptions=True)
         for call_id in subagents:
             get_subagent_stops().discard(call_id)
-        if waiting:
-            # T3 marks a request the provider can no longer answer as not resumable, with the reason.
-            if stopped:
-                reason = _APPROVAL_INTERRUPTED
-            elif completed is None or completed.stop_reason == "error":
-                reason = _APPROVAL_SESSION_FAILED
-            else:
-                reason = _APPROVAL_SESSION_CLOSED
-            for card_id in sorted(waiting):
-                emit({"event": "approval_expired", "data": {"id": card_id, "reason": reason}})
+        # T3 marks a request the provider can no longer answer as not resumable.
+        for card_id in sorted(waiting):
+            emit({"event": "approval_expired", "data": {"id": card_id}})
     # A plan-mode turn may end with the plan and no other text.
     return "".join(reply) or plan, completed
 
@@ -1122,31 +1115,37 @@ async def run_host_cli_turn(
         )
     if not await asyncio.to_thread(factory.available):
         raise ServiceError(f"{factory.label} is not installed on this Mac.")
-    if state_file is not None:
-        with _RUNNING_LOCK:
-            _RUNNING_TURNS.add(str(state_file))
-    try:
-        return await _run_host_cli_turn(
-            react,
-            factory,
-            local_model,
-            cwd=cwd,
-            mode=mode,
-            system_prompt=system_prompt,
-            history=history,
-            fields=fields,
-            state_file=state_file,
-            emit=emit,
-            approve=approve,
-            ask_input=ask_input,
-            steer_inbox=steer_inbox,
-            turn=turn_settings or CliTurnSettings(),
-            owner=owner,
-        )
-    finally:
+    if state_file is None:
+        chat_lock = asyncio.Lock()
+    else:
+        chat_lock = _CHAT_TURN_LOCKS.get(str(state_file)) or asyncio.Lock()
+        _CHAT_TURN_LOCKS[str(state_file)] = chat_lock
+    async with chat_lock:
         if state_file is not None:
             with _RUNNING_LOCK:
-                _RUNNING_TURNS.discard(str(state_file))
+                _RUNNING_TURNS.add(str(state_file))
+        try:
+            return await _run_host_cli_turn(
+                react,
+                factory,
+                local_model,
+                cwd=cwd,
+                mode=mode,
+                system_prompt=system_prompt,
+                history=history,
+                fields=fields,
+                state_file=state_file,
+                emit=emit,
+                approve=approve,
+                ask_input=ask_input,
+                steer_inbox=steer_inbox,
+                turn=turn_settings or CliTurnSettings(),
+                owner=owner,
+            )
+        finally:
+            if state_file is not None:
+                with _RUNNING_LOCK:
+                    _RUNNING_TURNS.discard(str(state_file))
 
 
 async def _run_host_cli_turn(

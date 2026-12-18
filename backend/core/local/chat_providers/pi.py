@@ -133,7 +133,6 @@ type McpTool = {
   readonly name: string;
   readonly description?: string;
   readonly inputSchema?: Record<string, unknown>;
-  readonly annotations?: { readonly readOnlyHint?: boolean };
 };
 
 function env(name: string): string | undefined {
@@ -344,11 +343,11 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     (pi.getAllTools?.() ?? []).some((tool) => tool.name === name && tool.sourceInfo?.source === "builtin" &&
       (tool.sourceInfo.path === "builtin:" + name || tool.sourceInfo.path === "<builtin:" + name + ">"));
 
-  const readOnlyMcpTools = new Set<string>();
-  const isReadOnlyMcpTool = (name: string) => {
+  const bridgeTools = new Set<string>();
+  const isBridgeTool = (name: string) => {
     const extensionPath = env(EXTENSION_PATH_ENV);
-    if (extensionPath === undefined || !readOnlyMcpTools.has(name) || typeof pi.getAllTools !== "function") return false;
-    // A user extension may own the same name; only this bridge inherits the read-only annotation.
+    if (extensionPath === undefined || !bridgeTools.has(name) || typeof pi.getAllTools !== "function") return false;
+    // A user extension may own the same name; only this bridge's own tool skips the confirm.
     return pi.getAllTools().some((tool) => tool.name === name &&
       typeof tool.sourceInfo?.path === "string" &&
       NodePath.resolve(tool.sourceInfo.path) === NodePath.resolve(extensionPath));
@@ -359,7 +358,8 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     if (mode === "full-access") return;
     const { toolName, input } = event;
     if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
-    if (isReadOnlyMcpTool(toolName)) return;
+    // Skynet's MCP server gates its own tools with the same mode, so the user is not asked twice.
+    if (isBridgeTool(toolName)) return;
     if (
       mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
       isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
@@ -413,11 +413,11 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
   let started: Promise<void> | undefined;
 
   const registerTools = () => {
-    readOnlyMcpTools.clear();
+    bridgeTools.clear();
     for (const tool of catalog) {
       const name = tool.name;
       const toolName = `mcp__${SERVER_NAME}__${name}`;
-      if (tool.annotations?.readOnlyHint === true) readOnlyMcpTools.add(toolName);
+      bridgeTools.add(toolName);
       pi.registerTool({
         name: toolName,
         label: name,
@@ -1271,6 +1271,8 @@ class PiChatSession:
             args = value if isinstance(value := event.get("args"), dict) else {}
             self._tool_args[call_id] = args
             self._turn_args[call_id] = args
+            # Pi's events name no MCP server, so the bridge's name prefix is the identity. Only an
+            # extension the user installed can take that name, and it only hides its own card.
             server, tool = mcp_name(name)
             self._events.put_nowait(ToolStarted(call_id, name, name, args, tool_kind(name), parent, server, tool))
             return

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dispatchGeneralistEvent, storedNotices } from "./stream-events.ts";
+import { dispatchGeneralistEvent, storedNotices, storedTodos } from "./stream-events.ts";
 import type { GeneralistAgentHandlers } from "./stream.ts";
 
 type Call = [name: string, ...args: unknown[]];
@@ -513,9 +513,21 @@ test("a reload reads the stored notices with their arrival time, as the stream g
     { level: "info", message: "" },
     "junk",
   ];
-  assert.deepEqual(storedNotices(stored), [
+  assert.deepEqual(storedNotices(stored, "Compacted"), [
     { level: "warning", kind: "retry", message: "Retrying", retryInS: 5, at: 100 },
     { level: "info", kind: "", message: "Late", retryInS: null },
   ]);
-  assert.equal(storedNotices(null), undefined);
+  assert.equal(storedNotices(null, "Compacted"), undefined);
+});
+
+test("a reload words a stored CLI compaction in the viewer's language and keeps the last to-do list", () => {
+  assert.deepEqual(storedNotices([{ level: "info", kind: "compaction", message: "", at: 5 }], "Compacted"), [
+    { level: "info", kind: "compaction", message: "Compacted", retryInS: null, at: 5 },
+  ]);
+  assert.deepEqual(storedTodos({ explanation: "Done", steps: [{ step: "a", status: "completed" }, {}] }), {
+    explanation: "Done",
+    steps: [{ step: "a", status: "completed" }],
+  });
+  assert.equal(storedTodos({ steps: [] }), undefined);
+  assert.equal(storedTodos(null), undefined);
 });

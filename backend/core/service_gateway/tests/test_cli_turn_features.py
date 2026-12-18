@@ -1259,22 +1259,15 @@ async def _never(_pending: dict[str, Any]) -> tuple[bool, str]:
 
 
 @pytest.mark.parametrize(
-    ("end", "reason"),
-    [
-        (TurnCompleted(resume_id=None, stop_reason="end_turn"), cli_turn._APPROVAL_SESSION_CLOSED),
-        (TurnCompleted(resume_id=None, stop_reason="error"), cli_turn._APPROVAL_SESSION_FAILED),
-        (None, cli_turn._APPROVAL_SESSION_FAILED),
-    ],
+    "end",
+    [TurnCompleted(resume_id=None, stop_reason="end_turn"), TurnCompleted(resume_id=None, stop_reason="error"), None],
 )
-async def test_an_open_approval_expires_with_t3s_reason_when_the_turn_ends(
-    tmp_path: Path, end: TurnCompleted | None, reason: str
-) -> None:
+async def test_an_open_approval_expires_when_the_turn_ends(tmp_path: Path, end: TurnCompleted | None) -> None:
     """A card that still waits when the provider's turn ends gets ``approval_expired``.
 
     Args:
         tmp_path: The working folder.
         end: The turn's last event, or ``None`` when the CLI stops with no end.
-        reason: T3's reason for the end.
     """
     cards: list[dict[str, Any]] = []
 
@@ -1311,11 +1304,11 @@ async def test_an_open_approval_expires_with_t3s_reason_when_the_turn_ends(
     events: list[dict[str, Any]] = []
     provider: Any = _Provider(script, True)
     await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, approve)
-    assert events[-1] == {"event": "approval_expired", "data": {"id": cards[0]["id"], "reason": reason}}
+    assert events[-1] == {"event": "approval_expired", "data": {"id": cards[0]["id"]}}
 
 
-async def test_a_stopped_turn_expires_its_open_approval_as_interrupted(tmp_path: Path) -> None:
-    """A user stop with a card still open reports T3's run-interrupted reason.
+async def test_a_stopped_turn_expires_its_open_approval(tmp_path: Path) -> None:
+    """A user stop with a card still open expires the card.
 
     Args:
         tmp_path: The working folder.
@@ -1342,8 +1335,7 @@ async def test_a_stopped_turn_expires_its_open_approval_as_interrupted(tmp_path:
     turn.cancel()
     with pytest.raises(asyncio.CancelledError):
         await turn
-    expired = [e["data"] for e in events if e["event"] == "approval_expired"]
-    assert [e["reason"] for e in expired] == [cli_turn._APPROVAL_INTERRUPTED]
+    assert len([e for e in events if e["event"] == "approval_expired"]) == 1
 
 
 class _StoppableProvider(_Provider):
@@ -1407,3 +1399,43 @@ async def test_only_the_turns_owner_stops_a_running_subagent(tmp_path: Path, own
         assert provider.calls == ["stop:a1"]
     await turn
     assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("unknown", None)
+
+
+async def test_a_second_turn_of_the_chat_waits_until_the_first_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An edit sent while the stopped turn still ends reads the session that turn left, never a stale one.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    release = asyncio.Event()
+    resumes: list[str | None] = []
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Hold the first turn open until the test lets it end.
+
+        Args:
+            config: The turn's session settings.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        resumes.append(config.resume_id)
+        if len(resumes) == 1:
+            await release.wait()
+        yield TurnCompleted(resume_id=f"s-{len(resumes)}")
+
+    _install(monkeypatch, script)
+    first = asyncio.create_task(_turn(tmp_path, []))
+    await asyncio.sleep(0.2)
+    second = asyncio.create_task(_turn(tmp_path, []))
+    await asyncio.sleep(0.2)
+    assert resumes == [None]
+    assert cli_turn.cli_turn_running(tmp_path / "cli-session.json")
+    release.set()
+    await asyncio.gather(first, second)
+    assert resumes == [None, "s-1"]
+    assert not cli_turn.cli_turn_running(tmp_path / "cli-session.json")

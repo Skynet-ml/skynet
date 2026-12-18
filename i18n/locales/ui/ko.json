@@ -1795,6 +1795,7 @@
   "agent.model_menu.effort_minimal_hint": "거의 즉각적, 최소한의 사고",
   "agent.model_menu.effort_none": "없음",
   "agent.model_menu.effort_none_hint": "추론 꺼짐 — 가장 빠른 응답",
+  "agent.model_menu.effort_reset": "모델 기본값으로 재설정",
   "agent.model_menu.effort_slider_hint": "화살표 키로 노력을 변경하세요",
   "agent.model_menu.effort_slider_value": "{level}, {count}개 중 {index}",
   "agent.model_menu.effort_ultra": "울트라",

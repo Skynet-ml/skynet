@@ -4643,6 +4643,20 @@ def test_thinking_trail_times_rows_from_the_previous_step() -> None:
     ]
 
 
+def test_thinking_trail_keeps_one_row_across_cli_progress_text_and_cuts_replaced_reasoning() -> None:
+    """Commentary and subagent text are not the reply, so the row stays open, as in the panel.
+
+    A replacing reasoning patch cuts the text it replaces, so a reload shows what the panel showed.
+    """
+    trail = ThinkingTrail(clock=lambda: 1.0)
+
+    trail.observe({"event": "reasoning_patch", "data": {"chunk": "Plan a draft"}})
+    assert trail.observe({"event": "message_patch", "data": {"chunk": "Looking", "phase": "commentary"}}) is None
+    assert trail.observe({"event": "message_patch", "data": {"chunk": "sub", "parent_id": "s1"}}) is None
+    trail.observe({"event": "reasoning_patch", "data": {"chunk": "lan", "replace": 11}})
+    assert trail.observe({"event": "tool_start", "data": {}}) == (0, "Plan")
+
+
 def test_mcp_session_bounds_each_tool_call(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tool call that never answers times out instead of holding the turn open."""
     seen: dict[str, Any] = {}

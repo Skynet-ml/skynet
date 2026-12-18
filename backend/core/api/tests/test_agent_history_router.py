@@ -30,8 +30,8 @@ from sqlalchemy.pool import StaticPool
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
 from ...service_gateway.agents.attachment_sandbox import local_workspace
-from ...service_gateway.agents.cli_turn import CLI_FORK_FILE
-from ...service_gateway.agents.generalist import _CLI_SESSION_FILE, WizardState, cli_scratch_folder
+from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
+from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
 from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
 from ...storage.remote import RemoteDBJobStore
@@ -472,7 +472,7 @@ def _source_session(state: dict[str, Any]) -> Path:
     Returns:
         The file.
     """
-    source_file = local_workspace("c-1") / _CLI_SESSION_FILE
+    source_file = local_workspace("c-1") / CLI_SESSION_FILE
     source_file.parent.mkdir(parents=True, exist_ok=True)
     source_file.write_text(json.dumps(state), encoding="utf-8")
     return source_file
@@ -498,7 +498,7 @@ def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
     monkeypatch.setattr(settings, "local_mode", local_mode)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     session = {"provider": "claude", "cwd": "/repo", "resume_id": "s-1", "session": "k", "turns": 2}
-    source_file = _source_session(session) if has_session else local_workspace("c-1") / _CLI_SESSION_FILE
+    source_file = _source_session(session) if has_session else local_workspace("c-1") / CLI_SESSION_FILE
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"))
     _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second"), ("assistant", "two")])
@@ -507,7 +507,7 @@ def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
     resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
 
     assert resp.status_code == 200, resp.text
-    fork_file = local_workspace(resp.json()["id"]) / _CLI_SESSION_FILE
+    fork_file = local_workspace(resp.json()["id"]) / CLI_SESSION_FILE
     marker = fork_file.with_name(CLI_FORK_FILE)
     assert fork_file.is_file() is copied
     assert marker.is_file() is copied
@@ -577,7 +577,34 @@ def test_a_fork_with_no_trusted_session_count_copies_no_session(
 
     fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": user_turns}).json()["id"]
 
-    assert not (local_workspace(fork_id) / _CLI_SESSION_FILE).exists()
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
+    assert not (local_workspace(fork_id) / CLI_FORK_FILE).exists()
+
+
+@pytest.mark.parametrize("user_turns", [1, 2], ids=["before-the-steered-turn", "at-the-steer"])
+def test_a_fork_that_drops_a_steer_copies_no_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_turns: int
+) -> None:
+    """OpenCode and Pi cut by user messages and a steer is one more, so a dropped steer replays the history.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        user_turns: How many user turns the fork keeps.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _source_session({"provider": "opencode", "cwd": "/repo", "resume_id": "o-1", "session": "k", "turns": 2})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(
+        store, "c-1", [("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("user", "s2"), ("assistant", "a2")]
+    )
+    _tag(store, "c-1", {"q1": _cli(1), "q2": _cli(2), "s2": {"steer": True}})
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": user_turns}).json()["id"]
+
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
     assert not (local_workspace(fork_id) / CLI_FORK_FILE).exists()
 
 
@@ -617,7 +644,7 @@ def test_fork_copies_no_session_when_the_session_file_changes_while_it_reads(
 
     fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()["id"]
 
-    assert not (local_workspace(fork_id) / _CLI_SESSION_FILE).exists()
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
 
 
 def test_fork_of_a_scratch_folder_chat_runs_in_its_own_scratch_folder(
@@ -646,7 +673,7 @@ def test_fork_of_a_scratch_folder_chat_runs_in_its_own_scratch_folder(
 
     fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()["id"]
 
-    copied = json.loads((local_workspace(fork_id) / _CLI_SESSION_FILE).read_text(encoding="utf-8"))
+    copied = json.loads((local_workspace(fork_id) / CLI_SESSION_FILE).read_text(encoding="utf-8"))
     assert copied == {**state, "cwd": str(cli_scratch_folder(fork_id))}
     assert json.loads(source_file.read_text(encoding="utf-8")) == state
 

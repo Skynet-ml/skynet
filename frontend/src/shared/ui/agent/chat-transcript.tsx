@@ -289,8 +289,9 @@ export function ChatTranscript({
                   servedModel={agentMsg.servedModel}
                   stats={agentMsg.stats}
                   createdAt={agentMsg.createdAt}
+                  // A CLI that cannot take back turns (T3's Muse) offers no regenerate.
                   onRegenerate={
-                    pair.user
+                    pair.user && editable
                       ? () =>
                           pair.user &&
                           handleRegenerate(pair.user.index, pair.user.msg.content)
