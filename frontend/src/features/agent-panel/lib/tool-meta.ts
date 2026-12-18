@@ -629,8 +629,8 @@ function artifactToolTitle(tool: string): string | undefined {
 }
 
 // The local CLIs' own tools (SKY-1293): Claude Code, Codex, Gemini CLI,
-// OpenCode, Kiro, Copilot, and the ACP tool kinds that Cursor, Antigravity
-// and the other ACP agents send. Keys are lower case, as the CLIs differ in
+// OpenCode, Kiro, Copilot, and the ACP tool kinds that Antigravity and the
+// other ACP agents send. Keys are lower case, as the CLIs differ in
 // case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
 interface NativeTool {
   verb?: keyof typeof VERB_KEYS;

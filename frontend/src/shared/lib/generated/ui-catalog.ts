@@ -4896,7 +4896,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.approval.allow_session": "לאשר תמיד בסשן הזה",
   "agent.approval.approve_anyway": "לאשר בכל זאת",
   "agent.approval.auto_review_denied": "הבדיקה האוטומטית חסמה",
-  "agent.approval.cancel_turn": "עצירת הפעולה",
+  "agent.approval.cancel_turn": "עצירת הסבב",
   "agent.approval.choices": "תשובות",
   "agent.approval.confirm_failed": "אישור הפעולה לא נקלט — נסו שוב",
   "agent.approval.decline": "לא",

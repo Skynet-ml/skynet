@@ -3,6 +3,7 @@ export {
   localAgentModel,
   localAgentEffort,
   hostCliCapabilities,
+  hostCliTurnModel,
   localModelRefusalMessage,
   useLocalAgentMenuModels,
 } from "./hooks/use-local-models";

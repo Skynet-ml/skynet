@@ -1596,10 +1596,10 @@ async def test_a_cli_that_cannot_roll_back_retries_in_a_new_session(
     assert factory.sessions[0].configs[0].resume_id is None
 
 
-async def test_a_source_turn_waits_while_its_fork_takes_the_source_session(
+async def test_a_fork_holds_its_source_chat_only_until_the_cli_starts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """No source turn starts between the fork's count of the source turns and the CLI's fork.
+    """No source turn starts between the fork's count and the CLI's fork, nor waits for the fork's whole turn.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -1611,21 +1611,23 @@ async def test_a_source_turn_waits_while_its_fork_takes_the_source_session(
     (fork / cli_turn.CLI_FORK_FILE).write_text(
         json.dumps({"source": str(source / "cli-session.json")}), encoding="utf-8"
     )
-    release = asyncio.Event()
+    cli_started, release = asyncio.Event(), asyncio.Event()
     started: list[Path] = []
 
     async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
-        """Hold the fork's turn open until the test lets it end.
+        """Hold the fork's CLI before its first event, then again after it.
 
         Args:
             config: The turn's session settings.
             _provider: Unused.
 
         Yields:
-            The end of the turn.
+            A reply, then the end of the turn.
         """
         started.append(config.cwd)
         if config.cwd == fork:
+            await cli_started.wait()
+            yield TextDelta("forked")
             await release.wait()
         yield TurnCompleted(resume_id="s-1")
 
@@ -1635,15 +1637,42 @@ async def test_a_source_turn_waits_while_its_fork_takes_the_source_session(
     source_turn = asyncio.create_task(_turn(source, []))
     await asyncio.sleep(0.2)
     assert started == [fork]
-    release.set()
-    await asyncio.gather(fork_turn, source_turn)
+    cli_started.set()
+    await asyncio.wait_for(source_turn, 2)
     assert started == [fork, source]
+    release.set()
+    await fork_turn
+
+
+async def test_a_fork_waits_while_its_source_chat_stores_an_edit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A source chat lock with no running turn (an edit being stored) makes the fork wait for it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: Holds the two chats' folders.
+    """
+    source, fork = tmp_path / "source", tmp_path / "fork"
+    source.mkdir()
+    fork.mkdir()
+    (fork / cli_turn.CLI_FORK_FILE).write_text(
+        json.dumps({"source": str(source / "cli-session.json")}), encoding="utf-8"
+    )
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s-1")))
+    source_lock = cli_turn.chat_lock(source / "cli-session.json")
+    async with source_lock:
+        fork_turn = asyncio.create_task(_turn(fork, []))
+        await asyncio.sleep(0.2)
+        assert not factory.sessions
+    await asyncio.wait_for(fork_turn, 2)
+    assert len(factory.sessions) == 1
 
 
 def test_a_rewind_is_refused_only_when_the_no_rollback_session_would_resume(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A pending fork, or a session in another folder, starts a new session, so it refuses no rewind.
+    """A pending fork, a session in another folder or one with no count starts a new session, so no refusal.
 
     Args:
         monkeypatch: Installs the fake provider with no rollback.
@@ -1658,6 +1687,10 @@ def test_a_rewind_is_refused_only_when_the_no_rollback_session_would_resume(
     # The CLI turn knows its folder: a session of another folder does not resume.
     assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3), tmp_path / "other") is False
     assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3), tmp_path) is True
+    # A stopped turn leaves no trusted count, so the next turn does not resume through a rewind.
+    cli_turn._write_resume_id(state_file, "fake", tmp_path, "s-1")
+    assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 3)) is False
+    state_file.write_text(json.dumps(state), encoding="utf-8")
     marker = {"resume_id": "s-1", "session": "k", "keep_turns": 3, "source": str(tmp_path / "source.json")}
     state_file.with_name(cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
     assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 2)) is False

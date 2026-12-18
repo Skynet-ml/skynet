@@ -261,6 +261,7 @@ test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
       steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackTurnsFrom: () => 0, rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
+      hostCliTurnModel: (pick: string | null) => pick, webPicked: () => false, parseSourceKey: () => null,
     });
     callback(0, "replacement");
     assert.equal(queue.getSnapshot().paused, true);

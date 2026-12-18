@@ -2281,20 +2281,24 @@ async def test_turn_marks_a_pending_approval_and_its_resolution(wrapper_engine: 
 
 
 async def test_turn_marks_a_cli_question_as_waiting(wrapper_engine: Engine) -> None:
-    """``user_input_request`` stores ``approval``, so the chat list shows the wait; the answer goes back to ``working``."""
+    """A CLI question stores ``approval``; the chat goes back to ``working`` when no card waits."""
     seen: list[str | None] = []
 
     async def _turn() -> AsyncIterator[dict[str, Any]]:
         """Ask one CLI question, record the stored states, then end the turn."""
         yield {"event": "user_input_request", "data": {"request_id": "r1", "questions": []}}
+        yield {"event": "pending_approval", "data": {"id": "a1", "tool": "Bash"}}
         seen.append(_activity(wrapper_engine)[0])
         yield {"event": "user_input_resolved", "data": {"request_id": "r1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "approval_expired", "data": {"id": "a1"}}
         seen.append(_activity(wrapper_engine)[0])
         yield {"event": "done", "data": {"assistant_message": "ok"}}
 
     await _drain(_turn(), wrapper_engine)
 
-    assert seen == ["approval", "working"]
+    # The approval still waits after the question is answered.
+    assert seen == ["approval", "approval", "working"]
 
 
 @pytest.mark.parametrize(

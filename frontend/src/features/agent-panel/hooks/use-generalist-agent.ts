@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   hostCliCapabilities,
+  hostCliTurnModel,
   localAgentEffort,
   localAgentModel,
   localModelRefusalMessage,
@@ -1596,12 +1597,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (messageIndex: number, content: string) => {
       const trimmed = content.trim();
       if (!trimmed) return;
-      // T3's rewind refuses a provider with no rollback before it sends anything.
-      if (rollbackRefused(hostCliCapabilities(modelRef.current))) {
+      const key = activeKeyRef.current;
+      // T3's rewind refuses a provider with no rollback before it sends anything. The turn runs the
+      // model the chip shows, on the chat's side.
+      const savedId = sessionsRef.current.get(key)?.conversationId ?? null;
+      const saved = savedId ? parseSourceKey(savedId) : null;
+      const hosted = (saved ? saved.source : webPicked() ? "hosted" : "local") === "hosted";
+      if (!hosted && rollbackRefused(hostCliCapabilities(hostCliTurnModel(modelRef.current)))) {
         toast.error(msg("agent.cli.rollback_unavailable"));
         return false;
       }
-      const key = activeKeyRef.current;
       const current = sessionsRef.current.get(key)?.messages ?? [];
       const truncated = current.slice(0, messageIndex);
       const { regenerate, editUserTurn } = editMode(

@@ -419,6 +419,15 @@ void test("a CLI question card picks with digit keys and dismisses with no answe
   });
   assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
   dialog.remove();
+  // In the app, a digit typed on a page button outside the chat is that page's key.
+  view.container.setAttribute("data-agent-chat", "");
+  const pageButton = document.createElement("button");
+  document.body.append(pageButton);
+  await React.act(async () => {
+    pageButton.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  });
+  assert.equal(button(view.container, "Python")?.getAttribute("aria-pressed"), "false");
+  pageButton.remove();
   await React.act(async () => {
     document.body.dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true }),

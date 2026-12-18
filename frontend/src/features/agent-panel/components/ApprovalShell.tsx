@@ -94,7 +94,10 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
       >
         <Icon className="size-3.5" aria-hidden="true" />
       </span>
-      <span className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}>
+      <span
+        dir="auto"
+        className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}
+      >
         {title}
       </span>
     </>

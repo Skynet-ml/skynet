@@ -101,9 +101,15 @@ export function UserInputCard({
     if (!shortcuts) return;
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return;
-      // A dialog or menu open over the chat keeps its own keys.
-      const layer = event.target instanceof Element ? event.target.closest(LAYERS) : null;
-      if (layer && !layer.contains(card.current)) return;
+      // A hidden card (a minimized chat), a key typed elsewhere on the page, and a dialog or menu
+      // open over the chat keep their keys.
+      const node = card.current;
+      if (!node || node.checkVisibility?.({ visibilityProperty: true }) === false) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const chat = node.closest("[data-agent-chat]");
+      if (chat && target && target !== document.body && !chat.contains(target)) return;
+      const layer = target?.closest(LAYERS);
+      if (layer && !layer.contains(node)) return;
       let digit: number;
       if (isEditable(event.target)) {
         if (!event.altKey) return;

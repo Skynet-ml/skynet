@@ -273,6 +273,10 @@ void test("a local CLI's approval shows its reason, and no chat answer when the 
     "The tests need network access",
   );
   assert.deepEqual(options(asked.container), ["once", "conversation", "decline"]);
+  // The command shows with the answers, not only in the closed details.
+  const detail = asked.container.querySelector("[data-testid=approval-detail]");
+  assert.equal(detail?.textContent, "npm test");
+  assert.equal(detail?.closest("[inert]"), null);
   assert.equal(
     asked.container.querySelector("[data-option=conversation]")?.getAttribute("title"),
     null,

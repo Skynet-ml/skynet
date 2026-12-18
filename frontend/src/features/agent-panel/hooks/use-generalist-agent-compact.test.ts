@@ -12,7 +12,8 @@ const stubs: Record<string, string> = {
     "export const localAgentModel = async () => null;" +
     "export const localModelRefusalMessage = () => null;" +
     "export const useLocalStatus = () => ({});" +
-    "export const hostCliCapabilities = () => null;",
+    "export const hostCliCapabilities = () => null;" +
+    "export const hostCliTurnModel = (pick) => pick;",
   "@/features/settings":
     "export const composerSeed = () => ({ model: null, effort: null });" +
     "export const rememberComposerPick = () => {};",

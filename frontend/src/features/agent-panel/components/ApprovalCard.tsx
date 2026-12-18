@@ -98,16 +98,14 @@ type ApprovalShellIcon = React.ComponentProps<typeof ApprovalShell>["icon"];
 function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   const meta = getToolMeta(payload.tool);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
-  // The CLI's detail (the command, the file) comes first, keyed by its kind. An argument that
-  // repeats it, or the reason shown above the answers, is not listed again.
+  // The CLI's detail (the command, the files) shows above the answers, as T3 Code shows it, so
+  // nobody approves a command they did not see. An argument that repeats it, or the reason, is
+  // not listed again in the details.
   const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
   const shownReason = Boolean(payload.reason?.trim());
-  const entries: Array<[string, unknown]> = [
-    ...(detailKey ? [[detailKey, payload.detail] as [string, unknown]] : []),
-    ...Object.entries(payload.arguments ?? {}).filter(
-      ([key]) => key !== detailKey && !(shownReason && key === "reason"),
-    ),
-  ];
+  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
+    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
+  );
   const writes = payload.kind === "command" || payload.kind === "file_change";
   const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
   return (
@@ -119,6 +117,24 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
+      {payload.detail &&
+        (payload.kind === "command" ? (
+          <pre
+            dir="ltr"
+            className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
+            data-testid="approval-detail"
+          >
+            {payload.detail}
+          </pre>
+        ) : (
+          <p
+            dir="auto"
+            className="mb-1.5 break-all px-2 pt-1 text-[0.75rem] text-foreground"
+            data-testid="approval-detail"
+          >
+            {payload.detail}
+          </p>
+        ))}
       {shownReason && (
         <p
           dir="auto"

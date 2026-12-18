@@ -19,8 +19,8 @@ Phased exposure (the gate):
   of the repository, ``ascent.toml`` included.
 * In a stored chat: ``open_tab`` shows a tab, ``start_optimization`` puts
   a setup draft in a Setup tab, and ``launch_optimization`` asks the chat to
-  launch that draft (SKY-1149). Launch asks first in every trust mode
-  but YOLO. Start never asks: it writes only a draft (SKY-1164).
+  launch that draft (SKY-1149). Launch asks first in every chat mode
+  but Full access. Start never asks: it writes only a draft (SKY-1164).
 * Always available post-submit: ``cancel_job``, rename/pin.
 
 Tool docstrings become the agent prompt, so we rely on the trimming in
@@ -270,7 +270,7 @@ def chat_mode_of(value: str) -> ChatMode:
 
 
 # Tools whose side-effects can destroy or create billing-bearing work, or
-# change who can see a run. Always require confirmation except in YOLO mode.
+# change who can see a run. Always require confirmation except in Full access mode.
 _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
     {
         "delete_job_optimizations",
@@ -300,7 +300,7 @@ _DESTRUCTIVE_TOOLS: frozenset[str] = frozenset(
 )
 
 # Passkeys, linked sign-ins and two-factor codes. These ask in every trust
-# mode, YOLO included, and in every approval policy, because one wrong call
+# mode, Full access included, and in every approval policy, because one wrong call
 # can lock the user out. ``request_secret`` pauses on the same flow so the
 # user can type the secret in the browser while the turn waits (SKY-641).
 # ``use_folder`` opens a folder of the user's to an unsandboxed Mac shell, as the folder picker does.
@@ -343,14 +343,15 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 )
 
 # The setup agent's own file tools, not agent routes. Like a safe mutation they
-# ask only in Ask mode: they change the setup draft or the chat's workspace,
+# ask only in Supervised mode: they change the setup draft or the chat's workspace,
 # never the user's repository. A Mac command can also read the user's files.
-# ``write_stdin`` asks too: a command that started in another trust mode, such
-# as a shell, would otherwise take new input with no prompt after a switch to Ask.
+# ``write_stdin`` asks too: a command that started in another chat mode, such
+# as a shell, would otherwise take new input with no prompt after a switch to Supervised.
 # The scratch writes ask too: a later folder pick copies the scratch files into the user's project.
 # ``set_environment`` changes the chat's stored environment, as ``update_wizard_state`` changes the setup's.
 # ``save_secret_from_command`` runs a Mac command too, and saves its output as a secret.
-# Deleting or re-hosting a saved secret asks in Ask mode and goes to the auto-review in Auto-safe.
+# Deleting or re-hosting a saved secret asks in Supervised mode, and goes to the auto-review in
+# Auto and Auto-accept edits.
 SET_ENVIRONMENT_TOOL = "set_environment"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
@@ -686,7 +687,7 @@ def _needs_approval(tool_name: str, trust_mode: str) -> bool:
 def chat_rule_allowed(tool_name: str) -> bool:
     """Tell whether "allow for this chat" may cover a tool.
 
-    A rule names one exact tool. It covers only a tool that asks in Ask mode,
+    A rule names one exact tool. It covers only a tool that asks in Supervised mode,
     never an always-confirm tool, a tool that starts a paid run or
     ``change_setting``. A rule may cover ``exec_command``: a web command adds
     only the chat box's small metered time, which the turn bills after it ends.
@@ -752,17 +753,18 @@ class _TurnAuthoringFlag:
         # Tools the user allowed for this chat (SKY-706), already filtered by
         # :func:`chat_rule_allowed`; an "allow for this chat" choice adds to it.
         self.chat_allowed: set[str] = set()
-        # Reviews the safe mutations that auto-safe mode would run without a
+        # Reviews the safe mutations that Auto and Auto-accept edits would run without a
         # prompt; ``None`` when the turn has no auto-review.
         self.auto_review: AutoReviewer | None = None
         # Tools that no chat rule covers this turn: a Mac host command runs outside any sandbox box.
         self.no_chat_rule: set[str] = set()
-        # Tools that Auto-safe asks for when ``auto_review`` is ``None``, instead of running them unreviewed.
+        # Tools that Auto and Auto-accept edits ask for when ``auto_review`` is ``None``, instead of
+        # running them unreviewed.
         self.ask_without_review: set[str] = set(_ASK_WITHOUT_REVIEW_TOOLS)
         # Reads the hosts that a ``set_secret_hosts`` call's secret has now; a call that adds a host asks in
-        # every trust mode.
+        # every chat mode.
         self.secret_current_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
-        # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every trust mode.
+        # Names the hosts a ``save_secret_from_command`` call sends its value to; any host asks in every chat mode.
         self.secret_save_hosts: Callable[[dict[str, Any]], tuple[str, ...]] | None = None
 
 
@@ -1408,7 +1410,7 @@ class _ApprovalGatedTool:
                 verdict = await self._authoring_flag.auto_review.review(self._tool_name, kwargs)
                 gated = verdict is None or not verdict.allowed
                 denied = verdict is not None and not verdict.allowed
-            # Ask mode must not ask for a screen move or a folder that the tool then refuses.
+            # Supervised mode must not ask for a screen move or a folder that the tool then refuses.
             if gated and (refusal := self._screen_move_refusal(kwargs)):
                 self._emit(
                     {
@@ -1591,9 +1593,9 @@ class _ApprovalGatedTool:
 
         Returns:
             True when :func:`chat_rule_allowed` accepts the tool, the turn does not exclude it,
-            and the tool does not ask in every trust mode.
+            and the tool does not ask in every chat mode.
         """
-        # A connector import asks in every trust mode while its connection's read tool is not ``auto``;
+        # A connector import asks in every chat mode while its connection's read tool is not ``auto``;
         # a chat rule must not skip that, also after the mode changes mid-turn (SKY-1242).
         return (
             chat_rule_allowed(self._tool_name)
@@ -1941,7 +1943,7 @@ _ALWAYS_TOOLS = frozenset(
         HOST_REPOS_TOOL,
         GITHUB_CREATE_REPO_TOOL,
         "update_user_preferences",
-        # Account settings. change_setting asks in Ask and Auto-safe;
+        # Account settings. change_setting asks in every mode but Full access;
         # change_protected_setting asks in every mode (_ALWAYS_CONFIRM_TOOLS).
         "list_settings",
         "get_setting",
@@ -2486,7 +2488,7 @@ CONTINUE_TOOL = "continue_to_next_screen"
 SETUP_CHECK_TOOL = "check_setup"
 GO_BACK_TOOL = "go_back_to_screen"
 # The setup screen moves, also not agent routes. Like the setup writes they ask
-# only in Ask mode (SKY-755).
+# only in Supervised mode (SKY-755).
 _ASK_SCREEN_MOVES: frozenset[str] = frozenset({CONTINUE_TOOL, GO_BACK_TOOL})
 # In Auto mode a screen chat's own tools run with no paid auto-review, as before
 # SKY-755: a review on each setup step would show a card to a no-credit account.
@@ -5802,7 +5804,7 @@ async def _drive_generalist_agent(
                 secret_request_tool(),
                 *manage_tools,
                 *(file_tools or []),
-                # Each command asks first in Ask mode, as Claude Code's Bash tool does.
+                # Each command asks first in Supervised mode, as Claude Code's Bash tool does.
                 *host_tools,
                 *([request_folder_tool()] if folder_request else []),
                 # A chat that already has a folder also moves to a new one by path; set_environment takes only
@@ -5823,7 +5825,7 @@ async def _drive_generalist_agent(
                 outer_loop=outer_loop,
                 wizard_state=wizard_state,
                 authoring_flag=authoring_flag,
-                # The connection's own approval mode wins over the trust mode, as on the hosted proxy.
+                # The connection's own approval mode wins over the chat mode, as on the hosted proxy.
                 needs_approval=account_connectors.needs_approval,
                 approval_owner=approval_owner,
             )

@@ -429,15 +429,33 @@ class ChatProvider(Protocol):
     provider_id: str
 
     def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
-        """Start the CLI (or reuse it), send one user message and stream the turn's events."""
+        """Start the CLI (or reuse it), send one user message and stream the turn's events.
+
+        Args:
+            config: The session settings.
+            prompt: The user message.
+
+        Returns:
+            The turn's events, ending with one ``TurnCompleted``.
+        """
         ...
 
     async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
-        """Answer an ``ApprovalRequested`` event."""
+        """Answer an ``ApprovalRequested`` event.
+
+        Args:
+            request_id: The event's request id.
+            decision: The user's decision.
+        """
         ...
 
     async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
-        """Answer a ``UserInputRequested`` event: question id to the picked labels or the typed text."""
+        """Answer a ``UserInputRequested`` event.
+
+        Args:
+            request_id: The event's request id.
+            answers: Question id to the picked labels or the typed text.
+        """
         ...
 
     async def steer(self, text: str) -> bool:

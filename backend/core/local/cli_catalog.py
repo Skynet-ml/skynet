@@ -113,9 +113,9 @@ REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
     "antigravity": frozenset(),
 }
 
-# Retired levels: Codex's ``ultra`` and Claude Code's ``ultracode``. They only
-# add subagents, which Skynet keeps off, so a stored or sent one runs at the
-# model's top level instead.
+# Retired levels: Codex's ``ultra`` and Claude Code's ``ultracode``. The request
+# still accepts them, so an old stored pick does not fail. The model router runs
+# one at the model's top level; a local CLI gets only a level that it offers.
 RetiredEffort = Literal["ultra", "ultracode"]
 # The slugs that take fast mode, checked with no model call against Claude
 # Code 2.1.316 and codex-cli 0.163.0 (``codex debug models``). Every Codex model

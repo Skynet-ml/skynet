@@ -31,7 +31,7 @@
   "agent.approval.choices": "תשובות",
   "agent.approval.allow_chat": "כן, ולאשר את הפעולה הזו עד סוף הצ'אט",
   "agent.approval.allow_session": "לאשר תמיד בסשן הזה",
-  "agent.approval.cancel_turn": "עצירת הפעולה",
+  "agent.approval.cancel_turn": "עצירת הסבב",
   "agent.approval.decline_with_note": "לא, ולכתוב לסוכן מה לעשות במקום",
   "agent.approval.decline": "לא",
   "agent.input.choose": "בחרו תשובה",

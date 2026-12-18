@@ -358,7 +358,8 @@ def test_a_cli_that_cannot_roll_back_refuses_an_edit_before_it_stores_anything(
     body["conversation_id"] = cid
     session_file = agent_mod.local_workspace(cid) / CLI_SESSION_FILE
     session_file.parent.mkdir(parents=True, exist_ok=True)
-    session_file.write_text(json.dumps({"provider": "muse", "cwd": "/repo", "resume_id": "m-1"}), encoding="utf-8")
+    session = {"provider": "muse", "cwd": "/repo", "resume_id": "m-1", "session": "k", "turns": 1}
+    session_file.write_text(json.dumps(session), encoding="utf-8")
     refused = client.post("/optimizations/generalist-agent", json={**body, "rollback_turns": 1})
     assert refused.status_code == 422
     # The detail is readable text, not the bare key.

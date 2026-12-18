@@ -44,6 +44,14 @@ export function hostCliCapabilities(model: string | null | undefined): ReadonlyS
 }
 
 /**
+ * The host CLI model a Local-side turn of `pick` runs, as the chip shows it:
+ * the pick when the CLI list has it, else the list's first row.
+ */
+export function hostCliTurnModel(pick: string | null): string | null {
+  return hostCliRows?.length ? webAgentModel(pick, hostCliRows) : pick;
+}
+
+/**
  * The model id an agent request sends: the model the composer chip shows.
  * The Web side resolves the pick against the linked web account's catalog.
  * The Local side (`web` false) uses the signed-in host CLI's models, else the

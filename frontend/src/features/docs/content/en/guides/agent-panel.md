@@ -51,7 +51,7 @@ Destructive actions include:
 
 ## Permission modes
 
-The permission mode sets which actions need your approval. Click the **Permissions** button in the composer and choose a mode.
+The permission mode sets which actions need your approval. Click the permissions icon in the composer and choose a mode from the **Permissions** menu.
 
 | Mode                  | Description                                                 |
 | --------------------- | ----------------------------------------------------------- |
@@ -60,7 +60,7 @@ The permission mode sets which actions need your approval. Click the **Permissio
 | **Auto**              | Supported providers approve routine actions. Others ask.    |
 | **Full access**       | Runs commands and edits with no prompts.                    |
 
-The default mode is **Supervised**. Read-only tools never need approval. The mode you choose stays for your next chats.
+The default mode is **Supervised**. Skynet's read-only tools never need approval. A CLI can still ask before it reads a file. The mode you choose stays for your next chats.
 
 > [!WARNING]
 > In **Full access** mode, the agent can delete runs, submit paid runs or change files with no approval. Use this mode only when you trust the task.

@@ -1765,15 +1765,20 @@ async def _wrap_with_persistence(
         await _mark(ACTIVITY_WORKING)
         if tracking:
             beat_task = asyncio.create_task(_beat())
+        waiting_cards: set[tuple[bool, Any]] = set()
         async for event in source:
             name = event.get("event")
             data = event.get("data") or {}
             thinking.observe(event)
-            # A CLI question waits on the user as an approval does.
+            # A CLI question waits on the user as an approval does. Several cards can wait at once,
+            # so the chat works again only when the last one is answered.
             if name in ("pending_approval", "user_input_request"):
+                waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
                 await _mark(ACTIVITY_APPROVAL)
             elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
-                await _mark(ACTIVITY_WORKING)
+                waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
+                if not waiting_cards:
+                    await _mark(ACTIVITY_WORKING)
             if name == "message_patch":
                 chunk = data.get("chunk")
                 replace = data.get("replace")
@@ -2102,11 +2107,11 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
 def _auto_review_sender(
     model_config: ModelConfig, username: str, engine: Any
 ) -> Callable[[dict[str, Any]], bytes] | None:
-    """Choose whether a turn's auto-safe calls get the paid Jev review.
+    """Choose whether a turn's Auto and Auto-accept edits calls get the paid Jev review.
 
     The review is a managed call that reserves on the wallet before it runs.
     A BYOK or local turn has no managed wallet route, so it gets no
-    review. Auto-safe then runs safe mutations with no prompt, and asks for
+    review. Auto then runs safe mutations with no prompt, and asks for
     Mac host commands and saved-secret changes.
 
     Args:

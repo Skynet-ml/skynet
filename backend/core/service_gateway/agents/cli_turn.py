@@ -383,7 +383,11 @@ def rollback_refused(
     marker = read_cli_file(state_file.with_name(CLI_FORK_FILE)) or {}
     if marker.get("resume_id") == resume_id:
         return False
-    return keep is None or keep != (state.get("session"), state.get("turns"))
+    session, turns = state.get("session"), _count(state.get("turns"))
+    # A session with no trusted count (a stopped turn) is not resumed by a rewind.
+    if not isinstance(session, str) or turns is None:
+        return False
+    return keep is None or keep != (session, turns)
 
 
 def read_cli_file(path: Path) -> dict[str, Any] | None:
@@ -1181,6 +1185,11 @@ async def run_host_cli_turn(
         raise ServiceError(f"{factory.label} is not installed on this Mac.")
     async with contextlib.AsyncExitStack() as held:
         await held.enter_async_context(chat_lock(state_file))
+        if state_file is not None:
+            running = str(state_file)
+            with _RUNNING_LOCK:
+                _RUNNING_TURNS.add(running)
+            held.callback(_end_running, running)
         # T3's CommandPolicy.ensureRollback refuses before the provider runs. The check runs under
         # the lock, so a turn of the chat that still stops has written its session.
         if (
@@ -1192,36 +1201,64 @@ async def run_host_cli_turn(
                 f"{factory.label} cannot satisfy rollback: conversation rollback is unavailable.",
                 code="agent.cli.rollback_unavailable",
             )
-        # A fork's first turn also holds its source chat, so no source turn starts between the
-        # fork's count and the CLI's fork. A busy source already gives the fork a new session.
+        # A fork's first turn holds its source chat until the CLI starts, so no source turn or edit
+        # changes the session between the fork's count and the CLI's fork. A running source turn
+        # already gives the fork a new session, so the fork does not wait for it.
+        source_held: list[asyncio.Lock] = []
         source = await asyncio.to_thread(_fork_source, state_file)
-        if source is not None and not (source_lock := chat_lock(source)).locked():
-            await held.enter_async_context(source_lock)
-        if state_file is not None:
-            with _RUNNING_LOCK:
-                _RUNNING_TURNS.add(str(state_file))
-        try:
-            return await _run_host_cli_turn(
-                react,
-                factory,
-                local_model,
-                cwd=cwd,
-                mode=mode,
-                system_prompt=system_prompt,
-                history=history,
-                fields=fields,
-                state_file=state_file,
-                emit=emit,
-                approve=approve,
-                ask_input=ask_input,
-                steer_inbox=steer_inbox,
-                turn=turn_settings or CliTurnSettings(),
-                owner=owner,
-            )
-        finally:
-            if state_file is not None:
-                with _RUNNING_LOCK:
-                    _RUNNING_TURNS.discard(str(state_file))
+        if source is not None and not cli_turn_running(source):
+            source_lock = chat_lock(source)
+            await source_lock.acquire()
+            source_held.append(source_lock)
+            held.callback(_release_source, source_held)
+
+        def turn_emit(event: dict) -> None:
+            """Send a turn event; the first one frees the fork's source chat.
+
+            Args:
+                event: The SSE event.
+            """
+            # The CLI sends events only once its session runs, so the fork exists by then.
+            _release_source(source_held)
+            emit(event)
+
+        return await _run_host_cli_turn(
+            react,
+            factory,
+            local_model,
+            cwd=cwd,
+            mode=mode,
+            system_prompt=system_prompt,
+            history=history,
+            fields=fields,
+            state_file=state_file,
+            emit=turn_emit,
+            approve=approve,
+            ask_input=ask_input,
+            steer_inbox=steer_inbox,
+            turn=turn_settings or CliTurnSettings(),
+            owner=owner,
+        )
+
+
+def _end_running(running: str) -> None:
+    """Mark a chat's CLI turn as ended.
+
+    Args:
+        running: The chat's session file path.
+    """
+    with _RUNNING_LOCK:
+        _RUNNING_TURNS.discard(running)
+
+
+def _release_source(held: list[asyncio.Lock]) -> None:
+    """Free a fork's source chat once, if the fork still holds it.
+
+    Args:
+        held: The source chat's lock, or nothing once it is free.
+    """
+    if held:
+        held.pop().release()
 
 
 def chat_lock(state_file: Path | None) -> asyncio.Lock:

@@ -1366,8 +1366,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
   const subagentCalls = React.useMemo(() => subagentChildren(agent.messages), [agent.messages]);
   const agentStopSubagent = agent.stopSubagent;
+  // The CLI that the chip shows and the turn runs: the pick when the list has it, else its first row.
+  const cliRows = localMenu.allModels ?? localMenu.models;
+  const cliModel = cliRows?.some((m) => m.value === agent.model)
+    ? agent.model
+    : localMenu.models?.[0]?.value;
+  const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   // T3 shows a subagent's Stop only for a CLI that can stop one subagent.
-  const subagentStoppable = localMenu.capabilities?.get(agent.model ?? "")?.has("stop_subagent") === true;
+  const subagentStoppable = cliCaps?.has("stop_subagent") === true;
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.
@@ -1507,8 +1513,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ) : null,
     [lastMessage, activeBusy],
   );
-  const planModeShown = localMenu.capabilities?.get(agent.model ?? "")?.has("plan_mode") === true;
-  const rollbackBlocked = rollbackRefused(localMenu.capabilities?.get(agent.model ?? ""));
+  const planModeShown = cliCaps?.has("plan_mode") === true;
+  const rollbackBlocked = rollbackRefused(cliCaps);
 
   // Every call is a step in the turn's activity group except the ones the
   // user acts on: the request cards and the submit summary, which links to the
@@ -1826,7 +1832,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   );
 
   const chatBody = (
-    <div dir={dir} className="relative flex min-w-0 flex-1 flex-col">
+    <div dir={dir} data-agent-chat className="relative flex min-w-0 flex-1 flex-col">
       {/* Floating, the chat's bar takes the header's place. */}
       {chatFloat && (
         <div className="flex h-9 shrink-0 items-center gap-2 px-3 text-[12.5px]">
