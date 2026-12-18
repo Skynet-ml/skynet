@@ -44,19 +44,11 @@ const {
   webMenuModels,
 } = await import("./local-models.ts");
 const {
-  CLI_PROVIDERS,
-  isCliProvider,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,
   subscriptionPick,
 } = await import("../../../shared/lib/cli-providers.ts");
-
-test("Droid is not a CLI choice, even when an older backend still reports it", () => {
-  assert.deepEqual(CLI_PROVIDERS, ["codex", "claude", "antigravity"]);
-  assert.equal(isCliProvider("droid"), false);
-  assert.equal(isCliProvider("antigravity"), true);
-});
 
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);

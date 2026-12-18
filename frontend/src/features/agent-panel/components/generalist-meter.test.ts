@@ -16,7 +16,6 @@ registerHooks({
   },
 });
 const localModels = await import("../../local-runtime/lib/local-models.ts");
-const cliProviders = await import("../../../shared/lib/cli-providers.ts");
 
 const panel = "GeneralistPanel.tsx";
 const tree = ts.createSourceFile(
@@ -167,7 +166,6 @@ test("/model treats a local CLI row as one, so fast mode stays where its CLI tak
     compilerOptions: { target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const context: Record<string, unknown> = {
-    isCliProvider: cliProviders.isCliProvider,
     menuModelGroup: localModels.menuModelGroup,
     isHostCliModelId: localModels.isHostCliModelId,
   };

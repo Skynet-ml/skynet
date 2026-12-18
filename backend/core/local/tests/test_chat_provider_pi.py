@@ -763,6 +763,41 @@ async def test_a_settle_probe_waits_for_an_open_steer(tmp_path: Path, fake_pi: P
     assert events[-2:] == [TextDelta("got two"), TurnCompleted("/sessions/new.jsonl")]
 
 
+async def test_a_refused_steer_does_not_end_a_turn_that_still_streams() -> None:
+    """A steer refused while a taken steer's run streams does not end the turn; that run's settle ends it."""
+    session = pi.PiChatSession("pi")
+    session._in_turn = True
+    session._open_steers.add("A")
+    session._on_event("agent_settled", {"type": "agent_settled"})
+    probes = []
+
+    async def fake_request(command: dict[str, Any], wait: float = 0, steer: bool = False) -> Any:
+        """Answer get_state with a streaming Pi; the user sends steer B while the probe waits.
+
+        Args:
+            command: The command.
+            wait: Unused.
+            steer: Unused.
+
+        Returns:
+            Pi's state.
+        """
+        probes.append(command["type"])
+        session._open_steers.add("B")
+        return {"isStreaming": True, "isCompacting": False, "pendingMessageCount": 0}
+
+    session._request = fake_request  # type: ignore[method-assign]
+    # Pi takes A after its settle, and A's run starts before the probe task runs.
+    await session._route({"type": "response", "id": "A", "command": "prompt", "success": True})
+    await session._route({"type": "agent_start"})
+    await asyncio.gather(*session._tasks)
+    await session._route({"type": "response", "id": "B", "command": "prompt", "success": False, "error": "x"})
+    await asyncio.gather(*session._tasks)
+    assert session._in_turn
+    assert session._events.empty()
+    assert probes == ["get_state"]
+
+
 async def test_a_handled_steer_after_the_settle_ends_the_turn(tmp_path: Path, fake_pi: Path) -> None:
     """A steer that Pi handles as an extension command after it settled starts no run, so the turn ends.
 

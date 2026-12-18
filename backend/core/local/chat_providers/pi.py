@@ -1112,14 +1112,12 @@ class PiChatSession:
         if not self._settled_once or not self._in_turn:
             return
         handled = isinstance(data, dict) and data.get("disposition") == "handled"
-        if took and not handled:
-            # T3 scheduleSettleProbe: the steer's run settles the turn, or get_state shows that none runs.
-            # A probe already in flight predates this steer, so its answer is stale.
+        if (took and not handled) or (self._settle_held and not self._open_steers):
+            # T3 scheduleSettleProbe: a steer's run settles the turn, or get_state shows that none runs.
+            # Pi may run a steer it took since the settle; a probe already in flight predates this answer.
             self._settle_held = False
             self._probe_generation += 1
             self._tasks.append(asyncio.create_task(self._probe_settle()))
-        elif self._settle_held and not self._open_steers:
-            self._end_turn()
 
     async def _probe_settle(self) -> None:
         """End the turn when Pi is idle after it took a steer that it read after it settled (T3 settle probe)."""
@@ -1130,15 +1128,16 @@ class PiChatSession:
             return
         if generation != self._probe_generation or not self._in_turn or self._settle_held or self._compacting:
             return
+        if not isinstance(state, dict):
+            return
+        idle = state.get("isStreaming") is not True and state.get("isCompacting") is not True
+        if not idle or state.get("pendingMessageCount"):
+            return
         if self._open_steers:
             # T3 settleWhenIdle: a steer that Pi has not answered yet can still start a run; its answer decides.
             self._settle_held = True
             return
-        if not isinstance(state, dict):
-            return
-        idle = state.get("isStreaming") is not True and state.get("isCompacting") is not True
-        if idle and not state.get("pendingMessageCount"):
-            self._end_turn()
+        self._end_turn()
 
     async def _read_stdout(self) -> None:
         """Route every Pi line until the process closes stdout."""

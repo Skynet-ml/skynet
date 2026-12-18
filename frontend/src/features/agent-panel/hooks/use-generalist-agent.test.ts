@@ -940,6 +940,25 @@ test("a chat keeps its Codex goal after a switch to another chat and back", asyn
   }
 });
 
+test("a chat whose goal was cleared leaves memory after a switch", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "one" }));
+    await act(() => h.onGoalUpdate!({ objective: "", status: "active" } as never));
+    await act(() => h.onDone!(done));
+    await act(() => agent().openConversation("local:b", [] as never));
+    let back = true;
+    await act(() => {
+      back = agent().activateConversation("c1");
+    });
+    assert.equal(back, false);
+  } finally {
+    await unmount();
+  }
+});
+
 test("a failed answer brings no old card into the next queued turn", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as {
