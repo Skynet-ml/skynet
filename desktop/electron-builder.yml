@@ -1,3 +1,5 @@
+# The release command (scripts/release-mac.mjs) builds the staging app with
+# appId com.skynetml.desktop.staging and productName "Skynet Staging" (SKY-1303).
 appId: com.skynetml.desktop
 productName: Skynet
 copyright: Copyright © Skynet maintainers

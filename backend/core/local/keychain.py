@@ -1,6 +1,7 @@
 """Keep the Mac app's local MCP secrets in the macOS Keychain (SKY-1237).
 
-Each secret is a generic password of the service ``Skynet MCP``. The account
+Each secret is a generic password of the service ``Skynet MCP`` (``Skynet
+Staging MCP`` in the staging build, which runs beside the release app). The account
 name is a hash of the store key, as Codex names its MCP OAuth secrets. When the
 Keychain is missing, locked or refuses a call, the secret goes to a file in the
 local state folder that only the user can read, as the desktop shell keeps its
@@ -26,7 +27,26 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
-SERVICE = "Skynet MCP"
+from ..config import HOSTED_TARGET_STAMP
+
+
+def service_name(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
+    """Return the Keychain service of this build.
+
+    The staging build (Skynet Staging) runs beside the release app, so it keeps
+    its own items and never reads or deletes the release app's (SKY-1303).
+
+    Args:
+        stamp_file: The build-target stamp; no stamp means a release build.
+
+    Returns:
+        ``Skynet Staging MCP`` for a staging stamp, otherwise ``Skynet MCP``.
+    """
+    stamp = stamp_file.read_text(encoding="utf-8").strip().lower() if stamp_file.is_file() else ""
+    return "Skynet Staging MCP" if stamp == "staging" else "Skynet MCP"
+
+
+SERVICE = service_name()
 SECURITY = "/usr/bin/security"
 FALLBACK_FILE = "mcp_credentials.json"
 _NOT_FOUND = 44

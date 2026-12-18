@@ -1,11 +1,19 @@
 #!/usr/bin/env node
 // Ship a Mac app update (SKY-1303).
 //   node scripts/release-mac.mjs <version> [--env production|staging] [--notes "text"]
-// Steps: set the version, build and sign with the Developer ID from the
-// keychain, notarize with a notarytool keychain profile, upload the zip, and
-// only then write darwin/arm64/latest.json. Installed apps read that manifest
-// through the API update feed, so a failed step never points them at a
-// missing zip.
+// Steps: build the app of the environment, sign it with the Developer ID
+// from the keychain, notarize it with a notarytool keychain profile, upload
+// the zip, and only then write darwin/arm64/latest.json. Installed apps read
+// that manifest through the API update feed, so a failed step never points
+// them at a missing zip.
+//
+// Each environment is its own app, so both can be installed side by side:
+//   production: "Skynet", com.skynetml.desktop, api.skynetml.com
+//   staging:    "Skynet Staging", com.skynetml.desktop.staging, api-staging.skynetml.com
+// The staging app gets the hosted_target.txt stamp, so its backend, its links
+// and its update feed all use staging. Each environment has its own bucket
+// and its own version line; the version goes only into the built app, never
+// into package.json.
 //
 // Needs:
 //   - A "Developer ID Application" certificate in the keychain. With more than
@@ -24,6 +32,14 @@ import { fileURLToPath } from "node:url";
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ARCH = "arm64";
 const AWS_PROFILE = "skynet";
+const STAMP = path.join(desktopDir, "stage", "backend", "core", "hosted_target.txt");
+// The productName also names the data folder (~/Library/Application Support/<name>),
+// so the two apps never share data. The bundle id keeps their signatures apart:
+// Squirrel refuses an update with another bundle id.
+const VARIANTS = {
+  production: { productName: "Skynet", appId: "com.skynetml.desktop", stamp: null },
+  staging: { productName: "Skynet Staging", appId: "com.skynetml.desktop.staging", stamp: "staging" },
+};
 
 function fail(message) {
   console.error(`release: ${message}`);
@@ -96,6 +112,7 @@ function currentManifest(bucket) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
+const variant = VARIANTS[opts.env];
 if (process.platform !== "darwin") fail("run this on a Mac");
 
 const identity = developerIdentity();
@@ -113,34 +130,52 @@ const live = currentManifest(bucket);
 if (live?.version && !newer(opts.version, live.version)) {
   fail(`${opts.version} is not newer than the released ${live.version}`);
 }
-console.log(`release: ${opts.version} for ${opts.env}, signed by team ${teamId}, bucket ${bucket}`);
+console.log(`release: ${variant.productName} ${opts.version} for ${opts.env}, signed by team ${teamId}, bucket ${bucket}`);
 
-run("npm", ["version", opts.version, "--no-git-tag-version", "--allow-same-version"]);
 run("npm", ["run", "build"]);
 run("npm", ["run", "bundle:stack"]);
-// electron-builder notarizes with notarytool through APPLE_KEYCHAIN_PROFILE and
-// staples the app before it makes the zip.
-run("npx", [
-  "electron-builder",
-  "--mac",
-  "--publish",
-  "never",
-  `-c.mac.identity=${identity.replace(/^Developer ID Application: /, "")}`,
-  "-c.mac.notarize=true",
-]);
+// bundle:stack makes a new stage/ with no stamp. The stamp goes only into the
+// staging app, and it leaves stage/ after the build, so a later dev run is not staging.
+if (variant.stamp) fs.writeFileSync(STAMP, `${variant.stamp}\n`);
+try {
+  // electron-builder notarizes with notarytool through APPLE_KEYCHAIN_PROFILE and
+  // staples the app before it makes the zip. extraMetadata goes into the app's
+  // package.json, where Electron reads its name (the data folder) and version.
+  run("npx", [
+    "electron-builder",
+    "--mac",
+    "--publish",
+    "never",
+    `-c.appId=${variant.appId}`,
+    `-c.productName=${variant.productName}`,
+    `-c.extraMetadata.productName=${variant.productName}`,
+    `-c.extraMetadata.version=${opts.version}`,
+    `-c.mac.identity=${identity.replace(/^Developer ID Application: /, "")}`,
+    "-c.mac.notarize=true",
+  ]);
+} finally {
+  fs.rmSync(STAMP, { force: true });
+}
 
-const appPath = path.join(desktopDir, "dist", `mac-${ARCH}`, "Skynet.app");
+const appPath = path.join(desktopDir, "dist", `mac-${ARCH}`, `${variant.productName}.app`);
+const plist = path.join(appPath, "Contents", "Info.plist");
+const plistValue = (name) => read("plutil", ["-extract", name, "raw", "-o", "-", plist]).trim();
+if (plistValue("CFBundleIdentifier") !== variant.appId) fail(`the built app does not have the bundle id ${variant.appId}`);
+if (plistValue("CFBundleShortVersionString") !== opts.version) fail(`the built app does not have the version ${opts.version}`);
+const builtStamp = path.join(appPath, "Contents", "Resources", "backend", "core", "hosted_target.txt");
+const stampText = fs.existsSync(builtStamp) ? fs.readFileSync(builtStamp, "utf8").trim() : null;
+if (stampText !== variant.stamp) fail(`the built app has the stamp ${stampText ?? "none"}, expected ${variant.stamp ?? "none"}`);
 run("codesign", ["--verify", "--deep", "--strict", appPath]);
 // codesign -dv writes the details to stderr.
 const details = read("sh", ["-c", 'codesign -dv "$1" 2>&1', "sh", appPath]);
 if (!details.includes(`TeamIdentifier=${teamId}`)) fail(`the built app is not signed by team ${teamId}`);
 run("xcrun", ["stapler", "validate", appPath]);
 
-const zipName = `Skynet-${opts.version}-${ARCH}.zip`;
-const zipPath = path.join(desktopDir, "dist", zipName);
+const zipPath = path.join(desktopDir, "dist", `${variant.productName}-${opts.version}-${ARCH}.zip`);
 if (!fs.existsSync(zipPath)) fail(`${zipPath} is missing`);
 const zip = fs.readFileSync(zipPath);
-const key = `darwin/${ARCH}/${zipName}`;
+// No space in the object key.
+const key = `darwin/${ARCH}/${variant.productName.replaceAll(" ", "-")}-${opts.version}-${ARCH}.zip`;
 const manifest = {
   version: opts.version,
   key,
@@ -164,4 +199,4 @@ run("aws", [
   "--profile",
   AWS_PROFILE,
 ]);
-console.log(`release: ${opts.version} is live. Installed apps find it within an hour. Commit the version bump in desktop/package.json.`);
+console.log(`release: ${variant.productName} ${opts.version} is live. Installed apps find it within an hour.`);

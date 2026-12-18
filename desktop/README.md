@@ -184,8 +184,25 @@ asks `GET /api/desktop/darwin/<arch>/squirrel/update?version=<running version>` 
 at start and every hour. The API reads `darwin/<arch>/latest.json` from the private releases
 bucket. It answers 204 when no newer build exists, or 200 with a short-lived signed link to the zip.
 The app downloads the zip in the background, and the app menu shows Restart to Update. A downloaded
-update also installs on the next quit. Check for Updates… is in the app menu. Your data in
-`~/Library/Application Support/Skynet` stays.
+update also installs on the next quit. Check for Updates… is in the app menu. While an update
+downloads, it says so and starts no second check. Your data in `~/Library/Application Support/Skynet`
+stays.
+
+There are two apps, and you can install both side by side:
+
+| | Production | Staging |
+| --- | --- | --- |
+| App | Skynet | Skynet Staging |
+| Bundle id | `com.skynetml.desktop` | `com.skynetml.desktop.staging` |
+| Hosted app and update feed | `skynetml.com`, `api.skynetml.com` | `staging.skynetml.com`, `api-staging.skynetml.com` |
+| Data folder | `~/Library/Application Support/Skynet` | `~/Library/Application Support/Skynet Staging` |
+| Postgres container and volume | `skynet-local-postgres`, `skynet-local-pgdata` | the same names with `-staging` |
+| Keychain service (local MCP secrets) | `Skynet MCP` | `Skynet Staging MCP` |
+| Releases bucket | `skynet-production-desktop-releases-<account>` | `skynet-staging-desktop-releases-<account>` |
+
+The staging app has the `hosted_target.txt` stamp in its backend, so all of it uses staging. Each app
+updates only from its own feed, and Squirrel refuses a build with another bundle id. Both apps
+handle `skynet://` links, and the app you started last gets them, so sign in to one app at a time.
 
 The updater stays off, and `desktop.log` says why, when the app is not packaged, when
 `SKYNET_DESKTOP_NO_UPDATE=1`, or when the app has no Developer ID signature. Squirrel installs only a
@@ -194,7 +211,8 @@ build with the same Developer ID as the running app, so ad-hoc builds never upda
 To ship a build, run from the repository root:
 
 ```sh
-just desktop-release 0.2.0 --notes "What changed"
+just desktop-release 0.2.0 --env staging --notes "What changed"
+just desktop-release 0.2.0 --notes "What changed"      # production, the default
 ```
 
 The command needs:
@@ -202,10 +220,10 @@ The command needs:
 - A "Developer ID Application" certificate in the keychain. With more than one, set `SKYNET_DEVELOPER_ID`.
 - `APPLE_KEYCHAIN_PROFILE`: a notary profile from `xcrun notarytool store-credentials <name>`.
 - `SKYNET_SANDBOX_IMAGE_DIR`: the job sandbox image (see Build from source).
-- The AWS CLI profile `skynet`. `--env staging` uses the staging bucket; the default is production.
-  `DESKTOP_RELEASES_BUCKET` overrides the bucket name.
+- The AWS CLI profile `skynet`. `DESKTOP_RELEASES_BUCKET` overrides the bucket name.
 
-It sets the version in `package.json`, builds, signs with the Developer ID, notarizes and staples,
-and checks the signature. Then it uploads the zip, and only after that writes `latest.json`. The
-version must be newer than the released one. Commit the version change after the release.
-Without a Developer ID the command stops before it builds anything.
+It builds the app of the environment, signs it with the Developer ID, notarizes and staples it, and
+checks the bundle id, the version, the stamp and the signature. Then it uploads the zip, and only
+after that writes `latest.json`. The version goes only into the built app, not into `package.json`.
+Each environment has its own version line: the version must be newer than that environment's
+released one. Without a Developer ID the command stops before it builds anything.

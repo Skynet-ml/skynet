@@ -20,6 +20,7 @@ import {
   settleFirstInstall,
   startPostgresWithMigration,
   stopPostgres,
+  usePostgresNames,
   type CopyChoice,
 } from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
@@ -37,7 +38,7 @@ import {
   waitFor,
   type OnboardingState,
 } from "./supervisor";
-import { startUpdater } from "./updater";
+import { readStamp, startUpdater } from "./updater";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -55,6 +56,9 @@ function log(line: string): void {
 
 /** Bundled stack: inside the .app when packaged, `desktop/stage` in development. */
 const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "..", "stage");
+// The staging build (Skynet Staging) runs side by side with Skynet: its own data folder (from its own
+// productName), and its own Postgres container and volume in the shared container system (SKY-1303).
+usePostgresNames(readStamp(resourcesDir)?.trim().toLowerCase() === "staging");
 const uvBin = path.join(resourcesDir, "uv", "uv");
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {

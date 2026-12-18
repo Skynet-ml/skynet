@@ -59,7 +59,32 @@ function readTeamId(): Promise<string | null> {
   });
 }
 
-type UpdaterState = { offReason: string | null; downloaded: boolean; manualCheck: boolean };
+type UpdaterState = {
+  offReason: string | null;
+  downloaded: boolean;
+  /** Squirrel runs one check at a time, from the check through the download. A second call fails with an error. */
+  checking: boolean;
+  downloading: boolean;
+  manualCheck: boolean;
+};
+
+/**
+ * What a check request does now. Only "check" calls checkForUpdates:
+ * Squirrel's check command does not run twice at once, so a call during a
+ * check or a download fails and would show a false error.
+ */
+export function checkStep(state: Pick<UpdaterState, "offReason" | "downloaded" | "checking" | "downloading">):
+  | "off"
+  | "downloaded"
+  | "downloading"
+  | "checking"
+  | "check" {
+  if (state.offReason) return "off";
+  if (state.downloaded) return "downloaded";
+  if (state.downloading) return "downloading";
+  if (state.checking) return "checking";
+  return "check";
+}
 
 /** The app menu: Electron's default menu, plus the update items in the app submenu. */
 function setAppMenu(updater: UpdaterState, check: () => void): void {
@@ -102,12 +127,33 @@ function showMessage(message: string): void {
  * build also installs on the next quit.
  */
 export async function startUpdater(log: (line: string) => void, resourcesDir: string): Promise<void> {
-  const updater: UpdaterState = { offReason: "the update check has not started", downloaded: false, manualCheck: false };
-  const check = (): void => {
-    if (updater.offReason) return showMessage(`Updates are off: ${updater.offReason}.`);
-    if (updater.downloaded) return showMessage("An update is ready. Choose Restart to Update.");
-    updater.manualCheck = true;
+  const updater: UpdaterState = {
+    offReason: "the update check has not started",
+    downloaded: false,
+    checking: false,
+    downloading: false,
+    manualCheck: false,
+  };
+  const startCheck = (): void => {
+    updater.checking = true;
     autoUpdater.checkForUpdates();
+  };
+  const check = (): void => {
+    switch (checkStep(updater)) {
+      case "off":
+        return showMessage(`Updates are off: ${updater.offReason}.`);
+      case "downloaded":
+        return showMessage("An update is ready. Choose Restart to Update.");
+      case "downloading":
+        return showMessage("An update is downloading.");
+      case "checking":
+        // The running check shows its result.
+        updater.manualCheck = true;
+        return;
+      case "check":
+        updater.manualCheck = true;
+        return startCheck();
+    }
   };
   setAppMenu(updater, check);
 
@@ -122,23 +168,31 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
   autoUpdater.setFeedURL({ url, serverType: "json" });
   autoUpdater.on("error", (err) => {
     log(`update check failed: ${err.message}`);
-    if (updater.manualCheck) showMessage("Skynet could not check for updates. Try again later.");
+    if (updater.manualCheck) showMessage(`${app.name} could not check for updates. Try again later.`);
+    updater.checking = false;
+    updater.downloading = false;
     updater.manualCheck = false;
   });
-  autoUpdater.on("update-available", () => log("update available; downloading"));
+  autoUpdater.on("update-available", () => {
+    log("update available; downloading");
+    updater.downloading = true;
+  });
   autoUpdater.on("update-not-available", () => {
-    if (updater.manualCheck) showMessage(`Skynet ${app.getVersion()} is the newest version.`);
+    if (updater.manualCheck) showMessage(`${app.name} ${app.getVersion()} is the newest version.`);
+    updater.checking = false;
     updater.manualCheck = false;
   });
   autoUpdater.on("update-downloaded", (_event, _notes, name) => {
     log(`update ${name} downloaded; it installs on restart`);
     updater.downloaded = true;
+    updater.checking = false;
+    updater.downloading = false;
     updater.manualCheck = false;
     setAppMenu(updater, check);
   });
   log(`updater on (team ${teamId}): ${url}`);
-  autoUpdater.checkForUpdates();
+  startCheck();
   setInterval(() => {
-    if (!updater.downloaded) autoUpdater.checkForUpdates();
+    if (checkStep(updater) === "check") startCheck();
   }, CHECK_INTERVAL_MS).unref();
 }

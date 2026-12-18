@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("electron", () => ({ app: { isPackaged: false }, autoUpdater: {}, dialog: {}, Menu: {} }));
 
-const { feedUrl, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
+const { checkStep, feedUrl, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
 describe("updateOffReason", () => {
   it("runs on a packaged app with a Developer ID", () => {
@@ -24,6 +24,30 @@ describe("updateOffReason", () => {
 
   it("stays off for an ad-hoc app", () => {
     expect(updateOffReason({ isPackaged: true, env: {}, teamId: null })).toBe("the app has no Developer ID signature");
+  });
+});
+
+describe("checkStep", () => {
+  const idle = { offReason: null, downloaded: false, checking: false, downloading: false };
+
+  it("checks when no check runs", () => {
+    expect(checkStep(idle)).toBe("check");
+  });
+
+  it("does not start a second check during a download", () => {
+    expect(checkStep({ ...idle, checking: true, downloading: true })).toBe("downloading");
+  });
+
+  it("does not start a second check while one runs", () => {
+    expect(checkStep({ ...idle, checking: true })).toBe("checking");
+  });
+
+  it("does not check again after a download", () => {
+    expect(checkStep({ ...idle, downloaded: true })).toBe("downloaded");
+  });
+
+  it("does not check when the updater is off", () => {
+    expect(checkStep({ ...idle, offReason: "the app is not packaged", checking: true })).toBe("off");
   });
 });
 
