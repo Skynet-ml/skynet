@@ -1448,7 +1448,7 @@ class AcpChatProvider:
         return _record(_record(self._init.get("agentCapabilities")).get("promptCapabilities"))
 
     def _reset(self) -> None:
-        """Clear the state of an earlier process before a new one starts."""
+        """Set the state that a new process starts with."""
         self._stderr = bytearray()
         self._write_lock = asyncio.Lock()
         self._next_id = 0
@@ -1483,8 +1483,8 @@ class AcpChatProvider:
         # A subagent's child session id, to the call id of the item that shows it.
         self._subagents: dict[str, str] = {}
         # T3 ``nativeBuildConfigurationBySessionId``: the mode and options plan mode replaced.
-        self._native_build: tuple[Any, dict[str, Any]] | None = None
-        self._last_interaction: InteractionMode = "default"
+        # Set when this turn took the loaded session out of plan mode; the prompt then says that plan mode ended.
+        self._left_plan = False
         self._plan_turn = False
         self._proposed = False
         self._turn_text: list[str] = []
@@ -1946,8 +1946,6 @@ class AcpChatProvider:
         Args:
             config: The session config.
         """
-        await self.close()
-        self._reset()
         self._mode, self._cwd = config.mode, config.cwd
         await self._start(config.cwd, config.env)
         base = {"cwd": str(config.cwd), "mcpServers": self._mcp_servers(config.mcp)}
@@ -2052,7 +2050,7 @@ class AcpChatProvider:
                 return
 
     async def _apply_interaction_mode(self, interaction_mode: InteractionMode) -> None:
-        """Switch to the CLI's plan mode, or back to the mode plan mode replaced (T3 ``configureSession``).
+        """Switch to the CLI's plan mode, or out of a plan mode that the loaded session still has (T3 ``configureSession``).
 
         Args:
             interaction_mode: The turn's interaction mode.
@@ -2065,9 +2063,6 @@ class AcpChatProvider:
             if option.get("type") == "select" and option.get("category") in _PLAN_OPTION_CATEGORIES
         ]
         if interaction_mode == "plan":
-            if self._native_build is None:
-                saved = {str(option.get("id")): option.get("currentValue") for option in plan_options}
-                self._native_build = (current, saved)
             plan_mode = next((mode for mode in available if is_plan_mode_id(mode)), None)
             if plan_mode is not None and current != plan_mode:
                 await self._set_mode(plan_mode)
@@ -2077,17 +2072,23 @@ class AcpChatProvider:
                 if choice is not None:
                     await self._set_option_value(str(option.get("id")), choice)
             return
-        if self._native_build is None:
-            return
-        mode_id, saved = self._native_build
-        if not self.sets_policy_mode and mode_id and current != mode_id and mode_id in available:
-            await self._set_mode(str(mode_id))
+        # T3 restores the mode that plan mode replaced; each turn here starts a new process, so a loaded session
+        # that is still in plan mode goes to its first mode that is not a plan mode.
+        if not self.sets_policy_mode and current is not None and is_plan_mode_id(str(current)):
+            build = next((mode for mode in available if not is_plan_mode_id(mode)), None)
+            if build is not None:
+                await self._set_mode(build)
+                self._left_plan = True
         for option in plan_options:
-            value = saved.get(str(option.get("id")))
-            if value is None or (self.sets_policy_mode and option.get("category") == "mode"):
+            if self.sets_policy_mode and option.get("category") == "mode":
                 continue
-            await self._set_option_value(str(option.get("id")), str(value))
-        self._native_build = None
+            if not is_plan_mode_id(str(option.get("currentValue"))):
+                continue
+            values = [str(value.get("value")) for value in _select_values(option)]
+            build = next((value for value in values if not is_plan_mode_id(value)), None)
+            if build is not None:
+                await self._set_option_value(str(option.get("id")), build)
+                self._left_plan = True
 
     def _wrap_prompt(self, prompt: str, interaction_mode: InteractionMode) -> str:
         """Add the interaction-mode instructions to the prompt (T3 orchestrationInstructions.ts).
@@ -2099,8 +2100,8 @@ class AcpChatProvider:
         Returns:
             The prompt to send.
         """
-        # A default turn after plan turns says that plan mode ended; other default turns send the text as it is.
-        if prompt.startswith("/") or (interaction_mode != "plan" and self._last_interaction != "plan"):
+        # A default turn that left plan mode says that plan mode ended; other default turns send the text as it is.
+        if prompt.startswith("/") or (interaction_mode != "plan" and not self._left_plan):
             return prompt
         block = _PLAN_INSTRUCTIONS if interaction_mode == "plan" else _DEFAULT_INSTRUCTIONS
         return f"<skynet_instructions>\n{block}\n</skynet_instructions>\n\n<user_request>\n{prompt}\n</user_request>"
@@ -2116,8 +2117,7 @@ class AcpChatProvider:
             The turn's events, ending with one ``TurnCompleted``.
         """
         try:
-            if self._proc is None or self._proc.returncode is not None or self._session_id is None:
-                await self._open_session(config)
+            await self._open_session(config)
             self._mode, self._cwd = config.mode, config.cwd
             await self.apply_mode(config.mode)
             await self._apply_interaction_mode(config.interaction_mode)
@@ -2130,9 +2130,11 @@ class AcpChatProvider:
             resume_id = None if failed else self._session_id or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
             return
-        self._last_interaction = config.interaction_mode
+        if self._interrupting:
+            # A Stop during the setup sends no prompt, so no tool runs after it.
+            yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
+            return
         self._plan_turn, self._proposed, self._turn_text = config.interaction_mode == "plan", False, []
-        self._interrupting = False
         self._prompting = True
         self._turn_ended = False
         self._turn += 1
@@ -2338,9 +2340,11 @@ class AcpChatProvider:
 
     async def interrupt(self) -> None:
         """Send ``session/cancel`` and cancel the open permission and input requests, as ACP requires."""
-        if not self._prompting or self._interrupting:
+        if self._interrupting:
             return
         self._interrupting = True
+        if not self._prompting:
+            return
         pending, self._pending = self._pending, {}
         inputs, self._inputs = self._inputs, {}
         with contextlib.suppress(AcpError):
@@ -2352,11 +2356,11 @@ class AcpChatProvider:
         asyncio.get_running_loop().call_later(_CANCEL_GRACE_SECONDS, self._cancel_timeout, self._turn)
 
     def _queue_end(self, turn: int, event: Any) -> None:
-        """Queue the end of a turn, after which the turn takes no steer (T3 refuses a finalized turn).
+        """Queue an event of a turn's end; the turn then takes no steer (T3 refuses a finalized turn).
 
         Args:
             turn: The turn that ends.
-            event: Its ``TurnCompleted`` or ``_EOF``.
+            event: The turn's ``TurnCompleted``, or a ``ToolFinished`` for a tool that the end closes.
         """
         if turn == self._turn:
             self._turn_ended = True

@@ -1276,18 +1276,22 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // except while the user edits an earlier message.
   const [editingTurn, setEditingTurn] = React.useState(false);
   const pendingInput = shownInput(agent.pendingInputs, editingTurn);
-  const [inputState, setInputState] = React.useState<{
-    id: string;
-    answers: AskAnswer[];
-    step: number;
-  } | null>(null);
-  const inputCurrent = pendingInput && inputState?.id === pendingInput.requestId;
+  // Keyed by request id, so a chat the user leaves keeps its half-answered
+  // card. Request ids are unique, and an entry is a few answers, so old
+  // entries stay until the panel unmounts.
+  const [inputStates, setInputStates] = React.useState<
+    Record<string, { answers: AskAnswer[]; step: number }>
+  >({});
+  const setInputState = React.useCallback(
+    (id: string, answers: AskAnswer[], step: number) =>
+      setInputStates((states) => ({ ...states, [id]: { answers, step } })),
+    [],
+  );
+  const inputState = pendingInput ? inputStates[pendingInput.requestId] : undefined;
   const inputAnswerList = pendingInput
-    ? inputCurrent
-      ? inputState.answers
-      : emptyAnswers(pendingInput.questions.length)
+    ? (inputState?.answers ?? emptyAnswers(pendingInput.questions.length))
     : [];
-  const inputStep = inputCurrent ? inputState.step : 0;
+  const inputStep = inputState?.step ?? 0;
   const agentAnswerInput = agent.answerInput;
   const sendInput = React.useCallback(
     (answers: AskAnswer[]) => {
@@ -1307,7 +1311,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         const answers = withCustomAnswer(inputAnswerList, inputStep, text, questions.length);
         const next = advanceInput(questions, answers, inputStep);
         // The card keeps the typed answer, so a failed submit brings it back with the card.
-        setInputState({ id: requestId, answers, step: next === "submit" ? inputStep : next });
+        setInputState(requestId, answers, next === "submit" ? inputStep : next);
         if (next === "submit") sendInput(answers);
         setDraft("");
         return false;
@@ -1483,6 +1487,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // A plan-mode turn's plan gets T3 Code's action: the next turn, in the default mode, carries it out.
   const lastMessage = agent.messages[agent.messages.length - 1];
   const agentSetInteractionMode = agent.setInteractionMode;
+  const agentInteractionMode = agent.interactionMode;
   const renderAfterContent = React.useCallback(
     (message: AgentMessage) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
@@ -1497,8 +1502,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                 <RunPlanButton
                   disabled={activeBusy}
                   onRun={() => {
+                    // The turn reads its mode when it starts, so the mode
+                    // changes first and goes back when the chat refuses it.
                     agentSetInteractionMode("default");
-                    agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
+                    if (!agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)) {
+                      agentSetInteractionMode(agentInteractionMode);
+                    }
                   }}
                 />
               )}
@@ -1507,7 +1516,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSetInteractionMode, agentSend],
+    [
+      inSetup,
+      renderEditedFiles,
+      lastMessage,
+      activeBusy,
+      agentSetInteractionMode,
+      agentInteractionMode,
+      agentSend,
+    ],
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
@@ -2009,7 +2026,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                               answers={inputAnswerList}
                               step={inputStep}
                               onChange={(answers, step) =>
-                                setInputState({ id: pendingInput.requestId, answers, step })
+                                setInputState(pendingInput.requestId, answers, step)
                               }
                               onSubmit={(answers) => sendInput(answers)}
                             />

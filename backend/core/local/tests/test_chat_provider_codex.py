@@ -55,7 +55,9 @@ _FAKE = textwrap.dedent(
                           "secret": os.environ.get("OPENAI_API_KEY")}) + "\\n")
     log.flush()
     T, U = "thr_1", "turn_1"
-    GOAL = None
+    # The thread goal outlives each process, as Codex keeps it with the thread.
+    GOAL_FILE = os.environ["FAKE_CODEX_LOG"] + ".goal"
+    GOAL = json.load(open(GOAL_FILE)) if os.path.exists(GOAL_FILE) else None
 
     def send(message):
         sys.stdout.write(json.dumps(message) + "\\n")
@@ -251,10 +253,13 @@ _FAKE = textwrap.dedent(
             send({"id": rpc_id, "result": {"goal": GOAL}})
         elif method == "thread/goal/set":
             GOAL = {**(GOAL or {}), **{k: v for k, v in message["params"].items() if k != "threadId"}}
+            json.dump(GOAL, open(GOAL_FILE, "w"))
             send({"id": rpc_id, "result": {"goal": GOAL}})
         elif method == "thread/goal/clear":
-            send({"id": rpc_id, "result": {"cleared": GOAL is not None}})
+            cleared = GOAL is not None
             GOAL = None
+            json.dump(GOAL, open(GOAL_FILE, "w"))
+            send({"id": rpc_id, "result": {"cleared": cleared}})
         elif method == "turn/steer":
             if scenario == "steer":
                 send({"id": rpc_id, "result": {"turnId": U}})
@@ -693,24 +698,6 @@ async def test_resume_id(tmp_path: Path, fake_codex: Path) -> None:
     assert not [m for m in _log(tmp_path) if m.get("method") == "thread/start"]
 
 
-async def test_second_turn_reuses_thread(tmp_path: Path, fake_codex: Path) -> None:
-    """A second turn on a live session reuses the process and thread.
-
-    Args:
-        tmp_path: The test's temporary folder.
-        fake_codex: The fake ``codex`` executable.
-    """
-    session = codex.CodexChatSession(str(fake_codex))
-    try:
-        await _run(session, _config(tmp_path, "text"))
-        events = await _run(session, _config(tmp_path, "text"))
-    finally:
-        await session.close()
-    assert events[-1] == TurnCompleted("thr_1")
-    methods = [m.get("method") for m in _log(tmp_path)]
-    assert (methods.count("initialize"), methods.count("thread/start"), methods.count("turn/start")) == (1, 1, 2)
-
-
 async def test_list_models_pages(fake_codex: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """``model/list`` pages become ``ProviderModel`` rows with the bare slug as id and the model's efforts.
 
@@ -991,17 +978,29 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
         tmp_path: The test's temporary folder.
         fake_codex: The fake ``codex`` executable.
     """
-    session = codex.CodexChatSession(str(fake_codex))
-    config = _config(tmp_path, "text")
-    try:
-        empty = await _run(session, config, prompt="/goal")
-        started = await _run(session, config, prompt="/goal Ship it")
-        shown = await _run(session, config, prompt="/goal edit")
-        paused = await _run(session, config, prompt="/goal pause")
-        cleared = await _run(session, config, prompt="/goal clear")
-        none = await _run(session, config, prompt="/goal resume")
-    finally:
-        await session.close()
+
+    async def turn(prompt: str, resume_id: str | None = "thr_1") -> list[Any]:
+        """Run one goal command in a new session on the chat's thread, as each chat turn does.
+
+        Args:
+            prompt: The command.
+            resume_id: The thread to resume.
+
+        Returns:
+            The turn's events.
+        """
+        session = codex.CodexChatSession(str(fake_codex))
+        try:
+            return await _run(session, _config(tmp_path, "text", resume_id=resume_id), prompt=prompt)
+        finally:
+            await session.close()
+
+    empty = await turn("/goal", None)
+    started = await turn("/goal Ship it")
+    shown = await turn("/goal edit")
+    paused = await turn("/goal pause")
+    cleared = await turn("/goal clear")
+    none = await turn("/goal resume")
     assert empty == [TextDelta("No goal is set.", "final"), TurnCompleted("thr_1")]
     assert started[:3] == [
         GoalUpdated("Ship it", "paused"),
@@ -1013,13 +1012,18 @@ async def test_goal_commands(tmp_path: Path, fake_codex: Path) -> None:
         {"threadId": "thr_1", "objective": "Ship it", "status": "paused"},
         {"threadId": "thr_1", "status": "active"},
     ]
-    turn = _sent(tmp_path, "turn/start")
-    assert turn["input"][0]["text"] == (
+    start = _sent(tmp_path, "turn/start")
+    assert start["input"][0]["text"] == (
         "This thread's goal is already set. Do not call create_goal. Start working on it now: Ship it"
     )
-    assert shown == [TextDelta("Goal active: Ship it", "final"), TurnCompleted("thr_1")]
-    assert paused == [GoalUpdated("Ship it", "paused"), TurnCompleted("thr_1")]
-    assert cleared == [GoalUpdated("", "cleared"), TurnCompleted("thr_1")]
+    # A resumed thread first shows its stored goal, as T3 reads it on resume.
+    assert shown == [
+        GoalUpdated("Ship it", "active"),
+        TextDelta("Goal active: Ship it", "final"),
+        TurnCompleted("thr_1"),
+    ]
+    assert paused == [GoalUpdated("Ship it", "active"), GoalUpdated("Ship it", "paused"), TurnCompleted("thr_1")]
+    assert cleared == [GoalUpdated("Ship it", "paused"), GoalUpdated("", "cleared"), TurnCompleted("thr_1")]
     assert none == [TextDelta("No goal is set.", "final"), TurnCompleted("thr_1")]
     assert codex.goal_command("/goal x", (Attachment(tmp_path, "a", "text/plain"),)) is None
 

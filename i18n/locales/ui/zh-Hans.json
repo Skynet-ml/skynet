@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI 提问",
   "agent.input.waiting": "正在等待你的回答…",
   "agent.input.hint": "选择一个答案，或在消息框中输入你自己的答案",
+  "agent.input.hint_free": "在消息框中输入你的答案",
   "agent.input.submit_failed": "答案未发送 — 请重试",
   "agent.input.previous": "上一题",
   "agent.input.next": "下一题",

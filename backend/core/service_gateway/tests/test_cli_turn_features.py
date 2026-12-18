@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import threading
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -59,6 +60,8 @@ Script = Callable[[SessionConfig, "_Provider"], AsyncIterator[ProviderEvent]]
 
 class _Provider:
     """A provider session that plays one script and records every call."""
+
+    provider_id = "fake"
 
     def __init__(self, script: Script, steer_result: bool) -> None:
         """Bind the session to its script.
@@ -836,6 +839,46 @@ async def test_a_steer_the_cli_took_is_not_given_back_when_the_store_cannot_mark
     await asyncio.wait_for(_turn(tmp_path, events, steer_inbox=inbox), 5)
     assert stored == ["use tabs"]
     assert inbox.store.take("alice", "k1") == []
+
+
+async def test_a_steer_read_that_a_stopped_turn_cuts_off_goes_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A store read still runs when the turn ends; the messages it took go back for the next turn.
+
+    Args:
+        monkeypatch: Sets a short poll and a slow store read.
+    """
+    monkeypatch.setattr(cli_turn, "_STEER_POLL_SECONDS", 0.01)
+    inbox = _inbox([], [])
+    reading = threading.Event()
+    release = threading.Event()
+    take = inbox.store.take
+
+    def slow_take(*args: Any, **kwargs: Any) -> list[tuple[str, str]]:
+        """Take the messages after the test lets the read finish.
+
+        Args:
+            *args: Passed to the store.
+            **kwargs: Passed to the store.
+
+        Returns:
+            The taken messages.
+        """
+        taken = take(*args, **kwargs)
+        reading.set()
+        release.wait(5)
+        return taken
+
+    monkeypatch.setattr(inbox.store, "take", slow_take)
+    loop = asyncio.create_task(
+        cli_turn._deliver_steers(_Provider(_wait_for_steer(TurnCompleted(resume_id=None)), True), inbox)
+    )
+    await asyncio.to_thread(reading.wait, 5)
+    loop.cancel()
+    await asyncio.sleep(0.05)
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(loop, 5)
+    assert [text for _, text in take("alice", "k1")] == ["use tabs"]
 
 
 async def test_a_provider_without_steer_gets_no_steer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

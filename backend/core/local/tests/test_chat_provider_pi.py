@@ -1284,3 +1284,41 @@ async def test_a_failed_probe_holds_the_settle_for_an_open_steer() -> None:
     assert session._in_turn
     assert session._settle_held
     assert session._events.empty()
+
+
+async def test_a_stop_during_the_fork_sends_no_prompt(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop while the turn forks the session ends the turn with no prompt, so no tool runs after it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    forking = asyncio.Event()
+
+    async def slow_branch(config: SessionConfig) -> None:
+        """Wait in the fork step until the Stop comes.
+
+        Args:
+            config: Unused.
+        """
+        forking.set()
+        await asyncio.sleep(0.2)
+
+    session._branch = slow_branch  # type: ignore[method-assign]
+
+    async def stop() -> None:
+        """Stop the turn while it forks."""
+        await forking.wait()
+        await session.interrupt()
+
+    stopper = asyncio.create_task(stop())
+    try:
+        events = await asyncio.wait_for(
+            _run(session, _config(tmp_path, "text", resume_id="/s/old.jsonl", fork=True)), 10
+        )
+    finally:
+        await stopper
+        await session.close()
+    assert events == [TurnCompleted("/s/old.jsonl", "interrupted")]
+    assert _commands(tmp_path, "prompt") == []

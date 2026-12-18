@@ -977,7 +977,7 @@ class PiChatSession:
         self._reset()
 
     def _reset(self) -> None:
-        """Clear the state of an earlier process before a new one starts."""
+        """Set the state that a new process starts with."""
         self._stderr = bytearray()
         self._write_lock = asyncio.Lock()
         self._next_id = 0
@@ -1581,8 +1581,6 @@ class PiChatSession:
             config: The session config.
         """
         session_file = self._session_file or config.resume_id
-        await self.close()
-        self._reset()
         self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
         folder = Path(self._folder)
         (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
@@ -1697,6 +1695,10 @@ class PiChatSession:
             await self._ensure_process(config)
             await self._select_model(config.model)
             await self._apply_options(config)
+            if self._interrupting:
+                # A Stop during the setup sends no prompt, so no tool runs after it.
+                yield TurnCompleted(self._session_file or config.resume_id, "interrupted")
+                return
             message, images = prompt_message(prompt, config.attachments)
             self._stop_reason = None
             self._error = None

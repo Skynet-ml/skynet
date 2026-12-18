@@ -11,8 +11,8 @@ import { diffLineKinds } from "../lib/tool-row-stats";
 import type { FileChange, GoalUpdate } from "../lib/types";
 
 // The parts of a local CLI's turn that T3 Code shows and the agent's own turns
-// lack: progress text, the to-do list, notices, file diffs, prompt chips, the
-// goal, plan mode and the CLI's own questions.
+// lack: progress text, the to-do list, notices, file diffs, the goal and plan
+// mode.
 
 const CHANGE_KEYS = {
   add: "agent.cli.change.add",

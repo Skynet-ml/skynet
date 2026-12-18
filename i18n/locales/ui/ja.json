@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI からの質問",
   "agent.input.waiting": "回答を待っています…",
   "agent.input.hint": "回答を選ぶか、メッセージ欄に自分の回答を入力してください",
+  "agent.input.hint_free": "メッセージ欄に回答を入力してください",
   "agent.input.submit_failed": "回答を送信できませんでした — もう一度お試しください",
   "agent.input.previous": "前へ",
   "agent.input.next": "次の質問",

@@ -122,6 +122,9 @@ CLI_FORK_FILE = "cli-fork.json"
 # The session files of the turns that run now. A fork never counts a source turn that has not ended.
 _RUNNING_TURNS: set[str] = set()
 _RUNNING_LOCK = threading.Lock()
+# The actions each stored chat's user allowed for the session, by session file (T3 ``acceptForSession``).
+# T3 keeps one CLI process for all turns; Skynet starts one for each turn, so the chat keeps them until the app stops.
+_SESSION_ALLOWED: dict[str, set[str]] = {}
 # One turn of a chat at a time: an edit sent while the stopped turn still ends must read the
 # session that turn leaves, and two turns must not resume one CLI session together.
 _CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -599,8 +602,26 @@ def _decision(approved: bool, scope: str) -> ApprovalDecision:
     return ApprovalDecision.ACCEPT_FOR_SESSION if scope == "conversation" else ApprovalDecision.ACCEPT
 
 
+def _allow_key(provider: ChatProvider, event: ApprovalRequested) -> str:
+    """Name one exact action, so a session allowance covers only that action again.
+
+    Args:
+        provider: The turn's provider session.
+        event: The CLI's request.
+
+    Returns:
+        The key.
+    """
+    return json.dumps([provider.provider_id, event.kind, event.title, event.detail, event.mcp_server, event.mcp_tool])
+
+
 async def _answer(
-    provider: ChatProvider, event: ApprovalRequested, tools: set[str], approve: Approve, waiting: set[str]
+    provider: ChatProvider,
+    event: ApprovalRequested,
+    tools: set[str],
+    approve: Approve,
+    waiting: set[str],
+    allowed: set[str],
 ) -> None:
     """Ask the user about one native approval and send the answer to the CLI.
 
@@ -610,10 +631,14 @@ async def _answer(
         tools: The names Skynet's MCP server serves.
         approve: Asks the user; returns the answer.
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
+        allowed: The actions the user allowed for the chat's session; an answer for the session adds one.
     """
+    key = _allow_key(provider, event)
     if _skynet_tool(event, tools):
         # Skynet's own approval wrapper gates the call with the same mode, so the user is not asked twice.
         decision = ApprovalDecision.ACCEPT
+    elif key in allowed:
+        decision = ApprovalDecision.ACCEPT_FOR_SESSION
     else:
         card_id = uuid.uuid4().hex[:12]
         pending = {
@@ -632,6 +657,8 @@ async def _answer(
         answer = await approve(pending)
         waiting.discard(card_id)
         decision = _decision(*answer)
+        if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+            allowed.add(key)
     try:
         await provider.respond(event.request_id, decision)
     except Exception:
@@ -819,6 +846,22 @@ async def _send_steer(provider: ChatProvider, inbox: SteerInbox, taken: list[tup
     inbox.emit({"event": STEER_APPLIED_EVENT, "data": {"ids": [message_id for message_id, _ in taken], "text": text}})
 
 
+async def _return_taken(inbox: SteerInbox, take: asyncio.Future[list[tuple[str, str]]]) -> None:
+    """Give back the steer messages that a cancelled read took from the store.
+
+    Args:
+        inbox: The turn's steer inbox.
+        take: The store read that was running when the turn ended.
+    """
+    await asyncio.wait({take}, timeout=_INTERRUPT_GRACE_SECONDS)
+    if not take.done() or take.cancelled() or take.exception() is not None or not take.result():
+        return
+    try:
+        await asyncio.to_thread(inbox.store.return_unread, inbox.owner, inbox.steer_key, take.result())
+    except Exception:
+        logger.exception("Failed to return steer messages that a stopped turn took")
+
+
 async def _deliver_steers(provider: ChatProvider, inbox: SteerInbox) -> None:
     """Send the user's mid-turn messages into the running CLI turn until cancelled.
 
@@ -828,8 +871,15 @@ async def _deliver_steers(provider: ChatProvider, inbox: SteerInbox) -> None:
     """
     while True:
         await asyncio.sleep(_STEER_POLL_SECONDS)
+        take = asyncio.ensure_future(
+            asyncio.to_thread(inbox.store.take, inbox.owner, inbox.steer_key, max_chars=inbox.max_chars)
+        )
         try:
-            taken = await asyncio.to_thread(inbox.store.take, inbox.owner, inbox.steer_key, max_chars=inbox.max_chars)
+            taken = await asyncio.shield(take)
+        except asyncio.CancelledError:
+            # The thread still takes the messages when the turn ends here; give them back so the next turn gets them.
+            await _return_taken(inbox, take)
+            raise
         except Exception:
             logger.exception("Failed to read steer messages for a CLI turn")
             continue
@@ -963,6 +1013,7 @@ async def _stream_turn(
     steer_inbox: SteerInbox | None = None,
     stop_owner: str | None = None,
     on_event: Callable[[], None] | None = None,
+    allowed: set[str] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -977,6 +1028,7 @@ async def _stream_turn(
         steer_inbox: Sends the user's mid-turn messages to the CLI, or ``None``.
         stop_owner: The user who can stop the turn's subagents, or ``None`` when the provider cannot.
         on_event: Called on each event the CLI sends, before it is handled.
+        allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -985,6 +1037,7 @@ async def _stream_turn(
         asyncio.CancelledError: When the turn is stopped; the CLI gets an interrupt first.
     """
     reply: list[str] = []
+    session_allowed = set() if allowed is None else allowed
     # Text with no phase is the reply only when no tool call follows it.
     loose = False
     plan = ""
@@ -1076,7 +1129,7 @@ async def _stream_turn(
                     result["exit_code"] = event.exit_code
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
-                start(_answer(provider, event, tools, approve, waiting))
+                start(_answer(provider, event, tools, approve, waiting, session_allowed))
             elif isinstance(event, UserInputRequested):
                 start(_answer_input(provider, event, ask_input))
             elif isinstance(event, TurnCompleted):
@@ -1456,6 +1509,7 @@ async def _run_host_cli_turn(
                         steer_inbox=steer_inbox if "steer" in capabilities else None,
                         stop_owner=owner if "stop_subagent" in capabilities else None,
                         on_event=on_event,
+                        allowed=_SESSION_ALLOWED.setdefault(str(state_file), set()) if state_file else None,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(

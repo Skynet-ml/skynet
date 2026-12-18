@@ -496,7 +496,7 @@ class MuseChatSession:
         self._reset()
 
     def _reset(self) -> None:
-        """Clear the state of an earlier host before a new one starts."""
+        """Set the state that a new host starts with."""
         self._stderr = bytearray()
         self._write_lock = asyncio.Lock()
         self._next_id = 0
@@ -509,6 +509,8 @@ class MuseChatSession:
         self._model: str | None = None
         self._turn_id: str | None = None
         self._compacting = False
+        # A Stop before the turn starts: the turn then sends nothing.
+        self._stop_requested = False
         self._joined: set[str] = set()
         self._context: tuple[int, int | None] | None = None
         self._tokens: tuple[int | None, int | None, int | None, int | None] = (None, None, None, None)
@@ -1037,21 +1039,12 @@ class MuseChatSession:
         return TurnCompleted(self._session_id, "error", str(error.get("message") or params.get("reason") or terminal))
 
     async def _ensure_session(self, config: SessionConfig) -> None:
-        """Start Muse and its session, or reuse them while the runtime mode is the same.
-
-        T3 needs a fresh host for a new runtime policy, because ``--disable-sandbox``
-        is a launch flag; the new host resumes the same session.
+        """Start Muse with the runtime mode's launch flags, and open or resume its session.
 
         Args:
             config: The session config.
         """
-        alive = self._proc is not None and self._proc.returncode is None
-        # A failed resume leaves the host with no session; the next turn starts a new one.
-        if alive and self._mode is config.mode and self._session_id is not None:
-            return
-        resume_id = self._session_id or config.resume_id
-        await self.close()
-        self._reset()
+        resume_id = config.resume_id
         self._mode = config.mode
         await self._start(launch_args(config.mode), config.cwd, {**_env(), **config.env}, ["sessionMcp"])
         mcp = config.mcp
@@ -1130,6 +1123,10 @@ class MuseChatSession:
             ]
             await self._ensure_session(config)
             await self._select_model(config.model)
+            if self._stop_requested:
+                # A Stop during the setup sends no prompt, so no tool runs after it.
+                yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
+                return
             self._items = {}
             self._joined = set()
             self._turn_id = turn_id
@@ -1289,7 +1286,9 @@ class MuseChatSession:
         if self._compacting:
             self._finish_turn("cancelled", TurnCompleted(self._session_id, "interrupted"))
             await self.close()
-        elif self._turn_id is not None:
+        elif self._turn_id is None:
+            self._stop_requested = True
+        else:
             with contextlib.suppress(MuseRpcError):
                 for joined in list(self._joined):
                     await self._command("turn/interrupt", {"turnId": joined})

@@ -512,7 +512,6 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
         inputTokens: null,
         cachedInputTokens: null,
         outputTokens: null,
-        reasoningTokens: null,
         costUsd: null,
       },
     ],

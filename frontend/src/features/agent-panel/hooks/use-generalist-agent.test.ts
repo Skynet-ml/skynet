@@ -262,7 +262,6 @@ test("the context meter stays for a follow-up and resets for a retry or an edit"
     inputTokens: null,
     cachedInputTokens: null,
     outputTokens: null,
-    reasoningTokens: null,
     costUsd: null,
   };
   try {

@@ -754,23 +754,28 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
     session = opencode.OpenCodeSession("opencode")
     posts = []
 
-    async def nothing(*_args: Any) -> None:
-        """Skip the server start and the session setup."""
+    async def start(cwd: Path, extra_env: dict[str, str]) -> None:
+        """Skip the server start.
 
-    async def open_session(_config: SessionConfig) -> None:
+        Args:
+            cwd: Unused.
+            extra_env: Unused.
+        """
+
+    async def open_session(config: SessionConfig) -> None:
         """Use a fixed session id.
 
         Args:
-            _config: Unused.
+            config: Unused.
         """
         session._session_id = "ses1"
 
-    async def prompt_options(_config: SessionConfig, _model: Any) -> dict[str, Any]:
+    async def prompt_options(config: SessionConfig, model: dict[str, str]) -> dict[str, Any]:
         """Return a prompt body.
 
         Args:
-            _config: Unused.
-            _model: Unused.
+            config: Unused.
+            model: Unused.
 
         Returns:
             The prompt options.
@@ -785,17 +790,20 @@ async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
         """
         connected.set_result(None)
 
-    async def call(_method: str, path: str, _body: Any = None) -> None:
+    async def call(method: str, path: str, body: Any = None) -> Any:
         """Record each request path.
 
         Args:
-            _method: Unused.
+            method: Unused.
             path: The request path.
-            _body: Unused.
+            body: Unused.
+
+        Returns:
+            Nothing.
         """
         posts.append(path)
 
-    session._start = nothing  # type: ignore[method-assign]
+    session._start = start  # type: ignore[method-assign]
     session._open_session = open_session  # type: ignore[method-assign]
     session._prompt_options = prompt_options  # type: ignore[method-assign]
     session._read_events = read_events  # type: ignore[method-assign]

@@ -4888,6 +4888,7 @@
   "agent.input.title": "The CLI asks",
   "agent.input.waiting": "Waiting for your answer…",
   "agent.input.hint": "Pick an answer, or type your own in the message box",
+  "agent.input.hint_free": "Type your answer in the message box",
   "agent.input.submit_failed": "The answer didn't go through — try again",
   "agent.input.previous": "Previous question",
   "agent.input.next": "Next question",

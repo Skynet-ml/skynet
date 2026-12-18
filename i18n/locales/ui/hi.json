@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI पूछ रहा है",
   "agent.input.waiting": "आपके उत्तर की प्रतीक्षा है…",
   "agent.input.hint": "कोई उत्तर चुनें, या संदेश बॉक्स में अपना उत्तर लिखें",
+  "agent.input.hint_free": "संदेश बॉक्स में अपना उत्तर लिखें",
   "agent.input.submit_failed": "उत्तर नहीं भेजा जा सका — फिर से कोशिश करें",
   "agent.input.previous": "पिछला",
   "agent.input.next": "अगला प्रश्न",

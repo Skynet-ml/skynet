@@ -941,24 +941,27 @@ async def test_resume_and_model(tmp_path: Path, fake_muse: Path) -> None:
     assert not _calls(tmp_path, "session/start")
 
 
-async def test_second_turn_reuses_host_and_mode_change_resumes(tmp_path: Path, fake_muse: Path) -> None:
-    """A second turn reuses the host; a new mode starts a new host that resumes the session.
+async def test_a_later_turn_resumes_the_session_in_a_new_host(tmp_path: Path, fake_muse: Path) -> None:
+    """Each turn starts its own host; a later turn resumes the session with its own mode.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_muse: The fake ``muse`` executable.
     """
-    session = muse.MuseChatSession(str(fake_muse))
+    first_session = muse.MuseChatSession(str(fake_muse))
     try:
-        first = await _run(session, _config(tmp_path, "text"))
-        await _run(session, _config(tmp_path, "text"))
-        last = await _run(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS))
+        first = await _run(first_session, _config(tmp_path, "text"))
     finally:
-        await session.close()
+        await first_session.close()
+    last_session = muse.MuseChatSession(str(fake_muse))
+    try:
+        last = await _run(last_session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, resume_id=first[-1].resume_id))
+    finally:
+        await last_session.close()
     assert last[-1].resume_id == first[-1].resume_id
     assert len([m for m in _log(tmp_path) if "argv" in m]) == 2
     assert _calls(tmp_path, "session/resume")[0]["sessionId"] == first[-1].resume_id
-    assert len(_calls(tmp_path, "turn/start")) == 3
+    assert len(_calls(tmp_path, "turn/start")) == 2
 
 
 async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

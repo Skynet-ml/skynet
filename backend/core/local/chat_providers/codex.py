@@ -792,7 +792,7 @@ class CodexChatSession:
         self._reset()
 
     def _reset(self) -> None:
-        """Clear the state of an earlier process before a new one starts."""
+        """Set the state that a new process starts with."""
         self._stderr = bytearray()
         self._write_lock = asyncio.Lock()
         self._next_id = 0
@@ -1433,10 +1433,6 @@ class CodexChatSession:
         Args:
             config: The session config.
         """
-        if self._proc is not None and self._proc.returncode is None and self._thread_id is not None:
-            return
-        await self.close()
-        self._reset()
         self._mode = config.mode
         self._mcp_name = config.mcp.name
         env = {**codex_env(config.mcp.token), **config.env}

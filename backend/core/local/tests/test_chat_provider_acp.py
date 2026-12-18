@@ -1465,7 +1465,7 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
 
 
 async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_path: Path) -> None:
-    """A plan turn sets the plan mode and wraps the prompt; the next default turn restores the mode (T3).
+    """A plan turn sets the plan mode; a later default turn takes a session still in plan mode back out (T3).
 
     Args:
         agent: The fake ACP agent executable.
@@ -1479,18 +1479,25 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
         "currentValue": "low",
         "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
     }
-    env = _fake_env(modes=modes, options=[thought])
-    provider = gemini.PROVIDER.create()
-    provider._binary = str(agent)
-    try:
-        plan = await _turn(
-            provider, _config(tmp_path, env=env, interaction_mode="plan", options=TurnOptions(effort="high")), "hi"
-        )
-        back = await _turn(provider, _config(tmp_path, env=env), "hi")
-    finally:
-        await provider.close()
-    assert plan == [TextDelta("1. Do it"), ProposedPlan("1. Do it"), TurnCompleted("s1")]
-    assert back == [TextDelta("1. Do it"), TurnCompleted("s1")]
+    still_plan = {**modes, "currentModeId": "plan"}
+    turns = (
+        (_fake_env(modes=modes, options=[thought]), "plan", TurnOptions(effort="high")),
+        (_fake_env(modes=still_plan, options=[thought]), "default", TurnOptions()),
+    )
+    results = []
+    for env, interaction_mode, options in turns:
+        provider = gemini.PROVIDER.create()
+        provider._binary = str(agent)
+        try:
+            results.append(
+                await _turn(
+                    provider, _config(tmp_path, env=env, interaction_mode=interaction_mode, options=options), "hi"
+                )
+            )
+        finally:
+            await provider.close()
+    assert results[0] == [TextDelta("1. Do it"), ProposedPlan("1. Do it"), TurnCompleted("s1")]
+    assert results[1] == [TextDelta("1. Do it"), TurnCompleted("s1")]
     assert [p["modeId"] for p in _requests(tmp_path, "session/set_mode")] == ["plan", "default"]
     sets = _requests(tmp_path, "session/set_config_option")
     assert [(p["configId"], p["value"]) for p in sets] == [("thought", "high")]

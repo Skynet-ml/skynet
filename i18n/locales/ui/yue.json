@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI 想問",
   "agent.input.waiting": "等緊你回答…",
   "agent.input.hint": "揀一個答案，或者喺訊息框打你自己嘅答案",
+  "agent.input.hint_free": "喺訊息框打你嘅答案",
   "agent.input.submit_failed": "答案傳送唔到 — 請再試",
   "agent.input.previous": "上一題",
   "agent.input.next": "下一題",

@@ -54,6 +54,8 @@ Script = Callable[[SessionConfig, "_FakeProvider"], AsyncIterator[ProviderEvent]
 class _FakeProvider:
     """A provider session that plays one script."""
 
+    provider_id = "fake"
+
     def __init__(self, script: Script) -> None:
         """Bind the session to its script.
 
@@ -409,6 +411,55 @@ async def test_a_model_with_no_provider_raises(tmp_path: Path) -> None:
             emit=lambda _event: None,
             approve=_never,
         )
+
+
+async def test_a_session_allowance_covers_the_same_action_in_later_turns(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """An action allowed for the session is not asked again in the chat's next turn; another action is.
+
+    Each turn starts a new CLI, so the chat keeps the allowance that T3's long-lived CLI keeps.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[str] = []
+
+    async def script(config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask one approval for the same edit, and in the last turn one for another file.
+
+        Args:
+            config: Unused.
+            provider: Receives the answers.
+
+        Yields:
+            The approval requests, then the end of the turn.
+        """
+        yield ApprovalRequested("r1", "file_change", "edit a.py", "", {"path": "a.py"})
+        yield ApprovalRequested("r2", "file_change", f"edit {len(asked)}.py", "", {})
+        while len(provider.answers) < 2:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow every action for the session.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            The answer.
+        """
+        asked.append(pending["title"])
+        return True, "conversation"
+
+    factory = _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
+    assert asked == ["edit a.py", "edit 0.py", "edit 2.py"]
+    assert factory.sessions[1].answers["r1"] == ApprovalDecision.ACCEPT_FOR_SESSION
 
 
 async def test_native_approvals_wait_together_and_map_the_answer(

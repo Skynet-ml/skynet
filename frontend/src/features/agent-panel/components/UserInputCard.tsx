@@ -263,7 +263,7 @@ export function UserInputCard({
             </p>
           )}
           <div className="flex items-center gap-2 pt-1">
-            <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">{msg("agent.input.hint")}</p>
+            <p className="min-w-0 flex-1 text-xs text-muted-foreground/70">{msg(question.options.length ? "agent.input.hint" : "agent.input.hint_free")}</p>
             {index > 0 && (
               <Button size="sm" variant="outline" onClick={() => {
                   cancelAdvance();

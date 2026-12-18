@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI спрашивает",
   "agent.input.waiting": "Ожидается ваш ответ…",
   "agent.input.hint": "Выберите ответ или введите свой в поле сообщения",
+  "agent.input.hint_free": "Введите ответ в поле сообщения",
   "agent.input.submit_failed": "Ответ не отправлен — попробуйте ещё раз",
   "agent.input.previous": "Назад",
   "agent.input.next": "Следующий вопрос",

@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI soruyor",
   "agent.input.waiting": "Yanıtınız bekleniyor…",
   "agent.input.hint": "Bir yanıt seçin veya kendi yanıtınızı mesaj kutusuna yazın",
+  "agent.input.hint_free": "Yanıtınızı mesaj kutusuna yazın",
   "agent.input.submit_failed": "Yanıt gönderilemedi — yeniden deneyin",
   "agent.input.previous": "Önceki",
   "agent.input.next": "Sonraki soru",

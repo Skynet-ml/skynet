@@ -175,7 +175,6 @@ export interface ContextUsage {
   inputTokens: number | null;
   cachedInputTokens: number | null;
   outputTokens: number | null;
-  reasoningTokens: number | null;
   costUsd: number | null;
 }
 

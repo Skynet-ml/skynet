@@ -738,7 +738,7 @@ class FxChatSession:
         self._reset()
 
     def _reset(self) -> None:
-        """Forget the state of a previous fx process."""
+        """Set the state that a new process starts with."""
         self._session_id: str | None = None
         self._stderr = bytearray()
         self._write_lock = asyncio.Lock()
@@ -759,9 +759,7 @@ class FxChatSession:
         self._images = False
         self._modes: list[str] = []
         self._mode_id: str | None = None
-        self._mode_written = False
         self._config_options: list[dict[str, Any]] = []
-        self._model: str | None = None
 
     async def _start(self, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
         """Start ``fx acp`` and run the ACP handshake.
@@ -1207,7 +1205,7 @@ class FxChatSession:
         """Set fx's mode for the runtime mode (T3 ``withFxSessionMode``).
 
         fx reports ``ask`` on a new or loaded session but enforces its saved
-        default until a client writes the mode, so the first write always goes out.
+        default until a client writes the mode, so the write always goes out.
 
         Args:
             mode: The runtime mode.
@@ -1216,10 +1214,9 @@ class FxChatSession:
         target = session_mode(mode, self._modes)
         if self._mode_id != target:
             await self._request("session/set_mode", {"sessionId": self._session_id, "modeId": target})
-        elif not self._mode_written:
+        else:
             await self._set_option("mode", target)
         self._mode_id = target
-        self._mode_written = True
 
     async def _select_model(self, model: str) -> None:
         """Select ``backend:model``, or a model of the current backend (T3 ``applyFxModelSelection``).
@@ -1230,7 +1227,7 @@ class FxChatSession:
             model: The model slug.
         """
         model = model.strip()
-        if not model or model == DEFAULT_MODEL or model == self._model:
+        if not model or model == DEFAULT_MODEL:
             return
         current_backend, backends = _select_values(self._config_options, "provider")
         backend, _, name = model.partition(":")
@@ -1241,7 +1238,6 @@ class FxChatSession:
         current_model, _ = _select_values(self._config_options, "model")
         if name != current_model:
             await self._set_option("model", name)
-        self._model = model
 
     def _blocks(self, text: str, attachments: tuple[Attachment, ...]) -> list[dict[str, Any]]:
         """Build the prompt's content blocks: images inline when fx takes them, other files by path.

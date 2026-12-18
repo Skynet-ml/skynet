@@ -126,7 +126,6 @@ function contextUsage(data: Record<string, unknown>): ContextUsage {
     inputTokens: num(data.input_tokens),
     cachedInputTokens: num(data.cached_input_tokens),
     outputTokens: num(data.output_tokens),
-    reasoningTokens: num(data.reasoning_tokens),
     costUsd: num(data.cost_usd),
   };
 }

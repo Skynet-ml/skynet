@@ -4888,6 +4888,7 @@
   "agent.input.title": "ה-CLI שואל",
   "agent.input.waiting": "ממתין לתשובה שלך…",
   "agent.input.hint": "בחרו תשובה, או כתבו תשובה משלכם בתיבת ההודעה",
+  "agent.input.hint_free": "כתבו את התשובה שלכם בתיבת ההודעה",
   "agent.input.submit_failed": "התשובה לא נשלחה — נסו שוב",
   "agent.input.previous": "לשאלה הקודמת",
   "agent.input.next": "לשאלה הבאה",

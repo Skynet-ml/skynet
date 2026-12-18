@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI의 질문",
   "agent.input.waiting": "답변을 기다리는 중…",
   "agent.input.hint": "답을 고르거나 메시지 상자에 직접 입력하세요",
+  "agent.input.hint_free": "메시지 상자에 답을 입력하세요",
   "agent.input.submit_failed": "답변을 보내지 못했습니다 — 다시 시도하세요",
   "agent.input.previous": "이전",
   "agent.input.next": "다음 질문",

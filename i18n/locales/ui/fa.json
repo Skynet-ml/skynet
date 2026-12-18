@@ -4888,6 +4888,7 @@
   "agent.input.title": "CLI می‌پرسد",
   "agent.input.waiting": "در انتظار پاسخ شما…",
   "agent.input.hint": "یک پاسخ انتخاب کنید، یا پاسخ خود را در کادر پیام بنویسید",
+  "agent.input.hint_free": "پاسخ خود را در کادر پیام بنویسید",
   "agent.input.submit_failed": "پاسخ ارسال نشد — دوباره تلاش کنید",
   "agent.input.previous": "قبلی",
   "agent.input.next": "پرسش بعدی",

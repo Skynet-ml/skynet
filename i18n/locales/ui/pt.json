@@ -4888,6 +4888,7 @@
   "agent.input.title": "A CLI pergunta",
   "agent.input.waiting": "Aguardando sua resposta…",
   "agent.input.hint": "Escolha uma resposta ou digite a sua na caixa de mensagem",
+  "agent.input.hint_free": "Digite sua resposta na caixa de mensagem",
   "agent.input.submit_failed": "A resposta não foi enviada — tente novamente",
   "agent.input.previous": "Anterior",
   "agent.input.next": "Próxima pergunta",
