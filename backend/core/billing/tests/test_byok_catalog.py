@@ -113,6 +113,38 @@ def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVaul
     assert "private-secret" not in catalog.model_dump_json()
 
 
+def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app lists a custom endpoint's models, with no effort ladder, next to the effort-rule rows.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "silk", "private-secret", label="Silk", api_base="https://inference.example/v1")
+    _save_verified(vault, "openai", "sk-openai")
+    discovered = DiscoverModelsResponse(models=["silk-large"], base_url="https://inference.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    custom = [model for model in catalog.models if model.byok_provider == "silk"]
+    assert [(m.value, m.reasoning_efforts, m.supports_thinking) for m in custom] == [("openai/silk-large", [], False)]
+    assert {m.value for m in catalog.models} - {"openai/silk-large"} == {
+        m.value for m in _static_catalog().models if m.provider == "openai"
+    }
+    [provider] = [p for p in catalog.providers if p.slug == "silk"]
+    assert (provider.label, provider.default_base_url, provider.data_center) == (
+        "Silk",
+        "https://inference.example/v1",
+        None,
+    )
+    assert "private-secret" not in catalog.model_dump_json()
+
+
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:

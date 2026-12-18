@@ -3,7 +3,8 @@
  * Both chat sides list models from the linked web account: the Web side its
  * whole catalog, the Local side its OpenRouter rows, which the Mac's own
  * backend runs. When the Mac's own `claude` CLI is signed in, the Local side
- * lists its models instead (SKY-1286).
+ * lists its models instead (SKY-1286). The Local side also lists the models of
+ * the custom endpoints saved on this Mac.
  */
 import {
   SUBSCRIPTION_CLIS,
@@ -12,7 +13,12 @@ import {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
-import type { BlackboxHarness, BlackboxProposer, CatalogModel } from "@/shared/types/api";
+import type {
+  BlackboxHarness,
+  BlackboxProposer,
+  CatalogModel,
+  ModelCatalogResponse,
+} from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 
 /**
@@ -123,11 +129,54 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
 }
 
 /**
- * Whether the composer menu lists a row: one that takes the effort slider, or
- * a local CLI's, whose CLI may take no effort level.
+ * Whether the composer menu lists a row: one that takes the effort slider, a
+ * local CLI's, whose CLI may take no effort level, or a custom endpoint's row
+ * from customEndpointCatalog, which takes none either.
  */
 export function menuListable(row: CatalogModel): boolean {
-  return supportsEffortSlider(row) || isHostCliModelId(row.value);
+  return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
+}
+
+// The rows customEndpointCatalog made. Only these custom-endpoint rows skip
+// the effort rule, so the web account's own custom rows stay as they are.
+const customEndpointRows = new WeakSet<CatalogModel>();
+
+/**
+ * The Mac's own custom-endpoint models (for example an OpenAI-compatible
+ * endpoint) as Local-side menu rows, from the local `/billing/byok/models`
+ * list. A custom endpoint is a provider with its own base URL and no data
+ * center. The local backend runs these rows on the saved key.
+ */
+export function customEndpointCatalog(
+  catalog: ModelCatalogResponse | null | undefined,
+): CatalogModel[] {
+  const custom = new Set(
+    (catalog?.providers ?? [])
+      .filter((provider) => provider.default_base_url && !provider.data_center)
+      .map((provider) => provider.slug),
+  );
+  return (catalog?.models ?? [])
+    .filter((model) => model.available && custom.has(model.byok_provider ?? model.provider))
+    .map((model) => {
+      const row = { ...model, featured: true, is_default: false };
+      customEndpointRows.add(row);
+      return row;
+    });
+}
+
+/**
+ * A Local-side menu with the custom-endpoint rows added after its own rows.
+ * A row the menu already lists keeps its place.
+ */
+export function withCustomEndpointRows(
+  menu: { models: CatalogModel[]; allModels: CatalogModel[] },
+  custom: CatalogModel[] | null | undefined,
+): { models: CatalogModel[]; allModels: CatalogModel[] } {
+  const added = (custom ?? []).filter(
+    (row) => !menu.allModels.some((model) => model.value === row.value),
+  );
+  if (!added.length) return menu;
+  return { models: [...menu.models, ...added], allModels: [...menu.allModels, ...added] };
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
@@ -390,15 +439,16 @@ export function otherSidePick(pick: string | null, side: MenuSide | undefined): 
  * Whether the composer menu lists a saved pick, and whether the pick is stale
  * (the menu clears it). Only a non-empty list judges a pick, so a list that
  * still loads or failed never clears one. A pick from the other side is
- * unlisted but not stale.
+ * unlisted but not stale, unless the list holds it (a Local-side custom
+ * endpoint's row).
  */
 export function menuPickState(
   pick: string | null,
   listed: CatalogModel[] | undefined,
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
-  const omitted =
-    !!pick && !!listed && listed.length > 0 && !listed.some((model) => model.value === pick);
-  const hidden = otherSidePick(pick, side);
+  const held = !!pick && !!listed?.some((model) => model.value === pick);
+  const omitted = !!pick && !!listed && listed.length > 0 && !held;
+  const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
 }

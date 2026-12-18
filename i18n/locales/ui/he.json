@@ -1822,7 +1822,7 @@
   "settings.keys.base_url_placeholder": "כתובת בסיס מותאמת (רשות)",
   "settings.keys.cancel": "ביטול",
   "settings.keys.description": "שמירת מפתחות הספק שלך כדי להריץ על חשבונך במקום על היתרה שלך ב-{term.appName}.",
-  "settings.keys.description_local": "שמירת מפתח ה-OpenRouter שלך כדי להריץ את המודלים שלו באפליקציה הזו. מפתחות של ספקים אחרים לא משמשים כאן.",
+  "settings.keys.description_local": "שמירת המפתחות שלך, כולל נקודות קצה מותאמות, כדי להריץ את המודלים שלהם באפליקציה הזו.",
   "settings.keys.disabled": "כבוי",
   "settings.keys.enable_toggle": "שימוש במפתח הזה",
   "settings.keys.invalid": "לא תקין",

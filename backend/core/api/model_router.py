@@ -12,7 +12,7 @@ import logging
 import re
 from typing import get_args
 
-from ..billing.byok_bridge import resolve_byok_model_config
+from ..billing.byok_bridge import byok_prefix_routable, provider_slug_for_model, resolve_byok_model_config
 from ..billing.byok_vault import ProviderKeyVault
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
@@ -223,8 +223,10 @@ def route_local_byok_model(
 ) -> ModelConfig | None:
     """Route a Mac composer through its saved key or its signed-in Skynet account.
 
-    A verified saved key takes precedence. Without one, model inference runs
-    on hosted using the linked account; platform credentials never reach the Mac.
+    A verified saved key takes precedence. An explicit pick that is not an
+    OpenRouter id runs on the saved custom-endpoint key that serves it.
+    Without a key, model inference runs on hosted using the linked account;
+    platform credentials never reach the Mac.
 
     Args:
         model: The pick after the agent engine filled an empty one.
@@ -240,7 +242,7 @@ def route_local_byok_model(
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
-            an OpenRouter model id; 400 ``billing.byok_missing_connection``
+            an OpenRouter model id and no saved custom endpoint serves it; 400 ``billing.byok_missing_connection``
             when the key is deleted after the verified-key check; 400
             ``billing.byok_model_not_allowed`` when no saved key allows the
             model; 400 ``billing.byok_model_not_served`` when the saved connection cannot
@@ -256,6 +258,10 @@ def route_local_byok_model(
     if engine is None or not username:
         return None
     vault = ProviderKeyVault(engine=engine)
+    if name and not _OPENROUTER_MODEL_ID.fullmatch(name):
+        custom = _route_custom_endpoint(name, username=username, vault=vault)
+        if custom is not None:
+            return custom
     if not vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
         if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
             if not _OPENROUTER_MODEL_ID.fullmatch(name):
@@ -289,6 +295,48 @@ def route_local_byok_model(
         if not any(entry.value == name for entry in served):
             raise DomainError("models.unknown_model", status=422)
     return resolved
+
+
+def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault) -> ModelConfig | None:
+    """Route a pick onto the caller's verified custom-endpoint key that serves it.
+
+    A custom endpoint lists its own models, so the curated catalog and the
+    OpenRouter listing do not check the pick; the endpoint refuses an id it
+    does not serve.
+
+    Args:
+        name: The explicit model id, as the local key catalog lists it.
+        username: The caller, who owns the key.
+        vault: The encrypted key vault.
+
+    Returns:
+        A BYOK config with the key and endpoint injected, or ``None`` when no
+        verified custom-endpoint key serves the pick.
+
+    Raises:
+        DomainError: 400 ``billing.byok_missing_connection`` when the key is
+            deleted or fails a new check after it was found.
+    """
+    prefix = provider_slug_for_model(name)
+    # The custom catalog always emits a prefixed id; a bare id (for example
+    # the retired "auto:intelligent") must keep its default route.
+    if prefix is None:
+        return None
+    view = next(
+        (
+            key
+            for key in vault.run_keys(username, verified_only=True, model=name)
+            if key.api_base and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+        ),
+        None,
+    )
+    if view is None:
+        return None
+    config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=view.provider)
+    try:
+        return resolve_byok_model_config(config, username=username, vault=vault)
+    except ValueError as exc:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=view.provider) from exc
 
 
 def metering_token_source(model_config: ModelConfig | None) -> str:

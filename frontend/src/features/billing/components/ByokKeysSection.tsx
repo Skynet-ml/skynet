@@ -795,7 +795,7 @@ export function ByokKeysSection() {
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
         <p className="text-xs text-muted-foreground">
-          {/* The local backend runs models only on a saved OpenRouter key and bills no Skynet balance for them. */}
+          {/* The local backend runs models on the saved own keys, custom endpoints included, and bills no Skynet balance for them. */}
           {msg(isLocalMode() ? "settings.keys.description_local" : "settings.keys.description")}
         </p>
 

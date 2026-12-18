@@ -22,9 +22,11 @@ const {
   CLI_MODEL_DEFAULT,
   cliModelOptions,
   cliModelProposer,
+  customEndpointCatalog,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
+  menuListable,
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
@@ -42,6 +44,7 @@ const {
   subscriptionProposer,
   webAgentModel,
   webMenuModels,
+  withCustomEndpointRows,
 } = await import("./local-models.ts");
 const {
   SUBSCRIPTION_CLIS,
@@ -622,4 +625,41 @@ test("the picker lists a registry agent and names a CLI by the backend's label",
   );
   assert.equal(otherSidePick("acp:goose/default", "local"), false);
   assert.equal(otherSidePick("acp:goose/default", "web"), true);
+});
+
+test("the Local menu adds the Mac's custom-endpoint models next to its OpenRouter key rows", () => {
+  const silk = "openai/silk-large";
+  const plainSilk = { reasoning_efforts: [], supports_thinking: false };
+  const catalog = {
+    providers: [
+      { slug: "silk", label: "Silk", default_base_url: "https://api.silk.example/v1", has_env_key: true },
+      { slug: "openai", label: "OpenAI", has_env_key: true },
+      { slug: "azure", label: "Azure", default_base_url: "https://x.example", data_center: "eu", has_env_key: true },
+    ],
+    models: [
+      keyRow(silk, { provider: "silk", byok_provider: "silk", ...plainSilk }),
+      keyRow("openai/silk-gone", { provider: "silk", byok_provider: "silk", available: false, ...plainSilk }),
+      keyRow("openai/gpt-5", { provider: "openai", byok_provider: "openai" }),
+      keyRow("azure/gpt-5", { provider: "azure", byok_provider: "azure" }),
+    ],
+  } as Parameters<typeof customEndpointCatalog>[0];
+  const custom = customEndpointCatalog(catalog);
+  assert.deepEqual(values(custom), [silk]);
+  assert.equal(customEndpointCatalog(null).length, 0);
+
+  // Only the rows the custom catalog made skip the effort rule.
+  assert.equal(menuListable(custom[0]), true);
+  assert.equal(menuListable(keyRow(silk, plainSilk)), false);
+
+  const menu = webMenuModels([keyRow(SONNET, { featured: true })], null, true);
+  const merged = withCustomEndpointRows(menu, custom);
+  assert.deepEqual(values(merged.models), [SONNET, silk]);
+  assert.deepEqual(values(merged.allModels), [SONNET, silk]);
+  assert.equal(withCustomEndpointRows(menu, []), menu);
+  assert.equal(withCustomEndpointRows(merged, custom).allModels.length, 2);
+
+  // The Local menu holds the custom pick, so it is neither hidden nor stale there.
+  assert.equal(otherSidePick(silk, "local"), true);
+  assert.deepEqual(menuPickState(silk, merged.allModels, "local"), { unlisted: false, stale: false });
+  assert.deepEqual(menuPickState(silk, menu.allModels, "local"), { unlisted: true, stale: false });
 });

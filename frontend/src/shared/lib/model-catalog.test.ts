@@ -25,7 +25,7 @@ registerHooks({
   },
 });
 
-const { getHostedByokModelCatalog, rankModels } = await import("./model-catalog.ts");
+const { getByokModelCatalog, getHostedByokModelCatalog, rankModels } = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
   return {
@@ -163,6 +163,27 @@ test("the web BYOK catalog fetches again on each open, so a key added on the web
     assert.deepEqual((await getHostedByokModelCatalog()).models, []);
     assert.deepEqual(values((await getHostedByokModelCatalog()).models), ["openrouter/openai/gpt-5"]);
     assert.equal(replies.length, 0);
+  } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "__byokReplies");
+  }
+});
+
+test("the Mac's BYOK catalog keeps custom-endpoint models, which take no effort level", async () => {
+  const thinker = model("openai/gpt-5", { provider: "openai", reasoning_efforts: ["low", "medium", "high"] });
+  const plain = { supports_thinking: false, reasoning_efforts: [] };
+  const silk = model("openai/silk-large", { provider: "silk", byok_provider: "silk", ...plain });
+  const vendorPlain = model("openai/gpt-4o-mini", { provider: "openai", ...plain });
+  const reply = {
+    providers: [
+      { slug: "openai", label: "OpenAI", has_env_key: true },
+      { slug: "silk", label: "Silk", default_base_url: "https://api.silk.example/v1", has_env_key: true },
+    ],
+    models: [thinker, silk, vendorPlain],
+  };
+  Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply] } });
+  try {
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5", "openai/silk-large"]);
   } finally {
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");

@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "Свой базовый URL (необязательно)",
   "settings.keys.cancel": "Отменить",
   "settings.keys.description": "Сохраните собственные ключи провайдеров, чтобы запускать на своём аккаунте вместо баланса {term.appName}.",
-  "settings.keys.description_local": "Сохраните ключ OpenRouter, чтобы запускать его модели в этом приложении. Ключи других провайдеров здесь не используются.",
+  "settings.keys.description_local": "Сохраните свои ключи, включая пользовательские конечные точки, чтобы запускать их модели в этом приложении.",
   "settings.keys.disabled": "Выключен",
   "settings.keys.enable_toggle": "Использовать этот ключ",
   "settings.keys.invalid": "Недействителен",

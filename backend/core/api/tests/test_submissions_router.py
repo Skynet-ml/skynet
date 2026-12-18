@@ -68,6 +68,7 @@ def test_byok_submission_accepts_bare_model_with_provider(monkeypatch: pytest.Mo
         ("groq", "openai/meta-llama/model", "https://custom.example/v1", False),
         ("anthropic", "openai/gpt-4o", "https://api.anthropic.com/v1", True),
         ("openai", "openai/custom-model", "https://custom.example/v1", True),
+        ("silk", "openai/silk-large", "https://api.silk.example/v1", True),
     ],
 )
 def test_byok_submission_checks_saved_endpoint(

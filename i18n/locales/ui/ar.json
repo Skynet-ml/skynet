@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "عنوان أساسي مخصّص (اختياري)",
   "settings.keys.cancel": "إلغاء",
   "settings.keys.description": "احفظ مفاتيح المزوّد الخاصة بك لتشغّل من حسابك بدلاً من رصيد {term.appName}.",
-  "settings.keys.description_local": "احفظ مفتاح OpenRouter الخاص بك لتشغيل نماذجه في هذا التطبيق. لا تُستخدم هنا مفاتيح المزودين الآخرين.",
+  "settings.keys.description_local": "احفظ مفاتيحك الخاصة، بما فيها نقاط النهاية المخصصة، لتشغيل نماذجها في هذا التطبيق.",
   "settings.keys.disabled": "متوقف",
   "settings.keys.enable_toggle": "استخدام هذا المفتاح",
   "settings.keys.invalid": "غير صالح",

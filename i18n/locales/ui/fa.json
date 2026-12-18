@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "نشانی پایه سفارشی (اختیاری)",
   "settings.keys.cancel": "لغو",
   "settings.keys.description": "کلیدهای ارائه‌دهنده‌ی خود را ذخیره کنید تا به‌جای موجودی {term.appName} روی حساب خودتان اجرا کنید.",
-  "settings.keys.description_local": "کلید OpenRouter خود را ذخیره کنید تا مدل‌های آن را در این برنامه اجرا کنید. کلیدهای ارائه‌دهندگان دیگر اینجا استفاده نمی‌شوند.",
+  "settings.keys.description_local": "کلیدهای خود را، از جمله نقطه‌های پایانی سفارشی، ذخیره کنید تا مدل‌های آن‌ها را در این برنامه اجرا کنید.",
   "settings.keys.disabled": "خاموش",
   "settings.keys.enable_toggle": "استفاده از این کلید",
   "settings.keys.invalid": "نامعتبر",

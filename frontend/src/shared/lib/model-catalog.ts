@@ -26,6 +26,24 @@ function supportedCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
   return { ...catalog, models: catalog.models.filter(supportsEffortSlider) };
 }
 
+/**
+ * The supported catalog plus its custom-endpoint rows. Only the Mac's own
+ * backend lists those rows: they take no effort level, and it runs them on
+ * the saved key. A custom endpoint is a provider with its own base URL and no
+ * data center.
+ */
+function supportedByokCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
+  const custom = new Set(
+    catalog.providers.filter((p) => p.default_base_url && !p.data_center).map((p) => p.slug),
+  );
+  return {
+    ...catalog,
+    models: catalog.models.filter(
+      (m) => supportsEffortSlider(m) || custom.has(m.byok_provider ?? m.provider),
+    ),
+  };
+}
+
 // Stale-while-revalidate: serve whatever the last load stored — no TTL. An
 // expired cache used to leave the model menu empty for the seconds the
 // LiteLLM round-trip takes; a slightly stale list beats a blank one, and the
@@ -131,8 +149,8 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
     try {
       const data: unknown = await getByokModels();
       if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
-      _byokCache = supportedCatalog(data);
-      return supportedCatalog(data);
+      _byokCache = supportedByokCatalog(data);
+      return supportedByokCatalog(data);
     } catch {
       // Reset so a transient failure can retry on the next BYOK switch.
       _byokReady = null;

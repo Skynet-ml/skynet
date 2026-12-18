@@ -380,6 +380,46 @@ def test_key_deleted_between_reads_gives_one_clean_message(
     )
 
 
+@pytest.mark.parametrize("with_openrouter", [False, True], ids=["custom-only", "with-openrouter-key"])
+def test_custom_endpoint_pick_runs_on_its_saved_key(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, with_openrouter: bool
+) -> None:
+    """Route a custom-endpoint pick onto its own saved key; other picks keep their route.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check and the verify probe locally.
+        with_openrouter: Whether an OpenRouter key is saved too.
+    """
+    picked = "openai/silk-large"
+    store = SimpleNamespace(engine=_engine())
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model(picked, job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+
+    if with_openrouter:
+        _save(_client(store))
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    custom_key = "sk-silk-FAKE000000000000000000000001"
+    byok_vault.ProviderKeyVault(engine=store.engine).save_key(
+        _USER, "silk", custom_key, api_base="https://api.silk.example/v1"
+    )
+
+    routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
+    assert routed is not None
+    assert (routed.name, routed.token_source, routed.byok_provider) == (picked, TOKEN_SOURCE_BYOK, "silk")
+    assert routed.extra["api_key"] == custom_key
+    assert "https://api.silk.example/v1" in (routed.base_url, routed.extra.get("api_base"))
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("anthropic/claude-sonnet-4.5", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+    if with_openrouter:
+        routed = model_router.route_local_byok_model(_MODEL, job_store=store, username=_USER)
+        assert routed is not None
+        assert (routed.byok_provider, routed.extra["api_key"]) == ("openrouter", _FAKE_KEY)
+
+
 def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> None:
     """Send a BYOK call to OpenRouter, never to the configured managed gateway that would receive the key.
 
