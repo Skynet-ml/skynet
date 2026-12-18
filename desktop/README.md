@@ -194,6 +194,7 @@ There are two apps, and you can install both side by side:
 | --- | --- | --- |
 | App | Skynet | Skynet Staging |
 | Bundle id | `com.skynetml.desktop` | `com.skynetml.desktop.staging` |
+| URL scheme (sign-in and connector results) | `skynet://` | `skynet-staging://` |
 | Hosted app and update feed | `skynetml.com`, `api.skynetml.com` | `staging.skynetml.com`, `api-staging.skynetml.com` |
 | Data folder | `~/Library/Application Support/Skynet` | `~/Library/Application Support/Skynet Staging` |
 | Postgres container and volume | `skynet-local-postgres`, `skynet-local-pgdata` | the same names with `-staging` |
@@ -201,8 +202,10 @@ There are two apps, and you can install both side by side:
 | Releases bucket | `skynet-production-desktop-releases-<account>` | `skynet-staging-desktop-releases-<account>` |
 
 The staging app has the `hosted_target.txt` stamp in its backend, so all of it uses staging. Each app
-updates only from its own feed, and Squirrel refuses a build with another bundle id. Both apps
-handle `skynet://` links, and the app you started last gets them, so sign in to one app at a time.
+updates only from its own feed, and Squirrel refuses a build with another bundle id. Each app
+registers only its own URL scheme and sends it with each sign-in, so the browser returns every
+result to the app that asked for it. `release-mac.mjs` sets the scheme in the built app and checks it.
+A dev copy (`npm run dev`) has no stamp, so it uses `skynet://`.
 
 The updater stays off, and `desktop.log` says why, when the app is not packaged, when
 `SKYNET_DESKTOP_NO_UPDATE=1`, or when the app has no Developer ID signature. Squirrel installs only a

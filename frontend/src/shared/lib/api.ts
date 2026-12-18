@@ -3641,7 +3641,7 @@ export function finishOAuth(path: string, { state, code }: { state: string; code
 export type McpToolApproval = "auto" | "prompt" | "approve";
 
 /** The app that starts an MCP sign-in; the callback returns to it. */
-export type McpClientApp = "web" | "mac";
+export type McpClientApp = "web" | "mac" | "mac-staging";
 
 /** One remote MCP server connection, without tokens (``GET /mcp/connections``). */
 export interface McpConnection {

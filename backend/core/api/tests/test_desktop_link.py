@@ -403,6 +403,10 @@ def test_database_holds_only_hashes(harness: Any) -> None:
         "skynet:///link/callback",
         "SKYNET://link/callback",
         "skynet-evil://link/callback",
+        "skynet-dev://link/callback",
+        "skynet-staging://link/callback/",
+        "skynet-staging://link/other",
+        "SKYNET-STAGING://link/callback",
     ],
 )
 def test_authorize_rejects_other_redirects(harness: Any, redirect_uri: str) -> None:
@@ -423,6 +427,19 @@ def test_authorize_accepts_the_app_url(harness: Any) -> None:
     response, verifier = _authorize(client, redirect_uri="skynet://link/callback")
     exchanged = _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/callback")
     assert exchanged.status_code == 200
+
+
+def test_authorize_accepts_the_staging_app_url(harness: Any) -> None:
+    """The staging Mac app's ``skynet-staging://`` callback works and must match at exchange (SKY-1303)."""
+    client, _, _ = harness
+    staging = "skynet-staging://link/callback"
+    response, verifier = _authorize(client, redirect_uri=staging)
+    assert response.status_code == 200
+    mismatch = _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/callback")
+    assert mismatch.status_code == 400
+
+    response, verifier = _authorize(client, redirect_uri=staging)
+    assert _exchange(client, response.json()["code"], verifier, redirect_uri=staging).status_code == 200
 
 
 @pytest.mark.parametrize("scope", ["", "identity admin", "identity  settings", "everything"])

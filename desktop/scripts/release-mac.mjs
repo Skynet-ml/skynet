@@ -8,8 +8,8 @@
 // them at a missing zip.
 //
 // Each environment is its own app, so both can be installed side by side:
-//   production: "Skynet", com.skynetml.desktop, api.skynetml.com
-//   staging:    "Skynet Staging", com.skynetml.desktop.staging, api-staging.skynetml.com
+//   production: "Skynet", com.skynetml.desktop, skynet://, api.skynetml.com
+//   staging:    "Skynet Staging", com.skynetml.desktop.staging, skynet-staging://, api-staging.skynetml.com
 // The staging app gets the hosted_target.txt stamp, so its backend, its links
 // and its update feed all use staging. Each environment has its own bucket
 // and its own version line; the version goes only into the built app, never
@@ -35,10 +35,11 @@ const AWS_PROFILE = "skynet";
 const STAMP = path.join(desktopDir, "stage", "backend", "core", "hosted_target.txt");
 // The productName also names the data folder (~/Library/Application Support/<name>),
 // so the two apps never share data. The bundle id keeps their signatures apart:
-// Squirrel refuses an update with another bundle id.
+// Squirrel refuses an update with another bundle id. The URL scheme sends the
+// browser's sign-in result to the app that asked for it.
 const VARIANTS = {
-  production: { productName: "Skynet", appId: "com.skynetml.desktop", stamp: null },
-  staging: { productName: "Skynet Staging", appId: "com.skynetml.desktop.staging", stamp: "staging" },
+  production: { productName: "Skynet", appId: "com.skynetml.desktop", scheme: "skynet", stamp: null },
+  staging: { productName: "Skynet Staging", appId: "com.skynetml.desktop.staging", scheme: "skynet-staging", stamp: "staging" },
 };
 
 function fail(message) {
@@ -137,24 +138,31 @@ run("npm", ["run", "bundle:stack"]);
 // bundle:stack makes a new stage/ with no stamp. The stamp goes only into the
 // staging app, and it leaves stage/ after the build, so a later dev run is not staging.
 if (variant.stamp) fs.writeFileSync(STAMP, `${variant.stamp}\n`);
+// The variant goes in a config file that extends electron-builder.yml: a -c
+// option cannot set a list, and the protocols list must replace the file's
+// skynet:// entry, not join it.
+const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-release-config-"));
+const configPath = path.join(configDir, "electron-builder.json");
+fs.writeFileSync(
+  configPath,
+  JSON.stringify({
+    extends: path.join(desktopDir, "electron-builder.yml"),
+    appId: variant.appId,
+    productName: variant.productName,
+    // extraMetadata goes into the app's package.json, where Electron reads its
+    // name (the data folder) and version.
+    extraMetadata: { productName: variant.productName, version: opts.version },
+    // electron-builder notarizes with notarytool through APPLE_KEYCHAIN_PROFILE
+    // and staples the app before it makes the zip.
+    mac: { identity: identity.replace(/^Developer ID Application: /, ""), notarize: true },
+    protocols: [{ name: variant.productName, schemes: [variant.scheme] }],
+  }),
+);
 try {
-  // electron-builder notarizes with notarytool through APPLE_KEYCHAIN_PROFILE and
-  // staples the app before it makes the zip. extraMetadata goes into the app's
-  // package.json, where Electron reads its name (the data folder) and version.
-  run("npx", [
-    "electron-builder",
-    "--mac",
-    "--publish",
-    "never",
-    `-c.appId=${variant.appId}`,
-    `-c.productName=${variant.productName}`,
-    `-c.extraMetadata.productName=${variant.productName}`,
-    `-c.extraMetadata.version=${opts.version}`,
-    `-c.mac.identity=${identity.replace(/^Developer ID Application: /, "")}`,
-    "-c.mac.notarize=true",
-  ]);
+  run("npx", ["electron-builder", "--mac", "--publish", "never", "--config", configPath]);
 } finally {
   fs.rmSync(STAMP, { force: true });
+  fs.rmSync(configDir, { recursive: true, force: true });
 }
 
 const appPath = path.join(desktopDir, "dist", `mac-${ARCH}`, `${variant.productName}.app`);
@@ -162,6 +170,8 @@ const plist = path.join(appPath, "Contents", "Info.plist");
 const plistValue = (name) => read("plutil", ["-extract", name, "raw", "-o", "-", plist]).trim();
 if (plistValue("CFBundleIdentifier") !== variant.appId) fail(`the built app does not have the bundle id ${variant.appId}`);
 if (plistValue("CFBundleShortVersionString") !== opts.version) fail(`the built app does not have the version ${opts.version}`);
+const schemes = JSON.parse(read("plutil", ["-extract", "CFBundleURLTypes", "json", "-o", "-", plist])).flatMap((type) => type.CFBundleURLSchemes ?? []);
+if (schemes.join(",") !== variant.scheme) fail(`the built app handles ${schemes.join(", ") || "no"} URLs, expected only ${variant.scheme}://`);
 const builtStamp = path.join(appPath, "Contents", "Resources", "backend", "core", "hosted_target.txt");
 const stampText = fs.existsSync(builtStamp) ? fs.readFileSync(builtStamp, "utf8").trim() : null;
 if (stampText !== variant.stamp) fail(`the built app has the stamp ${stampText ?? "none"}, expected ${variant.stamp ?? "none"}`);

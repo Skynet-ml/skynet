@@ -22,9 +22,9 @@ type LinkError = { key: string; params?: Record<string, string | number> };
 /**
  * Hand-off page of the Mac app's browser sign-in. The route is login-gated, so
  * the user is signed in here. The page asks the backend for a single-use code
- * and hands it to the Mac app's skynet:// URL at once, with no confirm step
+ * and hands it to the Mac app's URL at once, with no confirm step
  * (SKY-1223). Only the Mac app can use the code: it goes only to the fixed
- * skynet:// callback, and the Mac redeems it only with a state that its own
+ * skynet:// or skynet-staging:// callback, and the Mac redeems it only with a state that its own
  * vault key encrypted and its PKCE verifier. A request from an older Mac app's
  * Google or GitHub button first runs that provider's sign-in here; current
  * builds start it on /api/auth/desktop-link.

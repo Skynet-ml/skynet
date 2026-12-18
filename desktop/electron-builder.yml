@@ -17,9 +17,10 @@ extraResources:
     to: .
 asar: true
 # CFBundleURLTypes in Info.plist: the hosted sign-in hands the link back through skynet:// (SKY-228).
+# One entry, not a list: scripts/release-mac.mjs replaces it with skynet-staging:// for the staging app (SKY-1303).
 protocols:
-  - name: Skynet
-    schemes: [skynet]
+  name: Skynet
+  schemes: [skynet]
 mac:
   target:
     # arm64 only: Apple `container` runs its VMs only on Apple silicon (SKY-876).

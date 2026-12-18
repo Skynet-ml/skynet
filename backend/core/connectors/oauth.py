@@ -97,7 +97,7 @@ def build_authorize_url(app: OAuthApp, username: str, redirect_uri: str, *, clie
         app: The provider's OAuth app.
         username: The app user linking their account.
         redirect_uri: Callback URL registered on the OAuth app.
-        client: ``web`` or ``mac`` when an MCP connection sign-in starts the
+        client: ``web``, ``mac`` or ``mac-staging`` when an MCP connection sign-in starts the
             flow (SKY-1240), so the callback ends it with a completion handle.
 
     Returns:
@@ -169,7 +169,7 @@ def connection_client(state: str) -> str | None:
         state: The ``state`` value from the callback, which may be forged.
 
     Returns:
-        ``web`` or ``mac``, or ``None`` for a plain link or a state that does not decrypt.
+        ``web``, ``mac`` or ``mac-staging``, or ``None`` for a plain link or a state that does not decrypt.
     """
     try:
         payload = json.loads(vault_cipher().decrypt(state.encode("ascii")))

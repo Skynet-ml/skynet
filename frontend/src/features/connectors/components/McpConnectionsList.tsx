@@ -29,7 +29,7 @@ import {
 } from "@/shared/lib/mcp-desktop-finish";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
-import { isLocalMode } from "@/shared/lib/runtime-env";
+import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { ArrowsClockwise, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
@@ -758,7 +758,8 @@ function CustomServerForm({
  * Settings → Connectors: the MCP servers of the user, the same on the web and
  * on the Mac. The web app signs in in a new tab and comes back on
  * ``?settings=connectors&mcp=..``. The Mac app signs in in the system browser
- * and comes back through the ``skynet://`` deep link. Dataset connectors are
+ * and comes back through its own deep link: ``skynet://``, or
+ * ``skynet-staging://`` in the staging app. Dataset connectors are
  * rows of the same list, built in by Skynet, with no server URL.
  */
 export function McpConnectionsList({
@@ -770,7 +771,7 @@ export function McpConnectionsList({
   const { connections, loading, error, replace, refetch } = useMcpConnections();
   const links = useConnectors();
   const local = isLocalMode();
-  const client: McpClientApp = local ? "mac" : "web";
+  const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
   const [customOpen, setCustomOpen] = React.useState(false);
   // The connection whose sign-in runs in a browser now.

@@ -15,6 +15,7 @@ import {
 } from "./consent.ts";
 
 const CALLBACK = "skynet://link/callback";
+const STAGING_CALLBACK = "skynet-staging://link/callback";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const STATE = "gAAAAABn_state+with/odd=chars==";
 
@@ -36,9 +37,13 @@ function macQuery(overrides: Record<string, string | null> = {}): URLSearchParam
   return new URLSearchParams(query.toString());
 }
 
-test("app callback accepts only the exact skynet://link/callback URL", () => {
+test("app callback accepts only the exact skynet:// and skynet-staging:// link callbacks", () => {
   assert.ok(isAppCallback(CALLBACK));
+  assert.ok(isAppCallback(STAGING_CALLBACK));
   for (const uri of [
+    "skynet-staging://link/callback/",
+    "skynet-staging://link/other",
+    "skynet-dev://link/callback",
     "skynet://link/callback/",
     "skynet://link/callback?x=1",
     "skynet://link/other",
@@ -131,6 +136,21 @@ test("approve sends the code and the state back to the Mac, URL-encoded", () => 
   assert.ok(!url.includes("+with/"), "state must be encoded");
 });
 
+test("approve sends the staging app's link back through its own scheme", () => {
+  const parsed = parseLinkRequest(macQuery({ redirect_uri: STAGING_CALLBACK }));
+  assert.ok(parsed.ok);
+  const url = approvedCallbackUrl(parsed.request, "abc");
+  assert.ok(url?.startsWith(`${STAGING_CALLBACK}?`));
+});
+
+test("a link request with another scheme is refused", () => {
+  assert.deepEqual(parseLinkRequest(macQuery({ redirect_uri: "skynet-dev://link/callback" })), {
+    ok: false,
+    problem: "invalid_redirect",
+  });
+  assert.equal(callbackUrl("skynet-dev://link/callback", { code: "x" }), null);
+});
+
 test("no callback URL is built for a foreign redirect", () => {
   assert.equal(callbackUrl("https://evil.com/local/hosted-link/callback", { code: "x" }), null);
   const forged = {
@@ -153,6 +173,12 @@ test("error codes map to message keys", () => {
   assert.equal(errorMessageKey(undefined, 429), "desktop_link.error.rate_limit");
   assert.equal(errorMessageKey(undefined, 500), "desktop_link.error.generic");
   assert.equal(errorMessageKey("desktop.session_required", 403), "desktop_link.error.generic");
+});
+
+test("the staging app's callback also starts the provider sign-in", () => {
+  const staging = "redirect_uri=skynet-staging%3A%2F%2Flink%2Fcallback";
+  assert.equal(appSignInProvider(new URLSearchParams(`provider=google&${staging}`)), "google");
+  assert.equal(appSignInProvider(new URLSearchParams("provider=google&redirect_uri=skynet-dev%3A%2F%2Flink%2Fcallback")), null);
 });
 
 test("only a Google or GitHub request with the skynet:// callback starts the provider sign-in", () => {
