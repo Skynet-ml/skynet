@@ -3964,7 +3964,6 @@
   "desktop_link.error.invalid_request": "This sign-in request is not complete. Sign in again in the Mac app.",
   "desktop_link.error.invalid_redirect": "This sign-in request did not come from the Mac app, so it was stopped. Sign in again in the Mac app.",
   "desktop_link.error.invalid_scope": "The Mac app asked for access that is not available. Update the Mac app, then try again.",
-  "desktop_link.error.too_many_links": "Your account is already signed in on {limit} Macs, the most it allows. Remove a Mac you no longer use in Settings, then try again.",
   "desktop_link.error.rate_limit": "Too many sign-in attempts. Try again later.",
   "desktop_link.error.generic": "The sign-in did not go through. Try again.",
   "mcp_consent.page_title": "Connect an AI agent",

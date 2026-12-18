@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "طلب تسجيل الدخول هذا غير مكتمل. سجّل الدخول مرة أخرى في تطبيق Mac.",
   "desktop_link.error.invalid_redirect": "طلب تسجيل الدخول هذا لم يأتِ من تطبيق Mac، لذلك تم إيقافه. سجّل الدخول مرة أخرى في تطبيق Mac.",
   "desktop_link.error.invalid_scope": "طلب تطبيق Mac وصولًا غير متاح. حدّث تطبيق Mac ثم حاول مرة أخرى.",
-  "desktop_link.error.too_many_links": "حسابك مسجَّل الدخول بالفعل على {limit} من أجهزة Mac، وهو الحد الأقصى. أزِل من الإعدادات جهاز Mac لم تعد تستخدمه، ثم حاول مرة أخرى.",
   "desktop_link.error.rate_limit": "محاولات تسجيل دخول كثيرة جدًا. حاول مرة أخرى لاحقًا.",
   "desktop_link.error.generic": "لم يكتمل تسجيل الدخول. حاول مرة أخرى.",
   "mcp_consent.page_title": "ربط وكيل ذكاء اصطناعي",

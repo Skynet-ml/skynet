@@ -3805,7 +3805,6 @@
   "desktop_link.error.invalid_request": "Esta solicitud de inicio de sesión está incompleta. Vuelve a iniciar sesión en la app para Mac.",
   "desktop_link.error.invalid_redirect": "Esta solicitud de inicio de sesión no vino de la app para Mac, así que se detuvo. Vuelve a iniciar sesión en la app para Mac.",
   "desktop_link.error.invalid_scope": "La app de Mac pidió un acceso que no está disponible. Actualiza la app de Mac y vuelve a intentarlo.",
-  "desktop_link.error.too_many_links": "Tu cuenta ya tiene la sesión iniciada en {limit} Mac, el máximo permitido. Quita en Ajustes un Mac que ya no uses y vuelve a intentarlo.",
   "desktop_link.error.rate_limit": "Demasiados intentos de inicio de sesión. Vuelve a intentarlo más tarde.",
   "desktop_link.error.generic": "No se pudo iniciar sesión. Vuelve a intentarlo.",
   "mcp_consent.page_title": "Conectar un agente de IA",

@@ -81,6 +81,9 @@ class DesktopLinkModel(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     absolute_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # Hashed hardware id of the Mac (SKY-1302): a new sign-in from the same Mac
+    # revokes the older link. Null for Mac apps that send no hash.
+    device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class DesktopTokenModel(Base):
@@ -124,6 +127,7 @@ class DesktopLinkCodeModel(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     link_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class McpOAuthClientModel(Base):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import subprocess
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
@@ -320,6 +321,96 @@ def test_start_falls_back_to_the_host_name_then_mac(
 
     monkeypatch.setattr(local_hosted_link.platform, "node", lambda: "")
     assert _consent_device_name(client) == "Mac"
+
+
+_PLATFORM_UUID = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"
+_IOREG_OUT = f'''+-o J316sAP  <class IOPlatformExpertDevice>
+    {{
+      "IOPlatformSerialNumber" = "SERIAL"
+      "IOPlatformUUID" = "{_PLATFORM_UUID}"
+    }}
+'''
+
+
+def _fake_ioreg(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+    """Answer ``ioreg`` with a fixed platform UUID and ``scutil`` with a name.
+
+    Args:
+        args: The command.
+        **_kwargs: Ignored ``subprocess.run`` options.
+
+    Returns:
+        The finished process.
+    """
+    stdout = _IOREG_OUT if args[0].endswith("ioreg") else "Test Mac\n"
+    return subprocess.CompletedProcess(args, 0, stdout=stdout)
+
+
+def test_start_sends_the_hashed_hardware_id(
+    client: TestClient, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The consent URL carries the salted SHA-256 of the platform UUID, never the UUID (SKY-1302).
+
+    Args:
+        client: The test client.
+        hosted: The fake hosted server.
+        monkeypatch: Pytest fixture used to fake ``ioreg``.
+    """
+    monkeypatch.setattr(local_hosted_link.subprocess, "run", _fake_ioreg)
+    url = client.post("/local/hosted-link/start", json={}).json()["authorize_url"]
+
+    expected = hashlib.sha256(f"skynet-desktop:{_PLATFORM_UUID}".encode()).hexdigest()
+    assert parse_qs(urlsplit(url).query)["device_hash"] == [expected]
+    assert _PLATFORM_UUID not in url
+    assert _PLATFORM_UUID.lower() not in url
+
+
+def test_start_sends_no_hash_without_ioreg(
+    client: TestClient, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off macOS, or when ``ioreg`` fails or prints no UUID, the URL has no hash.
+
+    Args:
+        client: The test client.
+        hosted: The fake hosted server.
+        monkeypatch: Pytest fixture used to fake ``ioreg``.
+    """
+
+    def missing(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Fail like a system without the tool.
+
+        Args:
+            args: The command.
+            **_kwargs: Ignored ``subprocess.run`` options.
+
+        Raises:
+            FileNotFoundError: Always.
+        """
+        raise FileNotFoundError(args[0])
+
+    for run in (missing, lambda args, **_kwargs: subprocess.CompletedProcess(args, 0, stdout="no uuid here\n")):
+        monkeypatch.setattr(local_hosted_link.subprocess, "run", run)
+        url = client.post("/local/hosted-link/start", json={}).json()["authorize_url"]
+        assert "device_hash" not in parse_qs(urlsplit(url).query)
+
+
+def test_email_verify_sends_the_hashed_hardware_id(
+    client: TestClient, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The email-code sign-in sends the same hash to hosted (SKY-1302).
+
+    Args:
+        client: The test client.
+        hosted: The fake hosted server.
+        monkeypatch: Pytest fixture used to fake ``ioreg``.
+    """
+    monkeypatch.setattr(local_hosted_link.subprocess, "run", _fake_ioreg)
+    response = client.post("/local/hosted-link/email/verify", json={"email": "dana@example.test", "code": "424242"})
+
+    assert response.status_code == 200, response.text
+    body = hosted.email_verify_bodies[-1]
+    assert body["device_hash"] == hashlib.sha256(f"skynet-desktop:{_PLATFORM_UUID}".encode()).hexdigest()
+    assert body["device_name"] == "Test Mac"
 
 
 def test_deleted_relay_route_answers_404(client: TestClient, engine: Engine, hosted: FakeHosted) -> None:

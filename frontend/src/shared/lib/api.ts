@@ -835,6 +835,8 @@ export interface DesktopLinkAuthorizeRequest {
   code_challenge_method: "S256";
   scope: string;
   device_name: string;
+  /** Hashed hardware id of the Mac; hosted keeps one link per hash. Old Mac apps send none. */
+  device_hash?: string;
   /** Session profile picture; hosted keeps it so the Mac app can show it. */
   image?: string;
 }

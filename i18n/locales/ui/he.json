@@ -3964,7 +3964,6 @@
   "desktop_link.error.invalid_request": "בקשת ההתחברות הזו אינה שלמה. התחברו מחדש באפליקציית ה-Mac.",
   "desktop_link.error.invalid_redirect": "בקשת ההתחברות הזו לא הגיעה מאפליקציית ה-Mac, ולכן היא נעצרה. התחברו מחדש באפליקציית ה-Mac.",
   "desktop_link.error.invalid_scope": "אפליקציית ה-Mac ביקשה גישה שאינה זמינה. עדכנו את אפליקציית ה-Mac ונסו שוב.",
-  "desktop_link.error.too_many_links": "החשבון שלכם כבר מחובר ב-{limit} מחשבי Mac, המספר המרבי. הסירו בהגדרות Mac שאינכם משתמשים בו, ונסו שוב.",
   "desktop_link.error.rate_limit": "יותר מדי ניסיונות התחברות. נסו שוב מאוחר יותר.",
   "desktop_link.error.generic": "ההתחברות לא הצליחה. נסו שוב.",
   "mcp_consent.page_title": "חיבור סוכן AI",

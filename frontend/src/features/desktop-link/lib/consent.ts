@@ -22,6 +22,8 @@ export type DesktopScope = (typeof DESKTOP_SCOPES)[number];
 const APP_CALLBACKS: readonly string[] = ["skynet://link/callback", "skynet-staging://link/callback"];
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_DEVICE_NAME = 128;
+// SHA-256 hex of the Mac's hardware id, as the backend checks it (SKY-1302).
+const DEVICE_HASH = /^[0-9a-f]{64}$/;
 
 export type LinkRequest = {
   redirectUri: string;
@@ -30,6 +32,8 @@ export type LinkRequest = {
   /** Requested scopes, in backend order. */
   scopes: DesktopScope[];
   deviceName: string;
+  /** Hashed hardware id of the Mac; absent for old Mac apps. */
+  deviceHash?: string;
 };
 
 type LinkRequestProblem = "invalid_redirect" | "invalid_request" | "invalid_scope";
@@ -113,6 +117,7 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
   const state = params.get("state") ?? "";
   const codeChallenge = params.get("code_challenge") ?? "";
   const deviceName = (params.get("device_name") ?? "").trim();
+  const deviceHash = params.get("device_hash") ?? undefined;
   if (
     params.get("response_type") !== "code" ||
     params.get("client_id") !== DESKTOP_CLIENT_ID ||
@@ -120,7 +125,8 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
     !CODE_CHALLENGE.test(codeChallenge) ||
     !state ||
     !deviceName ||
-    deviceName.length > MAX_DEVICE_NAME
+    deviceName.length > MAX_DEVICE_NAME ||
+    (deviceHash !== undefined && !DEVICE_HASH.test(deviceHash))
   ) {
     return { ok: false, problem: "invalid_request" };
   }
@@ -129,7 +135,9 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
     return { ok: false, problem: "invalid_scope" };
   }
   const scopes = DESKTOP_SCOPES.filter((scope) => requested.includes(scope));
-  return { ok: true, request: { redirectUri, state, codeChallenge, scopes, deviceName } };
+  const request: LinkRequest = { redirectUri, state, codeChallenge, scopes, deviceName };
+  if (deviceHash !== undefined) request.deviceHash = deviceHash;
+  return { ok: true, request };
 }
 
 /**
@@ -158,8 +166,6 @@ export function errorMessageKey(code: string | undefined, status?: number): stri
     case "invalid_request":
     case "desktop.invalid_device_name":
       return "desktop_link.error.invalid_request";
-    case "desktop.too_many_links":
-      return "desktop_link.error.too_many_links";
   }
   if (code === "rate_limit.exceeded" || status === 429) return "desktop_link.error.rate_limit";
   return "desktop_link.error.generic";

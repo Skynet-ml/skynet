@@ -447,7 +447,6 @@ const EMAIL_ERRORS: Record<string, string> = {
   "desktop.email_unavailable": "signin.error.email_unavailable",
   "desktop.invalid_code": "signin.error.invalid_code",
   "accounts.invalid_second_factor": "signin.error.invalid_second_factor",
-  "desktop.too_many_links": "signin.error.too_many_links",
   "rate_limit.exceeded": "signin.error.rate_limited",
   "accounts.signups_closed": "signin.error.signups_closed",
   "accounts.monthly_capacity_reached": "signin.error.capacity",
