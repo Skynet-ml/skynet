@@ -119,21 +119,25 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
       {payload.detail &&
         (payload.kind === "command" ? (
+          // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
           <pre
             dir="ltr"
+            tabIndex={0}
             className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
             {payload.detail}
           </pre>
         ) : (
-          <p
+          // Codex sends a file change or a permission request as one line for each item.
+          <div
             dir="auto"
-            className="mb-1.5 break-all px-2 pt-1 text-[0.75rem] text-foreground"
+            tabIndex={0}
+            className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all px-2 pt-1 text-[0.75rem] text-foreground"
             data-testid="approval-detail"
           >
             {payload.detail}
-          </p>
+          </div>
         ))}
       {shownReason && (
         <p

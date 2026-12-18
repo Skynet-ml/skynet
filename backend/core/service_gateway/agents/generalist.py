@@ -103,7 +103,7 @@ from .attachment_sandbox import (
     write_local_chat_files,
 )
 from .auto_review import AutoReviewer
-from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, run_host_cli_turn
+from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
@@ -6002,6 +6002,9 @@ async def _drive_generalist_agent(
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):
                 workspace.stop_commands()
             raise
+        except TurnInterruptedError as stop:
+            # T3 marks a cancelled turn interrupted, so an empty reply is no error here.
+            return stop.reply
         _require_answer(None, reply_text, next_step="Send your message again or pick a different model.")
         return reply_text
 

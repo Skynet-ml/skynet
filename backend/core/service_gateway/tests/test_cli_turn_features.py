@@ -1608,8 +1608,9 @@ async def test_a_turn_the_user_cancelled_keeps_the_chats_cli_session(
 
     _install(monkeypatch, script)
     await _turn(tmp_path, [])
-    # As T3 marks the turn interrupted, the user sees no error.
-    await _turn(tmp_path, [])
+    # As T3 marks the turn interrupted, the turn ends with its own signal, not a ServiceError.
+    with pytest.raises(cli_turn.TurnInterruptedError):
+        await _turn(tmp_path, [])
     stored = json.loads((tmp_path / "cli-session.json").read_text(encoding="utf-8"))
     assert stored["resume_id"] == "s-1"
     assert "turns" not in stored or stored["turns"] is None

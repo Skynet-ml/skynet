@@ -40,6 +40,7 @@ from core.local.picked_folders import is_picked
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.cli_turn import TurnInterruptedError
 from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
@@ -2515,6 +2516,60 @@ async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch
     assert "update_wizard_state" in rules
     assert rules["update_wizard_state"] is None
     assert rules[CONTINUE_TOOL] is None
+
+
+async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Cancel on an approval ends a CLI turn with an empty reply and no "ran out of room" error, as in T3.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turn's folder.
+    """
+    monkeypatch.setattr(settings, "firecrawl_api_key", None)
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["update_wizard_state"])
+
+    async def cancelled_turn(*_args: Any, **_kwargs: Any) -> str:
+        """End the CLI turn as the user's Cancel on an approval does.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            TurnInterruptedError: Always, with an empty reply.
+        """
+        raise TurnInterruptedError("")
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cancelled_turn)
+
+    reply = await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(wizard_screen="brief"),
+        chat_history=[],
+        user_message="run the tests",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+    )
+
+    assert reply == ""
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:

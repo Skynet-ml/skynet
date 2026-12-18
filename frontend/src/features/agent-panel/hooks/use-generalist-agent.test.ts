@@ -32,7 +32,8 @@ const stubs: Record<string, string> = {
     "export const confirmGeneralistApproval = async (...args) => {" +
     " (globalThis.approvalCalls ??= []).push(args); await globalThis.approvalGate;" +
     " return globalThis.approvalOk ?? true; };" +
-    "export const submitUserInput = async () => true;" +
+    "export const submitUserInput = async () => {" +
+    " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
     " return globalThis.subagentStopOk ?? true; };",
@@ -283,6 +284,10 @@ test("the context meter stays for a follow-up and resets for a retry or an edit"
     await act(() => calls[3]!.handlers.onDone!({ ...done, model: "cli/default" }));
     await act(() => agent().send("three"));
     assert.deepEqual(agent().contextUsage, usage, "a follow-up on the shown CLI model keeps the meter");
+    await act(() => agent().setModel("codex/gpt-5"));
+    assert.equal(agent().contextUsage, null, "another model on the chip hides the old CLI's meter");
+    await act(() => agent().setModel(null));
+    assert.deepEqual(agent().contextUsage, usage, "the reporting model on the chip shows it again");
   } finally {
     delete (globalThis as { cliTurnModel?: string }).cliTurnModel;
     await unmount();
@@ -836,6 +841,54 @@ test("a failed approval answer brings no card back to a turn that ended meanwhil
     delete g.approvalCalls;
     delete g.approvalOk;
     delete g.approvalGate;
+    await unmount();
+  }
+});
+
+test("a failed answer brings no old card into the next queued turn", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as {
+    approvalCalls?: unknown[][];
+    approvalOk?: boolean;
+    approvalGate?: Promise<void>;
+    inputOk?: boolean;
+    inputGate?: Promise<void>;
+  };
+  g.approvalCalls = [];
+  g.approvalOk = false;
+  g.inputOk = false;
+  let open!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  g.approvalGate = gate;
+  g.inputGate = gate;
+  const question = { requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] };
+  try {
+    await act(() => agent().send("fix it"));
+    const a = calls[0]!;
+    await act(() => a.handlers.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "a1" }));
+    await act(() => a.handlers.onUserInputRequest!(question));
+    let answered!: Promise<unknown>;
+    await act(() => {
+      answered = Promise.all([agent().confirmApproval("a1", true), agent().answerInput("q1", { x: ["y"] })]);
+    });
+    await act(() => {
+      a.handlers.onDone!(done);
+      a.close();
+    });
+    await act(() => agent().send("next"));
+    open();
+    await React.act(async () => answered);
+    assert.equal(agent().status, "streaming");
+    assert.deepEqual(agent().pendingApprovals, []);
+    assert.deepEqual(agent().pendingInputs, []);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalOk;
+    delete g.approvalGate;
+    delete g.inputOk;
+    delete g.inputGate;
     await unmount();
   }
 });

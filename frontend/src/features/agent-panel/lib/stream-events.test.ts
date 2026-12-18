@@ -491,6 +491,7 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
     ["prompt_suggestions", { suggestions: ["Run tests", " ", 3] }],
     ["goal_update", { objective: "Ship it", status: "active" }],
     ["goal_update", { status: "active" }],
+    ["goal_update", { objective: "", status: "cleared" }],
   ]);
   assert.deepEqual(calls, [
     [
@@ -518,6 +519,7 @@ test("todo_update, context_usage, notices, suggestions and goals parse", () => {
     ["providerNotice", { level: "warning", kind: "rate_limit", message: "Slow down", retryInS: 5 }],
     ["promptSuggestions", ["Run tests"]],
     ["goalUpdate", { objective: "Ship it", status: "active" }],
+    ["goalUpdate", { objective: "", status: "cleared" }],
   ]);
 });
 

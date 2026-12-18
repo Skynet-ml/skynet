@@ -117,6 +117,20 @@ void test("a tool no chat rule may cover shows no 'for this chat' answer", async
   await React.act(async () => root.unmount());
 });
 
+void test("a digit the approval card has no answer for stays with the card", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  const group = container.querySelector('[role="group"]');
+  assert.ok(group);
+  const event = new dom.window.KeyboardEvent("keydown", { key: "7", bubbles: true, cancelable: true });
+  await React.act(async () => {
+    group.dispatchEvent(event);
+  });
+  // A question card below reads only a digit that no one took, so it picks no answer with this one.
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
+});
+
 void test("Escape declines with no note", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });
   await press(container, "Escape");
@@ -277,6 +291,7 @@ void test("a local CLI's approval shows its reason, and no chat answer when the 
   const detail = asked.container.querySelector("[data-testid=approval-detail]");
   assert.equal(detail?.textContent, "npm test");
   assert.equal(detail?.closest("[inert]"), null);
+  assert.equal(detail?.getAttribute("tabindex"), "0");
   assert.equal(
     asked.container.querySelector("[data-option=conversation]")?.getAttribute("title"),
     null,
@@ -290,6 +305,14 @@ void test("a local CLI's approval shows its reason, and no chat answer when the 
   assert.ok(chat?.querySelector("[data-testid=approval-option-warning]"));
   assert.equal(warned.container.querySelector("[data-option=once]")?.getAttribute("title"), null);
   await React.act(async () => warned.root.unmount());
+  // Codex's file change lists one item on each line; the box keeps the lines and scrolls.
+  const files = await mount({ ...cli, kind: "file_change", detail: "update a.py\nupdate b.py" });
+  const listed = files.container.querySelector("[data-testid=approval-detail]");
+  assert.equal(listed?.textContent, "update a.py\nupdate b.py");
+  assert.match(listed?.className ?? "", /whitespace-pre-wrap/);
+  assert.match(listed?.className ?? "", /max-h-40/);
+  assert.equal(listed?.getAttribute("tabindex"), "0");
+  await React.act(async () => files.root.unmount());
   const once = await mount({ ...cli, session_scope: false });
   assert.equal(once.container.querySelector("[data-testid=approval-reason]"), null);
   assert.deepEqual(options(once.container), ["once", "decline"]);

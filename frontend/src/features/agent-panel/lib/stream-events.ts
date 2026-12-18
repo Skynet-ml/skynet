@@ -325,8 +325,9 @@ export function dispatchGeneralistEvent(
       break;
     }
     case "goal_update": {
-      const objective = text(data.objective);
-      if (objective) handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
+      // A cleared goal comes with an empty objective; it must still replace the old goal line.
+      const objective = data.objective;
+      if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
     case "message_reset":

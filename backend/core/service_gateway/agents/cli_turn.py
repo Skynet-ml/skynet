@@ -136,6 +136,19 @@ _STEER_POLL_SECONDS = 0.5
 _SUBAGENT_STOP_WAIT_SECONDS = 5.0
 
 
+class TurnInterruptedError(Exception):
+    """The user's Cancel on an approval ended the CLI turn; it carries the reply so far."""
+
+    def __init__(self, reply: str) -> None:
+        """Keep the reply the CLI gave before the Cancel.
+
+        Args:
+            reply: The reply so far; often empty, as a tool call drops the plan text before it.
+        """
+        super().__init__("the turn was interrupted")
+        self.reply = reply
+
+
 @dataclass(frozen=True)
 class AttachedFile:
     """A file the user attached to the turn, as stored bytes."""
@@ -1188,6 +1201,7 @@ async def run_host_cli_turn(
 
     Raises:
         ServiceError: When the CLI is missing, cannot take back the turns, fails, or ends the turn with an error.
+        TurnInterruptedError: When the user's Cancel on an approval ends the turn.
     """
     resolved = registry.resolve(model)
     if resolved is None:
@@ -1363,6 +1377,7 @@ async def _run_host_cli_turn(
 
     Raises:
         ServiceError: When the CLI fails or ends the turn with an error.
+        TurnInterruptedError: When the user's Cancel on an approval ends the turn.
     """
     capabilities = factory.capabilities
     start = await asyncio.to_thread(read_session_start, state_file, factory.provider_id, cwd)
@@ -1462,7 +1477,7 @@ async def _run_host_cli_turn(
         # The user's Cancel on an approval interrupts the CLI; it ends the turn as a stop does, with no error,
         # as T3 marks the turn interrupted.
         await asyncio.to_thread(_write_stopped_turn, state_file, factory, cwd, start, resume, rollback)
-        return reply
+        raise TurnInterruptedError(reply)
     if completed is None or completed.stop_reason != "end_turn":
         # A failed resume would fail every later turn the same way, so the next turn starts a new session.
         await asyncio.to_thread(_write_resume_id, state_file, factory.provider_id, cwd, None)

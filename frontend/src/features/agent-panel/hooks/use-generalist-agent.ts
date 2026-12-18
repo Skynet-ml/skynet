@@ -260,6 +260,8 @@ interface SessionView {
   pendingApprovals: PendingApprovalPayload[];
   pendingInputs: UserInputRequestPayload[];
   contextUsage: ContextUsage | null;
+  /** The chip's model when the turn that reported ``contextUsage`` started. */
+  contextUsageModel: string | null;
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
@@ -398,6 +400,7 @@ function blankSession(key: string): SessionView {
     pendingApprovals: [],
     pendingInputs: [],
     contextUsage: null,
+    contextUsageModel: null,
     promptSuggestions: [],
     goal: null,
     compacting: null,
@@ -915,6 +918,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // by the unmount-time abort) cannot leak state writes or window events
       // into the live view.
       const hosted = source === "hosted";
+      const turnModel = modelRef.current;
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
         // The mode this turn runs in; a later toggle changes only the next turn.
@@ -1062,7 +1066,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onContextUsage: (usage) => {
               if (ended()) return;
-              patchSession(key, { contextUsage: usage });
+              patchSession(key, { contextUsage: usage, contextUsageModel: turnModel });
             },
             onCliCompaction: () => {
               if (ended()) return;
@@ -1993,14 +1997,16 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const pa = sessionsRef.current.get(key)?.pendingApprovals.find((p) => p.id === callId);
       if (!pa) return true;
       patchApprovals(key, (prev) => prev.filter((p) => p.id !== callId));
-      const source = runtimesRef.current.get(key)?.source ?? "local";
+      const runtime = runtimesRef.current.get(key);
+      const source = runtime?.source ?? "local";
+      const turn = runtime?.controller;
       const resolved = await confirmGeneralistApproval(pa.id, approved, source, choice);
       if (!resolved) {
         // The confirm never reached the stream's process (network blip or a
         // different replica) — silently dropping it leaves the tool hanging
-        // with no feedback. Restore the card so the user can retry, while the turn still runs.
+        // with no feedback. Restore the card so the user can retry, while the same turn still runs.
         const session = sessionsRef.current.get(key);
-        if (!session || !isBusy(session)) return true;
+        if (!session || !isBusy(session) || !turn || runtimesRef.current.get(key)?.controller !== turn) return true;
         patchApprovals(key, (prev) => (prev.some((p) => p.id === pa.id) ? prev : [...prev, pa]));
       }
       return resolved;
@@ -2058,12 +2064,15 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ),
         });
       drop();
-      const source = runtimesRef.current.get(key)?.source ?? "local";
+      const runtime = runtimesRef.current.get(key);
+      const source = runtime?.source ?? "local";
+      const turn = runtime?.controller;
       if (await submitUserInput(requestId, answers, source)) return true;
-      // The answer never reached the CLI, so the card comes back for a retry while the turn runs.
+      // The answer never reached the CLI, so the card comes back for a retry while the same turn runs.
       const session = sessionsRef.current.get(key);
       const now = session?.pendingInputs ?? [];
-      if (session && isBusy(session) && !now.some((r) => r.requestId === requestId)) {
+      const sameTurn = turn !== undefined && runtimesRef.current.get(key)?.controller === turn;
+      if (session && isBusy(session) && sameTurn && !now.some((r) => r.requestId === requestId)) {
         patchSession(key, { pendingInputs: [...now, request] });
       }
       toast.error(msg("agent.input.submit_failed"));
@@ -2110,7 +2119,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     reconnect: active.reconnect,
     pendingApprovals: active.pendingApprovals,
     pendingInputs: active.pendingInputs,
-    contextUsage: active.contextUsage,
+    // Another model's window and tokens say nothing about the chip's model.
+    contextUsage: active.contextUsageModel === model ? active.contextUsage : null,
     promptSuggestions: active.promptSuggestions,
     goal: active.goal,
     conversationId: active.conversationId,

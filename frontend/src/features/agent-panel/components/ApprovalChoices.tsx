@@ -87,12 +87,16 @@ export function ApprovalChoices({
     void resolve(true, { scope: option });
   };
   const onKey = (e: React.KeyboardEvent) => {
-    if (note !== null || busy) return;
-    const n = Number(e.key);
-    if (Number.isInteger(n) && n >= 1 && n <= options.length) {
+    if (note !== null) return;
+    if (/^[0-9]$/.test(e.key) && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      // A digit typed in the approval card is its own, so no question card below picks an answer with it.
       e.preventDefault();
-      pick(options[n - 1] as Option);
-    } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      const n = Number(e.key);
+      if (!busy && n >= 1 && n <= options.length) pick(options[n - 1] as Option);
+      return;
+    }
+    if (busy) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const next = (focus + (e.key === "ArrowDown" ? 1 : options.length - 1)) % options.length;
       setFocus(next);

@@ -66,6 +66,7 @@ function UnifiedDiff({ diff }: { diff: string }) {
   return (
     <pre
       dir="ltr"
+      tabIndex={0}
       className="mt-1 max-h-64 overflow-auto rounded-md border border-border/40 bg-background/70 py-1.5 font-mono text-[0.6875rem]/[1.55]"
     >
       {diff.replace(/\n$/, "").split("\n").map((line, i) => (
