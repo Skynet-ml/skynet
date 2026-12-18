@@ -976,6 +976,9 @@ class PiChatSession:
         # Steers that wait for Pi's answer; an agent_settled meanwhile is held until they are answered.
         self._open_steers: set[str] = set()
         self._settle_held = False
+        # T3 settleProbeGeneration: Pi activity after a probe was sent makes its answer stale.
+        self._probe_generation = 0
+        self._compacting = False
         self._reset()
 
     def _reset(self) -> None:
@@ -1115,12 +1118,18 @@ class PiChatSession:
             self._end_turn()
 
     async def _probe_settle(self) -> None:
-        """End the turn when Pi streams nothing after it took a steer that it read after it settled."""
+        """End the turn when Pi is idle after it took a steer that it read after it settled (T3 settle probe)."""
+        generation = self._probe_generation
         try:
             state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
         except PiRpcError:
             return
-        if self._in_turn and not self._settle_held and isinstance(state, dict) and state.get("isStreaming") is False:
+        if generation != self._probe_generation or not self._in_turn or self._settle_held or self._compacting:
+            return
+        if not isinstance(state, dict):
+            return
+        idle = state.get("isStreaming") is not True and state.get("isCompacting") is not True
+        if idle and not state.get("pendingMessageCount"):
             self._end_turn()
 
     async def _read_stdout(self) -> None:
@@ -1193,6 +1202,10 @@ class PiChatSession:
             kind: The event type.
             event: The event.
         """
+        if kind in ("agent_start", "compaction_start", "agent_settled"):
+            self._probe_generation += 1
+        if kind in ("compaction_start", "compaction_end"):
+            self._compacting = kind == "compaction_start"
         if kind == "message_update":
             self._on_usage(event.get("usage"))
             update = event.get("assistantMessageEvent") or {}
@@ -1694,6 +1707,7 @@ class PiChatSession:
             self._follow_ups.clear()
             self._open_steers.clear()
             self._settle_held = False
+            self._compacting = False
             self._in_turn = True
             if self._unsolicited:
                 self._unsolicited = False

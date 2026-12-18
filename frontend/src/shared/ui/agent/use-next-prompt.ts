@@ -116,11 +116,8 @@ export function useNextPrompt({
   }, [streaming, messages?.length]);
 
   const hasProvided = Boolean(provided?.trim());
-  // The CLI's suggestion the user dismissed, kept with its chat so another chat still shows the same text.
-  const [dismissedProvided, setDismissedProvided] = React.useState<{ chat: string | null; text: string }>({
-    chat: null,
-    text: "",
-  });
+  // The CLI's suggestion the user dismissed in each chat, so another chat still shows the same text.
+  const [dismissedProvided, setDismissedProvided] = React.useState<Record<string, string>>({});
   const due = Boolean(messages) && !hasProvided && !streaming && !disabled && !draft.trim();
   React.useEffect(() => {
     const thread = messagesRef.current;
@@ -146,7 +143,7 @@ export function useNextPrompt({
 
   const suggestion = hasProvided
     ? providedSuggestion(provided, {
-        dismissed: dismissedProvided.chat === chat ? dismissedProvided.text : "",
+        dismissed: dismissedProvided[chat ?? ""] ?? "",
         draft,
         streaming,
         disabled,
@@ -154,7 +151,7 @@ export function useNextPrompt({
     : visibleSuggestion(state, { signature, draft, streaming, disabled });
   const dismiss = React.useCallback(() => {
     if (hasProvided) {
-      setDismissedProvided({ chat, text: provided?.trim() ?? "" });
+      setDismissedProvided((prev) => ({ ...prev, [chat ?? ""]: provided?.trim() ?? "" }));
       return;
     }
     if (!state) return;

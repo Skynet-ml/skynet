@@ -169,6 +169,18 @@ _FAKE = textwrap.dedent(
                 handle(command)
                 command = read()
             ok(command)
+        elif scenario == "steercompact":
+            delta("text_delta", "working")
+            steer = read()
+            end()
+            ok(steer)
+            # Pi compacts before the steer's run streams, so the settle probe must not end the turn.
+            probe = read()
+            ok(probe, {"sessionFile": SESSION, "isStreaming": False, "isCompacting": True})
+            send({"type": "agent_start"})
+            send({"type": "message_start", "message": {"role": "assistant"}})
+            delta("text_delta", "got " + steer["message"])
+            end()
         elif scenario == "steerlate":
             delta("text_delta", "working")
             steer = read()
@@ -675,6 +687,31 @@ async def test_a_steer_that_pi_reads_after_it_settled_runs_in_the_same_turn(tmp_
             events.append(event)
             if event == TextDelta("working"):
                 assert await session.steer("also this") is True
+        assert not session._unsolicited
+    finally:
+        await session.close()
+    assert events[-2:] == [TextDelta("got also this"), TurnCompleted("/sessions/new.jsonl")]
+
+
+async def test_a_settle_probe_while_pi_compacts_keeps_the_turn(tmp_path: Path, fake_pi: Path) -> None:
+    """A probe answer with ``isCompacting`` does not end the turn; the steer's run ends it (T3 settle probe).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+
+    async def run() -> None:
+        """Run the turn and steer it once Pi works."""
+        async for event in session.run_turn(_config(tmp_path, "steercompact"), "hi"):
+            events.append(event)
+            if event == TextDelta("working"):
+                assert await session.steer("also this") is True
+
+    try:
+        await asyncio.wait_for(run(), 10)
         assert not session._unsolicited
     finally:
         await session.close()
