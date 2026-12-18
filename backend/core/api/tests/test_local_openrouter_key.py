@@ -420,6 +420,40 @@ def test_custom_endpoint_pick_runs_on_its_saved_key(
         assert (routed.byok_provider, routed.extra["api_key"]) == ("openrouter", _FAKE_KEY)
 
 
+@pytest.mark.parametrize("groq_base", ["https://b.example/v1", "https://api.groq.com/openai/v1"])
+@pytest.mark.parametrize("groq_first", [False, True])
+def test_custom_endpoint_pick_skips_a_key_that_cannot_run_it(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, groq_base: str, groq_first: bool
+) -> None:
+    """Route a custom pick onto the OpenAI-slot endpoint, whatever other key has a URL.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check and the verify probe locally.
+        groq_base: The URL saved with the Groq key: a foreign one or Groq's own.
+        groq_first: Whether the Groq key is saved first.
+    """
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    store = SimpleNamespace(engine=_engine())
+    vault = byok_vault.ProviderKeyVault(engine=store.engine)
+    groq = ("groq", "sk-groq-FAKE000000000000000000000001", groq_base)
+    custom = ("openai", "sk-custom-FAKE0000000000000000000001", "https://a.example/v1")
+
+    vault.save_key(_USER, groq[0], groq[1], api_base=groq[2])
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+
+    vault.remove_key(_USER, "groq")
+    for provider, secret, base in (groq, custom) if groq_first else (custom, groq):
+        vault.save_key(_USER, provider, secret, api_base=base)
+    routed = model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert routed is not None
+    assert (routed.byok_provider, routed.extra["api_key"]) == ("openai", custom[1])
+    assert "https://a.example/v1" in (routed.base_url, routed.extra.get("api_base"))
+
+
 def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> None:
     """Send a BYOK call to OpenRouter, never to the configured managed gateway that would receive the key.
 

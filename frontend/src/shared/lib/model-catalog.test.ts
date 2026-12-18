@@ -25,7 +25,13 @@ registerHooks({
   },
 });
 
-const { getByokModelCatalog, getHostedByokModelCatalog, rankModels } = await import("./model-catalog.ts");
+const {
+  getByokModelCatalog,
+  getHostedByokModelCatalog,
+  invalidateByokModelCatalog,
+  onByokModelCatalogChange,
+  rankModels,
+} = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
   return {
@@ -185,6 +191,34 @@ test("the Mac's BYOK catalog keeps custom-endpoint models, which take no effort 
   try {
     assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5", "openai/silk-large"]);
   } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "__byokReplies");
+  }
+});
+
+test("a key change drops the cached BYOK catalog and tells each listener until it unsubscribes", async () => {
+  const reply = (slug: string) => ({
+    providers: [{ slug, label: slug, has_env_key: true }],
+    models: [model(`openai/${slug}-large`, { provider: slug, byok_provider: slug })],
+  });
+  Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply("first"), reply("second")] } });
+  let calls = 0;
+  const unsubscribe = onByokModelCatalogChange(() => {
+    calls += 1;
+  });
+  try {
+    invalidateByokModelCatalog();
+    assert.equal(calls, 1);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/first-large"]);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/first-large"]);
+    invalidateByokModelCatalog();
+    assert.equal(calls, 2);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/second-large"]);
+    unsubscribe();
+    invalidateByokModelCatalog();
+    assert.equal(calls, 2);
+  } finally {
+    unsubscribe();
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");
   }

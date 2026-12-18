@@ -160,10 +160,21 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
   return _byokReady;
 }
 
+const _byokListeners = new Set<() => void>();
+
+/** Call `listener` after each provider connection change; returns the unsubscribe. */
+export function onByokModelCatalogChange(listener: () => void): () => void {
+  _byokListeners.add(listener);
+  return () => {
+    _byokListeners.delete(listener);
+  };
+}
+
 /** Drop the account-scoped BYOK catalog after a provider connection changes. */
 export function invalidateByokModelCatalog(): void {
   _byokCache = null;
   _byokReady = null;
+  for (const listener of [..._byokListeners]) listener();
 }
 
 /** Synchronously inspect the cached BYOK catalog (null before its first fetch resolves). */

@@ -3,7 +3,11 @@
 import * as React from "react";
 import { fetchWithAuthRetry, getByokModels } from "@/shared/lib/api";
 import { tI18n } from "@/shared/lib/i18n";
-import { cachedHostedCatalog, getHostedModelCatalog } from "@/shared/lib/model-catalog";
+import {
+  cachedHostedCatalog,
+  getHostedModelCatalog,
+  onByokModelCatalogChange,
+} from "@/shared/lib/model-catalog";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CatalogModel } from "@/shared/types/api";
 import {
@@ -26,6 +30,12 @@ let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
 // The last custom-endpoint rows the local backend gave, for the same reason.
 let customRows: CatalogModel[] | null = null;
+// Counts the saved-key changes, so a list requested before a change is not kept.
+let customKeyChanges = 0;
+onByokModelCatalogChange(() => {
+  customRows = null;
+  customKeyChanges += 1;
+});
 
 /** Load the signed-in host CLI's models; empty when it is missing or signed out. */
 async function loadHostCliModels(): Promise<CatalogModel[]> {
@@ -41,8 +51,11 @@ async function loadHostCliModels(): Promise<CatalogModel[]> {
 
 /** Load the models of the custom endpoints saved on this Mac; empty when there are none. */
 async function loadCustomEndpointModels(): Promise<CatalogModel[]> {
-  customRows = customEndpointCatalog(await getByokModels("local"));
-  return customRows;
+  const changes = customKeyChanges;
+  const rows = customEndpointCatalog(await getByokModels("local"));
+  if (changes !== customKeyChanges) return loadCustomEndpointModels();
+  customRows = rows;
+  return rows;
 }
 
 /**
@@ -146,13 +159,18 @@ export function useLocalAgentMenuModels(
         setCliCaps(hostCliCaps);
       })
       .catch(() => undefined);
-    loadCustomEndpointModels()
-      .then((rows) => {
-        if (active) setCustomModels(rows);
-      })
-      .catch(() => undefined);
+    // After a key change a failed load leaves no rows, so a deleted key's models go.
+    const loadCustom = () =>
+      void loadCustomEndpointModels()
+        .catch(() => customRows)
+        .then((rows) => {
+          if (active) setCustomModels(rows);
+        });
+    loadCustom();
+    const unsubscribe = onByokModelCatalogChange(loadCustom);
     return () => {
       active = false;
+      unsubscribe();
     };
   }, [local, web]);
   React.useEffect(() => {

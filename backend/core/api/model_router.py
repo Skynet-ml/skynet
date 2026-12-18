@@ -13,7 +13,9 @@ import re
 from typing import get_args
 
 from ..billing.byok_bridge import byok_prefix_routable, provider_slug_for_model, resolve_byok_model_config
-from ..billing.byok_vault import ProviderKeyVault
+from ..billing.byok_upstreams import resolve_upstream
+from ..billing.byok_vault import ProviderKeyVault, ProviderKeyView
+from ..billing.operation_pricing import UnpricedOperationError
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..local.cli_catalog import RetiredEffort
@@ -297,6 +299,30 @@ def route_local_byok_model(
     return resolved
 
 
+def serves_custom_endpoint(view: ProviderKeyView) -> bool:
+    """Return whether a run can use a saved key's URL as a custom endpoint.
+
+    The catalog and the route share this rule, so the Mac app lists a model
+    only when its own key runs it. A run refuses a foreign URL on a provider
+    with a fixed endpoint, and that provider's own URL is not a custom one.
+
+    Args:
+        view: The saved key.
+
+    Returns:
+        ``True`` when the key's URL resolves to a custom endpoint.
+    """
+    if not view.api_base:
+        return False
+    try:
+        upstream = resolve_upstream(
+            {"name": "openai/custom", "byok_provider": view.provider, "base_url": view.api_base}
+        )
+    except UnpricedOperationError:
+        return False
+    return upstream.slug == "custom"
+
+
 def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault) -> ModelConfig | None:
     """Route a pick onto the caller's verified custom-endpoint key that serves it.
 
@@ -326,7 +352,7 @@ def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault)
         (
             key
             for key in vault.run_keys(username, verified_only=True, model=name)
-            if key.api_base and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+            if serves_custom_endpoint(key) and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
         ),
         None,
     )

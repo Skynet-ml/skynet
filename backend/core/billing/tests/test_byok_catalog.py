@@ -145,6 +145,37 @@ def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, m
     assert "private-secret" not in catalog.model_dump_json()
 
 
+@pytest.mark.parametrize("groq_base", ["https://b.example/v1", "https://api.groq.com/openai/v1"])
+@pytest.mark.parametrize("groq_first", [False, True])
+def test_mac_app_catalog_lists_only_endpoints_a_run_can_use(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch, groq_base: str, groq_first: bool
+) -> None:
+    """Only the OpenAI slot runs a custom URL, so a URL in another slot adds no Mac model.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+        groq_base: The URL saved with the Groq key: a foreign one or Groq's own.
+        groq_first: Whether the Groq key is saved first.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    keys = [("openai", "https://a.example/v1"), ("groq", groq_base)]
+    for provider, base in reversed(keys) if groq_first else keys:
+        _save_verified(vault, provider, f"sk-{provider}", api_base=base)
+    served = {"https://a.example/v1": ["a-model"], groq_base: ["b-model"]}
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch(
+            "core.api.routers.billing.discover_models_at_endpoint",
+            side_effect=lambda base, *_, **__: DiscoverModelsResponse(models=served[base], base_url=base),
+        ),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert [(m.value, m.byok_provider) for m in catalog.models] == [("openai/a-model", "openai")]
+    assert [p.slug for p in catalog.providers] == ["openai"]
+
+
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:

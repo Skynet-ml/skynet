@@ -51,6 +51,7 @@ from ..model_catalog import (
     probe_byok_provider_models,
     with_effort_controls,
 )
+from ..model_router import serves_custom_endpoint
 from .models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,8 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
         static = static_by_prefix.get(prefix, [])
         if view.api_base and listing is not None:
             provider_models = _custom_endpoint_models(view, list(listing))
-            custom_models.extend(provider_models)
+            if serves_custom_endpoint(view):
+                custom_models.extend(provider_models)
         elif listing is not None:
             provider_models = narrow_models_to_served(prefix, static, listing, byok_provider=view.provider)
         else:
@@ -249,7 +251,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
                     has_env_key=True,
                 )
             )
-            if listing is not None:
+            if listing is not None and serves_custom_endpoint(view):
                 custom_providers.append(providers[-1])
         elif prefix in static_providers:
             providers.append(static_providers[prefix].model_copy(update={"has_env_key": True}))
