@@ -147,7 +147,7 @@ export function UserInputCard({
                 ·
               </span>
               <span dir="auto" className="min-w-0 flex-1 truncate text-muted-foreground/80">
-                {question.question}
+                {question.question || msg("agent.input.choose")}
               </span>
             </>
           )}
@@ -179,7 +179,7 @@ export function UserInputCard({
       {!collapsed && (
         <div key={index} className="flex flex-col gap-1.5 ps-5.5 pe-4 pb-2 wrap-anywhere">
           <p id={questionId} dir="auto" className="whitespace-pre-wrap pt-0.5 text-sm text-foreground/85">
-            {question.question}
+            {question.question || msg("agent.input.choose")}
           </p>
           <div role="group" aria-labelledby={questionId} className="-ms-1.5">
             {question.options.map((option, i) => {

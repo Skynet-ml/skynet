@@ -79,13 +79,13 @@ function fileChanges(value: unknown): FileChange[] {
   });
 }
 
-/** The questions of a `user_input_request`; a question without an id or text drops out. */
+/** The questions of a `user_input_request`; a question without an id drops out, one without text keeps "". */
 function inputQuestions(value: unknown): UserInputQuestion[] {
   return list(value).flatMap((raw) => {
     const item = record(raw);
     const id = text(item.id);
-    const question = text(item.question);
-    if (!id || !question) return [];
+    const question = text(item.question) ?? "";
+    if (!id) return [];
     const options = list(item.options).flatMap((opt) => {
       const o = record(opt);
       const label = text(o.label);

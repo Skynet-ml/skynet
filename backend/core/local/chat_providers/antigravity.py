@@ -318,8 +318,8 @@ def user_question(params: dict[str, Any], options: list[Any]) -> InputForm | Non
     ]
     question = InputQuestion(
         call_id,
-        str(tool_call.get("title") or "").strip() or "Choose an option.",
-        "Question",
+        str(tool_call.get("title") or "").strip(),
+        "",
         tuple(InputOption(label, label) for label in labels),
     )
 

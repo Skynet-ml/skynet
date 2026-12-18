@@ -626,7 +626,7 @@ async def test_question_round_trip_and_steer(fake_opencode: Path, tmp_path: Path
                     (InputOption("pg", "Postgres"), InputOption("lite", "lite")),
                     True,
                 ),
-                InputQuestion("question-1", "Question 2", "Question 2"),
+                InputQuestion("question-1", "", ""),
             ),
         )
     ]

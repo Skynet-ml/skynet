@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 import { Copy, DotsThree, DownloadSimple } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -49,7 +50,7 @@ export function ProposedPlanCard({
   children?: React.ReactNode;
 }) {
   const [expanded, setExpanded] = React.useState(false);
-  const { copied, copy } = useCopyToClipboard();
+  const { copy } = useCopyToClipboard();
   const title = proposedPlanTitle(planMarkdown) ?? msg("agent.plan.proposed");
   const canCollapse = canCollapsePlan(planMarkdown);
   const collapsed = canCollapse && !expanded;
@@ -77,9 +78,14 @@ export function ProposedPlanCard({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={() => void copy(contents)}>
+            {/* The menu closes on select, so the copy confirms with a toast, as T3 Code does. */}
+            <DropdownMenuItem
+              onSelect={() =>
+                void copy(contents).then((ok) => ok && toast.success(msg("agent.plan.copied")))
+              }
+            >
               <Copy className="size-4" aria-hidden="true" />
-              {copied ? msg("agent.plan.copied") : msg("agent.plan.copy")}
+              {msg("agent.plan.copy")}
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => downloadPlan(proposedPlanFilename(planMarkdown), contents)}

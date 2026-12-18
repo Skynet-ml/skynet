@@ -647,8 +647,8 @@ def question(dialog_id: str, method: str, title: str, event: dict[str, Any]) -> 
         (text for text in (event.get("message"), event.get("placeholder")) if isinstance(text, str) and text.strip()),
         None,
     )
-    question_title = title if title.strip() else "Question"
-    header = "Question" if detail is None else question_title
+    question_title = title.strip()
+    header = "" if detail is None else question_title
     return InputQuestion(dialog_id, detail or question_title, header, tuple(options)), values
 
 
@@ -816,7 +816,7 @@ def rpiv_question(
             option_lines = tuple(lines[:-1])
             follow_up = prefix + text + "\n\n" + "\n".join(option_lines) + "\n\n"
             route = CustomAnswerRoute(option_lines, lines[-1], follow_up)
-            question = InputQuestion(dialog_id, body.strip(), (header or "").strip() or "Question", tuple(choices))
+            question = InputQuestion(dialog_id, body.strip(), (header or "").strip(), tuple(choices))
             return question, values, route
     return None
 

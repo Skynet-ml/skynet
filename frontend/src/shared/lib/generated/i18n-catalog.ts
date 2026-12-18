@@ -1671,7 +1671,7 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "admin.quota_save_failed": "Failed to save quota override.",
   "admin.user_not_found": "No account found for '{email}'.",
   "agent.approval.unknown_call_id": "No pending approval for the given call_id.",
-  "agent.cli.rollback_unavailable": "This provider does not support reverting conversation history. Start a new thread instead.",
+  "agent.cli.rollback_unavailable": "This provider does not support reverting conversation history. Start a new chat instead.",
   "agent.media.changed": "A file changed while the chat was saving. Try again.",
   "agent.status.tool_end": "Tool finished.",
   "agent.status.tool_start": "Agent invoking tool…",

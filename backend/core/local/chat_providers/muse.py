@@ -392,7 +392,7 @@ def question(params: dict[str, Any]) -> UserInputRequested:
             InputQuestion(
                 str(raw.get("id")),
                 str(raw.get("question") or ""),
-                str(raw.get("header") or "Question"),
+                str(raw.get("header") or ""),
                 options,
                 (raw.get("selection") or {}).get("mode") == "multiple",
             )

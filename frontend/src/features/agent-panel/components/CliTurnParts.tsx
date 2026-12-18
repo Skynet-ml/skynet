@@ -157,7 +157,7 @@ function TodoListCard({ todos }: { todos: TodoList }) {
         </button>
       </div>
       {expanded && todos.explanation.trim() && (
-        <p className="px-2.5 pt-1 text-xs text-muted-foreground">{todos.explanation}</p>
+        <p dir="auto" className="px-2.5 pt-1 text-xs text-muted-foreground">{todos.explanation}</p>
       )}
       <ol className="flex max-h-48 flex-col overflow-y-auto text-xs">
         {!expanded && !current && <li className="px-2.5 py-1 text-muted-foreground/60">{msg("agent.cli.todos_all_done")}</li>}

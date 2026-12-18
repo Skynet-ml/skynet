@@ -2657,6 +2657,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             .all()
                         )
                         keep = kept_session_index(kept, not steers <= {m.id for m in kept})
+                        # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn: the
+                        # refusal rolls back this transaction. The claim checked the caller's access, so the chat id
+                        # names the caller's own chat folder.
+                        if req.conversation_id and rollback_refused(
+                            req.model, local_workspace(req.conversation_id) / CLI_SESSION_FILE, keep
+                        ):
+                            raise DomainError("agent.cli.rollback_unavailable", status=422)
                     user_message_id = _persist_user_turn(
                         job_store,
                         cid,
@@ -2700,17 +2707,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # An editor's turn gets no tool that reaches the owner's command box, repository binding, folder,
             # files, saved secrets or connectors: the chat's runner is keyed by the chat, not by the caller.
             guest = owner != current_user.username
-            # T3's CommandPolicy.ensureRollback refuses before the edit deletes any stored turn. The claim
-            # checked the caller's access, so the chat id names the caller's own chat folder.
-            if (
-                _rewinds(req)
-                and req.persist
-                and req.conversation_id
-                and await asyncio.to_thread(
-                    rollback_refused, req.model, local_workspace(req.conversation_id) / CLI_SESSION_FILE
-                )
-            ):
-                raise DomainError("agent.cli.rollback_unavailable", status=422)
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
             model_config = await _turn_model_config(

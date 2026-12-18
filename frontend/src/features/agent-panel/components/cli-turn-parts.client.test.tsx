@@ -484,3 +484,36 @@ void test("a CLI question card takes the page's direction, so a collapsed card k
   assert.equal(card.hasAttribute("dir"), false);
   await view.unmount();
 });
+
+void test("the to-do explanation takes the direction of its own text", async () => {
+  const view = await mount(
+    <parts.CliTurnParts
+      message={{
+        role: "assistant",
+        content: "",
+        todos: { explanation: "Tests first", steps: [{ step: "Read", status: "in_progress" }] },
+      }}
+    />,
+  );
+  await click(view.container.querySelector("button[aria-expanded]"));
+  const explanation = [...view.container.querySelectorAll("p")].find((p) => p.textContent === "Tests first");
+  assert.equal(explanation?.getAttribute("dir"), "auto");
+  await view.unmount();
+});
+
+void test("a CLI question with no header or text is worded in the viewer's language", async () => {
+  const view = await mount(
+    <UserInputCard
+      request={{ requestId: "r", questions: [{ id: "q", question: "", header: "", options: [], multiSelect: false }] }}
+      answers={[{ picks: [], other: "" }]}
+      step={0}
+      onChange={() => {}}
+      onSubmit={() => {}}
+      onDecline={() => {}}
+    />,
+  );
+  const text = view.container.textContent ?? "";
+  assert.match(text, /The CLI asks/);
+  assert.match(text, /Choose an answer/);
+  await view.unmount();
+});

@@ -709,7 +709,7 @@ async def test_user_input(fake_cli: Path, tmp_path: Path) -> None:
                 InputOption(label="Mongo", description="Mongo"),
             ),
         ),
-        InputQuestion(id="Extras?", question="Extras?", header="Question 2", multi_select=True),
+        InputQuestion(id="Extras?", question="Extras?", header="", multi_select=True),
     )
     answer = _log(fake_cli, "answer")[0]
     assert answer["behavior"] == "allow"
@@ -1011,3 +1011,11 @@ def test_an_mcp_tool_name_splits_into_its_server_and_tool(name: str, identity: t
         identity: The expected server and tool.
     """
     assert mcp_name(name) == identity
+
+
+async def test_an_effort_claude_does_not_take_is_left_out(fake_cli: Path, tmp_path: Path) -> None:
+    """A saved effort that ``claude --effort`` does not name, such as ``ultracode``, is not sent."""
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text", options=TurnOptions(effort="ultracode")))
+    await session.close()
+    assert "--effort" not in _log(fake_cli, "argv")[0]

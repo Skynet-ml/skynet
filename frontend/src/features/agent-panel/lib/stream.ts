@@ -391,7 +391,8 @@ export async function submitUserInput(
         body: JSON.stringify({ call_id: requestId, answers }),
       },
     );
-    return res.ok;
+    // 404: the CLI no longer waits for the answer, so the card must not come back.
+    return res.ok || res.status === 404;
   } catch {
     return false;
   }

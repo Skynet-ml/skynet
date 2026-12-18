@@ -786,10 +786,10 @@ def test_subagent_failure_and_cancel_detection() -> None:
 
 _QUESTIONS = (
     InputQuestion("color", "Pick one", "Color", (InputOption("Red", "Red"), InputOption("Green", "Leafy"))),
-    InputQuestion("count", "How many?", "Question 2"),
-    InputQuestion("tags", "Pick one", "Question 3", (InputOption("a", "a"), InputOption("b", "b")), True),
-    InputQuestion("ok", "Pick one", "Question 4", (InputOption("true", "Yes"), InputOption("false", "No"))),
-    InputQuestion("size", "Pick one", "Question 5", (InputOption("s", "s"), InputOption("m", "m"))),
+    InputQuestion("count", "How many?", ""),
+    InputQuestion("tags", "Pick one", "", (InputOption("a", "a"), InputOption("b", "b")), True),
+    InputQuestion("ok", "Pick one", "", (InputOption("true", "Yes"), InputOption("false", "No"))),
+    InputQuestion("size", "Pick one", "", (InputOption("s", "s"), InputOption("m", "m"))),
 )
 
 

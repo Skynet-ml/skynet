@@ -526,11 +526,7 @@ async def test_dialogs_become_questions_and_notices(tmp_path: Path, fake_pi: Pat
         Notice("warning", "hello"),
         UserInputRequested(
             "s1",
-            (
-                InputQuestion(
-                    "s1", "Pick", "Question", (InputOption("a", "a"), InputOption("Empty value", "Empty value"))
-                ),
-            ),
+            (InputQuestion("s1", "Pick", "", (InputOption("a", "a"), InputOption("Empty value", "Empty value"))),),
         ),
         UserInputRequested(
             "i1",
@@ -903,7 +899,7 @@ def test_rpiv_option_answers_with_its_line() -> None:
     found = pi.rpiv_question("s1", "Go?", event, args)
     assert found is not None
     asked, values, route = found
-    assert asked == InputQuestion("s1", "Go?", "Question", (InputOption("Yes", "do it"),))
+    assert asked == InputQuestion("s1", "Go?", "", (InputOption("Yes", "do it"),))
     assert values == {"Yes": "1. Yes \u2014 do it"}
     assert route == pi.CustomAnswerRoute(("1. Yes \u2014 do it",), "Type something.", "Go?\n\n1. Yes \u2014 do it\n\n")
     assert pi.rpiv_question("s1", "Stop?", event, args) is None

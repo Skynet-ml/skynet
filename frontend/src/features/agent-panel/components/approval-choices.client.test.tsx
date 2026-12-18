@@ -360,3 +360,9 @@ void test("a local CLI's approval shows only the answers the CLI offers", async 
   assert.deepEqual(calls, [[false]]);
   await React.act(async () => root.unmount());
 });
+
+void test("a local CLI's approval with no title is named by its kind", async () => {
+  const { container, root } = await mount({ tool: "cli_tool", kind: "command", detail: "npm test" });
+  assert.match(container.textContent ?? "", /Run a command/);
+  await React.act(async () => root.unmount());
+});

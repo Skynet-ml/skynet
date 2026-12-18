@@ -1301,7 +1301,7 @@ async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
     assert events[0] == UserInputRequested(
         "elic-1",
         (
-            InputQuestion("color", "Pick", "Question 1", (InputOption("red"), InputOption("blue"))),
+            InputQuestion("color", "Pick", "", (InputOption("red"), InputOption("blue"))),
             InputQuestion("count", "Pick", "Count"),
         ),
     )

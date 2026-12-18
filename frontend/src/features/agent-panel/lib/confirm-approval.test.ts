@@ -28,7 +28,7 @@ registerHooks({
 
 const bodies: unknown[] = [];
 (globalThis as { confirmTestBodies?: unknown[] }).confirmTestBodies = bodies;
-const { confirmGeneralistApproval, stopCliSubagent } = await import("./stream.ts");
+const { confirmGeneralistApproval, stopCliSubagent, submitUserInput } = await import("./stream.ts");
 
 void test("the confirm sends the chat scope and the note only when they are set", async () => {
   assert.equal(await confirmGeneralistApproval("a", true), true);
@@ -51,4 +51,16 @@ void test("a subagent stop fails only when the CLI did not confirm it", async ()
   assert.equal(await stop(404), true);
   assert.equal(await stop(409), false);
   assert.equal(await stop(500), false);
+});
+
+void test("an answer to a question the CLI no longer waits for does not bring the card back", async () => {
+  const answer = async (status: number) => {
+    (globalThis as { confirmTestStatus?: number }).confirmTestStatus = status;
+    return submitUserInput("q1", { a: ["yes"] });
+  };
+  assert.equal(await answer(200), true);
+  // The question timed out or another window answered it: the card stays closed.
+  assert.equal(await answer(404), true);
+  assert.equal(await answer(500), false);
+  (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
 });

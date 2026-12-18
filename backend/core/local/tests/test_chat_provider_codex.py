@@ -776,7 +776,7 @@ async def test_permissions_and_network_prompts(tmp_path: Path, fake_codex: Path)
 
 
 async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
-    """Questions get T3's defaults; answers go back under Codex's own question ids."""
+    """Questions with no header or text leave the panel to word them; answers go back under Codex's own question ids."""
     session = codex.CodexChatSession(str(fake_codex))
     events = []
     try:
@@ -790,8 +790,8 @@ async def test_user_input_round_trip(tmp_path: Path, fake_codex: Path) -> None:
     assert events[0] == UserInputRequested(
         "300",
         (
-            InputQuestion("q1", "Pick one", "Question", (InputOption("A", "A"), InputOption("Option 2", "second"))),
-            InputQuestion("question-2", "Choose an answer.", "Name"),
+            InputQuestion("q1", "Pick one", "", (InputOption("A", "A"), InputOption("Option 2", "second"))),
+            InputQuestion("question-2", "", "Name"),
         ),
     )
     assert isinstance(events[1], TextDelta)
@@ -964,3 +964,14 @@ def test_a_codex_elicitation_names_the_mcp_tool_only_from_codex_metadata(
         identity: The expected server and tool.
     """
     assert codex._elicitation_tool(params) == identity
+
+
+async def test_an_effort_codex_does_not_take_is_left_out(tmp_path: Path, fake_codex: Path) -> None:
+    """A saved effort that Codex does not name, such as ``ultracode``, is not sent."""
+    session = codex.CodexChatSession(str(fake_codex))
+    try:
+        await _run(session, _config(tmp_path, "text", options=TurnOptions(effort="ultracode")))
+    finally:
+        await session.close()
+    turn = _sent(tmp_path, "turn/start")
+    assert "effort" not in turn

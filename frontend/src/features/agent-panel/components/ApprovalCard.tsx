@@ -90,6 +90,15 @@ const OFFER_ROWS: Record<ApprovalOffer, Option> = {
   cancel: "cancel",
 };
 
+// A local CLI that sends no title gets one by its kind, in the viewer's language.
+const KIND_TITLES: Record<ApprovalKind, () => string> = {
+  command: () => msg("agent.approval.kind.command"),
+  file_change: () => msg("agent.approval.kind.file_change"),
+  file_read: () => msg("agent.approval.kind.file_read"),
+  mcp_tool: () => msg("agent.approval.kind.mcp_tool"),
+  other: () => msg("agent.approval.kind.other"),
+};
+
 const KIND_ICONS: Partial<Record<ApprovalKind, ApprovalShellIcon>> = {
   command: TerminalWindow,
   file_change: PencilSimple,
@@ -117,7 +126,7 @@ function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalC
   return (
     <ApprovalShell
       icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
-      title={payload.title || meta.title}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : meta.title)}
       entries={entries}
       styles={SEVERITY_STYLES[severity]}
       className={className}

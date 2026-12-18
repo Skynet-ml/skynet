@@ -740,8 +740,8 @@ class OpenCodeSession:
             asked.append(
                 InputQuestion(
                     question_id(index, question),
-                    str(question.get("question") or "").strip() or header or f"Question {index + 1}",
-                    header or f"Question {index + 1}",
+                    str(question.get("question") or "").strip() or header,
+                    header,
                     options,
                     bool(question.get("multiple")),
                 )

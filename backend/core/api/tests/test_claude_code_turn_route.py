@@ -554,3 +554,59 @@ def test_a_turn_on_another_model_drops_the_chats_cli_session(
     assert client.post("/optimizations/generalist-agent", json={**hosted, "conversation_id": cid}).status_code == 200
     assert len(seen) == 2
     assert not session_file.exists()
+
+
+def test_a_muse_retry_that_drops_no_session_turn_runs(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Muse retry of a send that was never stored keeps every session turn, so it runs; a regenerate is refused.
+
+    Args:
+        client: The test client.
+        tmp_path: Holds the chat folders.
+        monkeypatch: Turns the Mac app mode on and records the turn.
+    """
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod.settings, "local_state_dir", str(tmp_path))
+    seen: list[dict[str, Any]] = []
+
+    async def fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the turn, store its session index and answer.
+
+        Args:
+            **kwargs: The turn's arguments.
+
+        Yields:
+            The turn's events.
+        """
+        seen.append(kwargs)
+        yield {"event": "cli_session", "data": {"session": "k", "turns": len(seen)}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "muse/m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", fake_turn)
+    body = {"user_message": "first", "chat_history": [], "wizard_state": {}, "model": "muse/m"}
+    first = client.post("/optimizations/generalist-agent", json=body)
+    cid = json.loads(first.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    session_file = agent_mod.local_workspace(cid) / CLI_SESSION_FILE
+    session_file.parent.mkdir(parents=True, exist_ok=True)
+    session_file.write_text(
+        json.dumps({"provider": "muse", "cwd": "/repo", "resume_id": "m-1", "session": "k", "turns": 1}),
+        encoding="utf-8",
+    )
+    retry = client.post(
+        "/optimizations/generalist-agent",
+        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True, "rollback_turns": 1},
+    )
+    assert retry.status_code == 200, retry.text
+    assert len(seen) == 2
+    # The session now holds the retried turn, so a regenerate would drop it.
+    session_file.write_text(
+        json.dumps({"provider": "muse", "cwd": "/repo", "resume_id": "m-1", "session": "k", "turns": 2}),
+        encoding="utf-8",
+    )
+    regenerate = client.post(
+        "/optimizations/generalist-agent",
+        json={**body, "conversation_id": cid, "user_message": "second", "regenerate": True, "rollback_turns": 1},
+    )
+    assert regenerate.status_code == 422
+    assert len(seen) == 2

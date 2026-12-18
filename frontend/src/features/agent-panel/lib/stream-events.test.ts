@@ -410,6 +410,21 @@ test("pending_approval keeps the CLI's known options and drops an empty list", (
   ]);
 });
 
+test("user_input_request keeps a question with no text, so the panel words it", () => {
+  const calls = dispatch([
+    ["user_input_request", { request_id: "r9", questions: [{ id: "q1", question: "", header: "" }] }],
+  ]);
+  assert.deepEqual(calls, [
+    [
+      "userInputRequest",
+      {
+        requestId: "r9",
+        questions: [{ id: "q1", question: "", header: "", options: [], multiSelect: false }],
+      },
+    ],
+  ]);
+});
+
 test("user_input_request keeps valid questions and drops empty requests", () => {
   const calls = dispatch([
     [
@@ -427,7 +442,7 @@ test("user_input_request keeps valid questions and drops empty requests", () => 
             ],
             multi_select: true,
           },
-          { id: "q2" },
+          { question: "no id" },
         ],
       },
     ],

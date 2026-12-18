@@ -907,20 +907,19 @@ def _is_choice_schema(schema: dict[str, Any]) -> bool:
     return schema.get("type") == "array" or any(key in schema for key in ("oneOf", "anyOf", "enum"))
 
 
-def _form_field(key: str, schema: dict[str, Any], number: int, message: str, required: bool) -> _FormField | None:
+def _form_field(key: str, schema: dict[str, Any], message: str, required: bool) -> _FormField | None:
     """Parse one elicitation field (T3 ``parseField``).
 
     Args:
         key: The field id.
         schema: The field schema.
-        number: The question's number, from 1.
         message: The elicitation message.
         required: Whether the form requires the field.
 
     Returns:
         The field, or ``None`` when its type is not supported.
     """
-    header = str(schema.get("title") or "").strip() or f"Question {number}"
+    header = str(schema.get("title") or "").strip()
     question = str(schema.get("description") or "").strip() or message or header
     field_type, values = schema.get("type"), {}
     kind: Literal["text", "choice", "multi", "boolean", "number", "integer"]
@@ -1054,7 +1053,7 @@ def elicitation_form(params: dict[str, Any]) -> InputForm | None:
     for key, value in properties.items():
         if key in companions.values():
             continue
-        field = _form_field(key, value, len(fields) + 1, message, key in required)
+        field = _form_field(key, value, message, key in required)
         if field is None:
             return None
         fields.append(replace(field, companion=companions.get(key)))

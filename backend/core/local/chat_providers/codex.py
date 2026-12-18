@@ -101,6 +101,8 @@ _LEGACY_DECISIONS: dict[ApprovalDecision, Any] = {
     ApprovalDecision.CANCEL: "abort",
 }
 # T3's isProviderSendTurnSupportedImageMimeType: the images Codex takes inline.
+# Codex's ``ReasoningEffort`` values; a retired Skynet level such as ``ultracode`` is left out.
+_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
 _NATIVE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
 # T3's MAX_THREAD_GOAL_OBJECTIVE_CHARS.
 _MAX_GOAL_CHARS = 4000
@@ -532,8 +534,8 @@ def _questions(questions: list[Any]) -> tuple[tuple[InputQuestion, ...], dict[st
         parsed.append(
             InputQuestion(
                 question_id,
-                str(question.get("question") or "").strip() or "Choose an answer.",
-                str(question.get("header") or "").strip() or "Question",
+                str(question.get("question") or "").strip(),
+                str(question.get("header") or "").strip(),
                 options,
             )
         )
@@ -1327,18 +1329,18 @@ class CodexChatSession:
                 await self._answer(rpc_id, {"decision": "accept"})
                 return
             detail = _command_prompt(params)
-            await self._ask(rpc_id, method, params, "command", "Run a command", detail, reason, "command")
+            await self._ask(rpc_id, method, params, "command", "", detail, reason, "command")
         elif method in ("item/fileChange/requestApproval", "applyPatchApproval"):
             kinds = self._file_kinds.get(str(params.get("itemId")))
             legacy = params.get("fileChanges")
             kinds = kinds if kinds is not None else legacy if isinstance(legacy, dict) else {}
             detail = _file_change_prompt(kinds, str(params.get("grantRoot") or ""))
-            await self._ask(rpc_id, method, params, "file_change", "Change files", detail, reason, "file_change")
+            await self._ask(rpc_id, method, params, "file_change", "", detail, reason, "file_change")
         elif method == "item/permissions/requestApproval":
             permissions = params.get("permissions") or {}
             kind = _permissions_kind(permissions)
             detail = _permissions_prompt(permissions)
-            await self._ask(rpc_id, method, params, kind, "Grant permissions", detail, reason, None)
+            await self._ask(rpc_id, method, params, kind, "", detail, reason, None)
         elif method == "mcpServer/elicitation/request":
             acceptance = elicitation_response(params, ApprovalDecision.ACCEPT)
             if acceptance["action"] != "accept":
@@ -1514,7 +1516,7 @@ class CodexChatSession:
         Returns:
             The params.
         """
-        effort = config.options.effort
+        effort = config.options.effort if config.options.effort in _EFFORTS else None
         tier = config.options.service_tier or ("fast" if config.options.fast_mode else None)
         return {
             "threadId": self._thread_id,

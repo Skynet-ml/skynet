@@ -943,3 +943,44 @@ async def test_a_forget_waits_for_a_stopping_turn_of_the_chat(monkeypatch: pytes
     await asyncio.gather(*forgets)
     assert forgets
     assert not state.exists()
+
+
+async def test_a_turn_that_crashes_forgets_the_chats_cli_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A turn that ends with an unexpected error leaves no session, so the next turn replays the chat."""
+    state = tmp_path / "cli-session.json"
+
+    async def script(_config: Any, _provider: Any) -> AsyncIterator[Any]:
+        """Finish the turn with a session.
+
+        Args:
+            _config: The turn's config.
+            _provider: The fake provider.
+
+        Yields:
+            The turn's events.
+        """
+        yield TextDelta("ok")
+        yield TurnCompleted(resume_id="s-1", stop_reason="end_turn")
+
+    _install(monkeypatch, script)
+    await _turn(_program(), tmp_path, [])
+    assert json.loads(state.read_text())["resume_id"] == "s-1"
+
+    async def crash(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail as an unexpected error in the turn's stream does.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("the stream broke")
+
+    monkeypatch.setattr(cli_turn, "_stream_turn", crash)
+    with pytest.raises(BaseException, match=r"stream broke|unhandled errors"):
+        await _turn(_program(), tmp_path, [])
+    assert not state.exists() or json.loads(state.read_text()).get("resume_id") is None

@@ -596,7 +596,7 @@ async def test_question_round_trip(
         "u1",
         (
             InputQuestion("q1", "Which?", "Pick", (InputOption("A", "first"), InputOption("B", "B"))),
-            InputQuestion("q2", "Tags?", "Question", (InputOption("x", "x"), InputOption("y", "y")), True),
+            InputQuestion("q2", "Tags?", "", (InputOption("x", "x"), InputOption("y", "y")), True),
         ),
     )
     assert isinstance(events[-1], TurnCompleted)

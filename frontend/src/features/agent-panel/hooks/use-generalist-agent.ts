@@ -714,7 +714,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
   // One SSE batch is about 100 ms of output, so each chunk is one state update.
   const appendToolOutput = React.useCallback(
-    (key: string, id: string, chunk: string, skipped: boolean) => {
+    (key: string, id: string, chunk: string, skipped: boolean, replace = 0) => {
       patchMessages(key, (prev) => {
         const last = prev[prev.length - 1];
         if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
@@ -723,7 +723,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           if (t.id !== id || t.status !== "running") return t;
           changed = true;
           const live = typeof t.payload?.liveOutput === "string" ? t.payload.liveOutput : "";
-          return { ...t, payload: { ...(t.payload ?? {}), liveOutput: tailOutput(live, chunk, skipped) } };
+          const liveOutput = tailOutput(cutTail(live, replace), chunk, skipped);
+          return { ...t, payload: { ...(t.payload ?? {}), liveOutput } };
         });
         if (!changed) return prev;
         const next = prev.slice();
@@ -1183,12 +1184,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             onMessagePatch: (chunk, meta) => {
               if (ended()) return;
               // A subagent's text streams into its call's card, not the reply.
+              const replace = meta?.replace ?? 0;
               if (meta?.parentId) {
-                appendToolOutput(key, meta.parentId, chunk, false);
+                appendToolOutput(key, meta.parentId, chunk, false, replace);
                 return;
               }
               // Commentary is the CLI's progress text; it stays apart from the answer.
-              const replace = meta?.replace ?? 0;
               if (meta?.phase === "commentary") {
                 patchLast((last) => ({
                   ...last,
@@ -1633,8 +1634,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Re-run the most recent user turn (used by the error-banner retry button
   // and by the end-of-conversation regenerate action). Truncates back to the
   // user message so we don't re-feed a failed assistant turn into history.
-  // A failed turn leaves no CLI session to take back turns from, so a CLI with no rollback
-  // (Muse) retries too; the server refuses only when a session holds the turn.
+  // A CLI with no rollback (Muse) retries too: the server refuses only when the retry
+  // drops a turn that the chat's CLI session holds.
   const retry = React.useCallback(() => {
     const key = activeKeyRef.current;
     const current = sessionsRef.current.get(key)?.messages ?? [];

@@ -321,7 +321,7 @@ def user_input_questions(tool_input: Any) -> tuple[InputQuestion, ...]:
     """
     raw = tool_input.get("questions") if isinstance(tool_input, dict) else None
     questions: list[InputQuestion] = []
-    for index, item in enumerate(raw if isinstance(raw, list) else []):
+    for item in raw if isinstance(raw, list) else []:
         if not isinstance(item, dict):
             continue
         text = item["question"].strip() if isinstance(item.get("question"), str) else ""
@@ -341,7 +341,7 @@ def user_input_questions(tool_input: Any) -> tuple[InputQuestion, ...]:
             InputQuestion(
                 id=text,
                 question=text,
-                header=header.strip() if isinstance(header, str) and header.strip() else f"Question {index + 1}",
+                header=header.strip() if isinstance(header, str) else "",
                 options=tuple(options),
                 multi_select=item.get("multiSelect") is True,
             )
@@ -880,7 +880,7 @@ def claude_argv(
         "stream-json",
         # T3 requests summarized adaptive thinking unless the user turned thinking off.
         *(["--thinking=adaptive", "--thinking-display", "summarized"] if config.options.thinking is not False else []),
-        *(["--effort", config.options.effort] if config.options.effort else []),
+        *(["--effort", config.options.effort] if config.options.effort in _EFFORTS else []),
         *(["--settings", json.dumps(settings)] if settings else []),
         *(["--model", config.model] if config.model else []),
         "--permission-prompt-tool=stdio",

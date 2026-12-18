@@ -685,7 +685,7 @@ def parse_form(schema: Any, message: str, allow_other: bool = False) -> Elicitat
             InputQuestion(
                 field_id,
                 _nonblank(prop.get("description")) or message,
-                _nonblank(prop.get("title")) or f"Question {len(questions) + 1}",
+                _nonblank(prop.get("title")) or "",
                 tuple(InputOption(label, description) for label, description, _ in options),
                 fields[field_id].kind == "multi",
             )
