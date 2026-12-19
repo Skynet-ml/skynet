@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { UiElement, UiTag } from "./ui-block";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -33,6 +34,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
+const { UiButton, UiFormScope, UiTextField } = await import("./ui-controls");
 
 after(() => dom.window.close());
 
@@ -115,6 +117,38 @@ void test("a form button stays off until the form closes, and while the chat is 
   await view.update('<form><input label="a"/><button>Go</button></form>', false, true);
   assert.equal(buttonByText(view.container, "Go").disabled, true);
   await view.unmount();
+});
+
+void test("a form button stays off while no field of its form is mounted", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const element = (tag: UiTag, props: Record<string, string> = {}, text = ""): UiElement => ({
+    kind: "element",
+    tag,
+    props,
+    children: text ? [{ kind: "text", text }] : [],
+    closed: true,
+  });
+  const draw = (field: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+          <UiFormScope node={element("form")}>
+            {field && <UiTextField node={element("input", { label: "a" })} />}
+            <UiButton node={element("button", {}, "Do X")} />
+          </UiFormScope>
+        </UiActionsContext.Provider>,
+      ),
+    );
+  await draw(false);
+  assert.equal(buttonByText(container, "Do X").disabled, true);
+  await draw(true);
+  assert.equal(buttonByText(container, "Do X").disabled, false);
+  await draw(false);
+  assert.equal(buttonByText(container, "Do X").disabled, true);
+  await React.act(async () => root.unmount());
+  container.remove();
 });
 
 void test("a field keeps what the user typed while the block streams on", async () => {
@@ -287,9 +321,39 @@ void test("a form sends the start values that value and defaultChecked set", asy
 
 void test("a disabled or loading button sends nothing", async () => {
   const view = await mount(
-    "<form><button disabled>Go</button><button loading>Wait</button></form>",
+    "<form><input label=a /><button disabled>Go</button><button loading>Wait</button></form>",
   );
   assert.equal(buttonByText(view.container, "Go").disabled, true);
   assert.equal(buttonByText(view.container, "Wait").disabled, true);
+  await view.unmount();
+});
+
+void test("a nested form keeps its buttons when an outer form has a field", async () => {
+  const view = await mount('<form><input label="Name"/><form><button>Send</button></form></form>');
+  assert.ok(buttonByText(view.container, "Send"));
+  await view.unmount();
+});
+
+void test("a grid or a lone grid item that held only dropped buttons draws nothing", async () => {
+  for (const source of [
+    "<grid><grid-item><button>Next</button></grid-item><grid-item><button>Back</button></grid-item></grid>",
+    "<grid><box><button>Next</button></box></grid>",
+    "<grid-item><button>Next</button></grid-item>",
+  ]) {
+    const view = await mount(source);
+    assert.equal(view.container.innerHTML, "", source);
+    await view.unmount();
+  }
+});
+
+void test("a grid with one real cell keeps its emptied cells in place", async () => {
+  const view = await mount(
+    "<grid><grid-item><button>Next</button></grid-item><grid-item>b</grid-item><grid-item><button>Back</button></grid-item></grid>",
+  );
+  const grids = [...view.container.querySelectorAll("*")].filter(
+    (el) => el.children.length === 3 && el.textContent === "b",
+  );
+  assert.equal(grids.length, 1);
+  assert.equal(view.container.querySelectorAll("button").length, 0);
   await view.unmount();
 });

@@ -99,30 +99,44 @@ are more specific than a rule here, follow them: they know your situation.
   `{"x"}` shows x and `{/* note */}` shows nothing. `key="id"` keeps an
   element's state while the block streams. Every prop is optional.
 - Layout: `<card>`, `<col>`, `<row>`, `<box direction>` (row or col),
-  `<grid columns>` with `<grid-item span rowSpan>`, and `<form>`. They
-  take gap, rowGap, columnGap, padding, align (start, center, end,
-  stretch or baseline), justify (start, center, end, between, around or
-  evenly), wrap, width, height, background, border, radius and clip.
-  Spacing is a step from 0 to 16 (4 px each). Background is surface,
-  surface-secondary, surface-tertiary, primary, success, warning or
-  danger. Radius is none, sm, md, lg, xl or full. A card takes variant
-  (outline, soft or ghost) and shadow. A grid takes rows and
-  minChildWidth. A box that holds a control ignores its sizes.
+  `<grid columns>` with `<grid-item span rowSpan>`, and `<form>`. A col,
+  row, box, grid-item or form takes gap, padding, align (start, center,
+  end, stretch or baseline), justify (start, center, end, between, around
+  or evenly), wrap, width, height, background, border, radius and clip.
+  A box also takes rowGap and columnGap, a row takes rowGap, and a col
+  takes columnGap. A card takes only gap, padding, justify, width,
+  height, background, radius, variant (outline, soft or ghost), shadow,
+  size (full fills the width) and ariaLabel. A grid takes only columns,
+  rows, minChildWidth, gap, rowGap and columnGap. Spacing is a step
+  from 0 to 16 (4 px each). Background is surface, surface-secondary,
+  surface-tertiary, transparent, primary, success, warning or danger.
+  Radius is none, xs, sm, md, lg, xl, 2xl, 3xl, 4xl or full. A box that
+  holds a control ignores its sizes.
   `<spacer minSize/>` fills free space, and `<divider color size
-  spacing/>` draws a line.
+  spacing/>` draws a line. A divider takes color (subtle, strong,
+  primary or danger).
 - Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold weight>`,
   `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
   `<link href title>`, `<code>`, `<markdown>`, `<math>` (TeX, or a value
-  prop) and `<escape>` (shows tags as text). Text takes color (primary,
-  secondary, muted, success, warning or danger), size (xs, sm, md, lg or
-  xl), weight (normal, medium, semibold or bold), textAlign (start,
-  center or end), maxLines and truncate. `<text>` also takes italic,
-  strong, underline, lineThrough, tabularNums and headingLevel (1 to 6).
-  Text in backticks, fences or TeX shows as typed.
+  prop) and `<escape>` (shows tags as text). `<title>`, `<text>`,
+  `<caption>` and `<label>` take color (primary, secondary, tertiary,
+  muted, success, warning or danger), size (3xs, 2xs, xs, sm, md, lg,
+  xl, 2xl or 3xl), weight (light, normal, medium, semibold or bold),
+  textAlign (start, center or end) and truncate. `<title>`, `<text>`
+  and `<caption>` also take maxLines. `<title>` also takes italic,
+  strong and tabularNums. `<text>` also takes italic, strong,
+  underline, lineThrough, tabularNums and headingLevel (1 to 6). The
+  other text tags take only the props shown.
+  Fences and TeX show all their text as typed. Backticks show braces
+  and unknown tags as typed, unless a known tag is in the same backtick
+  span; then the tag draws and braces are read. To show a tag name as
+  text, write it in `<code>` or `<escape>`:
+  `<code><button></code>`.
 - Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
   `<td>`, `<list ordered start marker gap>` with `<list-item label
   description>`, `<progress label value max/>`, `<badge color>` and
-  `<loading label size/>`.
+  `<loading label size/>`. A list takes marker (number, decimal or
+  none). A loading takes size (xs, sm, md or lg).
 - Charts: `<chart type data x series title xLabel yLabel/>` draws a bar
   (the default), line, area or scatter chart, and `<pie-chart data x y
   title/>` draws a pie. `data` is an array of row objects in braces. `x`
@@ -143,10 +157,12 @@ are more specific than a rule here, follow them: they know your situation.
   `<input label="Name"/>`. A choice takes
   `options={["A", {label: "B", value: "b"}]}`, and its defaultValue is an
   option's value.
-- Inside a `<form>`, `<button>Label</button>` sends the form: its label
-  and then one "Label: value" line for each field.
+- Inside a `<form>` with at least one field, `<button>Label</button>`
+  sends the form: its label and then one "Label: value" line for each
+  field.
   `<button copy>Label</button>` copies its label. The chat does not show
-  any other button. A button takes variant, color, size, block, pill,
+  any other button. A button takes variant (solid, soft, outline, ghost
+  or danger), color (danger), size (xs, sm, md or lg), block, pill,
   disabled and loading. A button sends or copies only the text it shows.
   For example:
   `<form><input label="Run name"/><button>Start the run</button></form>`

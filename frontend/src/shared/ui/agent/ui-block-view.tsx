@@ -29,9 +29,12 @@ import {
   dividerStyle,
   headingLevel,
   length,
+  LIST_MARKER,
+  LOADING_SIZE,
   space,
   textClass,
   truncateClass,
+  weightClass,
 } from "./ui-style";
 
 export { UiActionsContext, type UiActions } from "./ui-controls";
@@ -270,7 +273,8 @@ function UiContainer({ node }: { node: UiElement }) {
       if (node.props.background === undefined) delete props.background;
       if (node.props.padding === undefined) delete props.padding;
     }
-    if (props.size === "full" && props.width === undefined) props.width = "full";
+    // In a control zone the card takes no size, so size full gives it no width.
+    if (!zone && props.size === "full" && props.width === undefined) props.width = "full";
   }
   const { className, style } = boxStyle(zone ? { ...props, wrap: true } : props);
   // A col or row has its direction in its name; any other box reads the prop.
@@ -382,13 +386,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     }
     case "bold":
       return (
-        <strong
-          className={
-            ["light", "normal", "medium", "semibold", "bold"].includes(str(props.weight) ?? "")
-              ? `font-${str(props.weight)}`
-              : "font-semibold"
-          }
-        >
+        <strong className={weightClass(props.weight)}>
           <Nodes nodes={children} />
         </strong>
       );
@@ -550,7 +548,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "list": {
       const start = num(props.start, undefined);
-      const marker = str(props.marker);
+      const marker = LIST_MARKER.find((name) => name === str(props.marker));
       const ordered =
         flag(props.ordered) || start !== undefined || marker === "number" || marker === "decimal";
       const List = ordered ? "ol" : "ul";
@@ -597,14 +595,14 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "loading": {
       const label = str(props.label);
-      const size = str(props.size);
+      const size = LOADING_SIZE.find((name) => name === str(props.size)) ?? "sm";
       return (
         <div
           role="status"
           dir="auto"
           className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <Spinner size={size === "xs" || size === "md" || size === "lg" ? size : "sm"} />
+          <Spinner size={size} />
           {label ?? <span className="sr-only">{msg("shared.agent.ui_loading")}</span>}
         </div>
       );
@@ -641,20 +639,101 @@ function hasOpenChart(nodes: readonly UiNode[]): boolean {
   );
 }
 
+// Elements that draw no child element: a control, inline text, raw text, or a prop value.
+const NO_CHILD_ELEMENTS = new Set([
+  ...CONTROLS,
+  "badge",
+  "code",
+  "escape",
+  "markdown",
+  "math",
+  "progress",
+  "loading",
+  "spacer",
+  "divider",
+  "chart",
+  "pie-chart",
+]);
+
+/** True when `node` is a field that draws, so a form sends it. */
+function isField(node: UiElement): boolean {
+  if (!CONTROLS.has(node.tag) || node.tag === "button") return false;
+  // A choice with no options draws nothing (see UiNodeView).
+  if (["radio-group", "select", "segmented-control"].includes(node.tag))
+    return options(withDefaults(node.tag, node.props).options).length > 0;
+  return true;
+}
+
 /**
- * The nodes without buttons that are outside a form and do not copy.
+ * True when `node` draws a field that a form sends, in a place where it draws.
  *
- * Such a button sent its label as the user's next message: a suggestion chip. The composer's
- * Tab suggestion is the chat's one next-message suggestion (SKY-1328), and old chats still hold
- * such buttons, so they drop before they can send or count as a control.
+ * It follows UiNodeView: a table draws only its rows, a row in a table only its cells, a list
+ * only its items, and a stat with a value or a control draws no child element.
+ *
+ * Args:
+ *   node: The element to check.
+ *   inPlace: The element is in its table or list, so a row draws only its cells.
+ *
+ * Returns:
+ *   Whether a field draws inside it.
  */
-function withoutLooseButtons(nodes: UiNode[], inForm: boolean): UiNode[] {
+function holdsField(node: UiElement, inPlace = false): boolean {
+  if (NO_CHILD_ELEMENTS.has(node.tag)) return false;
+  if (node.tag === "stat" && str(node.props.value) !== undefined) return false;
+  const only =
+    node.tag === "table"
+      ? ["tr"]
+      : node.tag === "list"
+        ? ["list-item"]
+        : node.tag === "tr" && inPlace
+          ? ["th", "td"]
+          : undefined;
+  return node.children.some(
+    (child) =>
+      child.kind === "element" &&
+      (only === undefined || only.includes(child.tag)) &&
+      (isField(child) || holdsField(child, only !== undefined)),
+  );
+}
+
+/**
+ * The nodes without buttons that only send their label, and without the boxes that held only
+ * such buttons.
+ *
+ * A button that is not a copy button and not in a form with a field sent its label as the
+ * user's next message: a suggestion chip. The composer's Tab suggestion is the chat's one
+ * next-message suggestion (SKY-1328), and old chats still hold such buttons, so they drop
+ * before they can send or count as a control.
+ *
+ * Args:
+ *   nodes: The nodes to filter.
+ *   inForm: The nodes are in a form that has a field.
+ *   inGrid: The nodes are the cells of a grid.
+ *
+ * Returns:
+ *   The nodes that stay.
+ */
+function withoutLooseButtons(nodes: UiNode[], inForm: boolean, inGrid = false): UiNode[] {
   return nodes.flatMap((node): UiNode[] => {
     if (node.kind === "text") return [node];
     if (node.tag === "button" && !inForm && !isCopyButton(node.props)) return [];
-    return [
-      { ...node, children: withoutLooseButtons(node.children, inForm || node.tag === "form") },
-    ];
+    const children = withoutLooseButtons(
+      node.children,
+      node.tag === "form" ? inForm || holdsField(node) : inForm,
+      node.tag === "grid",
+    );
+    const kept = { ...node, children };
+    // A grid keeps its empty cells in place, so it goes when no cell shows anything after
+    // the drop; without this, it draws a bordered block of empty cells.
+    const emptied =
+      node.tag === "grid"
+        ? showsSomething(node) && !showsSomething(kept)
+        : children.length === 0 && node.children.length > 0 && !showsSomething(kept);
+    // A cell, an item or the cell of a grid that still shows something keeps its place, and
+    // an element that shows its props stays; any other box that held only dropped buttons
+    // goes too.
+    if (emptied && !KEEPS_PLACE.has(node.tag) && !inGrid) return [];
+    return [kept];
   });
 }
 
@@ -682,6 +761,9 @@ export function UiBlock({
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
   // An unclosed chart element draws its own placeholder; a half-typed chart tag has no node.
   const pendingChart = open && !hasOpenChart(nodes) && chartPending(source);
+  // A block that held only suggestion buttons must not leave an empty box behind. The parser
+  // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.
+  if (nodes.length === 0 && !pendingChart) return null;
   return (
     <HostContext.Provider value={host ?? NO_HOST}>
       <OpenContext.Provider value={open}>

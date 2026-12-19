@@ -676,6 +676,42 @@ void describe("parseUiSource prop and text forms", () => {
     );
   });
 
+  void it("ends a code span before a drawn tag, at the top level and in a box", () => {
+    const top = parseUiBlock("Press the ` key.\n<card><text>A</text></card>\nThen run `x`.");
+    assert.deepEqual(
+      top.map((node) => (node.kind === "text" ? "text" : node.tag)),
+      ["text", "card", "text"],
+    );
+    assert.equal(uiText(top[2]!), "Then run `x`.");
+    const source = "<card>Step ` one<text>A</text><text>B `c` d</text></card>";
+    const card = el(parseUiBlock(source)[0]);
+    assert.deepEqual(
+      card.children.map((node) => (node.kind === "text" ? "text" : node.tag)),
+      ["text", "text", "text"],
+    );
+    assert.equal(uiText(card.children[2]!), "B `c` d");
+    // A card that drew stays a card when a later backtick streams in.
+    assert.equal(el(parseUiBlock("a ` b<card>c</card>", true)[1]).tag, "card");
+    assert.equal(el(parseUiBlock("a ` b<card>c</card> d `", true)[1]).tag, "card");
+    const code = el(parseUiBlock("<text>Use `<b>x</b>` here</text>")[0]);
+    assert.equal(el(code.children[1]).tag, "bold");
+  });
+
+  void it("does not hold back the rest for an open quote or comment while it streams", () => {
+    for (const mark of ["{/*", "{'", '{"']) {
+      const nodes = parseUiBlock(
+        `<text>it's ${mark} here</text><text>B</text><text>C</text>`,
+        true,
+      );
+      assert.deepEqual(
+        nodes.map((node) => el(node).tag),
+        ["text", "text", "text"],
+        mark,
+      );
+      assert.equal(uiText(el(nodes[0])), `it's ${mark} here`);
+    }
+  });
+
   void it("keeps a stray brace or backtick as text, so the tags after it still draw", () => {
     for (const mark of ["{", "`", '{"']) {
       const nodes = parseUiBlock(
@@ -697,11 +733,38 @@ void describe("parseUiSource prop and text forms", () => {
     assert.equal(uiText(el(parseUiBlock('<text>a {"half', true)[0])), "a");
   });
 
+  void it("holds back an open quote up to a whole drawn tag only", () => {
+    for (const tail of ["<b", "<z>c", "<z>c</z>", "1 < 2"])
+      assert.equal(uiText(el(parseUiBlock(`<text>a {"x ${tail}`, true)[0])), "a", tail);
+    const nodes = parseUiBlock('<text>a {"x </text><text>B</text>', true);
+    assert.deepEqual(
+      nodes.map((node) => el(node).tag),
+      ["text", "text"],
+    );
+  });
+
+  void it("scans a run of open comments before one comment end in linear time", () => {
+    const source = `<text>${"{/*".repeat(80_000)}*/<b>x</b>}</text>`;
+    const start = performance.now();
+    const nodes = parseUiBlock(source);
+    assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`);
+    assert.equal(el(el(nodes[0]).children[1]).tag, "bold");
+  });
+
+  void it("skips a bad tag's span when it looks for the next drawn tag", () => {
+    const k = 16_000;
+    const source = `<text>{"${"<b x={ ".repeat(k)}${"}".repeat(k)} !`;
+    assert.ok(source.length >= 128_000);
+    const start = performance.now();
+    parseUiBlock(source, true);
+    assert.ok(performance.now() - start < 500, `${performance.now() - start} ms`);
+  });
+
   void it("keeps tags in code spans, fences and math as text", () => {
     const nodes = parseUiBlock(
-      "<text>Use `<b>x</b>` and ``a`<i>`` or \\(x<y>z\\) and \\[{1}\\]</text>\n```\n<button>Hi</button>\n```\n<text>{1}</text>",
+      "<text>Use `<y>x</y>` and ``a`<z>`` or \\(x<y>z\\) and \\[{1}\\]</text>\n```\n<button>Hi</button>\n```\n<text>{1}</text>",
     );
-    assert.equal(uiText(el(nodes[0])), "Use `<b>x</b>` and ``a`<i>`` or \\(x<y>z\\) and \\[{1}\\]");
+    assert.equal(uiText(el(nodes[0])), "Use `<y>x</y>` and ``a`<z>`` or \\(x<y>z\\) and \\[{1}\\]");
     assert.equal(el(nodes[0]).children.length, 1);
     assert.equal(nodes[1]?.kind, "text");
     assert.match(uiText(nodes[1]!), /<button>Hi<\/button>/);

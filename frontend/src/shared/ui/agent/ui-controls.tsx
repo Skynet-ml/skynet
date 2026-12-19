@@ -12,6 +12,7 @@ import { Spinner } from "@/shared/ui/spinner";
 
 import { uiText, type UiElement } from "./ui-block";
 import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
+import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
 
 /**
  * What a ui block's button may do. Only a chat that provides it draws ui blocks.
@@ -42,6 +43,14 @@ const FormFieldsContext = React.createContext<FormFields | null>(null);
 // The form's closing tag has not streamed in yet, so more fields may come.
 const FormOpenContext = React.createContext(false);
 
+/** The count of fields that the form holds, null before it mounts, and how to count again. */
+interface FormSize {
+  size: number | null;
+  recount: () => void;
+}
+
+const FormSizeContext = React.createContext<FormSize | null>(null);
+
 /**
  * Hold the fields of one ui form for its submit buttons.
  *
@@ -54,10 +63,18 @@ export function UiFormScope({ node, children }: { node: UiElement; children: Rea
   // A form inside a form joins the outer one, so the outer buttons send every field shown.
   const outer = React.useContext(FormFieldsContext);
   const outerOpen = React.useContext(FormOpenContext);
+  const outerSize = React.useContext(FormSizeContext);
+  const [size, setSize] = React.useState<number | null>(null);
+  const recount = React.useCallback(() => setSize(own.size), [own]);
+  // The fields add themselves in their own effects, which run before this one.
+  React.useEffect(recount, [recount]);
+  const ownSize = React.useMemo(() => ({ size, recount }), [size, recount]);
   return (
     <FormFieldsContext.Provider value={outer ?? own}>
       <FormOpenContext.Provider value={outerOpen || !node.closed}>
-        {children}
+        <FormSizeContext.Provider value={outer ? outerSize : ownSize}>
+          {children}
+        </FormSizeContext.Provider>
       </FormOpenContext.Provider>
     </FormFieldsContext.Provider>
   );
@@ -75,6 +92,7 @@ function useFormField(
   read: () => string,
 ) {
   const fields = React.useContext(FormFieldsContext);
+  const recount = React.useContext(FormSizeContext)?.recount;
   const id = React.useId();
   const latest = React.useRef<FormField>({ label, element, read });
   React.useEffect(() => {
@@ -83,8 +101,12 @@ function useFormField(
   React.useEffect(() => {
     if (!fields) return;
     fields.set(id, latest);
-    return () => void fields.delete(id);
-  }, [fields, id]);
+    recount?.();
+    return () => {
+      fields.delete(id);
+      recount?.();
+    };
+  }, [fields, id, recount]);
 }
 
 /**
@@ -173,16 +195,6 @@ function Field({ id, label, children }: { id: string; label?: string; children: 
   );
 }
 
-const BUTTON_VARIANT = {
-  solid: "default",
-  soft: "secondary",
-  outline: "outline",
-  ghost: "ghost",
-  danger: "destructive",
-} as const;
-
-const BUTTON_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const;
-
 // A long label wraps, so the whole text that the button sends or copies stays in view.
 const BUTTON_CLASS = "h-auto min-h-8 py-1.5 max-w-full whitespace-normal break-words text-start";
 
@@ -209,7 +221,7 @@ function buttonLook(props: Record<string, UiValue>) {
 
 /** True when a button's props make it copy its label. */
 export function isCopyButton(props: Record<string, UiValue>): boolean {
-  return props.copy !== undefined && props.copy !== false && props.copy !== "false";
+  return flag(props.copy);
 }
 
 /**
@@ -222,6 +234,7 @@ export function UiButton({ node }: { node: UiElement }) {
   const actions = React.useContext(UiActionsContext);
   const fields = React.useContext(FormFieldsContext);
   const formOpen = React.useContext(FormOpenContext);
+  const formSize = React.useContext(FormSizeContext)?.size;
   const props = withDefaults("button", node.props);
   // A label prop is whole once its tag is read, so only a content label waits for the close.
   const open = React.useContext(OpenContext) || (!node.closed && str(props.label) === undefined);
@@ -254,7 +267,9 @@ export function UiButton({ node }: { node: UiElement }) {
       type="button"
       {...look}
       dir="auto"
-      disabled={open || off || formOpen || !actions || actions.busy || !label}
+      // A form with no field drawn would send only the label: a suggestion chip (SKY-1328).
+      // The count is known once the form mounts; UiBlock already drops most such buttons.
+      disabled={open || off || formOpen || formSize === 0 || !actions || actions.busy || !label}
       onClick={send}
     >
       {spinner}

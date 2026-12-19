@@ -10,6 +10,7 @@ import {
   space,
   textClass,
   truncateClass,
+  weightClass,
 } from "./ui-style.ts";
 
 void describe("ui style", () => {
@@ -82,6 +83,12 @@ void describe("ui style", () => {
       minWidth: "min(200%, 100%)",
     });
     assert.deepEqual(boxStyle({ minHeight: "99999px" }).style, { minHeight: "min(99999px, 80vh)" });
+    assert.deepEqual(boxStyle({ width: "40ch", maxWidth: "8ch", height: "10ch" }).style, {
+      width: "min(40ch, 100%)",
+      maxWidth: "8ch",
+      height: "min(10ch, 80vh)",
+    });
+    assert.deepEqual(boxStyle({ width: "7ch", maxHeight: "7ch" }).style, {});
     assert.deepEqual(boxStyle({ scrollable: true, aspectRatio: "1/1" }).style, {});
     for (const ratio of ["100/1", "1/100", 0, 5, "0/0"])
       assert.deepEqual(boxStyle({ aspectRatio: ratio }).style, {}, String(ratio));
@@ -126,6 +133,13 @@ void describe("ui style", () => {
     assert.equal(textClass({ italic: "false" }), "");
     assert.equal(truncateClass(true), "truncate whitespace-nowrap");
     assert.equal(truncateClass(undefined), undefined);
+  });
+
+  void it("maps a bold weight to a literal font class, else semibold", () => {
+    assert.equal(weightClass("bold"), "font-bold");
+    assert.equal(weightClass("light"), "font-light");
+    assert.equal(weightClass(undefined), "font-semibold");
+    for (const bad of ["black", "toString", 700]) assert.equal(weightClass(bad), "font-semibold");
   });
 
   void it("draws a divider in a known color, 1 to 4 px thick, with spacing from the scale", () => {
