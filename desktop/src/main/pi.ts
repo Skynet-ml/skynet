@@ -42,3 +42,16 @@ export function installPiLauncher(resourcesDir: string, binDir: string, node: st
   fs.chmodSync(launcher, 0o755);
   return launcher;
 }
+
+/**
+ * The PATH and PI_BINARY of the API for one launcher. The local chat provider
+ * looks up `pi` on PATH and other Pi callers read PI_BINARY, so both point at
+ * the bundled Pi. The launcher folder goes first and only once, so no other
+ * `pi` wins. Without a launcher, PATH stays as it is and PI_BINARY is unset.
+ */
+export function piEnv(launcher: string | null, loginPath: string): { PATH: string; PI_BINARY: string | undefined } {
+  if (!launcher) return { PATH: loginPath, PI_BINARY: undefined };
+  const dir = path.dirname(launcher);
+  const rest = loginPath.split(path.delimiter).filter((entry) => entry && entry !== dir);
+  return { PATH: [dir, ...rest].join(path.delimiter), PI_BINARY: launcher };
+}

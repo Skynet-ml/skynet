@@ -3,7 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { installPiLauncher } from "../src/main/pi";
+import { pruneForeignPrebuilds } from "../scripts/prune-prebuilds.mjs";
+import { installPiLauncher, piEnv } from "../src/main/pi";
 
 let dir: string;
 
@@ -44,6 +45,8 @@ describe("installPiLauncher", () => {
     ]);
   });
 
+  // This runs under plain Node. The same check with the built app's Skynet Helper
+  // (dist/mac-arm64/Skynet.app) printed cli=unset and child=unset (SKY-1343).
   it("hides node mode from the CLI and from the commands it runs", () => {
     const { resources, cli } = stage();
     fs.writeFileSync(
@@ -65,5 +68,55 @@ describe("installPiLauncher", () => {
     fs.writeFileSync(path.join(bin, "pi"), "old");
     expect(installPiLauncher(path.join(dir, "Resources"), bin, "/usr/bin/false")).toBeNull();
     expect(fs.existsSync(path.join(bin, "pi"))).toBe(false);
+  });
+});
+
+describe("piEnv", () => {
+  it("puts the launcher folder first on PATH and sets PI_BINARY", () => {
+    expect(piEnv("/data/bin/pi", "/usr/bin:/bin")).toEqual({ PATH: "/data/bin:/usr/bin:/bin", PI_BINARY: "/data/bin/pi" });
+  });
+
+  it("keeps PATH and unsets PI_BINARY when there is no launcher", () => {
+    expect(piEnv(null, "/data/bin:/usr/bin")).toEqual({ PATH: "/data/bin:/usr/bin", PI_BINARY: undefined });
+  });
+
+  it("moves the launcher folder to the front when PATH already has it", () => {
+    expect(piEnv("/data/bin/pi", "/opt/pi:/data/bin:/usr/bin").PATH).toBe("/data/bin:/opt/pi:/usr/bin");
+  });
+});
+
+describe("pruneForeignPrebuilds", () => {
+  /** Write a fake package with one native module for each target under `<pkg>/prebuilds`. */
+  function prebuilds(pkg: string, targets: string[]): string {
+    fs.mkdirSync(path.join(dir, "node_modules", pkg), { recursive: true });
+    fs.writeFileSync(path.join(dir, "node_modules", pkg, "package.json"), "{}");
+    const root = path.join(dir, "node_modules", pkg, "prebuilds");
+    for (const target of targets) {
+      fs.mkdirSync(path.join(root, target), { recursive: true });
+      fs.writeFileSync(path.join(root, target, "native.node"), "");
+    }
+    return root;
+  }
+
+  it("keeps only the Mac builds that hold arm64", () => {
+    const root = prebuilds("tui", ["darwin-arm64", "darwin-x64+arm64", "darwin-x64", "linux-x64", "win32-x64"]);
+    pruneForeignPrebuilds(path.join(dir, "node_modules"));
+    expect(fs.readdirSync(root).sort()).toEqual(["darwin-arm64", "darwin-x64+arm64"]);
+  });
+
+  it("keeps a package whose Mac build is in another prebuilds folder", () => {
+    const linux = prebuilds(path.join("tui", "native", "linux"), ["linux-x64"]);
+    const mac = prebuilds(path.join("tui", "native", "darwin"), ["darwin-arm64"]);
+    fs.writeFileSync(path.join(dir, "node_modules", "tui", "package.json"), "{}");
+    fs.rmSync(path.join(dir, "node_modules", "tui", "native", "linux", "package.json"));
+    fs.rmSync(path.join(dir, "node_modules", "tui", "native", "darwin", "package.json"));
+    pruneForeignPrebuilds(path.join(dir, "node_modules"));
+    expect([fs.readdirSync(linux), fs.readdirSync(mac)]).toEqual([[], ["darwin-arm64"]]);
+  });
+
+  it("fails when a package has no arm64 Mac build", () => {
+    prebuilds("tui", ["darwin-arm64"]);
+    prebuilds("linux-only", ["linux-x64", "win32-x64", "darwin-x64"]);
+    expect(() => pruneForeignPrebuilds(path.join(dir, "node_modules"))).toThrow(/linux-only.*no arm64 Mac build/);
   });
 });

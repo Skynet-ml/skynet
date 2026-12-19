@@ -8,7 +8,7 @@ import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
-import { installPiLauncher } from "./pi";
+import { installPiLauncher, piEnv } from "./pi";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -419,14 +419,10 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
   });
-  // The local chat provider looks up `pi` on PATH and other Pi callers read
-  // PI_BINARY, so both point at the bundled Pi (SKY-1343).
-  const piBinDir = path.join(dataDir, "bin");
-  const piBin = installPiLauncher(resourcesDir, piBinDir, nodeBinary());
+  const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const uvEnv = buildChildEnv(process.env, {
-    PATH: piBin ? `${piBinDir}${path.delimiter}${loginPath}` : loginPath,
-    PI_BINARY: piBin ?? undefined,
+    ...piEnv(piBin, loginPath),
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
     UV_NO_PROGRESS: "1",
     PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),
