@@ -23,11 +23,11 @@ from .base import (
 )
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
-PI_VERSION = "0.87.1"
+PI_VERSION = "1.10.0"
 PI_THINKING_LEVEL = "low"
 # Skynet's effort names that the CLIs spell differently; others pass through.
 _PI_THINKING_LEVELS = {"none": "off"}
-# Every Skynet level has a Pi 0.87.1 thinking level (``VALID_THINKING_LEVELS``:
+# Every Skynet level has a Pi 1.10.0 thinking level (``VALID_THINKING_LEVELS``:
 # off, minimal, low, medium, high, xhigh, max), and the ``thinkingLevelMap``
 # entry below keeps Pi from clamping ``xhigh`` or ``max``. Prime Agent 0.9.7
 # bundles the same list and clamp, so it declares these levels too.

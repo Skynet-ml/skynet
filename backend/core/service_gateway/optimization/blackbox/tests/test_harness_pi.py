@@ -18,7 +18,7 @@ _MODELS_FILE = "pi/models.json"
 
 
 def test_spec_declares_every_pinned_pi_thinking_level() -> None:
-    """Pi 0.87.1 has one thinking level for each Skynet level, so the spec offers all seven."""
+    """Pi 1.10.0 has one thinking level for each Skynet level, so the spec offers all seven."""
     assert REGISTRY[BLACKBOX_HARNESS_PI] is SPEC
     assert SPEC.supported_efforts == PI_EFFORTS == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
