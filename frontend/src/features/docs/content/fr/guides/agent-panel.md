@@ -47,7 +47,7 @@ Les actions destructrices comprennent :
 - Soumettre, annuler, cloner, réessayer, reprendre ou relancer une exécution, et annuler plusieurs exécutions.
 
 > [!NOTE]
-> Les outils web (recherche, récupération d'une URL, exploration d'un site) ne sont disponibles que si une clé de recherche web est configurée sur le serveur. Si vous ne les voyez pas, votre instance Skynet ne les propose pas.
+> L'agent ne lit le web que par un serveur MCP de recherche web que vous connectez dans **Paramètres → Connecteurs**, par exemple Exa, Tavily, Parallel ou Firecrawl. Sans ce serveur, l'agent vous demande de coller le contenu.
 
 ## Modes de confiance
 

@@ -47,7 +47,7 @@ Yıkıcı işlemler şunlardır:
 - Bir çalıştırmayı göndermek, iptal etmek, klonlamak, yeniden denemek, devam ettirmek veya baştan başlatmak ve birçok çalıştırmayı iptal etmek.
 
 > [!NOTE]
-> Web araçları (arama, bir URL getirme, bir siteyi tarama) yalnızca sunucuda bir web arama anahtarı kuruluysa kullanılabilir. Bunları görmüyorsanız Skynet örneğiniz bu araçları sunmuyordur.
+> Ajan web'i yalnızca **Ayarlar → Bağlayıcılar** bölümünde bağladığınız bir web arama MCP sunucusu üzerinden okur; örneğin Exa, Tavily, Parallel veya Firecrawl. Böyle bir sunucu yoksa ajan içeriği yapıştırmanızı ister.
 
 ## Güven modları
 

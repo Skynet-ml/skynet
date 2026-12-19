@@ -47,7 +47,7 @@ Le azioni distruttive includono:
 - Inviare, annullare, clonare, riprovare, riprendere o riavviare un'esecuzione, e annullare molte esecuzioni.
 
 > [!NOTE]
-> Gli strumenti web (ricerca, recupero di un URL, scansione di un sito) sono disponibili solo quando il server ha configurato una chiave di ricerca web. Se non li vedi, la tua istanza di Skynet non li offre.
+> L'agente legge il web solo tramite un server MCP di ricerca web che colleghi in **Impostazioni → Connettori**, ad esempio Exa, Tavily, Parallel o Firecrawl. Senza un server di questo tipo, l'agente ti chiede di incollare il contenuto.
 
 ## Modalità di fiducia
 

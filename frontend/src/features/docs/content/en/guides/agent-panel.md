@@ -47,7 +47,7 @@ Destructive actions include:
 - Submit, cancel, clone, retry, resume or restart a run, and cancel many runs.
 
 > [!NOTE]
-> Web tools (search, fetch a URL, crawl a site) are available only when the server has a web search key set up. If you do not see them, your Skynet instance does not offer them.
+> The agent reads the web only through a web search MCP server that you connect in **Settings → Connectors**, for example Exa, Tavily, Parallel or Firecrawl. Without one, the agent asks you to paste the content.
 
 ## Permission modes
 
