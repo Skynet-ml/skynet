@@ -954,6 +954,9 @@ class _Spare:
 _spare: _Spare | None = None
 _spare_misses: deque[float] = deque()
 _spare_lock = asyncio.Lock()
+# A Claude Code sign-out bumps this. A turn or prewarm that began before it keeps no CLI, since
+# that CLI may still hold the old login.
+_generation = 0
 
 
 def _spare_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -1031,12 +1034,15 @@ async def prewarm(config: SessionConfig) -> bool:
         Whether a spare that fits the config is parked.
     """
     global _spare
+    generation = _generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
     env = claude_env() | config.env
     key = _spare_key(binary, config, env)
     async with _spare_lock:
+        if generation != _generation:
+            return False
         old = _spare
         if old is not None and old.key == key and _spare_live(old):
             return True
@@ -1090,6 +1096,22 @@ async def _take_spare(key: tuple[Any, ...]) -> _Spare | None:
         return spare
     await _drop_spare(spare)
     return None
+
+
+def _is_turn_output(line: bytes) -> bool:
+    """Tell whether a stdout line belongs to a model turn.
+
+    Args:
+        line: One line of the CLI's stdout.
+
+    Returns:
+        Whether the line is an ``assistant``, ``stream_event`` or ``result`` message.
+    """
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(record, dict) and record.get("type") in ("assistant", "stream_event", "result")
 
 
 @dataclass
@@ -1228,8 +1250,12 @@ atexit.register(_kill_all_live)
 
 
 async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of."""
-    global _spare
+    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
+
+    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    """
+    global _spare, _generation
+    _generation += 1
     async with _spare_lock:
         spare, _spare = _spare, None
     if spare is not None:
@@ -1283,6 +1309,9 @@ class ClaudeCodeSession:
         # The start key of a turn whose CLI may stay up, and whether it ended cleanly enough to stay.
         self._keep_key: tuple[Any, ...] | None = None
         self._keep = False
+        # Tasks with a task_started and no task_notification; such a task can start a turn after this one.
+        self._open_tasks: set[str] = set()
+        self._generation = _generation
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Start ``claude``, send the prompt and stream the turn's events.
@@ -1295,6 +1324,7 @@ class ClaudeCodeSession:
             Provider events, ending with exactly one ``TurnCompleted``.
         """
         self._session_id = config.resume_id
+        self._generation = _generation
         self._title_message = title_input(config.title_message)
         self._permission_mode = "plan" if config.interaction_mode == "plan" else PERMISSION_MODES[config.mode]
         binary = await asyncio.to_thread(find_claude)
@@ -1341,11 +1371,7 @@ class ClaudeCodeSession:
                 {
                     "type": "control_request",
                     "request_id": self._new_request_id(),
-                    "request": {
-                        "subtype": "initialize",
-                        # A claimed spare started with no system prompt; Claude Desktop sends it here.
-                        **({"appendSystemPrompt": config.system_prompt} if claimed and config.system_prompt else {}),
-                    },
+                    "request": {"subtype": "initialize"},
                 }
             )
         if claimed:
@@ -1409,6 +1435,7 @@ class ClaudeCodeSession:
             and not self._steers
             and not self._pending
             and not self._inputs
+            and not self._open_tasks
         )
         yield final
 
@@ -1542,7 +1569,14 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir = spare.proc, spare.home
         self._stderr_task = asyncio.create_task(self._drain_stderr())
-        if await self._await_answer({"subtype": "claim_session", "cwd": str(config.cwd)}, _SPARE_CLAIM_SECONDS):
+        # The spare started with no system prompt. The claim applies the per-session prompt
+        # options; an initialize after it does not set the system prompt again.
+        request = {
+            "subtype": "claim_session",
+            "cwd": str(config.cwd),
+            **({"appendSystemPrompt": config.system_prompt} if config.system_prompt else {}),
+        }
+        if await self._await_answer(request, _SPARE_CLAIM_SECONDS):
             return True
         _spare_misses.append(time.monotonic())
         await self._stop_process()
@@ -1551,7 +1585,9 @@ class ClaudeCodeSession:
     async def _reuse(self, entry: _Live, config: SessionConfig) -> bool:
         """Take a kept CLI for this turn and give it the turn's MCP server; a failure stops it.
 
-        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin.
+        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. A CLI
+        that wrote turn output before the answer started a turn by itself after the last one
+        ended. That output would end this turn early, so the CLI is stopped.
 
         Args:
             entry: The kept CLI that ``_take_live`` gave.
@@ -1562,7 +1598,7 @@ class ClaudeCodeSession:
         """
         self._adopt(entry)
         request = {"subtype": "mcp_set_servers", "servers": mcp_config(config)["mcpServers"]}
-        if await self._await_answer(request, _LIVE_REUSE_SECONDS):
+        if await self._await_answer(request, _LIVE_REUSE_SECONDS) and not any(map(_is_turn_output, self._early)):
             return True
         await self._stop_process()
         return False
@@ -1584,6 +1620,8 @@ class ClaudeCodeSession:
         """
         proc, key, session_id = self._proc, self._keep_key, self._session_id
         if key is None or not session_id or proc is None or proc.returncode is not None:
+            return False
+        if self._generation != _generation:
             return False
         if proc.stdin is None or proc.stdin.is_closing():
             return False
@@ -2089,10 +2127,14 @@ class ClaudeCodeSession:
         if subtype == "model_refusal_fallback":
             content = _strip_vt(record.get("content"))
             return [Notice(level="warning", message=content)] if content else []
+        task_id = record.get("task_id")
         if subtype == "task_started":
+            if isinstance(task_id, str):
+                self._open_tasks.add(task_id)
             self._track_subagent(record)
             self._tail_task(record)
         elif subtype == "task_notification":
+            self._open_tasks.discard(task_id)
             self._settle_task(record)
         return []
 

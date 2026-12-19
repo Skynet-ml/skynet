@@ -7,6 +7,7 @@ import json
 import os
 import stat
 import sys
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -316,9 +317,21 @@ elif scenario == "hang":
 elif scenario == "multi":
     # A kept CLI: it answers each next message on the same stdin; a ".mute" file silences mcp_set_servers.
     turns = 1
+    task = os.environ.get("FAKE_TASK")
+    if task:
+        out({"type": "system", "subtype": "task_started", "session_id": "sess-1", "task_id": "bg1",
+             "task_type": "local_agent", "tool_use_id": "toolu_bg"})
+    if task == "done":
+        out({"type": "system", "subtype": "task_notification", "session_id": "sess-1", "task_id": "bg1",
+             "status": "completed"})
     delta("text_delta", "text", "turn 1")
     result()
     out({"type": "prompt_suggestion", "suggestion": "Next"})
+    if os.environ.get("FAKE_STALE"):
+        # A turn that the CLI starts by itself after the last one ended, as a background task's end can.
+        time.sleep(0.3)
+        delta("text_delta", "text", "stale")
+        result(text="stale")
     while True:
         message = read()
         if message.get("type") == "user":
@@ -1369,7 +1382,9 @@ async def test_a_prewarmed_spare_runs_the_first_turn(fake_cli: Path, tmp_path: P
     stdin = _log(fake_cli, "stdin")
     assert [m["request"]["subtype"] for m in stdin[:3]] == ["claim_session", "initialize", "mcp_set_servers"]
     assert stdin[0]["request"]["cwd"] == str(tmp_path)
-    assert stdin[1]["request"]["appendSystemPrompt"] == "Be brief."
+    # The claim sets the system prompt; an initialize after it does not set it again.
+    assert stdin[0]["request"]["appendSystemPrompt"] == "Be brief."
+    assert stdin[1]["request"] == {"subtype": "initialize"}
     [mcp] = _log(fake_cli, "mcp")
     assert mcp["mcpServers"]["skynet"]["headers"]["Authorization"] == "Bearer tok-secret"
 
@@ -1665,3 +1680,109 @@ async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
     assert not claude._live
     assert await _gone(spare.proc.pid)
     assert await _gone(kept)
+
+
+async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """Turn output that a kept CLI wrote between turns stops it; the next turn gets its own answer.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    env = {"FAKE_SCENARIO": "multi", "FAKE_STALE": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env))
+    await session.close()
+    pid = claude._live["sess-1"].proc.pid
+    # The stale delta and result reach the pipe before the next turn starts.
+    await asyncio.sleep(0.6)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", env=env))
+    await session.close()
+    assert TextDelta(text="stale") not in events
+    assert TextDelta(text="turn 1") in events
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    _, second = _log(fake_cli, "argv")
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+@pytest.mark.parametrize(("task", "kept"), [("open", False), ("done", True)])
+async def test_a_turn_with_an_open_task_does_not_keep_its_cli(
+    fake_cli: Path, tmp_path: Path, no_live: None, task: str, kept: bool
+) -> None:
+    """A background task with no ``task_notification`` can start a turn later, so its CLI stops.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        task: Whether the turn's task is still open or done at the turn's end.
+        kept: Whether the CLI must stay up.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, env={"FAKE_SCENARIO": "multi", "FAKE_TASK": task}))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert (list(claude._live) == ["sess-1"]) is kept
+    if not kept:
+        assert await _gone(_log(fake_cli, "pid")[0])
+
+
+async def test_a_turn_that_runs_during_a_sign_out_does_not_keep_its_cli(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """A turn that runs when the user signs out of Claude Code stops its CLI at its end.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    session = claude.PROVIDER.create()
+    turn: Any = session.run_turn(_kept_config(tmp_path), "hi")
+    assert await anext(turn) == TextDelta(text="turn 1")
+    await claude.stop_kept_clis()
+    events = [event async for event in turn]
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert not claude._live
+    assert await _gone(_log(fake_cli, "pid")[0])
+
+
+async def test_a_prewarm_that_races_a_sign_out_parks_no_spare(
+    fake_cli: Path, tmp_path: Path, no_spare: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A prewarm that began before a Claude Code sign-out starts no spare.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        monkeypatch: Holds the prewarm in its ``claude`` lookup.
+    """
+    binary = claude.find_claude()
+    gate = threading.Event()
+
+    def held_find() -> str | None:
+        """Wait for the sign-out, then find the fake ``claude``.
+
+        Returns:
+            The fake binary.
+        """
+        gate.wait(5)
+        return binary
+
+    monkeypatch.setattr(claude, "find_claude", held_find)
+    prewarm = asyncio.create_task(claude.prewarm(_config(tmp_path, "text")))
+    await asyncio.sleep(0.05)
+    await claude.stop_kept_clis()
+    gate.set()
+    assert not await prewarm
+    assert claude._spare is None
+    assert not _stdin_if_logged(fake_cli)
