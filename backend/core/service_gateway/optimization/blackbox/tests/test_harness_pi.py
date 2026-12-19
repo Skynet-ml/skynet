@@ -11,7 +11,16 @@ from core.models.blackbox import BLACKBOX_HARNESS_PI
 
 from ..harness import GatewayConfig
 from ..harnesses import REGISTRY
-from ..harnesses.pi import DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS, PI_EFFORTS, SPEC, model_limits
+from ..harnesses.pi import (
+    DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_TOKENS,
+    PI_EFFORTS,
+    PI_PACKAGE,
+    PI_RESOLVE_BEFORE,
+    PI_VERSION,
+    SPEC,
+    model_limits,
+)
 
 _GATEWAY = GatewayConfig(url="https://gw.example/v1", api_key="k")
 _MODELS_FILE = "pi/models.json"
@@ -117,3 +126,12 @@ def test_unknown_model_keeps_the_old_limits(monkeypatch: pytest.MonkeyPatch) -> 
     assert (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_TOKENS) == (200_000, 32_000)
     assert model_limits("lab/no-window") == (200_000, 32_000)
     assert model_limits("lab/no-output") == (50_000, 32_000)
+
+
+def test_fallback_install_resolves_a_fixed_tree() -> None:
+    """Pi 1.10.0 has no shrinkwrap, so the fallback install pins its resolution time and every launch gets one tree."""
+    install = SPEC.launch("m", _GATEWAY).install_command
+
+    assert install is not None
+    assert f"--before={PI_RESOLVE_BEFORE} {PI_PACKAGE}@{PI_VERSION}" in install
+    assert f'[ "$(pi --version 2>/dev/null)" = "{PI_VERSION}" ] ||' in install
