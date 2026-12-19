@@ -73,6 +73,17 @@ def test_an_unknown_window_has_no_threshold() -> None:
     assert compaction.fit_history(list(history), "hi", None, None) == list(history)
 
 
+def test_a_window_inside_the_reserve_has_no_threshold() -> None:
+    """A window no larger than the reserve never compacts, so its turns are never all dropped."""
+    history = [_turn("user", 40_000), _turn("assistant", 40_000)]
+    assert compaction.compact_threshold(33_000, None) is None
+    assert compaction.compact_threshold(19_000, None) is None
+    assert compaction.compact_threshold(21_192, 8_192) is None
+    assert compaction.compact_threshold(21_193, 8_192) == 1
+    assert not compaction.should_compact(10_000_000, 19_000)
+    assert compaction.fit_history(list(history), "hi", None, 19_000) == history
+
+
 def test_the_compared_total_is_the_last_usage_plus_the_padded_tail() -> None:
     """With a stored measure the check uses its input and output plus 4/3 of the new message's estimate."""
     history = [_turn("user", 400), _turn("assistant", 800)]
@@ -200,12 +211,12 @@ def test_clearing_never_clears_the_newest_three_results() -> None:
     """When the full batches cannot get below 80%, every older result clears but the newest three stay; compaction comes next."""
     history = _results_chat(12, chars=40_000)
 
-    cleared = compaction.clear_tool_results(history, "hi", None, 20_000)
+    cleared = compaction.clear_tool_results(history, "hi", None, 40_000, max_output=4_096)
 
     results = _results(cleared)
     assert results[:9] == [compaction.cleared_tool_result(f"t{i}") for i in range(9)]
     assert results[9:] == _results(history)[9:]
-    assert compaction.should_compact(compaction.context_tokens(cleared, "hi", None), 20_000)
+    assert compaction.should_compact(compaction.context_tokens(cleared, "hi", None), 40_000, 4_096)
 
 
 def test_context_tokens_counts_overhead_summary_and_history() -> None:

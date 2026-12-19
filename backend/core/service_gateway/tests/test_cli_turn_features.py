@@ -298,7 +298,7 @@ async def _turn(
 
 
 async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Each provider event gets its stream event, and text of one phase merges into one patch.
+    """Each provider event gets its stream event, text of one phase merges into one patch, and usage comes once at the end.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -312,6 +312,7 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             ToolStarted("c1", "Bash", "ls", {"command": "ls"}, kind="command"),
             ToolOutputDelta("c1", "a.txt\n"),
             ToolFinished("c1", "a.txt", False, exit_code=0),
+            UsageUpdated(50, context_window=1000, input_tokens=30, output_tokens=20),
             ToolStarted("c2", "Task", "sub", {}, kind="subagent"),
             TextDelta("inner", parent_call_id="c2"),
             ToolStarted("c3", "Edit", "a.py", {"path": "a.py"}, kind="file_change", parent_call_id="c2"),
@@ -402,18 +403,6 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "event": "todo_update",
             "data": {"explanation": "", "steps": [{"step": "read", "status": "completed"}], "status": "superseded"},
         },
-        {
-            "event": "context_usage",
-            "data": {
-                "used_tokens": 100,
-                "context_window": 1000,
-                "input_tokens": 60,
-                "cached_input_tokens": None,
-                "output_tokens": 40,
-                "reasoning_tokens": None,
-                "cost_usd": None,
-            },
-        },
         {"event": "compaction", "data": {"source": "cli", "trigger": "manual", "summary": "short"}},
         {
             "event": "provider_notice",
@@ -422,6 +411,21 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
         {"event": "prompt_suggestions", "data": {"suggestions": ["next?"]}},
         {"event": "goal_update", "data": {"objective": "ship it", "status": "active"}},
         {"event": "message_patch", "data": {"chunk": "Done.", "phase": "final"}},
+        {
+            "event": "context_usage",
+            "data": {
+                "used_tokens": 100,
+                "context_window": 1000,
+                "auto_compact_threshold": None,
+                "buffer_tokens": None,
+                "rows": [],
+                "input_tokens": 60,
+                "cached_input_tokens": None,
+                "output_tokens": 40,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        },
     ]
 
 

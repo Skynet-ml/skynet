@@ -351,12 +351,14 @@ def compact_threshold(window: int | None, max_output: int | None = None) -> int 
         max_output: The model's output limit, or ``None`` when unknown.
 
     Returns:
-        ``window - compact_reserve(max_output)``, at least ``0``; ``None`` when
-        the window is unknown, so nothing compacts.
+        ``window - compact_reserve(max_output)``; ``None`` when the window is
+        unknown or no larger than the reserve, so nothing compacts.
     """
     if not window or window <= 0:
         return None
-    return max(0, window - compact_reserve(max_output))
+    threshold = window - compact_reserve(max_output)
+    # A window inside the reserve would compact every turn and drop every turn (SKY-1334).
+    return threshold if threshold > 0 else None
 
 
 def should_compact(tokens: int, window: int | None, max_output: int | None = None) -> bool:

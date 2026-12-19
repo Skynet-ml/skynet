@@ -229,10 +229,13 @@ def test_chat_below_the_clearing_trigger_is_sent_in_full(
     assert results == [call["result"] for call in chat[1]["tool_calls"]]
 
 
-def test_compaction_runs_at_80_percent_only_after_clearing(
+def test_compaction_runs_past_the_threshold_only_after_clearing(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A chat that clearing cannot bring below 80% compacts, and the compaction measures the already cleared prompt."""
+    """A chat that clearing cannot bring below the threshold compacts, and the compaction measures the cleared prompt.
+
+    With no known output limit the threshold is the 40k window minus the 33k reserve.
+    """
     chat = _tool_chat(12) + _long_chat(10)
     full = _full_tokens(chat)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
@@ -814,12 +817,14 @@ def _first_user_id(engine: Engine, cid: str, content: str) -> int:
 def test_small_window_skips_a_summary_that_frees_almost_nothing(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a 19k window two exchanges pass the threshold; the oldest turns go, and no summary call runs."""
+    """On a 19k window with a 4,096 output limit two exchanges pass the threshold; the oldest turns go, no summary runs."""
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 19_000)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
     chat = _long_chat(2)
     assert compaction.should_compact(
         compaction.context_tokens(agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat]), "go on", None),
         19_000,
+        4_096,
     )
 
     resp = compaction_env["client"].post(
@@ -829,7 +834,25 @@ def test_small_window_skips_a_summary_that_frees_almost_nothing(
     assert "compaction_start" not in [name for name, _ in _events(resp.text)]
     assert compaction_env["lm"].calls == []
     history = compaction_env["seen"]["history"]
-    assert not compaction.should_compact(compaction.context_tokens(history, "go on", None), 19_000)
+    assert len(history) < len(chat)
+    assert not compaction.should_compact(compaction.context_tokens(history, "go on", None), 19_000, 4_096)
+
+
+def test_window_inside_the_reserve_never_compacts(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A 19k window with no known output limit is inside the 33k reserve, so the whole chat goes with no compaction."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 19_000)
+    chat = _long_chat(2)
+
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent", json=_turn(chat, message="go on"), headers=_auth()
+    )
+
+    assert "compaction_start" not in [name for name, _ in _events(resp.text)]
+    assert compaction_env["lm"].calls == []
+    history = compaction_env["seen"]["history"]
+    assert [turn["content"] for turn in history] == [turn["content"] for turn in chat]
 
 
 def test_failed_summary_cost_is_saved_on_the_turn(
