@@ -14,6 +14,7 @@ import {
   SignIn,
   Warning,
 } from "@/shared/ui/icons";
+import { newRunHref } from "@/features/agent-panel";
 import { logSearchQuery } from "@/shared/lib/api";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
@@ -236,7 +237,7 @@ export function ExploreView() {
             iconWrap="tile"
             title={msg("explore.empty.title")}
             description={msg("explore.empty.hint")}
-            action={{ label: msg("explore.empty.cta"), href: "/chat?new=1", icon: Plus }}
+            action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
             className="mt-3.5"
           />
         ) : (
@@ -338,7 +339,7 @@ function ListPane({
           icon={PaperPlaneTilt}
           iconWrap="tile"
           title={msg("explore.corpus.mine.empty")}
-          action={{ label: msg("explore.empty.cta"), href: "/chat?new=1", icon: Plus }}
+          action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
           className="mt-3.5"
         />
       );

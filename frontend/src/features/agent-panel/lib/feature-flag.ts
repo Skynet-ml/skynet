@@ -16,3 +16,11 @@ export function isGeneralistAgentEnabled(): boolean {
   const v = raw.toLowerCase().trim();
   return v === "1" || v === "true" || v === "on" || v === "yes";
 }
+
+/**
+ * Where a new optimization starts: a new chat while the agent ships, else the
+ * submit page, as /chat sends the user home when the agent is off.
+ */
+export function newRunHref(): string {
+  return isGeneralistAgentEnabled() ? "/chat?new=1" : "/submit";
+}

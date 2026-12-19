@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
+import { newRunHref } from "@/features/agent-panel";
 import { CaretRight, Check, FunnelSimple, NotePencil } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
@@ -184,7 +185,8 @@ export function SidebarFilterMenu({
 
 /**
  * Header button that opens a new chat: a new optimization starts in a chat,
- * so the optimizations list offers the same New chat as the Chats list.
+ * so the optimizations list offers the same New chat as the Chats list. With
+ * the agent off it opens the submit page.
  */
 export function NewChatButton() {
   const router = useRouter();
@@ -198,7 +200,7 @@ export function NewChatButton() {
           size="icon-xs"
           autoTooltip={false}
           aria-label={label}
-          onClick={() => router.push("/chat?new=1")}
+          onClick={() => router.push(newRunHref())}
           data-setup="new-chat"
           className="text-muted-foreground hover:text-foreground"
         >

@@ -11,6 +11,7 @@ import {
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
+import { newRunHref } from "@/features/agent-panel";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -352,7 +353,7 @@ function IntakeSurface() {
     // waits for the slide out.
     await experience.save({ ...buildExperiencePatch(final), intake_completed: undefined });
     clearIntakeDraft();
-    router.push("/chat?new=1");
+    router.push(newRunHref());
     setFinale("out");
   };
 
