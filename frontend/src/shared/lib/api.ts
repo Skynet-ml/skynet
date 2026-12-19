@@ -2100,21 +2100,19 @@ export type ConnectorProvider =
   | "huggingface"
   | "github"
   | "gitlab"
-  | "bitbucket"
   | "langfuse"
   | "notion";
 
 /** A host that Skynet can read, clone and publish a repository on. */
-export type RepoHost = "github" | "gitlab" | "bitbucket";
+export type RepoHost = "github" | "gitlab";
 
 /** Every repository host, in the order the picker shows them. */
-export const REPO_HOSTS: readonly RepoHost[] = ["github", "gitlab", "bitbucket"];
+export const REPO_HOSTS: readonly RepoHost[] = ["github", "gitlab"];
 
 /** Each repository host's brand name, the same in every language. */
 export const REPO_HOST_NAMES: Record<RepoHost, string> = {
   github: "GitHub",
   gitlab: "GitLab",
-  bitbucket: "Bitbucket",
 };
 
 /** One row of a connector's browse listing: a folder to descend into or a file to import. */
@@ -3785,7 +3783,7 @@ export interface SidebarJobItem {
   /** Set by the Mac app's merged lists: which backend owns the run. */
   source?: ApiSource;
   /** Where the run's repository lives; "local" is a folder on this computer. */
-  repo_provider?: "github" | "gitlab" | "bitbucket" | "local" | null;
+  repo_provider?: "github" | "gitlab" | "local" | null;
   /** `owner/name` on a hosted provider; null for a local folder. */
   repository?: string | null;
   /** The folder path for provider "local"; null otherwise. */

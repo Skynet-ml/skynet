@@ -18,10 +18,10 @@ Görevinizi **Görev görüşmesi** sohbetinde asistana anlatın. Asistan sizin 
 
 Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. İki seçenekten birini seçin:
 
-- **Bir depo kullan**: bağladığınız bir GitHub, GitLab veya Bitbucket deposundaki kodu optimize edin.
-- **Yeni depo oluştur**: Skynet GitHub, GitLab veya Bitbucket hesabınızda yeni bir depo oluşturur. Asistan, görevinizden ve verinizden ilk çözümü yazar. Bu çözüm başlangıç sürümüdür.
+- **Bir depo kullan**: bağladığınız bir GitHub veya GitLab deposundaki kodu optimize edin.
+- **Yeni depo oluştur**: Skynet GitHub veya GitLab hesabınızda yeni bir depo oluşturur. Asistan, görevinizden ve verinizden ilk çözümü yazar. Bu çözüm başlangıç sürümüdür.
 
-Başlamadan önce GitHub, GitLab veya Bitbucket'ı **Ayarlar → Bağlayıcılar** bölümünde bağlayın.
+Başlamadan önce GitHub veya GitLab'ı **Ayarlar → Bağlayıcılar** bölümünde bağlayın.
 
 ### Bir depo kullan
 
@@ -39,7 +39,7 @@ Başlamadan önce GitHub, GitLab veya Bitbucket'ı **Ayarlar → Bağlayıcılar
 - **Ad**: yeni deponun adı. Barındırıcıdaki hesabınızda bu adda bir depo zaten olmamalıdır.
 - **Özel** veya **Herkese açık**: depoyu barındırıcıda kimin görebileceği.
 
-GitHub'da Skynet her adayı kendi dalına gönderir. `skynet/best` dalı en iyi sürümü gösterir. GitLab ve Bitbucket'ta en iyi sürüm başlangıç sürümünü geçtiğinde Skynet, bu sürümle taslak bir merge request (Bitbucket'ta pull request) açar.
+GitHub'da Skynet her adayı kendi dalına gönderir. `skynet/best` dalı en iyi sürümü gösterir. GitLab'da en iyi sürüm başlangıç sürümünü geçtiğinde Skynet, bu sürümle taslak bir merge request açar.
 
 ## 2. adım: Girdiler
 

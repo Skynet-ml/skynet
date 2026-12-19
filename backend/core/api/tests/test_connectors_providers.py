@@ -1,4 +1,4 @@
-"""Tests for the generic connectors (GitHub, GitLab, Bitbucket, Langfuse and Notion).
+"""Tests for the generic connectors (GitHub, GitLab, Langfuse and Notion).
 
 Every outbound call is mocked at the :mod:`httpx` boundary inside
 :mod:`core.connectors.transport`, so the tests cover credential
@@ -63,16 +63,15 @@ def _fresh_connector_caches() -> Iterator[None]:
 
 @pytest.fixture
 def generic_oauth_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hide the GitHub, GitLab, Bitbucket and Notion OAuth buttons unless a test opts in."""
+    """Hide the GitHub, GitLab and Notion OAuth buttons unless a test opts in."""
     monkeypatch.setattr(settings, "github_oauth_client_id", None)
     monkeypatch.setattr(settings, "github_oauth_client_secret", None)
     monkeypatch.setattr(settings, "notion_oauth_client_id", None)
     monkeypatch.setattr(settings, "notion_oauth_client_secret", None)
     monkeypatch.setattr(settings, "github_oauth_redirect_uri", None)
     monkeypatch.setattr(settings, "notion_oauth_redirect_uri", None)
-    for host in ("gitlab", "bitbucket"):
-        for field in ("client_id", "client_secret", "redirect_uri"):
-            monkeypatch.setattr(settings, f"{host}_oauth_{field}", None)
+    for field in ("client_id", "client_secret", "redirect_uri"):
+        monkeypatch.setattr(settings, f"gitlab_oauth_{field}", None)
     for field in ("slug", "client_id", "client_secret"):
         monkeypatch.setattr(settings, f"github_app_{field}", None)
 
@@ -142,7 +141,6 @@ def test_status_lists_every_provider(vault_key: str, generic_oauth_off: None) ->
         "huggingface",
         "github",
         "gitlab",
-        "bitbucket",
         "langfuse",
         "notion",
     ]
@@ -632,7 +630,6 @@ def _github_state(client: Any) -> str:
 _OAUTH_APP_SETTINGS = {
     "github": "github",
     "gitlab": "gitlab",
-    "bitbucket": "bitbucket",
     "notion": "notion",
 }
 

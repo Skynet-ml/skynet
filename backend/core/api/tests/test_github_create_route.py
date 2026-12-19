@@ -1,4 +1,4 @@
-"""Tests for ``POST /connectors/{github,gitlab,bitbucket}/repos``, which create a seeded repository.
+"""Tests for ``POST /connectors/{github,gitlab}/repos``, which create a seeded repository.
 
 The GitHub credential check runs against a mocked :mod:`httpx` boundary, and
 the create library is replaced in the router module, so no test reaches the
@@ -171,7 +171,7 @@ def test_create_rejects_bad_body(body: dict[str, Any]) -> None:
 
 
 def _host_user_api(method: str, url: str, **kwargs: Any) -> httpx.Response:
-    """Answer the account check GitLab or Bitbucket runs when the credential is saved.
+    """Answer the account check GitLab runs when the credential is saved.
 
     Args:
         method: HTTP method.
@@ -187,10 +187,10 @@ def _host_user_api(method: str, url: str, **kwargs: Any) -> httpx.Response:
 
 
 def _host_linked_client(provider: str):
-    """Build a client whose caller has a linked GitLab or Bitbucket token.
+    """Build a client whose caller has a linked GitLab token.
 
     Args:
-        provider: ``gitlab`` or ``bitbucket``.
+        provider: ``gitlab``.
 
     Returns:
         The test client.
@@ -202,9 +202,9 @@ def _host_linked_client(provider: str):
     return client
 
 
-@pytest.mark.parametrize("provider", ["gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["gitlab"])
 def test_host_create_seeds_the_same_files(provider: str) -> None:
-    """GitLab and Bitbucket get the host token and the same seeded files as GitHub."""
+    """GitLab gets the host token and the same seeded files as GitHub."""
     client = _host_linked_client(provider)
     created = CreatedRepository(full_name="alice/app", default_branch="main", commit="d" * 40)
     with (
@@ -227,7 +227,7 @@ def test_host_create_seeds_the_same_files(provider: str) -> None:
     github_create.assert_not_called()
 
 
-@pytest.mark.parametrize("provider", ["gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["gitlab"])
 @pytest.mark.parametrize(
     ("message", "status"),
     [
@@ -237,7 +237,7 @@ def test_host_create_seeds_the_same_files(provider: str) -> None:
     ],
 )
 def test_host_create_maps_library_errors(provider: str, message: str, status: int) -> None:
-    """GitLab and Bitbucket failures get the same statuses as GitHub ones."""
+    """GitLab failures get the same statuses as GitHub ones."""
     client = _host_linked_client(provider)
     with patch.object(
         connectors_router.repo_hosts, "create_repository_with_files", side_effect=RepoCreateError(message)
@@ -247,7 +247,7 @@ def test_host_create_maps_library_errors(provider: str, message: str, status: in
     assert response.json()["detail"] == message
 
 
-@pytest.mark.parametrize("provider", ["gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["gitlab"])
 def test_host_create_without_a_link_is_409(provider: str) -> None:
     """A caller who did not link the host gets ``connectors.not_connected``."""
     client, _ = _make_client()
@@ -258,8 +258,9 @@ def test_host_create_without_a_link_is_409(provider: str) -> None:
     create.assert_not_called()
 
 
-def test_host_create_refuses_an_unknown_host() -> None:
-    """Only GitLab and Bitbucket use the generic create route."""
+@pytest.mark.parametrize("provider", ["azure", "bitbucket"])
+def test_host_create_refuses_an_unknown_host(provider: str) -> None:
+    """Only GitLab uses the generic create route; a retired or unknown host gets 422."""
     client, _ = _make_client()
-    response = client.post("/connectors/azure/repos", json={"name": "x", "objective": "Do it."})
+    response = client.post(f"/connectors/{provider}/repos", json={"name": "x", "objective": "Do it."})
     assert response.status_code == 422

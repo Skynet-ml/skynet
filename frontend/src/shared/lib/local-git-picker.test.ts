@@ -15,5 +15,5 @@ test("gitPickerPath sends GitHub lists to the Mac's git in the Mac app", () => {
 
 test("gitPickerPath keeps other hosts on their connector routes", () => {
   assert.equal(gitPickerPath("repos", "gitlab", true), "/connectors/gitlab/repos");
-  assert.equal(gitPickerPath("branches", "bitbucket", true), "/connectors/bitbucket/branches");
+  assert.equal(gitPickerPath("branches", "gitlab", true), "/connectors/gitlab/branches");
 });

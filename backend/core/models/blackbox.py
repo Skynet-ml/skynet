@@ -277,7 +277,7 @@ class BlackboxBudget(BaseModel):
 
 REPO_SECRET_NAME_PATTERN = r"^[A-Za-z_][A-Za-z0-9_]{0,127}$"
 REPO_NAME_PATTERN = r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$"
-# GitLab nests projects in subgroups (``group/sub/project``); GitHub and Bitbucket use two parts.
+# GitLab nests projects in subgroups (``group/sub/project``); GitHub uses two parts.
 REPO_PATH_PATTERN = r"^[A-Za-z0-9_.-]{1,255}(/[A-Za-z0-9_.-]{1,255}){1,20}$"
 REPO_COMMIT_PATTERN = r"^[0-9a-f]{40}$"
 # A folder on this computer, for the desktop local stack only (SKY-990).
@@ -532,7 +532,7 @@ class BlackboxRepoSecret(BaseModel):
 # run: its finished run pushes every version to its own branch and moves
 # ``skynet/best`` to the winner, instead of opening a pull request.
 class BlackboxRepoSource(BaseModel):
-    provider: Literal["github", "gitlab", "bitbucket", "local"] = "github"
+    provider: Literal["github", "gitlab", "local"] = "github"
     repository: str = Field(pattern=REPO_PATH_PATTERN, max_length=1024)
     # The absolute folder of a ``local`` source. The server fills
     # ``repository`` from the folder's name, and the commit is a content hash of

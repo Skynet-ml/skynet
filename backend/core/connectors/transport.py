@@ -19,7 +19,6 @@ PROVIDER_LABELS = {
     "huggingface": "Hugging Face",
     "github": "GitHub",
     "gitlab": "GitLab",
-    "bitbucket": "Bitbucket",
     "kaggle": "Kaggle",
     "google_drive": "Google Drive",
     "bigquery": "BigQuery",

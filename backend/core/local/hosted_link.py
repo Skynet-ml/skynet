@@ -42,7 +42,7 @@ AUTH_METHOD = "desktop_link"
 # this method; the Mac now reaches connectors through the hosted MCP proxy (SKY-1239).
 _OLD_RELAY_METHOD = "oauth_relay"
 # The Mac reads these hosts only with its own git, so it keeps no token for them (SKY-1265).
-_REPO_HOSTS = ("github", "gitlab", "bitbucket")
+_REPO_HOSTS = ("github", "gitlab")
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
 # The Mac app opens the consent page in the default browser, which hands the
@@ -453,7 +453,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
     """Delete the provider tokens that the Mac no longer uses.
 
     These are the tokens that the deleted connector relay copied to this Mac
-    (SKY-1239), and every GitHub, GitLab or Bitbucket token, because the Mac
+    (SKY-1239), and every GitHub or GitLab token, because the Mac
     reads repositories only with its own git (SKY-1265), with the dataset
     connections that those tokens served. The local backend calls this once at start.
 

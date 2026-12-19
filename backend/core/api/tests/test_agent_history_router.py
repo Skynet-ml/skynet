@@ -39,7 +39,7 @@ from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question
+from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
 from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -1264,3 +1264,10 @@ def test_deleting_a_chat_deletes_only_its_setup_draft() -> None:
 
     with store._session_factory() as session:
         assert {row.conversation_id for row in session.query(SetupDraftModel)} == {"c-3"}
+
+
+def test_a_chat_bound_to_a_retired_host_reads_as_unbound() -> None:
+    """A chat saved with Bitbucket, a host Skynet no longer supports, loads with no binding instead of failing."""
+    row = AgentConversationModel(id="c-old", username="alice", title="", repo_provider="bitbucket", repository="a/b")
+
+    assert row_workspace(row) is None

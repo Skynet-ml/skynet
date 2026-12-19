@@ -15,7 +15,7 @@ from .transport import label
 from .vault import ConnectorSecret, ConnectorVault
 
 # The repository hosts, named here because ``repo_hosts`` imports this module's callers.
-_REPO_HOSTS = frozenset({"github", "gitlab", "bitbucket"})
+_REPO_HOSTS = frozenset({"github", "gitlab"})
 
 
 def refuse_mac_repo_host(provider: str) -> None:
@@ -26,7 +26,7 @@ def refuse_mac_repo_host(provider: str) -> None:
 
     Raises:
         DomainError: 409 ``connectors.mac_uses_git`` in ``local_mode`` for
-            GitHub, GitLab and Bitbucket.
+            GitHub and GitLab.
     """
     if settings.local_mode and provider in _REPO_HOSTS:
         raise DomainError("connectors.mac_uses_git", status=409, provider=label(provider))

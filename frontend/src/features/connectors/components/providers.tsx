@@ -2,7 +2,7 @@
 
 import type * as React from "react";
 import { Github, HuggingFace, Langfuse, Notion } from "@lobehub/icons";
-import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
+import { GitLab } from "@/shared/ui/brand-marks";
 import {
   saveConnectorCredentials,
   saveHuggingFaceToken,
@@ -28,7 +28,7 @@ export interface CredentialField {
 }
 
 /** Section a provider is listed under, in menus and on the Connectors tab. */
-export type ProviderCategory = "hubs" | "files" | "docs" | "traces";
+export type ProviderCategory = "hubs" | "docs" | "traces";
 
 /** What the Connectors list and the import dialogs need to draw and link one dataset connector. */
 export interface ProviderMeta {
@@ -55,7 +55,6 @@ export const PROVIDER_GROUPS: Array<{
   providers: ConnectorProvider[];
 }> = [
   { category: "hubs", providers: ["huggingface"] },
-  { category: "files", providers: ["bitbucket"] },
   { category: "docs", providers: ["notion"] },
   { category: "traces", providers: ["langfuse"] },
 ];
@@ -63,14 +62,8 @@ export const PROVIDER_GROUPS: Array<{
 /** Every dataset connector provider, in display order. */
 export const DATASET_PROVIDERS: ConnectorProvider[] = PROVIDER_GROUPS.flatMap((g) => g.providers);
 
-// Bitbucket holds repositories to optimize, not data files, so the import menu skips it.
-const REPO_ONLY_PROVIDERS: ReadonlySet<ConnectorProvider> = new Set(["bitbucket"]);
-
 /** The sections of the import menu: every provider that has data files to import. */
-export const IMPORT_GROUPS = PROVIDER_GROUPS.map((group) => ({
-  ...group,
-  providers: group.providers.filter((id) => !REPO_ONLY_PROVIDERS.has(id)),
-}));
+export const IMPORT_GROUPS = PROVIDER_GROUPS;
 
 /**
  * The providers that can import now. A dataset row (the provider's name, no
@@ -180,23 +173,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
         credentialsHelp: msg("connectors.gitlab.credentials_help"),
         helpUrl: "https://gitlab.com/-/user_settings/personal_access_tokens",
         helpUrlLabel: "gitlab.com/-/user_settings/personal_access_tokens",
-        fields: [
-          {
-            key: "token",
-            label: msg("connectors.field.token"),
-            placeholder: msg("connectors.field.token_placeholder"),
-            secret: true,
-            required: true,
-          },
-        ],
-      };
-    case "bitbucket":
-      return {
-        ...generic(id, msg("connectors.bitbucket.name")),
-        Avatar: Bitbucket.Avatar,
-        Mark: Bitbucket.Mark,
-        oauthButton: msg("connectors.bitbucket.oauth_button"),
-        credentialsHelp: msg("connectors.bitbucket.credentials_help"),
         fields: [
           {
             key: "token",

@@ -1169,7 +1169,7 @@ def test_a_mac_git_failure_in_the_picker_is_a_502(mac_git: Any, monkeypatch: pyt
         assert "gh auth login" in response.json()["detail"]
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 def test_the_mac_refuses_and_hides_a_repository_host_token(
     provider: str, mac_git: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1190,7 +1190,7 @@ def test_the_mac_refuses_and_hides_a_repository_host_token(
     assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
     assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
     # GitHub and GitLab data now come from their MCP presets, so a dataset link is not a valid preset (SKY-1293).
-    refusal = (409, "connectors.mac_uses_git") if provider == "bitbucket" else (422, "mcp_connection.invalid_preset")
+    refusal = (422, "mcp_connection.invalid_preset")
     assert (pasted.status_code, pasted.json()["code"]) == refusal
     assert (signed_in.status_code, signed_in.json()["code"]) == refusal
     assert _connection_kinds(store) == []
@@ -1201,6 +1201,17 @@ def test_the_mac_refuses_and_hides_a_repository_host_token(
     secret = ConnectorVault(store.engine).resolve("alice", provider)
     assert secret is not None
     assert secret.access_token == "old"
+
+
+def test_a_saved_token_of_a_retired_host_does_not_break_the_list(vault_key: str) -> None:
+    """A vault row for Bitbucket, a host Skynet no longer supports, stays stored but never lists."""
+    client, store = _make_client()
+    ConnectorVault(store.engine).save("alice", "bitbucket", access_token="old", auth_method="oauth", account_label="me")
+
+    listed = client.get("/connectors")
+
+    assert listed.status_code == 200, listed.text
+    assert "bitbucket" not in [entry["provider"] for entry in listed.json()["connectors"]]
 
 
 def test_the_web_still_saves_a_repository_host_token(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:

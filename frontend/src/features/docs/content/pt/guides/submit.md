@@ -18,10 +18,10 @@ Você pode editar os dois campos. O assistente não sobrescreve as suas ediçõe
 
 O Skynet é o Optimize Anything: cada execução otimiza um repositório. Selecione uma de duas opções:
 
-- **Usar um repositório**: otimize código em um repositório GitHub, GitLab ou Bitbucket que você conectou.
-- **Criar um repositório novo**: o Skynet cria um novo repositório na sua conta GitHub, GitLab ou Bitbucket. O assistente escreve uma primeira solução a partir da sua tarefa e dos seus dados. Essa solução é a versão inicial.
+- **Usar um repositório**: otimize código em um repositório GitHub ou GitLab que você conectou.
+- **Criar um repositório novo**: o Skynet cria um novo repositório na sua conta GitHub ou GitLab. O assistente escreve uma primeira solução a partir da sua tarefa e dos seus dados. Essa solução é a versão inicial.
 
-Conecte o GitHub, o GitLab ou o Bitbucket em **Definições → Conectores** antes de começar.
+Conecte o GitHub ou o GitLab em **Definições → Conectores** antes de começar.
 
 ### Usar um repositório
 
@@ -39,7 +39,7 @@ Defina estes campos:
 - **Nome**: o nome do novo repositório. A sua conta no host não pode já ter um repositório com esse nome.
 - **Privado** ou **Público**: quem pode ver o repositório no host.
 
-No GitHub, o Skynet envia cada candidato para o seu próprio branch. O branch `skynet/best` aponta para a melhor versão. No GitLab e no Bitbucket, o Skynet abre um merge request em rascunho (Bitbucket: pull request) com a melhor versão quando ela supera a versão inicial.
+No GitHub, o Skynet envia cada candidato para o seu próprio branch. O branch `skynet/best` aponta para a melhor versão. No GitLab, o Skynet abre um merge request em rascunho com a melhor versão quando ela supera a versão inicial.
 
 ## Etapa 2: Entradas
 

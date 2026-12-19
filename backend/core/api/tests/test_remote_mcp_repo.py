@@ -1963,8 +1963,7 @@ def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
         raise DomainError("connectors.not_found", status=404, provider=host)
 
     monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", refused)
-    for provider in ("gitlab", "bitbucket"):
-        monkeypatch.setattr(remote_mcp_repo.repo_hosts.host(provider), "tree_entries", refused)
+    monkeypatch.setattr(remote_mcp_repo.repo_hosts.host("gitlab"), "tree_entries", refused)
 
 
 def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
@@ -2004,11 +2003,11 @@ def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
     assert (issues, notes, top_level, has_contract) == ([], [], ["src"], False)
 
 
-@pytest.mark.parametrize(("provider", "host"), [("gitlab", "GitLab"), ("bitbucket", "Bitbucket")])
+@pytest.mark.parametrize(("provider", "host"), [("gitlab", "GitLab")])
 def test_repository_issues_on_the_mac_gives_the_mac_advice_not_connect(
     provider: str, host: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On the Mac, a hidden GitLab or Bitbucket repository gives the Mac advice, not Connect (SKY-1265).
+    """On the Mac, a hidden GitLab repository gives the Mac advice, not Connect (SKY-1265).
 
     Args:
         provider: The repository host.

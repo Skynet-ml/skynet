@@ -1552,11 +1552,9 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         setup_command: Annotated[
             str | None, Field(max_length=2000, description="Command that prepares the checkout; empty to infer it.")
         ] = None,
-        provider: Annotated[
-            Literal["github", "gitlab", "bitbucket"], Field(description="Host of the repository.")
-        ] = "github",
+        provider: Annotated[Literal["github", "gitlab"], Field(description="Host of the repository.")] = "github",
     ) -> dict[str, Any]:
-        """Set the repository on GitHub, GitLab or Bitbucket, its branch or commit, and the paths the run may change.
+        """Set the repository on GitHub or GitLab, its branch or commit, and the paths the run may change.
 
         Skynet checks that the repository and every editable path exist.
         """

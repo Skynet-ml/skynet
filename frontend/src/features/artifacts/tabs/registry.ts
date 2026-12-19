@@ -90,7 +90,6 @@ const TAB_TOOLS: ReadonlySet<string> = new Set([
 // GitHub and GitLab serve data through their MCP presets now, so they have no import tool (SKY-1293).
 const CONNECTOR_IMPORT_PROVIDERS: Record<Exclude<ConnectorProvider, "github" | "gitlab">, true> = {
   huggingface: true,
-  bitbucket: true,
   langfuse: true,
   notion: true,
 };

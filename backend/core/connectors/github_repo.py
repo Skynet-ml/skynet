@@ -1,7 +1,7 @@
 """Fetch a hosted repository at one commit and pack its tree for a sandboxed run.
 
 Runs only in the trusted parent: sandboxes have no network, so the parent
-clones with the user's GitHub, GitLab or Bitbucket connection and ships the
+clones with the user's GitHub or GitLab connection and ships the
 tree in as text. The
 token travels through git's environment config, never its argument list, so
 it stays out of process listings and error messages.
@@ -35,20 +35,18 @@ GITHUB_HOST = "https://github.com"
 GIT_HOSTS = {
     "github": (GITHUB_HOST, "x-access-token"),
     "gitlab": ("https://gitlab.com", "oauth2"),
-    "bitbucket": ("https://bitbucket.org", "x-token-auth"),
 }
 # The commit picker shows only recent work; an older commit is rarely the start of a run.
 COMMIT_LIMIT = 20
 COMMIT_TITLE_MAX = 120
 _GIT_TIMEOUT_SECONDS = 900.0
-_SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com", "bitbucket": "bitbucket.org"}
-# A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub and
-# Bitbucket paths are only owner/name.
-_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 22, "bitbucket": 2}
+_SUBMODULE_HOSTS = {"github": "github.com", "gitlab": "gitlab.com"}
+# A GitLab project sits under up to 21 group levels (a group and 20 ancestors); GitHub
+# paths are only owner/name.
+_MAX_PATH_SEGMENTS = {"github": 2, "gitlab": 22}
 # The API URL that names a repository's current path, and the field that holds the path.
 _REPOSITORY_APIS = {
     "gitlab": ("https://gitlab.com/api/v4/projects/{}", "path_with_namespace"),
-    "bitbucket": ("https://api.bitbucket.org/2.0/repositories/{}", "full_name"),
 }
 _PATH_SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -217,7 +215,7 @@ def git_host(provider: str) -> tuple[str, str]:
     """Look up the clone origin and git user name of a repository host.
 
     Args:
-        provider: ``github``, ``gitlab`` or ``bitbucket``.
+        provider: ``github`` or ``gitlab``.
 
     Returns:
         ``(origin, user)``.
@@ -443,7 +441,7 @@ def clone_snapshot(
             ``None`` to read it from ``remote``. The Mac app's local clone
             (SKY-875) names no owner; its submodules then resolve against
             and come from this github.com repository.
-        token_owner: The owner, top-level group or workspace on ``provider``
+        token_owner: The owner or top-level group on ``provider``
             whose repositories alone may use the credentials of ``environment``.
             Every other submodule clones with no credential at all. ``None``
             clones every submodule with ``environment``.
@@ -553,11 +551,7 @@ def _host_submodule(url: str, parent: str | None, provider: str = "github") -> s
         path = "/".join([*segments[: len(segments) - climb], *parts])
     else:
         host = re.escape(_SUBMODULE_HOSTS[provider])
-        # Bitbucket's clone URL names a user before the host. Only user name characters may
-        # come before the ``@``: git reads ``?``, ``#``, ``\`` or ``%`` there as the end of
-        # another host, as in ``https://evil.example?@bitbucket.org/``.
-        user = r"(?:[A-Za-z0-9._-]+(?::[A-Za-z0-9._~-]*)?@)?" if provider == "bitbucket" else ""
-        prefix = re.match(rf"https://{user}{host}/|git@{host}:|ssh://git@{host}/", url)
+        prefix = re.match(rf"https://{host}/|git@{host}:|ssh://git@{host}/", url)
         if prefix is None:
             return None
         # git drops one trailing slash from a URL, not more.
@@ -629,7 +623,7 @@ def _owner_repository(token: str | None, repository: str, owner: str, provider: 
     Args:
         token: Host token, or ``None`` for an anonymous lookup.
         repository: The path as the submodule URL writes it.
-        owner: The run's owner, top-level group or workspace on the host.
+        owner: The run's owner or top-level group on the host.
         provider: The repository host.
 
     Returns:
@@ -639,7 +633,7 @@ def _owner_repository(token: str | None, repository: str, owner: str, provider: 
         url, field, headers = _repo_url(*repository.split("/")), "full_name", _headers(token)
     else:
         template, field = _REPOSITORY_APIS[provider]
-        url = template.format(quote(repository, safe="" if provider == "gitlab" else "/"))
+        url = template.format(quote(repository, safe=""))
         headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
     try:
         body = get_json(url, provider=provider, headers=headers)
@@ -673,7 +667,7 @@ def _update_owner_submodules(
     Args:
         root: The checkout that holds the submodules.
         repository: Path of that checkout on the host, or ``None``.
-        owner: The run's owner, top-level group or workspace on the host.
+        owner: The run's owner or top-level group on the host.
         token: Host token for the repository lookup.
         environment: Git environment with the run's credentials.
         anonymous: Git environment with no credential, see :func:`_anonymous_env`.
