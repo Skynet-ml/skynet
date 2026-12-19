@@ -33,6 +33,21 @@ export function cachedHighlight(language: string, code: string): CodeToken[] | n
 }
 
 /**
+ * Find a cached result without marking it as used, for a render, which must
+ * not change shared state.
+ *
+ * Args:
+ *   language: The language the code was highlighted as.
+ *   code: The highlighted text.
+ *
+ * Returns:
+ *   The tokens, or null when the cache has none.
+ */
+export function peekHighlight(language: string, code: string): CodeToken[] | null {
+  return cache.get(key(language, code)) ?? null;
+}
+
+/**
  * Keep a result, and drop the least recently used one past the limit.
  *
  * Args:

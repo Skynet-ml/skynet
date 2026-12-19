@@ -73,40 +73,46 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     () => true,
     () => false,
   );
-  // A new token for each load, so a message from an earlier load does not count.
+  // A new token for each document (a reload, a theme change), so a message
+  // from an earlier document does not count.
   const [token, setToken] = React.useState(newToken);
+  const [built, setBuilt] = React.useState({ code, dark });
+  if (built.code !== code || built.dark !== dark) {
+    setBuilt({ code, dark });
+    setToken(newToken());
+  }
   const [state, setState] = React.useState<
     { kind: "loading" } | { kind: "ready"; height: number } | { kind: "error"; message: string }
   >({ kind: "loading" });
   const height = React.useRef(0);
   const frame = React.useRef<HTMLIFrameElement>(null);
-  // The loads of each document. Only its own first load is expected.
-  const loads = React.useRef<{ doc: string | null; count: number }>({ doc: null, count: 0 });
+  // The token of the document that posted "ready". Loads before that are its
+  // own (and Firefox's about:blank); a load after it is a navigation.
+  const readyToken = React.useRef<string | null>(null);
   const doc = React.useMemo(
     () =>
       client ? visualizationDocument(code, VISUALIZATION_RUNTIME, readTheme(dark), token) : null,
     [client, code, dark, token],
   );
   React.useEffect(() => {
-    height.current = 0;
-    setState({ kind: "loading" });
+    // A theme change keeps the last height, so the chart does not jump to the loading box.
+    setState((s) => (s.kind === "ready" ? s : { kind: "loading" }));
     const onMessage = (event: MessageEvent) => {
       const m = readVisualizationMessage(event, frame.current?.contentWindow, token);
       if (!m) return;
       if (m.kind === "error") return setState({ kind: "error", message: m.message });
       if (m.kind === "height") height.current = m.height;
+      if (m.kind === "ready") readyToken.current = token;
       setState((s) => (s.kind === "error" ? s : { kind: "ready", height: height.current }));
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
   }, [doc, token]);
 
-  // A second load means the fragment navigated its frame away, maybe with
-  // data in the URL. The CSP cannot stop that, so remove the frame.
+  // The navigation guard should cancel every navigation. If one gets through,
+  // remove the frame, so the page it went to does not stay in the chat.
   const onLoad = () => {
-    if (loads.current.doc !== doc) loads.current = { doc, count: 0 };
-    loads.current.count += 1;
-    if (loads.current.count > 1) setState({ kind: "error", message: "" });
+    if (readyToken.current === token) setState({ kind: "error", message: "" });
   };
 
   if (state.kind === "error") {

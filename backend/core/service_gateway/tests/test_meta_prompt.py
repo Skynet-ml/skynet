@@ -73,5 +73,6 @@ def test_meta_prompt_teaches_visualize_fences() -> None:
     assert "the language `visualize`" in META_PROMPT
     assert "Observable Plot" in META_PROMPT
     assert "`tip: true`" in META_PROMPT
-    assert "shows or\n  hides a series" in META_PROMPT
+    # Whitespace is normalized, so rewrapping the prompt does not break the test.
+    assert "shows or hides a series" in " ".join(META_PROMPT.split())
     assert "90 by 50 pixels" in META_PROMPT

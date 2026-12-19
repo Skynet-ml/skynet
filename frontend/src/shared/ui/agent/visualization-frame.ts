@@ -3,9 +3,10 @@
  * model wrote, run in a frame with `sandbox="allow-scripts"` and no
  * `allow-same-origin`. Its origin is opaque, so it cannot read the app's
  * cookies, storage or DOM. A content policy blocks every network request:
- * the chart library comes inline with the document, not from a CDN. A small
- * hook posts the frame's height, its load and its errors to the parent,
- * with a token that the parent checks.
+ * the chart library comes inline with the document, not from a CDN. A guard
+ * cancels every navigation of the frame. A small hook posts the frame's
+ * height, its load and its errors to the parent, with a token that the
+ * parent checks.
  */
 
 /** The fence language that draws as a visualization. */
@@ -23,10 +24,15 @@ const MAX_FRAGMENT = 200_000;
 // The fragment goes into the document's body, so a whole page is not a fragment.
 const PAGE_TAG = /<(!doctype|html|head|body)\b/i;
 
+// A meta refresh navigates the frame with no script. The guard should cancel
+// it too, but a fragment has no reason to carry one.
+const HTTP_EQUIV = /http-equiv/i;
+
 // With no connect-src, fetch, XHR, WebSocket and beacons fail. Scripts and
 // styles come only from the document itself, and images only from data and
-// blob URLs. The frame can still move itself to another page, but it holds
-// only the fragment's own text, never chat data.
+// blob URLs. A policy cannot stop the frame from navigating itself, and the
+// model writes the fragment from the chat, so a prompt injection can put chat
+// data in a URL. The navigation guard below cancels those navigations.
 const CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -54,12 +60,32 @@ const SERIES: Array<[string, string]> = [
  *   code: The fence's text.
  *
  * Returns:
- *   False for an empty fence, a very long one, or a whole HTML page; the
- *   chat then shows the text as a code block.
+ *   False for an empty fence, a very long one, a whole HTML page, or one
+ *   with an http-equiv; the chat then shows the text as a code block.
  */
 export function isVisualizationFragment(code: string): boolean {
   const text = code.trim();
-  return text.length > 0 && text.length <= MAX_FRAGMENT && !PAGE_TAG.test(text);
+  return (
+    text.length > 0 && text.length <= MAX_FRAGMENT && !PAGE_TAG.test(text) && !HTTP_EQUIV.test(text)
+  );
+}
+
+/**
+ * Tell whether a browser window can cancel its frames' navigations.
+ *
+ * The navigation guard needs the Navigation API (Chromium, so always in the
+ * desktop app). Without it a frame could navigate with chat data in the URL,
+ * so the chat shows the fence as code instead.
+ *
+ * Args:
+ *   win: The app's window.
+ *
+ * Returns:
+ *   True when the window has the Navigation API.
+ */
+export function canGuardNavigation(win: unknown): boolean {
+  const nav = (win as { navigation?: { addEventListener?: unknown } } | null)?.navigation;
+  return typeof nav?.addEventListener === "function";
 }
 
 /**
@@ -109,9 +135,16 @@ function themeStyle(theme: VisualizationTheme): string {
     "--font-sans:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif}" +
     "html,body{margin:0;background:transparent;color:var(--foreground);font:var(--font-size)/1.5 var(--font-sans)}" +
     // flow-root keeps the fragment's margins inside the body, so the measured height includes them.
-    "body{display:flow-root}svg{max-width:100%;height:auto}"
+    // relative makes the body hold absolute content, so its scrollHeight counts it.
+    "body{display:flow-root;position:relative}svg{max-width:100%;height:auto}"
   );
 }
+
+// The first script of the page: it cancels every navigation that the page
+// starts, before the fragment runs. The fragment cannot remove a listener it
+// has no reference to.
+const NAVIGATION_GUARD =
+  '<script>(function(){var n=window.navigation;if(n)n.addEventListener("navigate",function(e){e.preventDefault()})})()</script>';
 
 /**
  * The hook runs before the fragment. It keeps `parent` and the token in its
@@ -130,8 +163,13 @@ function hook(token: string): string {
     `function err(m){post("error",0,m==null?"":String(m).slice(0,2000))}` +
     `addEventListener("error",function(e){err(e.message||e.error)});` +
     `addEventListener("unhandledrejection",function(e){err(e.reason&&e.reason.message||e.reason)});` +
-    `var last=-1;function size(){var h=Math.ceil(document.body?document.body.getBoundingClientRect().height:0);` +
-    `if(h!==last){last=h;post("height",h,"")}}` +
+    // Content sized in vh grows with the frame, and the frame grows with the
+    // content. When the height runs ahead of the frame by the same amount
+    // three times in a row, that loop is running, so the hook stops there.
+    `var last=-1,gap=null,runs=0;function size(){var b=document.body;if(!b)return;` +
+    `var h=Math.ceil(Math.max(b.scrollHeight,b.getBoundingClientRect().height));if(h===last)return;` +
+    `var g=h-innerHeight;if(h>last&&g>0&&g===gap){if(++runs>=3)return}else runs=0;` +
+    `gap=g;last=h;post("height",h,"")}` +
     `addEventListener("load",function(e){if(!e.isTrusted)return;size();` +
     `new ResizeObserver(size).observe(document.body);post("ready",0,"")});})()</script>`
   );
@@ -160,6 +198,7 @@ export function visualizationDocument(
     `<meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
     `<meta name="viewport" content="width=device-width,initial-scale=1">`,
+    NAVIGATION_GUARD,
     `<style>${themeStyle(theme)}</style>`,
     token === null ? "" : hook(token),
     ...runtime.map(inlineScript),
@@ -185,7 +224,7 @@ const UNSAFE_CHARS =
  *   text: The error text the frame sent.
  *
  * Returns:
- *   One line of at most FIX_ERROR_MAX characters, with no control characters
+ *   One line of at most FIX_ERROR_MAX code points, with no control characters
  *   and no double quotes or backticks.
  */
 export function quotableError(text: string): string {
@@ -194,7 +233,9 @@ export function quotableError(text: string): string {
     .replace(/["`\u201c\u201d]/g, "'")
     .replace(/\s+/g, " ")
     .trim();
-  return line.length > FIX_ERROR_MAX ? `${line.slice(0, FIX_ERROR_MAX - 1)}…` : line;
+  // Cut on code points, so the cut never splits a surrogate pair.
+  const points = Array.from(line);
+  return points.length > FIX_ERROR_MAX ? `${points.slice(0, FIX_ERROR_MAX - 1).join("")}…` : line;
 }
 
 export type VisualizationMessage =

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   FIX_ERROR_MAX,
+  canGuardNavigation,
   VISUALIZATION_MAX_HEIGHT,
   VISUALIZATION_MESSAGE,
   isVisualizationFragment,
@@ -116,4 +117,40 @@ test("quotableError keeps a frame's error to one short line with no way out of i
   assert.equal(long.length, FIX_ERROR_MAX);
   assert.ok(long.endsWith("…"));
   assert.equal(quotableError("  \n "), "");
+});
+
+test("a frame draws only in a browser that can cancel its navigations", () => {
+  assert.equal(canGuardNavigation({ navigation: { addEventListener() {} } }), true);
+  assert.equal(canGuardNavigation({}), false);
+  assert.equal(canGuardNavigation({ navigation: {} }), false);
+  assert.equal(canGuardNavigation(null), false);
+});
+
+test("a fragment with an http-equiv shows as code", () => {
+  assert.equal(
+    isVisualizationFragment('<meta http-equiv="refresh" content="0;url=https://x.test/?d=1">'),
+    false,
+  );
+  assert.equal(isVisualizationFragment("<META HTTP-EQUIV=refresh content=0>"), false);
+});
+
+test("the navigation guard runs before the hook, the runtime and the fragment", () => {
+  const doc = visualizationDocument("<p id=frag></p>", ["/*runtime*/"], THEME, "tok");
+  const guard = doc.indexOf('n.addEventListener("navigate"');
+  assert.ok(guard > 0, doc);
+  assert.ok(doc.indexOf("e.preventDefault()") > guard);
+  assert.ok(guard < doc.indexOf('T="tok"'));
+  assert.ok(guard < doc.indexOf("/*runtime*/"));
+  assert.ok(guard < doc.indexOf("<p id=frag>"));
+  assert.ok(doc.indexOf("default-src 'none'") < guard);
+  // The downloaded page has no hook, but keeps the guard.
+  const page = visualizationDocument("<p></p>", [], THEME, null);
+  assert.ok(page.includes('n.addEventListener("navigate"'), page);
+});
+
+test("quotableError cuts on code points, never inside a surrogate pair", () => {
+  const cut = quotableError("😀".repeat(FIX_ERROR_MAX + 10));
+  assert.equal(Array.from(cut).length, FIX_ERROR_MAX);
+  assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(cut), cut);
+  assert.ok(cut.endsWith("…"));
 });

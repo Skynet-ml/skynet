@@ -55,8 +55,8 @@ import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
 import { UiActionsContext, UiBlock } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
-import { cachedHighlight, cacheHighlight } from "./highlight-cache";
-import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
+import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
+import { canGuardNavigation, isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
 const MarkdownMermaid = React.lazy(() => import("./markdown-mermaid"));
@@ -152,7 +152,7 @@ function useNearViewport(ref: React.RefObject<HTMLElement | null>) {
 }
 
 /** Highlighted tokens for the newest code they still match, at most once per throttle window. */
-function useHighlight(language: string, code: string, near: boolean) {
+function useHighlight(language: string, code: string, near: boolean, open: boolean) {
   const [result, setResult] = React.useState<{ code: string; tokens: CodeToken[] } | null>(null);
   const lastRun = React.useRef(0);
   const seq = React.useRef(0);
@@ -164,7 +164,7 @@ function useHighlight(language: string, code: string, near: boolean) {
     },
     [],
   );
-  const cached = language && near ? cachedHighlight(language, code) : null;
+  const cached = language && near ? peekHighlight(language, code) : null;
   React.useEffect(() => {
     if (!language || !near || cachedHighlight(language, code)) return;
     const wait = Math.max(0, lastRun.current + HIGHLIGHT_THROTTLE_MS - Date.now());
@@ -176,7 +176,8 @@ function useHighlight(language: string, code: string, near: boolean) {
         .then((tokens) => {
           // A slow parse must not overwrite a newer one that finished first.
           if (!tokens) return;
-          cacheHighlight(language, code, tokens);
+          // A streaming fence changes on every chunk, so only its final text is kept.
+          if (!open) cacheHighlight(language, code, tokens);
           if (!mounted.current || run < applied.current) return;
           applied.current = run;
           setResult({ code, tokens });
@@ -184,7 +185,7 @@ function useHighlight(language: string, code: string, near: boolean) {
         .catch(() => {});
     }, wait);
     return () => window.clearTimeout(id);
-  }, [language, code, near]);
+  }, [language, code, near, open]);
   if (cached) return { code, tokens: cached };
   return result && code.startsWith(result.code) ? result : null;
 }
@@ -224,7 +225,7 @@ function CodeBlock({
   const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
   const root = React.useRef<HTMLDivElement>(null);
   const near = useNearViewport(root);
-  const highlighted = useHighlight(language || guessed || "", code, near);
+  const highlighted = useHighlight(language || guessed || "", code, near, open);
   const [showSource, setShowSource] = React.useState(false);
   const previewing = preview != null && !showSource;
   // As in ChatGPT, plain text such as ASCII art never wraps, so its columns stay aligned.
@@ -722,8 +723,32 @@ function VisualizationNote({ text }: { text: string }) {
   );
 }
 
+const noSubscribe = () => () => {};
+const readGuard = () => canGuardNavigation(window);
+// The server cannot know the browser; the client decides at hydration.
+const serverGuard = () => true;
+
+/**
+ * Load the visualization frame only near the viewport, as code blocks
+ * highlight. A fragment that loops forever still freezes a browser that runs
+ * the frame on the app's thread, but only once the user scrolls to it, not
+ * every time the chat opens.
+ */
+function LiveVisualization({ code }: { code: string }) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const near = useNearViewport(root);
+  const loading = <VisualizationNote text={msg("shared.agent.visualization_loading")} />;
+  if (!near) return <div ref={root}>{loading}</div>;
+  return (
+    <React.Suspense fallback={loading}>
+      <MarkdownVisualization code={code} />
+    </React.Suspense>
+  );
+}
+
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
   const { userTone, openFenceEnd, uiBlocks, visualizations } = React.useContext(MarkdownContext);
+  const guarded = React.useSyncExternalStore(noSubscribe, readGuard, serverGuard);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -748,19 +773,17 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
   // As in ChatGPT, a half-streamed visualization shows a note, not its code, and draws once its fence closes.
+  // Without a navigation guard the frame could leak chat data, so the fence shows as code.
   if (
     visualizations &&
+    guarded &&
     language.toLowerCase() === VISUALIZE_LANG &&
     (open || isVisualizationFragment(code))
   )
     return open ? (
       <VisualizationNote text={msg("shared.agent.visualization_creating")} />
     ) : (
-      <React.Suspense
-        fallback={<VisualizationNote text={msg("shared.agent.visualization_loading")} />}
-      >
-        <MarkdownVisualization code={code} />
-      </React.Suspense>
+      <LiveVisualization code={code} />
     );
   // Unlike an image, a ui block grows in place as it streams: the parser holds back a half-typed tag.
   if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} />;
