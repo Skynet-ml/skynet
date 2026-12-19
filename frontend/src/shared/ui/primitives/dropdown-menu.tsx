@@ -4,6 +4,7 @@ import * as React from "react";
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
+import { menuRowHighlight } from "@/shared/ui/primitives/menu-row";
 
 // Shared panel chrome for the root content and submenus, in the BoardUI
 // style (SKY-263): a card surface with a hairline border, inset rounded rows,
@@ -18,7 +19,8 @@ const panelClass = cn(
 
 const rowClass = cn(
   "flex min-h-[44px] w-full cursor-pointer select-none items-center gap-2 rounded-[10px] p-2 text-start text-sm text-foreground",
-  "outline-none transition-colors data-[highlighted]:bg-accent lg:min-h-0 any-pointer-coarse:min-h-[44px]",
+  "outline-none lg:min-h-0 any-pointer-coarse:min-h-[44px]",
+  menuRowHighlight,
   "data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
 );
 

@@ -65,9 +65,7 @@ function FeaturedCard({
       aria-labelledby={`platform-${id}-title`}
       className="flex scroll-mt-20 flex-col rounded-2xl border border-primary/35 bg-primary/5 p-6"
     >
-      <span className="mb-6 flex size-11 items-center justify-center rounded-xl border border-border bg-background">
-        {icon}
-      </span>
+      <span className="mb-6 flex size-11 items-center justify-start">{icon}</span>
       <h3 id={`platform-${id}-title`} className="text-xl font-semibold">
         <bdi>{title}</bdi>
       </h3>

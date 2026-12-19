@@ -73,7 +73,6 @@
   "settings.code.markers.description": "Mostre as alterações com cores ou com sinais +/−.",
   "settings.code.markers.color": "Cor",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Repor predefinições",
   "shared.agent.media_open": "Abrir {name}",
   "shared.agent.media_play": "Reproduzir {name}",
   "shared.agent.media_pause": "Pausar {name}",

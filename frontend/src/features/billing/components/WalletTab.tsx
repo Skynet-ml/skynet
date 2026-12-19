@@ -15,6 +15,7 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
@@ -338,12 +339,10 @@ function TransactionHistory() {
     >
       <div className="flex items-center justify-between gap-3">
         <h3 id="transaction-history-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <ClockCounterClockwise className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <ClockCounterClockwise className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
           {msg("billing.transactions.title")}
         </h3>
-        {loading && data != null && (
-          <Spinner className="size-3.5 text-muted-foreground" />
-        )}
+        {loading && data != null && <Spinner size="sm" className="text-muted-foreground" />}
       </div>
       {failed ? (
         <div className="flex items-center justify-between gap-3 border-y border-border/40 py-3">
@@ -353,12 +352,7 @@ function TransactionHistory() {
           <RetryIconButton label={msg("billing.wallet.retry")} onClick={load} />
         </div>
       ) : data == null ? (
-        <div
-          className="flex h-20 items-center justify-center border-y border-border/40"
-          aria-busy="true"
-        >
-          <Spinner className="size-4 text-muted-foreground" />
-        </div>
+        <LoadingState className="border-y border-border/40 py-6" />
       ) : data.entries.length === 0 ? (
         <EmptyState
           variant="list"
@@ -381,9 +375,7 @@ function TransactionHistory() {
                   : "failed";
             return (
               <li key={transaction.id} className="flex flex-wrap items-center gap-3 py-3">
-                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-                  <CreditCard className="size-4" aria-hidden="true" />
-                </span>
+                <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="flex min-w-36 flex-1 flex-col gap-0.5">
                   <span className="text-sm font-medium text-foreground">
                     {transaction.cents == null
@@ -711,14 +703,7 @@ function BillingDetails() {
   }
 
   if (profile == null) {
-    return (
-      <div
-        className="flex h-28 items-center justify-center border-t border-border/40"
-        aria-busy="true"
-      >
-        <Spinner className="size-4 text-muted-foreground" />
-      </div>
-    );
+    return <LoadingState className="border-t border-border/40" />;
   }
 
   const address = formatAddress(profile.address);
@@ -729,7 +714,7 @@ function BillingDetails() {
       <section className="flex flex-col gap-2" aria-labelledby="billing-profile-heading">
         <div className="flex items-center justify-between gap-3">
           <h3 id="billing-profile-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <UserCircle className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <UserCircle className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
             {msg("billing.profile.title")}
           </h3>
           <Button
@@ -771,7 +756,7 @@ function BillingDetails() {
       <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
         <div className="flex items-center justify-between gap-3">
           <h3 id="payment-methods-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <CreditCard className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
             {msg("billing.payment_methods.title")}
           </h3>
           <Button
@@ -805,9 +790,7 @@ function BillingDetails() {
           <ul className="divide-y divide-border/40 border-y border-border/40">
             {profile.payment_methods.map((method) => (
               <li key={method.id} className="flex items-center gap-3 py-3">
-                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground">
-                  <CreditCard className="size-4" aria-hidden="true" />
-                </span>
+                <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
                     <span className="capitalize">
@@ -899,31 +882,30 @@ export function WalletTab() {
         />
       )}
       <section data-setup="wallet" className="flex flex-col gap-5">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
-              <Wallet className="size-3.5 shrink-0" aria-hidden="true" />
+        <div className="flex flex-col gap-2">
+          <div
+            className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+            aria-busy={syncing || undefined}
+          >
+            <span className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
+              <Wallet aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
               {msg("billing.popover.title")}
             </span>
-            <div className="flex items-center gap-2" aria-busy={syncing || undefined}>
-              {/* Keep the prior balance visible until the checkout webhook arrives. */}
-              <span
-                dir="ltr"
-                className={cn(
-                  "text-3xl font-semibold text-foreground tabular-nums",
-                  syncing && "animate-pulse text-muted-foreground",
-                )}
-              >
-                {available ? formatCentsUsd(totalCents, locale) : "—"}
-              </span>
-            </div>
-            {linkNeeded && <LinkAccountPrompt />}
-            {available && status === "low" && (
-              <span className="text-xs text-muted-foreground/80">
-                {msg("billing.chip.low_note")}
-              </span>
-            )}
+            {/* Keep the prior balance visible until the checkout webhook arrives. */}
+            <span
+              dir="ltr"
+              className={cn(
+                "text-3xl font-semibold tracking-tight text-foreground tabular-nums",
+                syncing && "animate-pulse text-muted-foreground",
+              )}
+            >
+              {available ? formatCentsUsd(totalCents, locale) : "—"}
+            </span>
           </div>
+          {linkNeeded && <LinkAccountPrompt />}
+          {available && status === "low" && (
+            <span className="text-xs text-muted-foreground/80">{msg("billing.chip.low_note")}</span>
+          )}
         </div>
 
         <div>

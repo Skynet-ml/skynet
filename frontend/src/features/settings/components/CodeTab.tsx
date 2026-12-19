@@ -9,7 +9,6 @@ import {
   DEFAULT_CODE_SIZE,
   LIGHT_THEMES,
   codePalette,
-  resetCodeAppearance,
   safeFontFamily,
   setCodeAppearance,
   useCodeAppearance,
@@ -18,7 +17,7 @@ import {
 } from "@/shared/lib/code-appearance";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { GitDiff, Moon, Sun, TextT } from "@/shared/ui/icons";
+import { GitDiff, Moon, Palette, PlusMinus, Sun, TextT } from "@/shared/ui/icons";
 import { NumberInput } from "@/shared/ui/number-input";
 import {
   Select,
@@ -319,19 +318,23 @@ export function CodeTab() {
           value={prefs.markers}
           onChange={(markers) => setCodeAppearance({ markers })}
           label={msg("settings.code.markers")}
+          iconOnly
           options={[
-            { value: "color", label: msg("settings.code.markers.color") },
-            { value: "signs", label: msg("settings.code.markers.signs") },
+            {
+              value: "color",
+              label: msg("settings.code.markers.color"),
+              icon: <Palette className="size-4" aria-hidden="true" />,
+              tip: msg("settings.code.markers.color"),
+            },
+            {
+              value: "signs",
+              label: msg("settings.code.markers.signs"),
+              icon: <PlusMinus className="size-4" aria-hidden="true" />,
+              tip: msg("settings.code.markers.signs"),
+            },
           ]}
         />
       </SettingsRow>
-      <button
-        type="button"
-        onClick={resetCodeAppearance}
-        className="mt-3 self-end rounded text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      >
-        {msg("settings.code.reset")}
-      </button>
     </div>
   );
 }

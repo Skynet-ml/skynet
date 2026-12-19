@@ -120,7 +120,7 @@ export function EmbeddedCheckoutDialog({
       >
         <DialogTitleRow title={msg("billing.action.add_funds")} />
         <div className="relative min-h-[24rem]">
-          {!ready && <Spinner className="absolute inset-0 m-auto size-6 text-muted-foreground" />}
+          {!ready && <Spinner size="lg" className="absolute inset-0 m-auto text-primary" />}
           <div ref={slot} data-testid="embedded-checkout" />
         </div>
       </DialogContent>

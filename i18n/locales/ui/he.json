@@ -4258,7 +4258,6 @@
   "settings.code.markers.description": "הצגת שינויים בצבעים או בסימני +/−.",
   "settings.code.markers.color": "צבע",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "איפוס לברירת המחדל",
   "shared.agent.media_open": "פתיחת {name}",
   "shared.agent.media_play": "הפעלת {name}",
   "shared.agent.media_pause": "השהיית {name}",

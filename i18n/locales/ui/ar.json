@@ -4167,7 +4167,6 @@
   "settings.code.markers.description": "اعرض التغييرات بالألوان أو بعلامتَي +/−.",
   "settings.code.markers.color": "لون",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "إعادة التعيين إلى الافتراضي",
   "agent.approval.choices": "الإجابات",
   "agent.approval.allow_chat": "نعم، واسمح بهذا الإجراء لبقية هذه المحادثة",
   "agent.approval.allow_session": "السماح دائمًا في هذه الجلسة",
