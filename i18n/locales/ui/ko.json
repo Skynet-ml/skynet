@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "메모리 파일",
   "agent.context.row.messages": "메시지",
   "agent.context.row.cli_context": "메시지 및 CLI 컨텍스트",
-  "agent.context.row.after_compaction": "요약 후 컨텍스트",
   "agent.context.row.autocompact_buffer": "자동 요약 버퍼",
   "agent.context.row.free_space": "여유 공간",
   "agent.context.row.other": "기타",

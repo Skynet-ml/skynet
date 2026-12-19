@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "メモリファイル",
   "agent.context.row.messages": "メッセージ",
   "agent.context.row.cli_context": "メッセージと CLI コンテキスト",
-  "agent.context.row.after_compaction": "要約後のコンテキスト",
   "agent.context.row.autocompact_buffer": "自動要約用バッファ",
   "agent.context.row.free_space": "空き容量",
   "agent.context.row.other": "その他",

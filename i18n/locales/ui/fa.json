@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "فایل‌های حافظه",
   "agent.context.row.messages": "پیام‌ها",
   "agent.context.row.cli_context": "پیام‌ها و زمینهٔ CLI",
-  "agent.context.row.after_compaction": "زمینه پس از فشرده‌سازی",
   "agent.context.row.autocompact_buffer": "ذخیرهٔ فشرده‌سازی خودکار",
   "agent.context.row.free_space": "فضای آزاد",
   "agent.context.row.other": "سایر",

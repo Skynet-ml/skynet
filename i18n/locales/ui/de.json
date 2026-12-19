@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "Speicherdateien",
   "agent.context.row.messages": "Nachrichten",
   "agent.context.row.cli_context": "Nachrichten und CLI-Kontext",
-  "agent.context.row.after_compaction": "Kontext nach der Verdichtung",
   "agent.context.row.autocompact_buffer": "Puffer für automatische Verdichtung",
   "agent.context.row.free_space": "Freier Platz",
   "agent.context.row.other": "Sonstiges",

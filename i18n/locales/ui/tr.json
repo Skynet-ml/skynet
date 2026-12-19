@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "Bellek dosyaları",
   "agent.context.row.messages": "Mesajlar",
   "agent.context.row.cli_context": "Mesajlar ve CLI bağlamı",
-  "agent.context.row.after_compaction": "Özetleme sonrası bağlam",
   "agent.context.row.autocompact_buffer": "Otomatik özetleme arabelleği",
   "agent.context.row.free_space": "Boş alan",
   "agent.context.row.other": "Diğer",

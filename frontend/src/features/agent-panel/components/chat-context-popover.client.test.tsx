@@ -234,6 +234,27 @@ void test("the popover shows the header, the auto-compact line and no compact bu
   await cleanup();
 });
 
+void test("row percents show one decimal: a 4,200-token row in a 1M window reads 0.4%", async () => {
+  const panel = contextPanel(
+    report({
+      usedTokens: 104_200,
+      contextWindow: 1_000_000,
+      autoCompactThreshold: null,
+      bufferTokens: null,
+      rows: [
+        { id: "system_prompt", tokens: 4_200 },
+        { id: "messages", tokens: 100_000 },
+      ],
+    }),
+  )!;
+  const { q, cleanup } = await renderPopover({ panel });
+  const row = q("context-row")?.parentElement?.querySelector("[data-row=system_prompt]");
+  assert.match(row?.textContent ?? "", /0\.4%$/);
+  const messages = q("context-row")?.parentElement?.querySelector("[data-row=messages]");
+  assert.match(messages?.textContent ?? "", /10\.0%$/);
+  await cleanup();
+});
+
 void test("from 50% the compact button shows; each block disables it with its own message", async () => {
   const panel = contextPanel(report({ usedTokens: 150_000, rows: [] }))!;
   let calls = 0;
@@ -290,14 +311,4 @@ void test("only the numbers sit in a <bdi>, so the words keep the page's directi
   );
   assert.equal(far.q("context-autocompact")?.textContent, "120K until auto-compact");
   await far.cleanup();
-});
-
-void test("the after-compaction total has its own neutral label and the Messages color", async () => {
-  const panel = contextPanel(report({ usedTokens: 20_000, rows: [{ id: "after_compaction", tokens: 20_000 }] }))!;
-  assert.deepEqual(panel.rows[0]!.tone, contextPanel(report({ rows: [] }))!.rows[0]!.tone);
-  const { q, cleanup } = await renderPopover({ panel });
-  const label = q("context-row")?.textContent ?? "";
-  assert.equal(label.includes("Context after compaction"), true);
-  assert.equal(label.includes("CLI"), false);
-  await cleanup();
 });

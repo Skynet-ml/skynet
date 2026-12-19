@@ -260,7 +260,6 @@
   "agent.context.row.memory_files": "Memory files",
   "agent.context.row.messages": "Messages",
   "agent.context.row.cli_context": "Messages and CLI context",
-  "agent.context.row.after_compaction": "Context after compaction",
   "agent.context.row.autocompact_buffer": "Autocompact buffer",
   "agent.context.row.free_space": "Free space",
   "agent.context.row.other": "Other",

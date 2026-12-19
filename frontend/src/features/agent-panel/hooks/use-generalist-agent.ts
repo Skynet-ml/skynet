@@ -29,7 +29,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
-import { AFTER_COMPACT_ROW, type ContextReport } from "@/shared/ui/agent/context-usage";
+import { type ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
@@ -1747,32 +1747,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 if (!entry) return;
                 const anchor = compactionAnchor(sent.indices, entry.keptTurns, null);
                 patchMessages(key, (prev) => withCompaction(prev, anchor, entry));
-                // No model call follows a /compact, so no new report comes until the next turn.
-                // The ring takes the compaction's own "after" number; System and tools stay as
-                // they were, and the popover gives the rest to Messages. The last turn's token and
-                // cost counts describe the context before the compaction, so they go until the next report.
-                // Rows larger than the new total would disagree with it. Then, or when no rows stay, one
-                // row shows the compaction's measured total under its own name.
-                const usage = sessionsRef.current.get(key)?.contextUsage;
-                const kept = usage?.rows?.filter((r) => r.id !== "messages" && r.id !== AFTER_COMPACT_ROW);
-                const rowTokens = kept?.reduce((sum, r) => sum + r.tokens, 0) ?? 0;
-                const rows =
-                  kept?.length && rowTokens <= entry.tokensAfter
-                    ? kept
-                    : [{ id: AFTER_COMPACT_ROW, tokens: entry.tokensAfter }];
-                if (usage)
-                  patchSession(key, {
-                    contextUsage: {
-                      ...usage,
-                      usedTokens: entry.tokensAfter,
-                      inputTokens: null,
-                      cachedInputTokens: null,
-                      outputTokens: null,
-                      costUsd: null,
-                      reasoningTokens: null,
-                      rows,
-                    },
-                  });
+                // The compaction's "after" count is a backend estimate, and the ring shows only reported
+                // numbers. No model call follows a /compact, so the ring and popover hide until the next report.
+                patchSession(key, { contextUsage: null });
               },
               // The backend adds a failed call's cost to the latest saved message too.
               onCompactionError: ({ cents }) => {

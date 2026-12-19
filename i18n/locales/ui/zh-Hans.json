@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "记忆文件",
   "agent.context.row.messages": "消息",
   "agent.context.row.cli_context": "消息与 CLI 上下文",
-  "agent.context.row.after_compaction": "压缩后的上下文",
   "agent.context.row.autocompact_buffer": "自动压缩缓冲区",
   "agent.context.row.free_space": "可用空间",
   "agent.context.row.other": "其他",

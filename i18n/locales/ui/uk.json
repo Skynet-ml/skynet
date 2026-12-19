@@ -1784,7 +1784,6 @@
   "agent.context.row.memory_files": "Файли пам'яті",
   "agent.context.row.messages": "Повідомлення",
   "agent.context.row.cli_context": "Повідомлення та контекст CLI",
-  "agent.context.row.after_compaction": "Контекст після стиснення",
   "agent.context.row.autocompact_buffer": "Резерв для автостиснення",
   "agent.context.row.free_space": "Вільно",
   "agent.context.row.other": "Інше",

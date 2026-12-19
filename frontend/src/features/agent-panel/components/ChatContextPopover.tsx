@@ -7,7 +7,6 @@ import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import {
-  AFTER_COMPACT_ROW,
   BUFFER_ROW,
   COMPACT_FROM,
   FREE_ROW,
@@ -53,7 +52,6 @@ const ROW_LABELS: Record<string, MessageKey> = {
   memory_files: "agent.context.row.memory_files",
   messages: "agent.context.row.messages",
   [TOTAL_ROW]: "agent.context.row.cli_context",
-  [AFTER_COMPACT_ROW]: "agent.context.row.after_compaction",
   [BUFFER_ROW]: "agent.context.row.autocompact_buffer",
   [FREE_ROW]: "agent.context.row.free_space",
   [OTHER_ROW]: "agent.context.row.other",
@@ -74,6 +72,10 @@ function formats() {
     // The bar's tooltips and the auto-compact line: two significant digits.
     sig2: new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 2 }),
     percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
+    // A row's share of the window: one decimal ("0.4%").
+    rowPercent: new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+    // A bar segment's share: two significant digits.
+    sig2Percent: new Intl.NumberFormat(locale, { style: "percent", maximumSignificantDigits: 2 }),
     count: new Intl.NumberFormat(locale),
     usd: (n: number) =>
       n.toLocaleString(locale, { style: "currency", currency: "USD", maximumFractionDigits: n < 1 ? 4 : 2 }),
@@ -105,7 +107,7 @@ function ContextBar({ rows, f }: { rows: readonly ContextPanelRow[]; f: ReturnTy
         const tip =
           s.percent == null
             ? formatMsg("agent.context.segment_tokens", { label, amount })
-            : formatMsg("agent.context.segment", { label, amount, share: f.percent.format(s.percent / 100) });
+            : formatMsg("agent.context.segment", { label, amount, share: f.sig2Percent.format(s.percent / 100) });
         return (
           <TooltipButton key={s.id} tooltip={tip} side="top">
             <span
@@ -188,8 +190,8 @@ export function ChatContextPopover({
               <bdi>{f.compact.format(row.tokens)}</bdi>
             </span>
             {row.percent != null && (
-              <span className="w-12 text-end tabular-nums text-muted-foreground">
-                <bdi>{f.percent.format(row.percent / 100)}</bdi>
+              <span className="w-14 text-end tabular-nums text-muted-foreground">
+                <bdi>{f.rowPercent.format(row.percent / 100)}</bdi>
               </span>
             )}
           </li>
