@@ -261,7 +261,28 @@ function stagePi() {
   const pinned = JSON.parse(fs.readFileSync(path.join(dest, "package.json"), "utf8")).dependencies["@earendil-works/pi-coding-agent"];
   const installed = JSON.parse(fs.readFileSync(path.join(dest, "node_modules/@earendil-works/pi-coding-agent/package.json"), "utf8")).version;
   if (installed !== pinned) throw new Error(`Pi ${installed} is installed, but desktop/pi/package.json pins ${pinned}`);
+  pruneForeignPrebuilds(path.join(dest, "node_modules"));
   console.log(`staged pi ${installed}`);
+}
+
+/**
+ * Delete every native prebuild except darwin-arm64, the only arch in
+ * electron-builder.yml. electron-builder signs each Mach-O file in the app, and
+ * a Linux or Windows binary in Resources can fail signing or notarization.
+ * @param {string} dir Folder to search for `prebuilds` folders.
+ */
+function pruneForeignPrebuilds(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const child = path.join(dir, entry.name);
+    if (entry.name !== "prebuilds") {
+      pruneForeignPrebuilds(child);
+      continue;
+    }
+    for (const target of fs.readdirSync(child)) {
+      if (target !== "darwin-arm64") fs.rmSync(path.join(child, target), { recursive: true, force: true });
+    }
+  }
 }
 
 /**

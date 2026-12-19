@@ -44,6 +44,21 @@ describe("installPiLauncher", () => {
     ]);
   });
 
+  it("hides node mode from the CLI and from the commands it runs", () => {
+    const { resources, cli } = stage();
+    fs.writeFileSync(
+      cli,
+      [
+        'const { execFileSync } = require("node:child_process");',
+        'console.log(`cli=${process.env.ELECTRON_RUN_AS_NODE ?? "unset"}`);',
+        'process.stdout.write(execFileSync("/bin/sh", ["-c", "echo child=${ELECTRON_RUN_AS_NODE-unset}"], { encoding: "utf8" }));',
+      ].join("\n"),
+    );
+    const launcher = installPiLauncher(resources, path.join(dir, "bin"), process.execPath);
+    const out = execFileSync(launcher as string, [], { encoding: "utf8", env: {} });
+    expect(out.trim().split("\n")).toEqual(["cli=unset", "child=unset"]);
+  });
+
   it("deletes an old launcher and returns null when the app has no bundled Pi", () => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
