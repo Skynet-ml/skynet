@@ -2978,8 +2978,18 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   --titlebar-inset: 68px;
 }
 
-/* A new chat title shows one grapheme after the other, each from a blur.
-   The timing is that of the session list in the Claude desktop app. */
+/* A chat title changes as in the session list of the Claude desktop app:
+   the old title fades out into a blur in 200 ms, then the new one shows
+   one grapheme after the other, each from a blur. The values are Claude's. */
+.title-swap {
+  transition:
+    opacity 200ms ease-out,
+    filter 200ms ease-out;
+}
+.title-swap[data-out] {
+  opacity: 0;
+  filter: blur(6px);
+}
 .title-reveal > span {
   animation: title-grapheme-reveal 90ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
   animation-delay: calc(var(--i, 0) * 30ms);
@@ -2991,13 +3001,11 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  /* No blur and no sequence: the whole title fades in one time. */
-  .title-reveal > span {
-    animation: title-fade 150ms ease-out both;
+  /* RevealTitle swaps the text at once here; this covers a switch mid-change. */
+  .title-swap {
+    transition: none;
   }
-}
-@keyframes title-fade {
-  from {
-    opacity: 0;
+  .title-reveal > span {
+    animation: none;
   }
 }

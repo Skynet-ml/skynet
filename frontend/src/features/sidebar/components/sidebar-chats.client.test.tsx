@@ -254,7 +254,10 @@ void test("a fork of a chat with a repository opens a row that shows only its ti
   try {
     await settle();
     await clickFork(view.container);
-    const rows = [...view.container.querySelectorAll('[title="Tune the prompt (fork)"]')];
+    // A title that fits has no tooltip, so the row is found by its text.
+    const rows = [...view.container.querySelectorAll("li")].filter(
+      (row) => row.textContent === "Tune the prompt (fork)",
+    );
     assert.equal(rows.length, 1, view.container.innerHTML);
     // Sidebar rows show the title and the menu only; the workspace view groups by repository.
     assert.equal(view.container.querySelector('[title="acme/widgets"]'), null);
