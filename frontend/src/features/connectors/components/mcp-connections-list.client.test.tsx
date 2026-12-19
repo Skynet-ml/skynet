@@ -664,7 +664,9 @@ void test("screen readers read the tool totals of each mode", async () => {
   };
   await mount();
   await click(byLabel("Tools of Linear"));
-  const totals = [...document.querySelectorAll<HTMLElement>(".sr-only")].map((el) => el.textContent);
+  const totals = [...document.querySelectorAll<HTMLElement>(".sr-only")].map(
+    (el) => el.textContent,
+  );
   assert.deepEqual(
     totals.filter((t) => /^(Auto|Ask|Approve): \d+$/.test(t ?? "")),
     ["Auto: 1", "Ask: 2", "Approve: 0"],
@@ -965,7 +967,12 @@ void test("staging mac: connect sends client mac-staging", async () => {
   ];
   extra = (call) =>
     call.method === "POST" && call.path === "/mcp/connections"
-      ? { body: { connection: connection({ status: "pending" }), authorize_url: "https://linear.app/auth" } }
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
       : undefined;
   await mount();
   await click(byLabel("Connect Linear"));
@@ -1185,10 +1192,7 @@ void test("a data source shows its MCP preset and no dataset connect button", as
     { name: "notion", title: "Notion", url: "https://mcp.notion.com/mcp", connected: false },
     { name: "kaggle", title: "Kaggle", url: "https://www.kaggle.com/mcp", connected: false },
   ];
-  links = [
-    link("notion", { oauth_available: true }),
-    link("github", { oauth_available: true }),
-  ];
+  links = [link("notion", { oauth_available: true }), link("github", { oauth_available: true })];
   await mount();
   assert.ok(!document.querySelector("[data-dataset-connect]"));
   assert.equal(byLabel("Connect Notion").getAttribute("data-mcp-connect"), "notion");
@@ -1634,7 +1638,10 @@ void test("linked mac: a failed hosted read still shows the Mac's own rows and d
       ? { status: 503, body: { detail: "down" } }
       : undefined;
   await mount();
-  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections"), "the hosted read ran");
+  assert.ok(
+    calls.some((c) => c.hosted && c.path === "/mcp/connections"),
+    "the hosted read ran",
+  );
   assert.ok(!calls.some((c) => c.method === "DELETE"), "no delete");
   assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
   assert.match(document.body.textContent ?? "", /PostgreSQL/);
