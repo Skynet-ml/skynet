@@ -1044,6 +1044,18 @@ def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) 
     return saved == 1
 
 
+def _typed_words(user_message: str) -> str:
+    """Keep the words the user typed: no composer blocks and no setup wizard back mark.
+
+    Args:
+        user_message: The first user message.
+
+    Returns:
+        The typed words, whitespace collapsed.
+    """
+    return " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+
+
 def _ai_title(
     job_store, username: str, model: str | None, conversation_id: str, user_message: str, cut_title: str
 ) -> str:
@@ -1064,7 +1076,7 @@ def _ai_title(
     Returns:
         The saved title, or ``""`` when the cut title stays.
     """
-    typed = " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+    typed = _typed_words(user_message)
     if not typed:
         return ""
     try:

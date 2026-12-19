@@ -2074,7 +2074,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.
   const draft = isLocalMode() && !active.conversationId && active.messages.length === 0;
-  const draftMode = active.interactionMode;
   React.useEffect(() => {
     if (!draft) return;
     let current = true;
@@ -2085,13 +2084,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         trust_mode: trustMode,
         reasoning_effort: localAgentEffort(model, reasoningEffort, sent) ?? undefined,
         fast_mode: turnFastMode(fastMode, sent) || undefined,
-        ...cliTurnOptions(sent, draftMode),
       });
     });
     return () => {
       current = false;
     };
-  }, [draft, model, reasoningEffort, fastMode, trustMode, draftMode]);
+  }, [draft, model, reasoningEffort, fastMode, trustMode]);
 
   const backgroundBusyCount = React.useMemo(() => {
     let count = 0;
