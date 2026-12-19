@@ -12,10 +12,11 @@ import { JSDOM } from "jsdom";
 
 import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import type { CliProvider } from "@/shared/lib/cli-providers";
-import { setClientLocale } from "@/shared/lib/runtime-locale";
+import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
+import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
 import { resetLogoutsForTests } from "../lib/logout-store";
 import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
-import { providerUsage, type TokenReport } from "../lib/token-usage";
+import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
 import { useCliTokenUsage } from "../hooks/use-cli-token-usage";
 import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
@@ -1055,6 +1056,62 @@ void describe("LocalCliUsageView cost and tokens", () => {
       assert.ok(container.querySelector('[data-usage-tokens="claude"]'));
       assert.equal(container.querySelectorAll('[role="progressbar"]').length, 2);
     });
+  });
+});
+
+void describe("LocalCliUsageView review fixes", () => {
+  void it("falls back to the default CLI when the new period has no buckets of the picked one", async () => {
+    await inDom(async ({ show, click, container }) => {
+      await show({ tokens: tokens() });
+      await click("Pi");
+      assert.ok(container.querySelector('[data-usage-tokens="pi"]'));
+      const noPi = { ...tokenReport, buckets: tokenReport.buckets.filter((each) => each.provider !== "pi") };
+      await show({ tokens: tokens({ report: noPi }) });
+      assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
+    });
+  });
+
+  void it("makes the token blocks a size container, so the @sm, @md and @2xl columns can match", () => {
+    const html = render({ tokens: tokens() });
+    assert.match(html, /class="@container /);
+    assert.match(html, /@md:grid-cols-2/);
+  });
+
+  void it("shows a 7-day period as today and the 6 days before it, as the backend counts it", () => {
+    const html = render({ tokens: tokens() });
+    const day = (back: number) => {
+      const date = new Date();
+      date.setDate(date.getDate() - back);
+      return new Intl.DateTimeFormat(getActiveIntlLocale(), { day: "2-digit", month: "2-digit", year: "numeric" })
+        .format(new Date(date.getFullYear(), date.getMonth(), date.getDate()));
+    };
+    assert.ok(html.includes(day(6)), "no first day 6 days back");
+    assert.ok(!html.includes(day(7)), "the first day is 7 days back");
+  });
+});
+
+void describe("enumerateHourStarts", () => {
+  void it("gives exactly the 24 hour slots from since", () => {
+    const hours = enumerateHourStarts("2026-03-09T12:00:30.000Z");
+    assert.equal(hours.length, 24);
+    assert.equal(hours[0], "2026-03-09T12:00:30.000Z");
+    assert.equal(hours[23], "2026-03-10T11:00:30.000Z");
+  });
+});
+
+void describe("range span limit", () => {
+  void it("bounds both pickers to 366 days, both days included, and never past today", () => {
+    assert.deepEqual(spanBounds("2025-01-01", "2025-06-01", "2026-12-19", 366), {
+      fromMin: "2024-06-01",
+      toMax: "2026-01-01",
+    });
+    assert.deepEqual(spanBounds("2026-06-01", null, "2026-12-19", 366), { fromMin: null, toMax: "2026-12-19" });
+  });
+
+  void it("moves the first day of a too long range up, and keeps a range that fits", () => {
+    assert.deepEqual(clampSpan("2024-01-01", "2026-01-01", 366), ["2025-01-01", "2026-01-01"]);
+    assert.deepEqual(clampSpan("2025-01-01", "2026-01-01", 366), ["2025-01-01", "2026-01-01"]);
+    assert.deepEqual(clampSpan(null, "2026-01-01", 366), [null, "2026-01-01"]);
   });
 });
 

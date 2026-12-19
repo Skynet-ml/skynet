@@ -3949,7 +3949,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} 重置",
   "localUsage.used": "已用 {percent}",
-  "localUsage.page.title": "用量",
   "localUsage.period.1": "过去 24 小时",
   "localUsage.period.7": "7 天",
   "localUsage.period.30": "30 天",

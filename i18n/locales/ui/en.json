@@ -4124,7 +4124,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Resets {time}",
   "localUsage.used": "{percent} used",
-  "localUsage.page.title": "Usage",
   "localUsage.period.1": "Past 24h",
   "localUsage.period.7": "7 days",
   "localUsage.period.30": "30 days",

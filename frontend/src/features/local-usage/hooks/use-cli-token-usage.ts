@@ -3,11 +3,14 @@
 import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { clampSpan } from "@/shared/ui/range-picker";
 import { parseTokenReport, type TokenReport } from "../lib/token-usage";
 
 /** The periods the page offers, in days; the backend accepts only these. */
 export const USAGE_PERIODS = [1, 7, 30, 90] as const;
 export type UsagePeriod = (typeof USAGE_PERIODS)[number];
+/** The longest from/to range in days, both days included: the backend's MAX_SPAN_DAYS. */
+export const MAX_SPAN_DAYS = 366;
 
 const PERIOD_KEY = "skynet.localUsagePeriod";
 const DEFAULT_PERIOD: UsagePeriod = 7;
@@ -114,9 +117,11 @@ export function useCliTokenUsage(): {
   }, []);
 
   const setCustom = React.useCallback((from: string | null, to: string | null) => {
+    // A longer range gets a 422 from the backend, so it loses days at its start.
+    const [first, last] = clampSpan(from, to, MAX_SPAN_DAYS);
     setDaysState("custom");
-    setCustomFrom(from);
-    setCustomTo(to);
+    setCustomFrom(first);
+    setCustomTo(last);
   }, []);
 
   return { report, loading, failed, days, customFrom, customTo, setDays, setCustom };

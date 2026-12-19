@@ -71,7 +71,12 @@ import {
   setRunningLogout,
   subscribeLogouts,
 } from "../lib/logout-store";
-import { USAGE_PERIODS, useCliTokenUsage, type UsagePeriod } from "../hooks/use-cli-token-usage";
+import {
+  MAX_SPAN_DAYS,
+  USAGE_PERIODS,
+  useCliTokenUsage,
+  type UsagePeriod,
+} from "../hooks/use-cli-token-usage";
 import { providerUsage, type TokenReport } from "../lib/token-usage";
 import { ink, PROVIDER_COLORS, type UsageProvider } from "../lib/usage-chart";
 import { AccountInfo } from "./AccountInfo";
@@ -569,11 +574,14 @@ function TokenParts({
           range={tokens.days === "custom" ? "custom" : String(tokens.days)}
           customFrom={tokens.customFrom}
           customTo={tokens.customTo}
+          // The picker shows `today - days` as the first day. A period of N days starts N - 1 days
+          // back (today included); the past 24 hours start yesterday.
           presets={USAGE_PERIODS.map((days) => ({
             value: String(days),
             label: msg(`localUsage.period.${days}`),
-            days,
+            days: days === 1 ? 1 : days - 1,
           }))}
+          maxSpanDays={MAX_SPAN_DAYS}
           onPreset={(value) => tokens.onDays(Number(value) as UsagePeriod)}
           onCustom={tokens.onCustom}
         />
@@ -649,7 +657,9 @@ export function LocalCliUsageView({
         (provider) => !isCli(provider),
       )
     : [];
-  const cli = isCli(selected) ? selected : null;
+  // A log-only CLI that the new period no longer has falls back, so the screen is never empty.
+  const shown = isCli(selected) || extra.includes(selected) ? selected : defaultCli;
+  const cli = isCli(shown) ? shown : null;
   const entryOf = (each: CliProvider) => report?.clis.find((item) => item.cli === each);
   const entry = cli ? entryOf(cli) : undefined;
   const terminal = cli !== null && connect && report !== null && showsConnect(setups[cli], entry);
@@ -673,7 +683,7 @@ export function LocalCliUsageView({
       {!bare && (
         <div className="flex items-center gap-1">
           <Segmented
-            value={selected}
+            value={shown}
             onChange={setSelected}
             options={[
               ...CLI_ORDER.map((value) => {
@@ -774,7 +784,7 @@ export function LocalCliUsageView({
           </motion.div>
         </ComposerLoader>
       )}
-      {tokens && !bare && <TokenParts provider={selected} tokens={tokens} locale={locale} />}
+      {tokens && !bare && <TokenParts provider={shown} tokens={tokens} locale={locale} />}
     </div>
   );
 }

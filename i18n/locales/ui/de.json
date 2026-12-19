@@ -3949,7 +3949,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Setzt zurück: {time}",
   "localUsage.used": "{percent} verbraucht",
-  "localUsage.page.title": "Nutzung",
   "localUsage.period.1": "Letzte 24 Std.",
   "localUsage.period.7": "7 Tage",
   "localUsage.period.30": "30 Tage",

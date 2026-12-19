@@ -3949,7 +3949,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time}에 재설정",
   "localUsage.used": "{percent} 사용",
-  "localUsage.page.title": "사용량",
   "localUsage.period.1": "지난 24시간",
   "localUsage.period.7": "7일",
   "localUsage.period.30": "30일",

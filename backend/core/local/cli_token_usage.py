@@ -2052,7 +2052,7 @@ def _aggregate_once(
         span: The first and last day of a picked range, or ``None`` for a period.
 
     Returns:
-        A new report dict; its ``until`` is ``now_ms`` for hourly buckets.
+        A new report dict. A reused hourly report keeps its first ``since`` and ``until``.
     """
     zone = _zone(time_zone)
     hourly = days == 1 and span is None
@@ -2069,10 +2069,8 @@ def _aggregate_once(
             while len(_report_cache) >= _REPORTS_KEPT:
                 del _report_cache[next(iter(_report_cache))]
             _report_cache[key] = held
-    report = dict(held)
-    if hourly:
-        report["until"] = _iso(now_ms)
-    return report
+    # A reused hourly report keeps its own ``until``: a later one with the old ``since`` spans over 24 hours.
+    return dict(held)
 
 
 def read_token_usage(

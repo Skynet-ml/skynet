@@ -564,9 +564,10 @@ export function TokenUsageBlocks({
   const speed = usage.costBySpeed;
   return (
     // The old period dims while the new one loads; then its figures roll to the new values.
+    // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
     <div
       className={cn(
-        "flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
+        "@container flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
         loading && "opacity-50",
       )}
       aria-busy={loading}

@@ -404,6 +404,16 @@ def test_past_day_has_at_most_24_hours_at_any_second(tmp_path: Path) -> None:
     ]
 
 
+def test_a_reused_past_day_report_keeps_its_own_window(tmp_path: Path) -> None:
+    """A repeat hourly read in the same minute keeps the first ``since`` and ``until``, so it spans 24 hours."""
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    first = usage.read_token_usage(1, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path)
+    again = usage.read_token_usage(1, "UTC", state_dir="", now_ms=_NOW + 30_000, env={}, home=tmp_path)
+    window = ("2026-03-09T12:00:00.000Z", "2026-03-10T12:00:00.000Z")
+    assert (first["since"], first["until"]) == window
+    assert (again["since"], again["until"]) == window
+
+
 def test_out_of_range_numbers_do_not_stop_the_report(tmp_path: Path) -> None:
     """A huge token count reads as zero, and a time no calendar holds falls outside the window."""
     huge = _claude_line("huge", 3)
