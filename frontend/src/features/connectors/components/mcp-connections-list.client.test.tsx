@@ -544,7 +544,7 @@ void test("a tool mode change calls PATCH with that tool only", async () => {
   await click(byLabel("Tools of Linear"));
   const group = byLabel("How runs call create_issue");
   const approve = [...group.querySelectorAll<HTMLElement>('[role="radio"]')].find(
-    (b) => b.textContent?.trim() === "Approve",
+    (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === "Approve",
   );
   assert.ok(approve);
   await click(approve);
@@ -580,7 +580,7 @@ void test("a failed tool save puts back only that tool, not a save that worked",
   const approveOf = (tool: string) => {
     const el = [
       ...byLabel(`How runs call ${tool}`).querySelectorAll<HTMLElement>('[role="radio"]'),
-    ].find((b) => b.textContent?.trim() === "Approve");
+    ].find((b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === "Approve");
     assert.ok(el);
     return el;
   };

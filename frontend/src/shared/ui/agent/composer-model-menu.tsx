@@ -234,6 +234,7 @@ export function ComposerModelMenu({
     ? modelDisplayName(effective, available)
     : msg("agent.model_menu.effort_default");
   const current = available.find((m) => m.value === effective);
+  const ownKey = !!current && modelSource(current) === "byok";
   const efforts = effortsFor(effective, available).filter(
     (level) => level !== "none",
   );
@@ -620,6 +621,8 @@ export function ComposerModelMenu({
       }}
       modelsOpen={modelsOpen}
       hintFor={effortHint}
+      // An own-key model has no Skynet default effort to go back to.
+      showReset={!ownKey}
       // Fast and Ultrafast are two speed tiers of one request, so choosing one clears the other.
       fast={
         fastShown

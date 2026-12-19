@@ -179,7 +179,7 @@ function buttonByText(text: string, scope: ParentNode = document): HTMLElement {
 
 function radio(group: HTMLElement, text: string): HTMLElement {
   const el = [...group.querySelectorAll<HTMLElement>('[role="radio"]')].find(
-    (b) => b.textContent?.trim() === text,
+    (b) => (b.getAttribute("aria-label") ?? b.textContent?.trim()) === text,
   );
   assert.ok(el, `no option ${text}`);
   return el;

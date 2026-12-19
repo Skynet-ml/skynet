@@ -87,6 +87,12 @@ export function AddProviderWizard({
 }) {
   const [selected, setSelected] = React.useState<HostCliProvider | null>(initial ?? null);
   const [step, setStep] = React.useState(initial ? IDENTITY_STEP : 0);
+  // The stepper opens only the steps already visited; Next moves forward.
+  const [furthest, setFurthest] = React.useState(step);
+  const goTo = (next: number) => {
+    setStep(next);
+    setFurthest((f) => Math.max(f, next));
+  };
   const rtl = getActiveDir() === "rtl";
   const BackArrow = rtl ? ArrowRight : ArrowLeft;
   const NextArrow = rtl ? ArrowLeft : ArrowRight;
@@ -115,7 +121,7 @@ export function AddProviderWizard({
     } else {
       setError(null);
     }
-    setStep(result.step);
+    goTo(result.step);
   };
 
   const choose = (provider: HostCliProvider) => {
@@ -143,7 +149,7 @@ export function AddProviderWizard({
     setSaving(false);
     if (isAcp && !editing) {
       setAdded(true);
-      setStep(lastStep);
+      goTo(lastStep);
       return;
     }
     toast.success(
@@ -214,7 +220,7 @@ export function AddProviderWizard({
       <WizardStepper
         steps={steps.map((id) => ({ id, label: msg(WIZARD_STEP_LABELS[id]) }))}
         step={step}
-        maxReachableStep={added ? step : saveStep}
+        maxReachableStep={added ? step : furthest}
         validateStep={(i) =>
           i === 0 ? selected !== null : i === IDENTITY_STEP ? !currentLabelError : true
         }
@@ -245,7 +251,7 @@ export function AddProviderWizard({
             onAdd={(agent) => {
               // A listed agent's own row keeps the label the user saved.
               choose(providers.find((p) => p.id === agent.id) ?? agentProvider(agent));
-              setStep(IDENTITY_STEP);
+              goTo(IDENTITY_STEP);
             }}
           />
           {stepError && (
@@ -457,59 +463,74 @@ function RegistrySearch({
         value={query}
         onChange={(event) => setQuery(event.target.value)}
       />
-      {failed ? (
-        <div role="alert" className="flex items-center gap-2 text-xs text-destructive">
-          {msg("local_providers.registry.failed")}
-          <Button variant="ghost" size="xs" onClick={() => setTries((n) => n + 1)}>
-            {msg("local_providers.retry")}
-          </Button>
-        </div>
-      ) : agents === null ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {msg("local_providers.registry.searching")}
-        </p>
-      ) : agents.length === 0 ? (
-        <div role="status" className="py-2 text-center text-sm">
-          <p>{msg("local_providers.registry.empty")}</p>
-          <p className="mt-1 text-xs text-muted-foreground">
-            {msg("local_providers.registry.empty_hint")}
+      {/* A fixed height: the box keeps its size while it searches, so the dialog does not jump. */}
+      <div className="flex h-56 flex-col">
+        {failed ? (
+          <div role="alert" className="m-auto flex items-center gap-2 text-xs text-destructive">
+            {msg("local_providers.registry.failed")}
+            <Button variant="ghost" size="xs" onClick={() => setTries((n) => n + 1)}>
+              {msg("local_providers.retry")}
+            </Button>
+          </div>
+        ) : agents === null ? (
+          <p role="status" className="m-auto text-xs text-muted-foreground">
+            {msg("local_providers.registry.searching")}
           </p>
-        </div>
-      ) : (
-        <ul className="flex max-h-56 flex-col divide-y divide-border/60 overflow-y-auto">
-          {agents.map((agent) => (
-            <li key={agent.id} className="flex items-center gap-2.5 py-2">
-              <Mark provider={agentProvider(agent)} />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium" dir="ltr">
-                  {agent.name}
-                </p>
-                {agent.description && (
-                  <p className="truncate text-xs text-muted-foreground" dir="auto">
-                    {agent.description}
+        ) : agents.length === 0 ? (
+          <div role="status" className="m-auto text-center text-sm">
+            <p>{msg("local_providers.registry.empty")}</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {msg("local_providers.registry.empty_hint")}
+            </p>
+          </div>
+        ) : (
+          <ul className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto">
+            {agents.map((agent) => (
+              <li key={agent.id} className="flex items-center gap-2.5 py-2">
+                <Mark provider={agentProvider(agent)} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium" dir="ltr">
+                    {agent.name}
                   </p>
-                )}
-              </div>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={agent.added || selectedId === agent.id}
-                aria-label={msg("local_providers.registry.add_named", { name: agent.name })}
-                onClick={() => onAdd(agent)}
-              >
-                {msg(
-                  agent.added ? "local_providers.registry.added" : "local_providers.registry.add",
-                )}
-              </Button>
-            </li>
-          ))}
-        </ul>
-      )}
+                  {agent.description && (
+                    <p className="truncate text-xs text-muted-foreground" dir="auto">
+                      {agent.description}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  variant="plain"
+                  size="icon-sm"
+                  className="shrink-0"
+                  disabled={agent.added || selectedId === agent.id}
+                  aria-label={
+                    agent.added
+                      ? msg("local_providers.registry.added")
+                      : msg("local_providers.registry.add_named", { name: agent.name })
+                  }
+                  onClick={() => onAdd(agent)}
+                >
+                  {agent.added ? (
+                    <Check className="size-4" aria-hidden />
+                  ) : (
+                    <Plus className="size-4 group-hover/btn:rotate-90" aria-hidden />
+                  )}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
     </div>
   );
 }
 
-/** The composer's "Add provider" dialog (Mac app only). */
+/**
+ * The composer's "Add provider" dialog (Mac app only). The list loads before
+ * the dialog shows, so it opens at its full size instead of growing from a
+ * loading line. Each open reloads it; the content mounts on each open, so the
+ * wizard starts fresh.
+ */
 export function AddProviderDialog({
   open,
   onOpenChange,
@@ -517,27 +538,24 @@ export function AddProviderDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { providers, error, reload, save } = useHostCliProviders();
+  React.useEffect(() => {
+    if (open) reload();
+  }, [open, reload]);
+  const close = () => onOpenChange(false);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open && (providers !== null || error)} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[min(36rem,92vw)]" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="sr-only">{msg("local_providers.wizard.title")}</DialogTitle>
         </DialogHeader>
-        {open && <AddProviderBody onClose={() => onOpenChange(false)} />}
+        <ProviderBody providers={providers} error={error} reload={reload}>
+          {(rows) => (
+            <AddProviderWizard providers={rows} save={save} onDone={close} onCancel={close} />
+          )}
+        </ProviderBody>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** The dialog's content; it mounts on each open, so each open loads a fresh list. */
-function AddProviderBody({ onClose }: { onClose: () => void }) {
-  const { providers, error, reload, save } = useHostCliProviders();
-  return (
-    <ProviderBody providers={providers} error={error} reload={reload}>
-      {(rows) => (
-        <AddProviderWizard providers={rows} save={save} onDone={onClose} onCancel={onClose} />
-      )}
-    </ProviderBody>
   );
 }
 

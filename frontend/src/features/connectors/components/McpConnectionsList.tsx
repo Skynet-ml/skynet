@@ -64,7 +64,7 @@ import {
   useMcpConnections,
 } from "../hooks/use-connectors";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
-import { McpToolApprovals } from "./McpToolApprovals";
+import { McpToolApprovals, ToolsReveal } from "./McpToolApprovals";
 import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
@@ -572,7 +572,12 @@ function McpConnectionRow({
               )}
               aria-label={formatMsg("connectors.mcp.tools", { name: connection.title })}
             >
-              <Wrench className="size-4" />
+              <Wrench
+                className={cn(
+                  "size-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
+                  toolsOpen && "-rotate-45",
+                )}
+              />
             </Button>
           )}
           {!legacy && (
@@ -601,9 +606,9 @@ function McpConnectionRow({
         </p>
       )}
       {children}
-      {toolsOpen && connected && connection.enabled && (
+      <ToolsReveal show={toolsOpen && connected && connection.enabled}>
         <McpToolApprovals connection={connection} onChange={onChange} />
-      )}
+      </ToolsReveal>
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
