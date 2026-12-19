@@ -1,6 +1,6 @@
 // The numbers /session shows, read from the chat's own messages.
 
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import type { AgentMessage, ChatCompaction } from "@/shared/ui/agent/types";
 import { chatWindow } from "./compaction";
 
 // The backend's estimate (core/service_gateway/agents/compaction.py): four
@@ -79,6 +79,40 @@ export function contextTokens(
   }
   // As in the backend: only a prompt that still reaches the compaction clears the rest.
   if (clearable.length && tokens >= contextWindow * COMPACT_AT) clearThrough(clearable.length);
+  return tokens;
+}
+
+const markerCache = new WeakMap<
+  ChatCompaction,
+  { last: AgentMessage | undefined; window: number; tokens: { before: number; after: number } }
+>();
+
+/**
+ * A compaction's "before → after" numbers, counted as the context meter
+ * counts them: the chat as it stood when the compaction ran (`after` is the
+ * index of its last message), without and with this compaction. Right after
+ * a compaction, the meter shows the same `after` number.
+ */
+export function compactionTokens(
+  messages: readonly AgentMessage[],
+  slot: { anchor: number; after: number },
+  contextWindow: number | null | undefined,
+): { before: number; after: number } | null {
+  const entry = messages[slot.anchor]?.compaction;
+  if (!entry) return null;
+  const window = contextWindow && contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
+  const last = messages[slot.after];
+  const cached = markerCache.get(entry);
+  // A streamed turn makes a new list on every token; the messages up to
+  // `after` stay the same objects, so the count stays valid.
+  if (cached && cached.last === last && cached.window === window) return cached.tokens;
+  // Later compactions did not exist yet when this one ran.
+  const then = messages
+    .slice(0, slot.after + 1)
+    .map((m, i) => (i > slot.anchor && m.compaction ? { ...m, compaction: undefined } : m));
+  const without = then.map((m, i) => (i === slot.anchor ? { ...m, compaction: undefined } : m));
+  const tokens = { before: contextTokens(without, window), after: contextTokens(then, window) };
+  markerCache.set(entry, { last, window, tokens });
   return tokens;
 }
 
