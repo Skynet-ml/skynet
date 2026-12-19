@@ -94,7 +94,7 @@ export const MAX_SEGMENTS = 6;
 export const CATEGORY_COLORS = 8;
 
 /** A row's color: one of the categorical colors, muted, or the free-space tint. */
-export type ContextTone = { category: number } | "muted" | "free";
+export type ContextTone = { category: number } | "muted" | "other" | "free";
 
 export interface ContextPanelRow {
   id: string;
@@ -209,15 +209,15 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
   };
 }
 
-/** `tokens` as an exact, unrounded percent of the window. */
-const exactPercent = (tokens: number, window: number) => (tokens / window) * 100;
+/** `tokens` as an exact, unrounded percent of `base`. */
+const exactPercent = (tokens: number, base: number) => (tokens / base) * 100;
 
 /**
- * Rounds `rows` to whole percents that add up to `target`: each row takes its
- * floor, and the rows with the largest remainders take the missing points.
+ * Rounds `rows` to whole percents of `base` that add up to `target`: each row
+ * takes its floor, and the rows with the largest remainders take the missing points.
  */
-function roundToTarget(rows: ContextPanelRow[], window: number, target: number): void {
-  const exact = rows.map((r) => exactPercent(r.tokens, window));
+function roundToTarget(rows: ContextPanelRow[], base: number, target: number): void {
+  const exact = rows.map((r) => exactPercent(r.tokens, base));
   rows.forEach((r, i) => (r.percent = Math.floor(exact[i]!)));
   let missing = target - rows.reduce((sum, r) => sum + (r.percent as number), 0);
   const order = rows.map((_, i) => i).sort((a, b) => (exact[b]! % 1) - (exact[a]! % 1));
@@ -229,16 +229,19 @@ function roundToTarget(rows: ContextPanelRow[], window: number, target: number):
 }
 
 /**
- * Sets each row's whole percent. The used rows add up to the header's percent
- * (before its 100% cap), and the buffer and free space take the rest of the window.
+ * Sets each row's whole percent. The used rows add up to the header's percent,
+ * which stops at 100: over the window they share 100% by their own total, by
+ * largest remainder. The buffer and free space take the rest of the window.
  */
 function setRowPercents(rows: ContextPanelRow[], window: number): void {
   const tail = rows.filter((r) => r.id === BUFFER_ROW || r.id === FREE_ROW);
   const usedRows = rows.filter((r) => r.id !== BUFFER_ROW && r.id !== FREE_ROW);
   const sum = (list: ContextPanelRow[]) => list.reduce((total, r) => total + r.tokens, 0);
-  const usedTarget = Math.round(exactPercent(sum(usedRows), window));
-  roundToTarget(usedRows, window, usedTarget);
-  roundToTarget(tail, window, Math.max(0, Math.round(exactPercent(sum(rows), window)) - usedTarget));
+  const usedBase = Math.max(window, sum(usedRows));
+  const usedTarget = Math.round(exactPercent(sum(usedRows), usedBase));
+  roundToTarget(usedRows, usedBase, usedTarget);
+  const allTarget = Math.min(100, Math.round(exactPercent(sum(rows), window)));
+  roundToTarget(tail, window, Math.max(0, allTarget - usedTarget));
 }
 
 /**
@@ -259,13 +262,15 @@ export function barSegments(rows: readonly ContextPanelRow[]): ContextPanelRow[]
   const percent = folded.every((r) => r.percent != null)
     ? folded.reduce((sum, r) => sum + (r.percent as number), 0)
     : null;
-  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "muted" }, ...tail];
+  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "other" }, ...tail];
 }
 
 /** The CSS color of a row's tone. */
 export function toneColor(tone: ContextTone): string {
   if (tone === "free") return "color-mix(in oklab, var(--muted-foreground) 14%, transparent)";
   if (tone === "muted") return "color-mix(in oklab, var(--muted-foreground) 45%, transparent)";
+  // Darker than the muted buffer beside it in the bar, so the two never look alike.
+  if (tone === "other") return "color-mix(in oklab, var(--foreground) 65%, transparent)";
   return CATEGORY_TOKENS[tone.category] ?? "var(--muted-foreground)";
 }
 

@@ -718,3 +718,49 @@ test("a /compact of a report with no rows labels the total as the after-compacti
     await unmount();
   }
 });
+
+test("a second /compact replaces the first after-compaction row, so only the newest stays", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  const compactTo = async (index: number, before: number, after: number) => {
+    await act(() => agent().compact(""));
+    await act(settle);
+    assert.equal(compacts.length, index + 1, "the /compact starts");
+    await act(() =>
+      compacts[index]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        // The first /compact keeps two exchanges, so a second /compact still has turns to condense.
+        kept_turns: index === 0 ? 4 : 1,
+        tokens_before: before,
+        tokens_after: after,
+      }),
+    );
+    await act(() => compacts[index]!.close());
+    await act(settle);
+  };
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: null,
+        outputTokens: 10_000,
+        costUsd: null,
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    await compactTo(0, 160_000, 12_000);
+    assert.deepEqual(agent().contextUsage?.rows, [{ id: "after_compaction", tokens: 12_000 }]);
+    // A longer second summary: the old 12K row would fit under the new total, so only the filter drops it.
+    await compactTo(1, 12_000, 14_000);
+    assert.equal(agent().contextUsage?.usedTokens, 14_000);
+    assert.deepEqual(agent().contextUsage?.rows, [{ id: "after_compaction", tokens: 14_000 }]);
+  } finally {
+    await unmount();
+  }
+});

@@ -108,6 +108,11 @@ void test("the ring shows the report's percent, and a click opens the popover wi
   });
   const popover = document.querySelector("[data-testid=context-popover]");
   assert.ok(popover, "the popover opens");
+  assert.equal(
+    popover.closest("[role=dialog]")?.getAttribute("aria-label"),
+    "Context window",
+    "the popover has an accessible name",
+  );
   assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
   assert.equal(popover.querySelector("[data-testid=context-total]")?.textContent, "84.4K / 200K tokens");
   const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) => r.getAttribute("data-row"));

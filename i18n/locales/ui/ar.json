@@ -1784,7 +1784,7 @@
   "agent.context.row.memory_files": "ملفات الذاكرة",
   "agent.context.row.messages": "الرسائل",
   "agent.context.row.cli_context": "الرسائل وسياق CLI",
-  "agent.context.row.after_compaction": "السياق بعد الضغط",
+  "agent.context.row.after_compaction": "السياق بعد التكثيف",
   "agent.context.row.autocompact_buffer": "احتياطي التكثيف التلقائي",
   "agent.context.row.free_space": "المساحة الحرة",
   "agent.context.row.other": "أخرى",

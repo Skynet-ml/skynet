@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { formatMsg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ContextMeter } from "@/shared/ui/agent/context-meter";
 import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
@@ -39,7 +39,7 @@ export function ChatContextUsage({
       <PopoverTrigger asChild>
         <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-auto p-0">
+      <PopoverContent side="top" align="end" className="w-auto p-0" aria-label={msg("shared.agent.context_label")}>
         <ChatContextPopover
           panel={panel}
           breakdown={usage}

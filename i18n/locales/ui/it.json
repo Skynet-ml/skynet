@@ -1784,7 +1784,7 @@
   "agent.context.row.memory_files": "File di memoria",
   "agent.context.row.messages": "Messaggi",
   "agent.context.row.cli_context": "Messaggi e contesto CLI",
-  "agent.context.row.after_compaction": "Contesto dopo la compattazione",
+  "agent.context.row.after_compaction": "Contesto dopo la condensazione",
   "agent.context.row.autocompact_buffer": "Riserva per la condensazione automatica",
   "agent.context.row.free_space": "Spazio libero",
   "agent.context.row.other": "Altro",

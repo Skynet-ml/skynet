@@ -67,3 +67,27 @@ test("rows have no percent without a window", () => {
   })!;
   assert.ok(panel.rows.every((r) => r.percent === null));
 });
+
+test("over the window the used-row percents add up to the capped 100%, with no buffer or free space", () => {
+  const panel = contextPanel({
+    usedTokens: 210_000,
+    contextWindow: 200_000,
+    bufferTokens: 33_000,
+    rows: [
+      { id: "system_prompt", tokens: 70_000 },
+      { id: "builtin_tools", tokens: 70_000 },
+      { id: "messages", tokens: 70_000 },
+    ],
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+  })!;
+  assert.equal(panel.percent, 100);
+  assert.equal(panel.over, 10_000);
+  assert.ok(!panel.rows.some((r) => r.id === "autocompact_buffer" || r.id === "free_space"));
+  assert.equal(
+    panel.rows.reduce((sum, r) => sum + (r.percent as number), 0),
+    100,
+  );
+});

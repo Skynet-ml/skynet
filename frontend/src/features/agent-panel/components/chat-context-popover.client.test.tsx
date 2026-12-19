@@ -11,6 +11,7 @@ import {
   barSegments,
   contextLevel,
   contextPanel,
+  toneColor,
   type ContextReport,
 } from "@/shared/ui/agent/context-usage";
 import { dispatchGeneralistEvent } from "../lib/stream-events";
@@ -134,7 +135,8 @@ void test("the bar folds rows past six segments into one Other segment", () => {
     ["messages", "memory_files", "skills", "other", "autocompact_buffer", "free_space"],
   );
   assert.equal(segments[3]!.tokens, 1_000 + 2_000 + 3_000 + 4_000);
-  assert.equal(segments[3]!.tone, "muted");
+  assert.equal(segments[3]!.tone, "other");
+  assert.notEqual(toneColor(segments[3]!.tone), toneColor(segments[4]!.tone), "Other and the buffer differ");
   assert.equal(barSegments(contextPanel(report())!.rows).length, 5);
 });
 

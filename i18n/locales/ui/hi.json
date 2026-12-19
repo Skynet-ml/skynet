@@ -1784,7 +1784,7 @@
   "agent.context.row.memory_files": "मेमोरी फ़ाइलें",
   "agent.context.row.messages": "संदेश",
   "agent.context.row.cli_context": "संदेश और CLI संदर्भ",
-  "agent.context.row.after_compaction": "कॉम्पैक्शन के बाद संदर्भ",
+  "agent.context.row.after_compaction": "संक्षेपण के बाद संदर्भ",
   "agent.context.row.autocompact_buffer": "स्वतः संक्षेपण बफ़र",
   "agent.context.row.free_space": "खाली जगह",
   "agent.context.row.other": "अन्य",

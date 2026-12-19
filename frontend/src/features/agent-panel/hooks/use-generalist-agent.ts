@@ -1754,7 +1754,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 // Rows larger than the new total would disagree with it. Then, or when no rows stay, one
                 // row shows the compaction's measured total under its own name.
                 const usage = sessionsRef.current.get(key)?.contextUsage;
-                const kept = usage?.rows?.filter((r) => r.id !== "messages");
+                const kept = usage?.rows?.filter((r) => r.id !== "messages" && r.id !== AFTER_COMPACT_ROW);
                 const rowTokens = kept?.reduce((sum, r) => sum + r.tokens, 0) ?? 0;
                 const rows =
                   kept?.length && rowTokens <= entry.tokensAfter
