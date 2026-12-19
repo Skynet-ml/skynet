@@ -582,11 +582,11 @@ export function TokenUsageBlocks({
               key={key}
               className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
             >
-              <dt className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
+              <dt className="flex items-center gap-2 text-base font-semibold text-muted-foreground">
                 <FigureIcon aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
                 {msg(key)}
               </dt>
-              <dd className="text-3xl font-semibold tracking-tight tabular-nums">
+              <dd className="text-base font-semibold tabular-nums">
                 <Rolling value={value} format={format} />
               </dd>
             </div>
