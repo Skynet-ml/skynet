@@ -100,6 +100,7 @@ from ...service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
     build_catalog,
+    resolve_pick,
 )
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
@@ -2052,6 +2053,32 @@ def _subagent_catalog(model_config: ModelConfig) -> SubagentCatalog:
     return build_catalog(entries, model_config.name, effort if isinstance(effort, str) else None)
 
 
+def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
+    """Set a subagent's effort as the subagent's own catalogue allows it.
+
+    The parent's route snaps an effort onto the hosted catalogue's ladder. In
+    the Mac app the subagent's catalogue is the BYOK one, so a valid BYOK
+    effort could change without a word. The subagent's effort is checked on
+    its own catalogue and is never replaced.
+
+    Args:
+        config: The subagent's routed model config.
+        catalog: The chat's subagent catalogue.
+        model: The subagent's model.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The config with the checked effort; unchanged for no effort.
+
+    Raises:
+        SubagentPickError: When the catalogue does not allow the model or the effort.
+    """
+    _, checked = resolve_pick(catalog, model, effort)
+    if not checked:
+        return config
+    return config.model_copy(update={"extra": {**config.extra, "reasoning_effort": checked}})
+
+
 def _context_window(model_name: str) -> int:
     """Read a model's context window from the model catalog.
 
@@ -2575,12 +2602,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
         return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
-    async def _subagent_config(username: str, parent: ModelConfig, model: str, effort: str | None) -> ModelConfig:
+    async def _subagent_config(
+        username: str, parent: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None
+    ) -> ModelConfig:
         """Route a subagent's checked pick the way the parent turn is routed.
 
         Args:
             username: The caller.
             parent: The parent turn's model config.
+            catalog: The chat's subagent catalogue; it checks the effort.
             model: The subagent's model, from the chat's catalogue.
             effort: The subagent's effort, or ``None`` for the model's default.
 
@@ -2589,16 +2619,19 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Raises:
             SubagentPickError: When the model runs on a host CLI, when the
-                route refuses it, or when it bills under another source than
-                the parent: the turn meters all its calls under one source.
+                route refuses it, when the catalogue refuses the effort, or
+                when it bills under another source than the parent: the turn
+                meters all its calls under one source.
         """
         if is_host_cli_model(model):
             # A host CLI runs outside the Pi bridge and its metering.
             raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
         try:
-            config = await _turn_model_config(username, model, effort, False)
+            # No effort here: the parent's route snaps it onto the hosted ladder.
+            routed = await _turn_model_config(username, model, None, False)
         except DomainError as error:
             raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
+        config = _with_subagent_effort(routed, catalog, model, effort)
         if metering_token_source(config) != metering_token_source(parent):
             raise SubagentPickError(
                 f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
@@ -2831,12 +2864,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
+            subagent_catalog = None if cli_turn else await asyncio.to_thread(_subagent_catalog, model_config)
             subagents = (
                 None
-                if cli_turn
+                if subagent_catalog is None
                 else SubagentRouting(
-                    catalog=await asyncio.to_thread(_subagent_catalog, model_config),
-                    route=partial(_subagent_config, current_user.username, model_config),
+                    catalog=subagent_catalog,
+                    route=partial(_subagent_config, current_user.username, model_config, subagent_catalog),
                 )
             )
             if req.media_ids and engine is None:

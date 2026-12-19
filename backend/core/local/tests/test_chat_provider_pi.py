@@ -11,7 +11,7 @@ import textwrap
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -330,7 +330,10 @@ _FAKE = textwrap.dedent(
         global SESSION, running
         kind = message.get("type")
         if kind == "prompt":
-            if message["message"].startswith(("/skynet-service-tier", "/skynet-subagents")):
+            if message["message"].startswith("/skynet-subagents"):
+                ok(message, {"disposition": os.environ.get("FAKE_PI_OFFER_DISPOSITION", "handled")})
+                return
+            if message["message"].startswith("/skynet-service-tier"):
                 ok(message, {"disposition": "handled"})
                 return
             if running:
@@ -1652,3 +1655,163 @@ async def test_stopping_the_parent_kills_the_subagents(tmp_path: Path, fake_pi: 
     _wait_dead(grandchild)
     if stop == "interrupt":
         assert events[-1] == TurnCompleted("/sessions/new.jsonl", "interrupted")
+
+
+async def test_a_stop_before_the_subagent_dialog_starts_no_subagent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Stop that lands before the ``skynet_subagent`` dialog refuses the call, and no subagent Pi starts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    # No real Pi can start, also when the check regresses.
+    session = pi.PiChatSession(str(tmp_path / "no-pi"))
+    replies: list[tuple[str, dict[str, Any]]] = []
+
+    async def reply(dialog_id: str, answer: dict[str, Any]) -> None:
+        """Record a dialog answer.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: The answer.
+        """
+        replies.append((dialog_id, answer))
+
+    monkeypatch.setattr(session, "_reply", reply)
+    session._in_turn = True
+    session._catalog = _offered_catalog()
+    session._config = _config(tmp_path, "text", ChatMode.FULL_ACCESS)
+    session._subagent_calls.add("s0")
+    session._turn_args["s0"] = {"task": "edit files"}
+    await session.interrupt()
+
+    await session._start_subagent("sd0", "s0")
+
+    assert (session._children, session._subagent_runs, session._subagent_count) == ({}, set(), 0)
+    assert [(dialog, json.loads(answer["value"])) for dialog, answer in replies] == [
+        ("sd0", {"report": "Subagents are not available in this turn.", "isError": True})
+    ]
+
+
+async def test_an_unhandled_offer_leaves_subagents_off(tmp_path: Path, fake_pi: Path) -> None:
+    """When no extension handles ``/skynet-subagents``, the turn has no catalogue and the tool refuses.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _delegate(tmp_path, "answer", [{"task": "a"}])
+    config = replace(config, env={**config.env, "FAKE_PI_OFFER_DISPOSITION": "prompt"})
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+        catalog = session._catalog
+    finally:
+        await session.close()
+    assert catalog is None
+    assert len(_starts(tmp_path)) == 1
+    finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert finished == [("Subagents are not available in this turn.", True)]
+
+
+class _FakeChild:
+    """A subagent session that asks once for approval and once for input, then ends its turn."""
+
+    def __init__(self) -> None:
+        """Start with no answers."""
+        self.approvals: list[tuple[str, ApprovalDecision]] = []
+        self.inputs: list[tuple[str, dict[str, list[str]]]] = []
+        self.closed = False
+
+    async def run_turn(self, config: SessionConfig, task: str) -> Any:
+        """Ask, then end the turn.
+
+        Args:
+            config: The subagent's config.
+            task: The subagent's task.
+
+        Yields:
+            The subagent's events.
+        """
+        yield ApprovalRequested("d1", "command", "bash", "rm -rf x", {})
+        yield UserInputRequested("q1", (InputQuestion(id="q1", question="Which?"),))
+        yield TextDelta("done")
+        yield TurnCompleted(None, "end_turn")
+
+    async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
+        """Record an approval answer.
+
+        Args:
+            request_id: The request id.
+            decision: The answer.
+        """
+        self.approvals.append((request_id, decision))
+
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+        """Record an input answer.
+
+        Args:
+            request_id: The request id.
+            answers: The answers.
+        """
+        self.inputs.append((request_id, answers))
+
+    async def close(self) -> None:
+        """Record the close."""
+        self.closed = True
+
+
+async def test_a_subagent_request_after_the_parent_turn_is_denied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent's ask after the parent's turn ended is not shown or kept, and is denied at once.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    session = pi.PiChatSession(str(tmp_path / "no-pi"))
+    replies: list[dict[str, Any]] = []
+
+    async def reply(dialog_id: str, answer: dict[str, Any]) -> None:
+        """Record a dialog answer.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: The answer.
+        """
+        replies.append(answer)
+
+    monkeypatch.setattr(session, "_reply", reply)
+    child = _FakeChild()
+    config = _config(tmp_path, "text")
+
+    await session._run_subagent("sd0", "s0", cast(pi.PiChatSession, child), config, "task")
+
+    assert session._child_requests == {}
+    assert session._events.empty()
+    assert child.approvals == [("d1", ApprovalDecision.DECLINE)]
+    assert child.inputs == [("q1", {})]
+    assert child.closed
+    assert [json.loads(answer["value"]) for answer in replies] == [{"report": "done", "isError": False}]
+
+
+async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Path) -> None:
+    """By design a subagent runs at the standard tier, as a remote subagent does; only the parent asks for fast.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _delegate(tmp_path, "answer", [{"task": "a"}], options=TurnOptions(effort="high", fast_mode=True))
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        await _run(session, config)
+    finally:
+        await session.close()
+    assert len(_starts(tmp_path)) == 2
+    tiers = [m["message"] for m in _commands(tmp_path, "prompt") if m["message"].startswith("/skynet-service-tier")]
+    assert tiers == [f"/{pi.SERVICE_TIER_COMMAND} fast"]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high", "high"]

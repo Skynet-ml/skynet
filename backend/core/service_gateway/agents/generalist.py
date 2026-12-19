@@ -4766,6 +4766,10 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 SHARE_PLAN_TOOL = "share_plan"
 # Tools that get no pending row: the reply's ``submit`` and the plan.
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL})
+# Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
+# ``set_environment`` change the turn's shared flag: a subagent's question would block the
+# parent's, and a subagent must not move the parent's chat.
+SUBAGENT_EXCLUDED_TOOLS = frozenset({SHARE_PLAN_TOOL, ASK_USER_TOOL, SET_ENVIRONMENT_TOOL})
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
@@ -5898,7 +5902,7 @@ async def _drive_generalist_agent(
                     emit=emit,
                     outer_loop=outer_loop,
                     binary=settings.pi_binary,
-                    exclude=frozenset({SHARE_PLAN_TOOL}),
+                    exclude=SUBAGENT_EXCLUDED_TOOLS,
                 )
             )
         dspy_tools.append(plan_tool(emit))

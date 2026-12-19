@@ -1689,8 +1689,10 @@ class PiChatSession:
         args = self._turn_args.get(call_id) or {}
         try:
             # Only a running call of the tool asks once: another extension cannot start a subagent.
+            # A Stop already sent cannot reach a child that starts after it, so none starts.
             if (
                 not self._in_turn
+                or self._interrupting
                 or self._catalog is None
                 or self._config is None
                 or call_id not in self._subagent_calls
@@ -1710,6 +1712,8 @@ class PiChatSession:
             return
         self._subagent_count += 1
         # The parent's config, with the picked model and effort: the same mode, gate, MCP server and folder.
+        # Fast mode stays off, as for a remote subagent: the parent's tier is a choice for its own model,
+        # and a priority tier on another model can cost more than the user chose.
         config = replace(
             self._config,
             model=model,
@@ -1753,9 +1757,19 @@ class PiChatSession:
                 elif isinstance(event, TextDelta):
                     kept = report[: len(report) - len(event.replaces)] if event.replaces else report
                     report = kept + event.text
-                nested = self._nest(call_id, child, event)
-                if nested is not None and self._in_turn:
+                nested = self._nest(call_id, event)
+                if nested is None:
+                    continue
+                request = isinstance(event, ApprovalRequested | UserInputRequested)
+                if self._in_turn:
+                    if request:
+                        self._child_requests[nested.request_id] = (child, event.request_id)
                     self._events.put_nowait(nested)
+                # Nobody sees a request after the parent's turn ends, so the subagent must not wait on it.
+                elif isinstance(event, ApprovalRequested):
+                    await child.respond(event.request_id, ApprovalDecision.DECLINE)
+                elif isinstance(event, UserInputRequested):
+                    await child.respond_input(event.request_id, {})
         finally:
             self._children.pop(call_id, None)
             for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
@@ -1764,12 +1778,12 @@ class PiChatSession:
         answer = {"report": report.strip() or "The subagent gave no answer.", "isError": failed}
         await self._reply(dialog_id, {"value": json.dumps(answer)})
 
-    def _nest(self, call_id: str, child: PiChatSession, event: Any) -> Any:
+    @staticmethod
+    def _nest(call_id: str, event: Any) -> Any:
         """Show a subagent's event inside its tool row, with ids that cannot clash with the parent's.
 
         Args:
             call_id: The ``skynet_subagent`` tool call.
-            child: The subagent's session.
             event: The subagent's event.
 
         Returns:
@@ -1785,10 +1799,8 @@ class PiChatSession:
         if isinstance(event, TextDelta):
             return replace(event, parent_call_id=call_id)
         if isinstance(event, ApprovalRequested):
-            self._child_requests[tag + event.request_id] = (child, event.request_id)
             return replace(event, request_id=tag + event.request_id)
         if isinstance(event, UserInputRequested):
-            self._child_requests[tag + event.request_id] = (child, event.request_id)
             questions = tuple(replace(item, id=tag + item.id) for item in event.questions)
             return replace(event, request_id=tag + event.request_id, questions=questions)
         return event if isinstance(event, Notice) else None
@@ -1806,9 +1818,14 @@ class PiChatSession:
             rows = data.get("models") if isinstance(data, dict) else None
             effort = config.options.effort if config.options.effort in _THINKING_LEVELS else None
             catalog = build_catalog(catalog_models(rows or []), config.model or DEFAULT_MODEL, effort)
-            await self._request(
+            result = await self._request(
                 {"type": "prompt", "message": f"/{SUBAGENT_COMMAND} {json.dumps(subagent_offer(catalog))}"}
             )
+            # Pi before 0.99 answers a handled extension command without a disposition. Any other
+            # disposition means no extension took the offer, so the tool's dialog must refuse.
+            disposition = result.get("disposition") if isinstance(result, dict) else None
+            if disposition is not None and disposition != "handled":
+                return
             self._catalog = catalog
 
     def _watch_deadline(self, dialog_id: str, event: dict[str, Any]) -> None:

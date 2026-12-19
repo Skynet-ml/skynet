@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any, cast
 
 import dspy
 import pytest
 
-from core.api.model_catalog import CatalogModel
+from core.api import model_router
+from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
 from core.api.routers import generalist_agent as router_module
 from core.config import settings
+from core.local.chat_providers import pi
 from core.models import ModelConfig
-from core.service_gateway.agents import pi_react, subagents
+from core.service_gateway.agents import generalist, pi_react, subagents
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.subagents import (
     MAX_SUBAGENTS_PER_TURN,
@@ -343,3 +346,104 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     assert "a is 1" in str(parent_lm.requests[1]["messages"])
     start, inner, end = turn.events
     assert inner["data"]["parent_id"] == start["data"]["id"] == end["data"]["id"]
+
+
+async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent gets no ``ask_user`` or ``set_environment``, so the parent's question still works after it."""
+    turn = _Turn()
+    flag = generalist._TurnAuthoringFlag()
+    programs: list[AgentProgram] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Record the nested program and report."""
+        programs.append(program)
+        return {"report": "ok"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    emit = tag_parent(turn.events.append)
+    ask = generalist.ask_user_tool(flag)
+    tools = [
+        *_parent_tools(emit),
+        ask,
+        generalist.environment_tool(flag, lambda raw: {"error": "not in this test"}),
+    ]
+    tools.append(
+        subagent_tool(
+            routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+            tools=tools,
+            build_lm=turn.build_lm,
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            binary="pi",
+            exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+        )
+    )
+
+    assert await asyncio.to_thread(tools[-1], task="x") == "ok"
+
+    assert set(programs[0].tools) == {"lookup", "submit"}
+    question = {
+        "question": "Which one?",
+        "header": "Pick",
+        "multiSelect": False,
+        "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}],
+    }
+    shown = await ask.acall(questions_json=json.dumps({"questions": [question]}))
+    assert isinstance(shown, dict)
+    assert flag.asked
+
+
+def test_subagent_effort_uses_its_own_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BYOK effort the hosted ladder lacks stays as picked; an effort the BYOK ladder lacks is refused."""
+    hosted = [_entry("byok/m", ["low", "high"])]
+    monkeypatch.setattr(model_router, "get_catalog_cached", lambda: SimpleNamespace(models=hosted))
+    # The parent's route would snap the BYOK pick onto the hosted ladder.
+    assert model_router.effective_reasoning_effort("byok/m", "xhigh") == "high"
+    catalog = build_catalog([_entry("byok/m", ["low", "xhigh"])], "byok/parent", None)
+    routed = ModelConfig(name="byok/m", extra={"reasoning_effort": "high"})
+
+    kept = router_module._with_subagent_effort(routed, catalog, "byok/m", "xhigh")
+
+    assert kept.extra["reasoning_effort"] == "xhigh"
+    assert router_module._with_subagent_effort(routed, catalog, "byok/m", None) is routed
+    with pytest.raises(SubagentPickError, match=r"It accepts: low, xhigh\."):
+        router_module._with_subagent_effort(routed, catalog, "byok/m", "medium")
+
+
+# The same models as Pi lists them and as the remote catalogue lists them.
+_PI_ROWS = [
+    {"provider": "anthropic", "id": "claude-x", "reasoning": True, "thinkingLevelMap": {"minimal": None, "xhigh": "x"}},
+    {"provider": "google", "id": "g", "reasoning": True},
+    {"provider": "openai", "id": "gpt-y"},
+    {"provider": "openai", "id": "o-max", "reasoning": True, "thinkingLevelMap": {"xhigh": "x", "max": "m"}},
+]
+_REMOTE_ROWS = [
+    _entry("anthropic/claude-x", ["low", "medium", "high", "xhigh"]),
+    _entry("google/g", ["minimal", "low", "medium", "high"]),
+    _entry("openai/gpt-y", [], thinking=False),
+    _entry("openai/o-max", ["minimal", "low", "medium", "high", "xhigh", "max"]),
+]
+
+
+@pytest.mark.parametrize(("parent", "parent_effort"), [("anthropic/claude-x", "high"), ("default", None)])
+def test_local_pi_and_remote_allow_and_refuse_the_same_picks(
+    monkeypatch: pytest.MonkeyPatch, parent: str, parent_effort: str | None
+) -> None:
+    """Parity: the local Pi path and the remote path allow and refuse the same model and effort picks."""
+    local = pi.build_catalog(pi.catalog_models(_PI_ROWS), parent, parent_effort)
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_REMOTE_ROWS))
+    extra = {"reasoning_effort": parent_effort} if parent_effort else {}
+    remote = router_module._subagent_catalog(ModelConfig(name=parent, extra=extra))
+
+    assert tool_parameters(local) == tool_parameters(remote)
+    models = [None, "nope/unknown", *(entry.value for entry in _REMOTE_ROWS)]
+    for model in models:
+        for effort in (None, *REASONING_EFFORTS):
+            outcomes = []
+            for catalog in (local, remote):
+                try:
+                    outcomes.append(resolve_pick(catalog, model, effort))
+                except SubagentPickError as error:
+                    outcomes.append(str(error))
+            assert outcomes[0] == outcomes[1], (model, effort)
