@@ -46,7 +46,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -204,7 +204,8 @@ def _protocol_tail(tail: list[dict[str, Any]], field: str, nonces: dict[Any, str
                 except json.JSONDecodeError:
                     args = function.get("arguments")
                 written.append({"name": name, "args": args})
-            text = f"[[ ## {field} ## ]]\n{json.dumps({field: written})}\n\n[[ ## completed ## ]]"
+            # Raw UTF-8 keeps Hebrew arguments short and shows the model unescaped JSON.
+            text = f"[[ ## {field} ## ]]\n{json.dumps({field: written}, ensure_ascii=False)}\n\n[[ ## completed ## ]]"
             thought = message.get("content")
             if isinstance(thought, list):
                 # Only text parts are the model's own words; other parts have no protocol text.
@@ -376,6 +377,52 @@ def _plain_text(text: str) -> str:
         if header.group(1) == "next_thought":
             parts.append(text[header.end() : end])
     return "\n\n".join(part.strip() for part in parts if part.strip())
+
+
+def _fenced_tool_call(text: str, names: Collection[str]) -> bool:
+    """Tell whether a code fence in the text holds a JSON call to one of the tools.
+
+    Args:
+        text: The reply text outside the protocol sections.
+        names: The turn's tool names.
+
+    Returns:
+        True when a fence parses as a JSON object, or a list of objects, with
+        a ``name`` that is one of ``names``.
+    """
+    for match in _FENCE.finditer(text):
+        try:
+            value = json.loads(match.group(1))
+        except ValueError:
+            continue
+        items = value if isinstance(value, list) else [value]
+        if any(
+            isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"] in names for item in items
+        ):
+            return True
+    return False
+
+
+def _cut_off_in_history(lm: Any, messages: list[dict[str, Any]]) -> bool:
+    """Tell whether the LM's latest reply to these messages stopped at its output limit.
+
+    DSPy returns only the reply text and keeps the whole response in the LM's
+    history. The entry is found by the identity of the messages list, so a
+    call on another thread with the same LM cannot match.
+
+    Args:
+        lm: The turn's LM.
+        messages: The exact messages list of the call.
+
+    Returns:
+        True when the finish reason is ``length``. False when the history has
+        no entry, for example with ``disable_history``.
+    """
+    for entry in reversed(getattr(lm, "history", None) or []):
+        if entry.get("messages") is messages:
+            choices = getattr(entry.get("response"), "choices", None) or []
+            return bool(choices) and getattr(choices[0], "finish_reason", None) == "length"
+    return False
 
 
 def output_chunk(output: Any) -> str:
@@ -614,6 +661,7 @@ _FIELD_HEADER = re.compile(r"^[ \t]*\[\[ ## (\w+) ## \]\]", re.MULTILINE)
 _CALLS_MARKER = "[[ ## tool_calls ## ]]"
 _LOOSE_CALLS_MARKER = re.compile(r"\[\[\s*#+\s*tool_calls")
 _LOOSE_MARKER = re.compile(r"\[\[\s*#")
+_FENCE = re.compile(r"```[\w-]*[ \t]*\n?(.*?)```", re.DOTALL)
 # Only a call whose name comes before its arguments can stream: its name
 # opens the call in Pi.
 _CALL_HEAD = re.compile(r'"name"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,\s*"args"\s*:\s*(?=\{)')
@@ -675,10 +723,11 @@ class _LiveTextReply:
         self._text += piece
         deltas = self._thought_deltas()
         if self._hold:
-            # At the step limit a reply with no submit ends the turn with
-            # its thought as plain text (the fallback reply if a forced
-            # submit fails), so the thought must not also show as thinking
-            # (SKY-1165).
+            # A reply with no tool call can end the turn with its thought as
+            # plain text: at the step limit (the fallback reply if a forced
+            # submit fails, SKY-1165) and as the last attempt's prose before
+            # it (SKY-1313). So the thought must not also show as thinking
+            # before a call shows that it is not the reply.
             self.held += "".join(delta["reasoning_content"] for delta in deltas)
             deltas = []
         if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
@@ -1354,11 +1403,13 @@ class ReactOnPi:
             live = _LiveTextReply(
                 lambda index: f"call_{self._calls}_{index}",
                 lambda name: not self._forcing or name == SUBMIT_TOOL,
-                hold_thought=self._forcing,
+                hold_thought=True,
             )
             inline = _InlineThinking()
             thought_chars = 0
+            chunks = 0
             async for chunk in self._streamed_call(call_messages, kwargs, result):
+                chunks += 1
                 choices = getattr(chunk, "choices", None) or []
                 cut = cut or (bool(choices) and getattr(choices[0], "finish_reason", None) == "length")
                 text, content = _thinking_and_content(chunk, inline)
@@ -1372,9 +1423,12 @@ class ReactOnPi:
             for delta in _shown_deltas(text, live.feed(content), quiet=quiet):
                 shown = shown or "reasoning_content" in delta
                 yield _delta_chunk(delta)
+            (outputs,) = result
+            if not chunks:
+                # A cache hit streams no chunk; only its cached response keeps the finish reason.
+                cut = _cut_off_in_history(self._lm, call_messages)
             cut_attempts += cut
             cut_thought = cut_thought or (cut and thought)
-            (outputs,) = result
             if any(call.sent for call in live.calls):
                 # Pi already holds these calls and cannot drop them, so the
                 # streamed calls are the reply and a resample cannot replace them.
@@ -1417,7 +1471,14 @@ class ReactOnPi:
                     # turn ends with text, not a format error (SKY-1313).
                     # A reply cut at the output limit is never the final prose,
                     # since its text stops in the middle; it counts as broken.
-                    broken = bool(cut or _LOOSE_CALLS_MARKER.search(text) or _LOOSE_MARKER.search(plain))
+                    # A fenced JSON call to one of the turn's tools is a broken
+                    # call, not an answer for the user.
+                    broken = bool(
+                        cut
+                        or _LOOSE_CALLS_MARKER.search(text)
+                        or _LOOSE_MARKER.search(plain)
+                        or _fenced_tool_call(plain, self._react.tools)
+                    )
                     if (self._forcing and (not broken or last)) or (not broken and plain.strip()):
                         self._last_tools = []
                         yield output_chunk({"text": "" if broken else plain})
@@ -1464,7 +1525,7 @@ class ReactOnPi:
                 reasoning = (
                     None if thought or shown or not isinstance(output, dict) else output.get("reasoning_content")
                 )
-                if live.held:
+                if live.held and not quiet:
                     reasoning = f"{reasoning}\n\n{live.held}" if reasoning else live.held
                 yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
                 return

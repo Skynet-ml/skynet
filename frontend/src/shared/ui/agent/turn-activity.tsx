@@ -432,6 +432,20 @@ function useSettled(value: boolean): boolean {
   return value && settled;
 }
 
+// The live line shows about three lines, so a longer tail only costs a
+// re-render on every delta. The whole text stays in the ThinkingSection.
+const LIVE_REASONING_CHARS = 2000;
+
+/** The end of ``text``, at most LIVE_REASONING_CHARS long, from a line or word start. */
+function liveTail(text: string): string {
+  if (text.length <= LIVE_REASONING_CHARS) return text;
+  const tail = text.slice(-LIVE_REASONING_CHARS);
+  const line = tail.indexOf("\n");
+  if (line >= 0 && line < tail.length - 1) return tail.slice(line + 1);
+  const word = tail.search(/\s/);
+  return word >= 0 && word < tail.length - 1 ? tail.slice(word + 1) : tail;
+}
+
 /**
  * The one line naming what the agent is thinking about, shimmering while it
  * does. A model that streams its thoughts shows their latest lines under it
@@ -450,7 +464,7 @@ function ThinkingLine({ label, reasoning }: { label: string; reasoning: string }
           dir="auto"
           className="mt-1 flex max-h-[3.75rem] flex-col justify-end overflow-hidden text-muted-foreground/80"
         >
-          <p className="whitespace-pre-wrap break-words">{reasoning}</p>
+          <p className="whitespace-pre-wrap break-words">{liveTail(reasoning)}</p>
         </div>
       )}
     </div>

@@ -340,8 +340,61 @@ async def test_text_resample_after_shown_thinking_shows_no_more_thinking() -> No
 
     relayed = await _deltas(lm)
 
-    assert "".join(_thinking(relayed)) == "Raw thought.I need a."
+    # The first attempt's next_thought is held until a call shows, and no call does.
+    assert "".join(_thinking(relayed)) == "Raw thought."
     assert any(delta.get("tool_calls") for delta in relayed)
+
+
+async def test_thought_only_reply_before_the_limit_never_shows_as_thinking() -> None:
+    """A thought with no call becomes the reply after the last attempt, so it never also shows as thinking."""
+    text = "[[ ## next_thought ## ]]\nThe answer is 42."
+    lm = _ResampledTextLM([([Delta(content=text)], text, None)] * (PARSE_RETRY_ATTEMPTS + 1))
+
+    relayed = await _deltas(lm)
+
+    assert _thinking(relayed) == []
+    assert "".join(delta.get("content") or "" for delta in relayed) == "The answer is 42."
+
+
+class _CutCacheLM(_TextLM):
+    """A text-protocol LM whose replies come from the cache: no chunk streams, and each stopped at the limit."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Return the next reply with the ``length`` finish reason.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped text response.
+        """
+        response = super().forward(prompt=prompt, messages=messages, **kwargs)
+        response.choices[0].finish_reason = "length"
+        return response
+
+
+async def test_cache_hit_cut_off_reply_is_not_the_reply() -> None:
+    """A cached reply that stopped at the output limit is not prose, though no chunk streamed."""
+    lm = _CutCacheLM(["I will first read the config and then"] * (PARSE_RETRY_ATTEMPTS + 1))
+
+    with pytest.raises(AgentReplyFormatError, match="output limit"):
+        await _deltas(lm)
+
+
+@pytest.mark.parametrize(("name", "is_call"), [("_lookup", True), ("Bob", False)], ids=["tool", "not-a-tool"])
+async def test_fenced_json_call_to_a_tool_is_not_the_reply(name: str, is_call: bool) -> None:
+    """A plan with a fenced JSON call to a turn tool is a broken call; a fence with another name stays prose."""
+    text = f'I will look up a now.\n```json\n{{"name": "{name}", "args": {{"name": "a"}}}}\n```'
+    lm = _TextLM([text] * (PARSE_RETRY_ATTEMPTS + 1))
+
+    if is_call:
+        with pytest.raises(AgentReplyFormatError, match="tool-call text protocol"):
+            await _deltas(lm)
+    else:
+        relayed = await _deltas(lm)
+        assert "".join(delta.get("content") or "" for delta in relayed) == text
 
 
 def _inline_prose_lm(text: str) -> _ResampledTextLM:

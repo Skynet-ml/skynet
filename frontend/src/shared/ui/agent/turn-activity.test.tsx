@@ -556,6 +556,12 @@ void it("streams the live segment's reasoning under the thinking line as it grow
       "the text fills in while the model thinks",
     );
     assert.ok(host.querySelector('[role="status"]'), "the thinking line stays");
+    const long = Array.from({ length: 400 }, (_, n) => `Line ${n} of the plan.`).join("\n");
+    await render(long);
+    const tail = live()?.textContent ?? "";
+    assert.ok(tail.length <= 2000 && tail.length > 1000, `the live line holds only the tail (${tail.length})`);
+    assert.ok(long.endsWith(tail), "the tail ends where the thinking ends");
+    assert.ok(tail.startsWith("Line "), "the tail starts at a line start");
   } finally {
     await act(async () => root.unmount());
     host.remove();
