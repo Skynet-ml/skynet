@@ -142,15 +142,12 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
 /**
  * Whether the composer menu lists a row: one that takes the effort slider, a
  * local CLI's, whose CLI may take no effort level, or a custom endpoint's row
- * from customEndpointCatalog, which takes none either.
+ * from customEndpointCatalog, which takes one only when its endpoint declares
+ * thinking.
  */
 export function menuListable(row: CatalogModel): boolean {
   return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
 }
-
-// A custom endpoint declares at most whether a model thinks, never its levels,
-// so Thinking is on for every custom model with the endpoint's levels, else these.
-const CUSTOM_MODEL_EFFORTS = ["low", "medium", "high"] as const;
 
 // The rows customEndpointCatalog made. Only these custom-endpoint rows skip
 // the effort rule, so the web account's own custom rows stay as they are.
@@ -180,12 +177,13 @@ export function customEndpointCatalog(
     const name = names.get(model.byok_provider ?? model.provider);
     const label =
       (counts.get(model.label) ?? 0) > 1 && name ? `${model.label} · ${name}` : model.label;
+    // Thinking shows only when the endpoint declared it; the backend then
+    // sends the levels. With no declaration the row takes no effort.
+    const thinks = !!model.supports_thinking && !!model.reasoning_efforts?.length;
     const row = {
       ...model,
-      supports_thinking: true,
-      reasoning_efforts: model.reasoning_efforts?.length
-        ? model.reasoning_efforts
-        : [...CUSTOM_MODEL_EFFORTS],
+      supports_thinking: thinks,
+      reasoning_efforts: thinks ? model.reasoning_efforts : [],
       label,
       display_name: label,
       featured: true,

@@ -53,6 +53,7 @@ const {
   subscriptionFromPick,
   subscriptionPick,
 } = await import("../../../shared/lib/cli-providers.ts");
+const { supportsEffortSlider } = await import("../../../shared/lib/model-efforts.ts");
 
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);
@@ -645,9 +646,25 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   const custom = customEndpointCatalog(catalog);
   assert.deepEqual(values(custom), [silk]);
   assert.equal(customEndpointCatalog(null).length, 0);
-  // With no declared levels, Thinking is on with every level.
-  assert.equal(custom[0].supports_thinking, true);
-  assert.deepEqual(custom[0].reasoning_efforts, ["low", "medium", "high"]);
+  // A model the endpoint did not declare as thinking gets no Thinking and no effort.
+  assert.equal(custom[0].supports_thinking, false);
+  assert.deepEqual(custom[0].reasoning_efforts, []);
+  assert.equal(supportsEffortSlider(custom[0]), false);
+  // A declared thinking model keeps the levels the backend sends.
+  const declared = { provider: "silk", byok_provider: "silk", supports_thinking: true };
+  const thinker = customEndpointCatalog({
+    ...catalog,
+    models: [keyRow(silk, { ...declared, reasoning_efforts: ["low", "medium", "high"] })],
+  });
+  assert.equal(thinker[0].supports_thinking, true);
+  assert.deepEqual(thinker[0].reasoning_efforts, ["low", "medium", "high"]);
+  assert.equal(supportsEffortSlider(thinker[0]), true);
+  // A thinking flag with no levels is not enough: the slider needs the levels.
+  const flagOnly = customEndpointCatalog({
+    ...catalog,
+    models: [keyRow(silk, { ...declared, reasoning_efforts: [] })],
+  });
+  assert.equal(flagOnly[0].supports_thinking, false);
 
   // Only the rows the custom catalog made skip the effort rule.
   assert.equal(menuListable(custom[0]), true);
