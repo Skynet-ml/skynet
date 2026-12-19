@@ -4,6 +4,7 @@
 
 import * as React from "react";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
 
 const REVEAL_STEP_MS = 30;
 // The reveal holds four steps past the last part, so the last part's 90 ms animation ends.
@@ -69,8 +70,12 @@ function revealParts(text: string): Part[] {
  *   from: The title the row showed before this component mounted, when it showed one.
  */
 export function RevealTitle({ text, from = text }: { text: string; from?: string }) {
-  const [shown, setShown] = React.useState(from);
-  const [phase, setPhase] = React.useState<Phase>("idle");
+  // A row that mounts with a new name (after a rename) writes it in at once:
+  // the old title is not on screen, so there is nothing to fade out.
+  const [shown, setShown] = React.useState(text);
+  const [phase, setPhase] = React.useState<Phase>(() =>
+    from !== text && !prefersReducedMotion() ? "revealing" : "idle",
+  );
   // A title that changes during a reveal waits for the reveal to end. With
   // reduced motion the new title shows at once, with no fade.
   if (text !== shown && phase === "idle") {
@@ -138,3 +143,54 @@ export function RevealTitle({ text, from = text }: { text: string; from?: string
     </>
   );
 }
+
+/**
+ * A one-line chat title that clips at the row's end with a fade, and no "…".
+ *
+ * CSS `text-overflow` jumps one letter at a time and cannot animate. Here the text
+ * fades out over a short gradient at the end, so the letters a wider sidebar
+ * uncovers fade in pixel by pixel. The chat header uses it too. The fade comes and goes with the sidebar
+ * toggle's settle curve when the title starts or stops overflowing.
+ *
+ * Args:
+ *   title: The full title, for the hover tooltip.
+ *   children: The rendered title.
+ */
+export function ClippedTitle({ title, children }: { title: string; children: React.ReactNode }) {
+  const boxRef = React.useRef<HTMLSpanElement>(null);
+  const textRef = React.useRef<HTMLSpanElement>(null);
+  const [clipped, setClipped] = React.useState(false);
+  React.useLayoutEffect(() => {
+    const box = boxRef.current;
+    const text = textRef.current;
+    if (!box || !text || typeof ResizeObserver !== "function") return;
+    const measure = () => setClipped(text.offsetWidth > box.clientWidth + 1);
+    measure();
+    // The box resizes with the sidebar; the text resizes on a rename or a reveal.
+    const observer = new ResizeObserver(measure);
+    observer.observe(box);
+    observer.observe(text);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <span className="block min-w-0 flex-1" title={title}>
+      <span
+        ref={boxRef}
+        className={cn(
+          "block overflow-hidden whitespace-nowrap font-medium leading-tight",
+          "[mask-image:linear-gradient(to_right,#000_calc(100%-2em),transparent)] [mask-position:left] [mask-repeat:no-repeat]",
+          "rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] rtl:[mask-position:right]",
+          "transition-[mask-size] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
+          // A wider mask pushes the fade past the end, so a title that fits shows whole.
+          clipped ? "[mask-size:100%_100%]" : "[mask-size:calc(100%+2em)_100%]",
+        )}
+      >
+        <span ref={textRef} className="inline-block">
+          {children}
+        </span>
+      </span>
+    </span>
+  );
+}
+
+// Each live state's accessible name, read when the row renders so the locale is current.

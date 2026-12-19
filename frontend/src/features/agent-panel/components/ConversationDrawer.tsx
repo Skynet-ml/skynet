@@ -36,7 +36,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
-import { RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
+import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
@@ -286,56 +286,6 @@ export function ConversationList({
   );
 }
 
-/**
- * A one-line chat title that clips at the row's end with a fade, and no "…".
- *
- * CSS `text-overflow` jumps one letter at a time and cannot animate. Here the text
- * fades out over a short gradient at the end, so the letters a wider sidebar
- * uncovers fade in pixel by pixel. The fade comes and goes with the sidebar
- * toggle's settle curve when the title starts or stops overflowing.
- *
- * Args:
- *   title: The full title, for the hover tooltip.
- *   children: The rendered title.
- */
-function ClippedTitle({ title, children }: { title: string; children: React.ReactNode }) {
-  const boxRef = React.useRef<HTMLSpanElement>(null);
-  const textRef = React.useRef<HTMLSpanElement>(null);
-  const [clipped, setClipped] = React.useState(false);
-  React.useLayoutEffect(() => {
-    const box = boxRef.current;
-    const text = textRef.current;
-    if (!box || !text || typeof ResizeObserver !== "function") return;
-    const measure = () => setClipped(text.offsetWidth > box.clientWidth + 1);
-    measure();
-    // The box resizes with the sidebar; the text resizes on a rename or a reveal.
-    const observer = new ResizeObserver(measure);
-    observer.observe(box);
-    observer.observe(text);
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <span className="block min-w-0 flex-1" title={title}>
-      <span
-        ref={boxRef}
-        className={cn(
-          "block overflow-hidden whitespace-nowrap font-medium leading-tight",
-          "[mask-image:linear-gradient(to_right,#000_calc(100%-2em),transparent)] [mask-position:left] [mask-repeat:no-repeat]",
-          "rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] rtl:[mask-position:right]",
-          "transition-[mask-size] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
-          // A wider mask pushes the fade past the end, so a title that fits shows whole.
-          clipped ? "[mask-size:100%_100%]" : "[mask-size:calc(100%+2em)_100%]",
-        )}
-      >
-        <span ref={textRef} className="inline-block">
-          {children}
-        </span>
-      </span>
-    </span>
-  );
-}
-
-// Each live state's accessible name, read when the row renders so the locale is current.
 const STATUS_LABEL = {
   question: () => msg("sidebar.chats.waiting_indicator"),
   working: () => msg("agent.parallel.busy_indicator"),

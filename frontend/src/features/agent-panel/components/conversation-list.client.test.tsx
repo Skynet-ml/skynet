@@ -264,7 +264,8 @@ void test("the title that comes back after a rename shows part by part when it i
   // The store sets the new title while the field still has the place of the title.
   await show([{ ...ROWS[0]!, title: "New name" }, ROWS[1]!]);
   await press("Escape");
-  await React.act(async () => new Promise((r) => setTimeout(r, 250)));
+  // The row mounts again with the new name and writes it in at once, with no blank fade-out.
+  assert.equal(container.querySelector(".title-swap[data-out]"), null);
   assert.equal(container.querySelector(".title-reveal")?.textContent, "New name");
   await pickAction(container, 1, "Rename chat");
   await press("Escape");
