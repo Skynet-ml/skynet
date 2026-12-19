@@ -298,4 +298,24 @@ void describe("MessageMarkdown", () => {
     const badge = block.slice(block.indexOf('data-slot="badge"'));
     assert.ok(badge.indexOf("in badge") < badge.indexOf("<"), badge);
   });
+
+  void it("lets each ui block part find its own direction, as Markdown paragraphs do", () => {
+    // "Shalom": Hebrew after an English stat, so the block's first strong letter is Latin.
+    const hebrew = `\u05e9\u05dc\u05d5\u05dd`;
+    const html = renderInChat(
+      `\`\`\`ui\n<stat label="Score" value="0.82"/><text>${hebrew}</text>` +
+        `<table><tr><th>${hebrew}</th><td>${hebrew}</td></tr></table>` +
+        `<list><item>${hebrew}</item></list>\n\`\`\``,
+    );
+    const block = html.slice(html.indexOf("</style>"));
+    assert.ok(
+      block.includes(
+        `<div dir="auto" class="whitespace-pre-wrap"><span class="whitespace-pre-wrap">${hebrew}`,
+      ),
+      block,
+    );
+    assert.ok(block.includes('dir="auto" class="text-lg font-semibold tabular-nums">0.82'), block);
+    assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
+    assert.ok(block.includes('<ul dir="auto"'), block);
+  });
 });

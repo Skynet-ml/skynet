@@ -77,7 +77,10 @@ function readAttrs(tag: UiTag, raw: string): Record<string, string> {
 const PARTIAL_TAG =
   /^<\/?(?:[a-zA-Z][\w-]*(?:\s+[a-zA-Z_][\w-]*(?:\s*=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$))?)?)*\s*\/?)?$/;
 
-const HALF_FENCE = /(?:^|\n)[ \t]{0,3}(?:`{1,2}|~{1,2})$/;
+// A fence opens with 3 or more marks, and its closing run of the same length
+// streams in one mark at a time. A run that closes the fence ends `streaming`,
+// so while streaming, a last line of marks only may still be that closing run.
+const HALF_FENCE = /(?:^|\n)[ \t]{0,3}(?:`+|~+)$/;
 
 /** Whether `rest` (from a "<") may still grow into a complete tag as more text streams in. */
 function mayBecomeTag(rest: string): boolean {
@@ -100,6 +103,8 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
   const root: UiElement = { kind: "element", tag: "stack", attrs: {}, children: [] };
   const stack: UiElement[] = [root];
   let elements = 0;
+  // Opening tags past the limits that showed as text, so their closing tags show as text too.
+  const textOpen = new Map<string, number>();
   let text = "";
   const flush = () => {
     if (text.trim()) stack[stack.length - 1]?.children.push({ kind: "text", text: decode(text) });
@@ -124,7 +129,18 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
     const [whole, closing, rawName, rawAttrs, selfClosing] = match;
     const name = (rawName ?? "").toLowerCase();
     i = lt + whole.length;
-    if (!isUiTag(name) || (!closing && (stack.length > MAX_DEPTH || elements >= MAX_ELEMENTS))) {
+    if (!isUiTag(name)) {
+      text += whole;
+      continue;
+    }
+    if (!closing && (stack.length > MAX_DEPTH || elements >= MAX_ELEMENTS)) {
+      if (!selfClosing) textOpen.set(name, (textOpen.get(name) ?? 0) + 1);
+      text += whole;
+      continue;
+    }
+    const pending = textOpen.get(name) ?? 0;
+    if (closing && pending > 0) {
+      textOpen.set(name, pending - 1);
       text += whole;
       continue;
     }

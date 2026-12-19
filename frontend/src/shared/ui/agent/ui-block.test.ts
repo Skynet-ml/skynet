@@ -134,6 +134,30 @@ void describe("parseUiBlock", () => {
     assert.equal(uiText(el(parseUiBlock("<text>a `b`</text>", true)[0])), "a `b`");
   });
 
+  void it("shows the closing tag of an over-limit tag as text, so it cannot close an outer element", () => {
+    const deep = "<stack>".repeat(8) + "<text>inner</text>after</stack>";
+    let node = el(parseUiBlock(deep)[0]);
+    for (let depth = 1; depth < 8; depth++) node = el(node.children[0]);
+    assert.equal(uiText(node), "<text>inner</text>after");
+    assert.equal(node.children.length, 1, JSON.stringify(node.children));
+
+    const many = "<row>" + "<badge>x</badge>".repeat(399) + "<text>a</text>b</row><badge>c</badge>";
+    const nodes = parseUiBlock(many);
+    assert.equal(nodes.length, 2, "the outer row closed only at its own </row>");
+    const row = el(nodes[0]);
+    assert.equal(row.children.length, 400);
+    assert.deepEqual(row.children.at(-1), { kind: "text", text: "<text>a</text>b" });
+    assert.deepEqual(nodes[1], { kind: "text", text: "<badge>c</badge>" });
+  });
+
+  void it("does not draw a half-typed closing run of a longer fence as text", () => {
+    for (const tail of ["\n```", "\n````", "\n~~~~~"]) {
+      const nodes = parseUiBlock(`<text>Hi</text>${tail}`, true);
+      assert.equal(nodes.length, 1, JSON.stringify(nodes));
+    }
+    assert.equal(parseUiBlock("<text>Hi</text>\n```", false).length, 2);
+  });
+
   void it("checks a long unclosed quote in linear time", () => {
     const input = `<stat a="${"w ".repeat(8000)}" !`;
     const start = performance.now();

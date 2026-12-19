@@ -8,6 +8,8 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -311,6 +313,65 @@ void test("an agent bubble draws a ui block only inside a chat that provides ui 
   );
   await settle(container, () => container.querySelector(".tabular-nums") !== null);
   assert.equal(container.querySelector(".tabular-nums")?.textContent, "1", container.innerHTML);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+// Run the docs panel's own ui actions factory, without mounting the panel and its stream.
+function docsUiActions(context: { streaming: boolean; ask: (text: string) => void }) {
+  const file = new URL("../../../features/docs/components/docs-agent-panel.tsx", import.meta.url);
+  const tree = ts.createSourceFile(
+    "panel.tsx",
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  let factory: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.name.getText(tree) === "uiActions" &&
+      node.initializer
+    )
+      factory = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : undefined;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(factory, "docs-agent-panel.tsx: uiActions");
+  const code = ts.transpileModule(`(${factory.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  return new Function("streaming", "ask", `return ${code.outputText}`)(
+    context.streaming,
+    context.ask,
+  )();
+}
+
+void test("a docs answer's ui button asks its trimmed label, and is off while a reply streams", async () => {
+  const asked: string[] = [];
+  const ask = (text: string) => asked.push(text);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draw = (streaming: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={docsUiActions({ streaming, ask })}>
+          <MessageMarkdown content={"```ui\n<button>\n  Compare them  \n</button>\n```"} uiBlocks />
+        </UiActionsContext.Provider>,
+      ),
+    );
+  await draw(true);
+  const button = () => container.querySelector("button")!;
+  assert.equal(button().disabled, true, container.innerHTML);
+  await React.act(async () => button().click());
+  docsUiActions({ streaming: true, ask }).send("Compare them");
+  assert.deepEqual(asked, []);
+  await draw(false);
+  assert.equal(button().disabled, false, container.innerHTML);
+  await React.act(async () => button().click());
+  assert.deepEqual(asked, ["Compare them"]);
   await React.act(async () => root.unmount());
   container.remove();
 });

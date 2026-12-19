@@ -106,7 +106,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     case "text":
       // A div, not a p: a text may hold rows, tables and lists.
       return (
-        <div className={cn("whitespace-pre-wrap", TONE_CLASS[attrs.tone ?? ""])}>
+        <div dir="auto" className={cn("whitespace-pre-wrap", TONE_CLASS[attrs.tone ?? ""])}>
           <Nodes nodes={children} />
         </div>
       );
@@ -114,7 +114,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       return (
         <div className="min-w-28 flex-1 rounded-lg border border-border px-3 py-2">
           {attrs.label && <div className="text-xs text-muted-foreground">{attrs.label}</div>}
-          <div className="text-lg font-semibold tabular-nums">
+          <div dir="auto" className="text-lg font-semibold tabular-nums">
             {attrs.value ?? <Nodes nodes={children} />}
           </div>
           {attrs.delta && (
@@ -140,20 +140,20 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "th":
       return (
-        <th>
+        <th dir="auto">
           <Nodes nodes={children} />
         </th>
       );
     case "td":
       return (
-        <td>
+        <td dir="auto">
           <Nodes nodes={children} />
         </td>
       );
     case "list": {
       const List = attrs.ordered ? "ol" : "ul";
       return (
-        <List className="my-0">
+        <List dir="auto" className="my-0">
           <Nodes nodes={children} only={["item"]} />
         </List>
       );
