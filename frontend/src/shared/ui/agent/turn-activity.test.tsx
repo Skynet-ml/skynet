@@ -39,7 +39,7 @@ const { createRoot } = await import("react-dom/client");
 const { MotionGlobalConfig } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
 const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
-const { growTransition, ThinkingSection, lastLine, liveTail, rtlText } = await import("./thinking-section");
+const { growTransition, ThinkingSection, lastLine, liveLine, liveTail, rtlText } = await import("./thinking-section");
 
 function call(id: string, status: Call["status"] = "done"): Call {
   return { id, tool: id, reason: "", status, startedAt: 1_000, endedAt: 2_000 };
@@ -621,6 +621,8 @@ void it("streams only the newest line of the live reasoning", async () => {
     assert.ok(!host.textContent?.includes("I need the config first."), "the older lines stay hidden");
     await render({ thinking: [live("First.\n**Reading it**")] });
     assert.equal(line()?.textContent, "Reading it", "no bold markers");
+    await render({ thinking: [live("Intro.\n\n**Reading files**\nI open a.ts")] });
+    assert.equal(line()?.textContent, "Reading files", "the newest heading wins, as in Codex");
   } finally {
     await unmount();
   }
@@ -1097,6 +1099,28 @@ void it("never reads a line of bare markup as the live line", () => {
   assert.equal(lastLine("Plan it.\n* * *\n__\n"), "Plan it.");
 });
 
+// A list item streams its marker before its text. As in Codex, which renders
+// the line as markdown, an empty item is no line yet; a decimal is no marker.
+void it("skips a list marker that streamed with no text after it", () => {
+  assert.equal(lastLine("Plan it.\n2."), "Plan it.");
+  assert.equal(lastLine("Plan it.\n2. "), "Plan it.");
+  assert.equal(lastLine("Plan it.\n1)"), "Plan it.");
+  assert.equal(lastLine("Plan it.\n- "), "Plan it.");
+  assert.equal(lastLine("Plan it.\n2.5 litres"), "2.5 litres", "a decimal is text, not a marker");
+  assert.equal(lastLine("Plan it.\n3) Run it"), "Run it");
+});
+
+// Codex's live label is the newest heading of the reasoning, an ATX heading or
+// a bold line that starts a paragraph; with none, the newest line with text.
+void it("shows the newest heading as the live line, as Codex does", () => {
+  assert.equal(liveLine("Intro.\n\n**Reading files**\nI open a.ts"), "Reading files");
+  assert.equal(liveLine("**Plan**\n\nStep one.\n\n## Check the `tests`\nRun them."), "Check the tests");
+  assert.equal(liveLine("I need the config.\n**Reading it**\nThen the tests."), "Then the tests.", "a bold line inside a paragraph is no heading");
+  assert.equal(liveLine("```md\n# not a heading\n```\nDone."), "Done.", "a fence hides its headings");
+  assert.equal(liveLine("No heading here.\nStill none."), "Still none.");
+  assert.equal(liveLine(""), "");
+});
+
 void it("cuts a long live line between characters, never inside a surrogate pair", () => {
   const tail = liveTail(`${"😀".repeat(100)}a`);
   assert.ok(tail.startsWith("…"), tail);
@@ -1241,37 +1265,43 @@ void it("announces Thinking once to a screen reader while the live row shows", a
   }
 });
 
-void it("keeps the live row on its own when an exploration step follows it", async () => {
-  for (const readerOpened of [false, true]) {
-    const { host, render, unmount } = liveTurn();
-    try {
-      const kind = (c: Call) => (c.id.startsWith("read") ? "read" : "edit");
-      const readA = { call: call("read-a"), isRetry: false, index: 0 };
-      await render({ thinking: [live("Now read B.", 1)], steps: [readA], stepKind: kind });
-      const row = liveRows(host)[0];
-      assert.ok(row, host.innerHTML);
-      if (readerOpened) {
-        await act(async () => (row as HTMLButtonElement).click());
-        await act(async () => (row as HTMLButtonElement).click());
-      }
-      const readB = { call: call("read-b", "running"), isRetry: false, index: 1 };
-      await render({
-        thinking: [segment("Now read B.", 1, { streaming: true })],
-        steps: [readA, readB],
-        stepKind: kind,
-      });
-      const rows = thoughtRows(host);
-      assert.equal(rows.length, 1, host.innerHTML);
-      assert.ok(rows[0] === row, "the same row folds in place, outside the Exploring group");
-      assert.ok(shown(rows[0]!), "the row still shows, as Thought for Ns");
-      assert.equal(rows[0]!.getAttribute("aria-expanded"), String(readerOpened), "the reader's choice holds");
-    } finally {
-      await unmount();
-    }
+/** The exploration groups ("Exploring" while live, "Explored" after). */
+function exploreGroups(host: HTMLElement): Element[] {
+  return [...host.querySelectorAll("button[aria-expanded]")].filter((b) => /xplor/.test(b.textContent ?? ""));
+}
+
+// Codex groups a turn the same way while it runs and after it ends: the
+// reasoning between two reads stays inside the one run, so nothing moves when
+// the turn ends.
+void it("keeps a finished row between two reads inside one run while the turn runs, with no jump at the end", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const kind = (c: Call) => (c.id.startsWith("read") ? "read" : "edit");
+    const readA = { call: call("read-a"), isRetry: false, index: 0 };
+    await render({ thinking: [live("Now read B.", 1)], steps: [readA], stepKind: kind });
+    assert.equal(liveRows(host).length, 1, host.innerHTML);
+    const readB = { call: call("read-b", "running"), isRetry: false, index: 1 };
+    await render({
+      thinking: [segment("Now read B.", 1, { streaming: true })],
+      steps: [readA, readB],
+      stepKind: kind,
+    });
+    assert.equal(exploreGroups(host).length, 1, `one run while the turn runs: ${host.innerHTML}`);
+    await render({
+      thinking: [segment("Now read B.", 1)],
+      steps: [readA, { ...readB, call: call("read-b") }],
+      stepKind: kind,
+      streaming: false,
+      durationMs: 5_000,
+    });
+    await openTurn(host);
+    assert.equal(exploreGroups(host).length, 1, `the same one run after the end: ${host.innerHTML}`);
+  } finally {
+    await unmount();
   }
 });
 
-void it("keeps the live row on its own when a dropped step leaves it next to the row before", async () => {
+void it("joins a finished row to the row before it while the turn runs, as after the end", async () => {
   const { host, render, unmount } = liveTurn();
   try {
     const renderStep = (c: Call) => (c.id === "ask" ? null : <span data-step={c.id}>{c.id}</span>);
@@ -1280,6 +1310,9 @@ void it("keeps the live row on its own when a dropped step leaves it next to the
     await render({ thinking: [first, live("Second.", 1)], steps: [ask], renderStep });
     const row = liveRows(host)[0];
     assert.ok(row, host.innerHTML);
+    // The reader closes and opens the live row: an explicit open choice.
+    await act(async () => (row as HTMLButtonElement).click());
+    await act(async () => (row as HTMLButtonElement).click());
     const edit = { call: call("edit-b", "running"), isRetry: false, index: 1 };
     await render({
       thinking: [first, segment("Second.", 1, { streaming: true })],
@@ -1287,9 +1320,17 @@ void it("keeps the live row on its own when a dropped step leaves it next to the
       renderStep,
     });
     const rows = thoughtRows(host);
-    assert.equal(rows.length, 2, "the rows do not merge while the turn runs");
-    assert.ok(rows[1] === row, "the live row keeps its node, so it folds with motion");
-    assert.equal(row.getAttribute("aria-expanded"), "false", host.innerHTML);
+    assert.equal(rows.length, 1, `the rows join while the turn runs: ${host.innerHTML}`);
+    assert.equal(rows[0]!.getAttribute("aria-expanded"), "true", "the reader's open choice holds");
+    await render({
+      thinking: [segment("First.", 0), segment("Second.", 1)],
+      steps: [ask, { ...edit, call: call("edit-b") }],
+      renderStep,
+      streaming: false,
+      durationMs: 5_000,
+    });
+    await openTurn(host);
+    assert.equal(thoughtRows(host).length, 1, "the same one row after the end");
   } finally {
     await unmount();
   }

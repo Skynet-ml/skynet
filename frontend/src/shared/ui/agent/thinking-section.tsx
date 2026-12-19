@@ -47,8 +47,8 @@ interface ThinkingSectionProps {
 
 // As in Codex, the row reads "Thinking" while the model reasons and only
 // "Thought for Ns" after. The summary stays off the row. While the model
-// thinks, the row stands open on one line, the newest line of its reasoning,
-// and closes by itself when the stretch ends; after that the full text opens
+// thinks, the row stands open on one line, the newest heading of its
+// reasoning or else its newest line, and closes by itself when the stretch ends; after that the full text opens
 // only on request. A click by the reader wins over both (SKY-1338).
 export function ThinkingSection({ thinking, compact = false, open: openProp, onOpenChange }: ThinkingSectionProps) {
   const { reasoning, startedAt, endedAt, streaming } = thinking;
@@ -64,7 +64,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   const hasReasoning = Boolean(reasoning);
   // Empty when no line has text yet (only a fence or bare markup): the row
   // then stays shut under its "Thinking" label, never open on a blank line.
-  const line = isThinking ? lastLine(reasoning) : "";
+  const line = isThinking ? liveLine(reasoning) : "";
   const live = liveTail(line);
   // The whole line decides, not its cut tail, so a long line does not flip
   // direction when the tail starts inside a word in another script.
@@ -268,7 +268,41 @@ export function rtlText(line: string): boolean {
 }
 
 /**
- * The newest line of the reasoning that has text, as the live row shows it.
+ * The line the live row shows, as Codex picks its live label: the newest
+ * heading of the reasoning (a "#" heading, or a line that is only bold and
+ * starts a paragraph), outside code fences; with none, the newest line.
+ *
+ * Args:
+ *   text: The reasoning so far.
+ *
+ * Returns:
+ *   That heading or line as plain text; empty when no line has text.
+ */
+export function liveLine(text: string): string {
+  let heading = "";
+  let fenced = false;
+  let inParagraph = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      inParagraph = false;
+      continue;
+    }
+    if (fenced) continue;
+    if (!line) {
+      inParagraph = false;
+      continue;
+    }
+    const bold = !inParagraph && /^\*\*[^*]+\*\*$/.test(line);
+    if (/^#{1,6}\s/.test(line) || bold) heading = plainLine(line) || heading;
+    inParagraph = !/^#{1,6}\s/.test(line);
+  }
+  return heading || lastLine(text);
+}
+
+/**
+ * The newest line of the reasoning that has text.
  *
  * Args:
  *   text: The reasoning so far.
@@ -304,7 +338,8 @@ function plainLine(line: string): string {
   const plain = text
     .replace(/^#{1,6}\s+/, "")
     .replace(/^>\s*/, "")
-    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    // A marker with no text yet ("2." as it streams) leaves nothing; "2.5" keeps its digits.
+    .replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, "")
     // Not "__": it is also part of names such as __init__.py.
     .replace(/\*\*|`/g, "")
     .trim();

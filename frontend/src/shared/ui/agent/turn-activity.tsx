@@ -140,9 +140,9 @@ export function TurnActivity({
   // A card can drop out after it rendered (a write that ended with nothing to
   // show) and join the rows around it into the first one's row. ``joined``
   // maps that row to the segments it holds, so the open state, kept by turn
-  // and segment, follows the row the reader opened. A row ``apart`` joins
-  // nothing.
-  const layOut = (rows: Row[], list: Step[], apart: (row: Row) => boolean = () => false) => {
+  // and segment, follows the row the reader opened. As in Codex, a turn lays
+  // out the same while it runs and after it ends, so nothing moves at the end.
+  const layOut = (rows: Row[], list: Step[]) => {
     const laidOut = interleaveThinking(rows, shown(list));
     const joined = new Map<number, number[]>();
     let group: number[] | null = null;
@@ -151,31 +151,26 @@ export function TurnActivity({
         group = null;
         continue;
       }
-      const alone = apart(piece.segment);
-      if (!group || alone) {
+      if (!group) {
         group = [];
         joined.set(piece.segment.order, group);
       }
       group.push(piece.segment.order);
-      if (alone) group = null;
     }
     const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
     return {
-      pieces: joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
+      pieces: joinExploration(mergeAdjacentThinking(laidOut), explore),
       joined,
     };
   };
-  // The segments that streamed live in this turn, by turn index. Until the
-  // turn ends, such a row stays a row of its own: joined into a burst or into
-  // the row before it, it would lose its node and vanish with no fold.
+  // The segments that streamed live in this turn, by turn index.
   const [wasLive, setWasLive] = React.useState<ReadonlySet<string>>(() => new Set());
   const lastKey = `${earlier.length}:${thinking.length - 1}`;
   // A message_reset empties a live segment; its row stays and folds shut.
   const liveRow = liveThinking(thinking, wasLive.has(lastKey));
   if (liveRow && !wasLive.has(lastKey)) setWasLive(new Set(wasLive).add(lastKey));
-  const apart = (row: Row) => isLive && wasLive.has(`${earlier.length}:${row.order}`);
   const thinkingRows = finishedThinking(thinking);
-  const current = layOut(thinkingRows, steps, apart);
+  const current = layOut(thinkingRows, steps);
   // The live row goes last, where the stretch ends: it keeps its node (and
   // its fold motion) when it finishes and the next tool lands after it.
   const pieces = liveRow

@@ -348,26 +348,18 @@ type TimedThinking = { reasoning: string; startedAt: number | null; endedAt: num
  *
  * Args:
  *   pieces: The interleaved pieces from ``interleaveThinking``.
- *   apart: Whether a row must stay on its own, never joined.
  *
  * Returns:
- *   The pieces, with no two thinking rows next to each other, except a row
- *   that stays apart. A joined row keeps the first row's identity, and its
- *   span is the sum of both spans.
+ *   The pieces, with no two thinking rows next to each other. A joined row
+ *   keeps the first row's identity, and its span is the sum of both spans.
  */
 export function mergeAdjacentThinking<S extends TimedThinking, T>(
   pieces: ReadonlyArray<ActivityPiece<S, T>>,
-  apart: (segment: S) => boolean = () => false,
 ): Array<ActivityPiece<S, T>> {
   const out: Array<ActivityPiece<S, T>> = [];
   for (const piece of pieces) {
     const prev = out[out.length - 1];
-    if (
-      piece.kind === "thinking" &&
-      prev?.kind === "thinking" &&
-      !apart(prev.segment) &&
-      !apart(piece.segment)
-    ) {
+    if (piece.kind === "thinking" && prev?.kind === "thinking") {
       out[out.length - 1] = { kind: "thinking", segment: joinThinking(prev.segment, piece.segment) };
     } else {
       out.push(piece);
@@ -398,7 +390,6 @@ function joinThinking<S extends TimedThinking>(a: S, b: S): S {
  * Args:
  *   pieces: The pieces from ``mergeAdjacentThinking``.
  *   explore: Whether a step is an exploration step.
- *   apart: Whether a row must stay on its own, never moved into a burst.
  *
  * Returns:
  *   The pieces, with each such thinking row moved into the burst it sits in.
@@ -406,7 +397,6 @@ function joinThinking<S extends TimedThinking>(a: S, b: S): S {
 export function joinExploration<S, T>(
   pieces: ReadonlyArray<ActivityPiece<S, T>>,
   explore: (step: T) => boolean,
-  apart: (segment: S) => boolean = () => false,
 ): Array<ActivityPiece<S, T>> {
   const out: Array<ActivityPiece<S, T>> = [];
   for (let i = 0; i < pieces.length; i++) {
@@ -417,7 +407,6 @@ export function joinExploration<S, T>(
     const first = next?.kind === "steps" ? next.steps[0] : undefined;
     if (
       piece.kind === "thinking" &&
-      !apart(piece.segment) &&
       prev?.kind === "steps" &&
       next?.kind === "steps" &&
       last !== undefined &&
