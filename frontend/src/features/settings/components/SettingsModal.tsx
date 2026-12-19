@@ -1129,10 +1129,6 @@ function ApiTab() {
         </div>
       )}
 
-      {loaded && !revealed && !info && !loadError && (
-        <p className="text-xs text-muted-foreground">{msg("settings.api.none")}</p>
-      )}
-
       <SettingsRow
         icon={BookOpen}
         label={msg("settings.api.docs_label")}

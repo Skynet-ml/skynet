@@ -428,6 +428,13 @@ function ConversationRow({
   onDelete,
 }: RowProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
+  // A right-click opens the same menu at the pointer; the dots button opens it under itself.
+  const [menuAtPointer, setMenuAtPointer] = React.useState(false);
+  const pointer = React.useRef({ getBoundingClientRect: () => new DOMRect() });
+  const openMenu = (open: boolean) => {
+    setMenuOpen(open);
+    if (!open) setMenuAtPointer(false);
+  };
   const controls = useDragControls();
   // A drag that ends on the row also sends a click; that click must not open the chat.
   const dragged = React.useRef(false);
@@ -464,6 +471,13 @@ function ConversationRow({
         onClick={() => {
           if (!dragged.current) onPick(row.id);
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const point = new DOMRect(e.clientX, e.clientY, 0, 0);
+          pointer.current = { getBoundingClientRect: () => point };
+          setMenuAtPointer(true);
+          setMenuOpen(true);
+        }}
         onPointerDown={onMove ? (e) => controls.start(e) : undefined}
         onKeyDown={
           onMove
@@ -499,7 +513,8 @@ function ConversationRow({
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
-      <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+      <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
+        {menuAtPointer && <PopoverPrimitive.Anchor virtualRef={pointer} />}
         <PopoverPrimitive.Trigger asChild>
           <Button
             type="button"
@@ -523,9 +538,9 @@ function ConversationRow({
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
           <PopoverPrimitive.Content
-            align="end"
+            align={menuAtPointer ? "start" : "end"}
             side="bottom"
-            sideOffset={6}
+            sideOffset={menuAtPointer ? 2 : 6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
             onClick={(e) => e.stopPropagation()}

@@ -147,7 +147,6 @@ export function SavedSecretsSection() {
         <Key className="size-3.5 shrink-0" aria-hidden="true" />
         {msg("settings.secrets.title")}
       </h4>
-      <p className="text-xs text-muted-foreground">{msg("settings.secrets.subtitle")}</p>
 
       {loadFailed ? (
         <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>

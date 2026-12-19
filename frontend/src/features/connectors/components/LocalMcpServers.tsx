@@ -662,8 +662,6 @@ export function LocalMcpServers() {
 
   return (
     <section className="flex flex-col gap-2.5">
-      <p className="text-xs text-muted-foreground">{msg("connectors.local_mcp.subtitle")}</p>
-
       {loading && servers.length === 0 ? (
         <LoadingState className="py-4" />
       ) : error && servers.length === 0 ? (
@@ -692,21 +690,26 @@ export function LocalMcpServers() {
         </ul>
       )}
 
-      {adding ? (
-        <AddLocalServerForm
-          busy={submitting}
-          taken={servers.map((server) => server.name)}
-          onSubmit={(body) => void add(body)}
-          onCancel={() => setAdding(false)}
-        />
-      ) : (
-        <div>
-          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
-            <Plus className="size-4" aria-hidden="true" />
+      {(servers.length > 0 || (!loading && !error)) &&
+        (adding ? (
+          <AddLocalServerForm
+            busy={submitting}
+            taken={servers.map((server) => server.name)}
+            onSubmit={(body) => void add(body)}
+            onCancel={() => setAdding(false)}
+          />
+        ) : (
+          // Matches the Secrets section's add button.
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setAdding(true)}
+            className="w-full"
+          >
+            <Plus aria-hidden="true" />
             {msg("connectors.local_mcp.add")}
           </Button>
-        </div>
-      )}
+        ))}
     </section>
   );
 }

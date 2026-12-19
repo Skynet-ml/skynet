@@ -696,14 +696,14 @@ export function Sidebar() {
 
         <div
           aria-hidden="true"
-          className={cn("mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
+          className={cn("sidebar-expand-in mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
         />
 
         {chatsEnabled && (
           <SidebarModeToggle
             mode={mode}
             onChange={setMode}
-            className={cn("mx-3 mt-2.5", isCollapsed && "hidden")}
+            className={cn("sidebar-expand-in mx-3 mt-2.5", isCollapsed && "hidden")}
           />
         )}
 
@@ -926,7 +926,7 @@ function NavItem({
             aria-label={label}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
               active
                 ? "bg-primary-fill text-primary-foreground"
                 : "text-sidebar-foreground/60 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground",
@@ -970,7 +970,7 @@ function NavItem({
           transition={{ type: "spring", stiffness: 350, damping: 28 }}
         />
       )}
-      <span className="relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
+      <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
         <Icon
           className={cn(
             "size-4 shrink-0 transition-colors duration-200",

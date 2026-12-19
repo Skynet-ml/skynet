@@ -132,11 +132,11 @@ export function ConnectorsTab() {
 type ServerTab = "local" | "remote";
 
 /**
- * Local and remote MCP servers as two tabs. The underline slides like the
+ * Remote and local MCP servers as two tabs, Remote first and open by default. The underline slides like the
  * dashboard's Optimizations and Usage tabs.
  */
 function ServerTabs({ remote, remoteFirst }: { remote: React.ReactNode; remoteFirst: boolean }) {
-  const [tab, setTab] = React.useState<ServerTab>(remoteFirst ? "remote" : "local");
+  const [tab, setTab] = React.useState<ServerTab>("remote");
   // A deep link or a finished sign-in is about a remote server, so show that tab.
   React.useEffect(() => {
     if (remoteFirst) setTab("remote");
@@ -175,13 +175,13 @@ function ServerTabs({ remote, remoteFirst }: { remote: React.ReactNode; remoteFi
       <TabsList
         className={cn(UNDERLINE_TABS_LIST_CLASS, "group-data-[orientation=vertical]/tabs:flex-row")}
       >
-        {trigger("local", Desktop, msg("connectors.tabs.local"))}
         {trigger("remote", Plug, msg("connectors.tabs.remote"))}
+        {trigger("local", Desktop, msg("connectors.tabs.local"))}
       </TabsList>
+      <TabsContent value="remote">{remote}</TabsContent>
       <TabsContent value="local">
         <LocalMcpServers />
       </TabsContent>
-      <TabsContent value="remote">{remote}</TabsContent>
     </Tabs>
   );
 }
