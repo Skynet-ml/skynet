@@ -1376,8 +1376,9 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     _ScriptedModel.requests = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ScriptedModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    session = pi.PiChatSession(_REAL_PI)
+    session = None
     try:
+        session = pi.PiChatSession(_REAL_PI)
         home = tmp_path / "home"
         agent_dir = home / ".pi" / "agent"
         agent_dir.mkdir(parents=True)
@@ -1400,7 +1401,8 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
         )
         events = await asyncio.wait_for(_run(session, config), 60)
     finally:
-        await session.close()
+        if session is not None:
+            await session.close()
         server.shutdown()
         server.server_close()
     assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "done"

@@ -138,4 +138,21 @@ describe("foreignBinaries", () => {
     fs.writeFileSync(path.join(dir, "c", "notes.txt"), "plain text");
     expect(foreignBinaries(dir).sort()).toEqual([path.join("a", "x64.node"), path.join("b", "linux.node")]);
   });
+
+  it("flags a 32-bit or 64-bit universal file only when it has no arm64 slice", () => {
+    const x64 = [0x01, 0, 0, 0x07];
+    const arm64 = [0x01, 0, 0, 0x0c];
+    // fat_arch entries are 20 bytes and fat_arch_64 entries are 32 bytes; each starts with the CPU type.
+    binary("fat32/with.node", [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, ...x64, ...Array(16).fill(0), ...arm64]);
+    binary("fat32/without.node", [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 1, ...x64]);
+    binary("fat64/with.node", [0xca, 0xfe, 0xba, 0xbf, 0, 0, 0, 2, ...x64, ...Array(28).fill(0), ...arm64]);
+    binary("fat64/without.node", [0xca, 0xfe, 0xba, 0xbf, 0, 0, 0, 1, ...x64]);
+    expect(foreignBinaries(dir).sort()).toEqual([path.join("fat32", "without.node"), path.join("fat64", "without.node")]);
+  });
+
+  it("names the file that it cannot read", () => {
+    binary("locked/secret.node", [0x7f, 0x45, 0x4c, 0x46]);
+    fs.chmodSync(path.join(dir, "locked", "secret.node"), 0o000);
+    expect(() => foreignBinaries(dir)).toThrow(/^cannot read locked\/secret\.node: EACCES/);
+  });
 });
