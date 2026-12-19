@@ -545,6 +545,12 @@ void it("keeps a last thinking row that differs from the reply", async () => {
   assert.equal(withoutRepeatedReply(thinking, "  "), thinking, "a turn with no reply hides nothing");
 });
 
+void it("hides a repeated thought only when the reply repeats it as whole words", () => {
+  const thinking = [segment("Ok", 0)];
+  assert.equal(withoutRepeatedReply(thinking, "Okay, here is the plan."), thinking, "Ok is not Okay");
+  assert.equal(withoutRepeatedReply(thinking, "Ok\n\nHere is the plan.")[0]!.reasoning, "", "a joined reply hides it");
+});
+
 void it("shows no row for the segment still being thought, only the thinking line", async () => {
   const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
     streaming: true,

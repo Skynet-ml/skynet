@@ -12,11 +12,14 @@ import json
 from typing import Any
 
 import dspy
+import dspy.clients.lm
+import litellm
 import pytest
 from anyio.from_thread import run as run_from_thread
-from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
+from litellm.types.utils import Choices, Delta, Message, ModelResponse, ModelResponseStream, StreamingChoices
 
 from core.service_gateway.agents.pi_react import PARSE_RETRY_ATTEMPTS, AgentReplyFormatError, _InlineThinking
+from core.service_gateway.language_models import MeteredLM
 from core.service_gateway.tests.test_pi_react import (
     _REPLY,
     _handlers,
@@ -397,6 +400,32 @@ async def test_cache_hit_cut_off_reply_is_not_the_reply() -> None:
 
     with pytest.raises(AgentReplyFormatError, match="output limit"):
         await _deltas(lm)
+
+
+async def test_metered_lm_cache_hit_cut_off_reply_is_not_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A production ``MeteredLM`` keeps no history, yet its unstreamed cut-off reply is still not prose."""
+
+    def completion(**request: Any) -> ModelResponse:
+        """Return a reply that stopped at the output limit.
+
+        Args:
+            **request: The LiteLLM request.
+
+        Returns:
+            The OpenAI-shaped response.
+        """
+        message = Message(role="assistant", content="I will first read the config and then")
+        return ModelResponse(model=request["model"], choices=[Choices(message=message, finish_reason="length")])
+
+    # Like a cache hit, the call streams no chunk and returns the whole response.
+    monkeypatch.setattr(dspy.clients.lm, "_get_stream_completion_fn", lambda *args, **kwargs: None)
+    monkeypatch.setattr(litellm, "completion", completion)
+    lm = MeteredLM(model="openai/skynet-text-protocol-test", cache=False, max_tokens=100)
+
+    with pytest.raises(AgentReplyFormatError, match="output limit"):
+        await _deltas(lm)
+    assert lm.history == []
+    assert lm.last_finish_reason == "length"
 
 
 @pytest.mark.parametrize(("name", "is_call"), [("_lookup", True), ("Bob", False)], ids=["tool", "not-a-tool"])

@@ -384,7 +384,8 @@ function finishedThinking(thinking: readonly TurnThinking[]): Row[] {
  *
  * Returns:
  *   The segments, with the last one that has reasoning emptied when the
- *   reply equals it or starts with it; the same array otherwise.
+ *   reply equals it or starts with it and then a whitespace; the same array
+ *   otherwise.
  */
 export function withoutRepeatedReply<T extends { reasoning: string }>(
   thinking: readonly T[],
@@ -392,7 +393,10 @@ export function withoutRepeatedReply<T extends { reasoning: string }>(
 ): readonly T[] {
   const answer = reply.trim();
   const at = thinking.findLastIndex((t) => t.reasoning.trim());
-  if (!answer || at < 0 || !answer.startsWith(thinking[at]!.reasoning.trim())) return thinking;
+  const thought = at < 0 ? "" : thinking[at]!.reasoning.trim();
+  // A whole-word match only: the thought "Ok" does not repeat the reply "Okay, ...".
+  const repeats = answer === thought || (answer.startsWith(thought) && /\s/.test(answer.charAt(thought.length)));
+  if (!answer || !thought || !repeats) return thinking;
   // Emptied, not removed: the segment's start still counts for the turn's clock.
   return thinking.map((t, i) => (i === at ? { ...t, reasoning: "" } : t));
 }

@@ -406,18 +406,21 @@ def _fenced_tool_call(text: str, names: Collection[str]) -> bool:
 def _cut_off_in_history(lm: Any, messages: list[dict[str, Any]]) -> bool:
     """Tell whether the LM's latest reply to these messages stopped at its output limit.
 
-    DSPy returns only the reply text and keeps the whole response in the LM's
-    history. The entry is found by the identity of the messages list, so a
-    call on another thread with the same LM cannot match.
+    DSPy returns only the reply text. A ``MeteredLM`` keeps only its last
+    call's messages and finish reason; a stock LM keeps the whole response in
+    its history. Both match the call by the identity of the messages list, so
+    a call on another thread with the same LM cannot match.
 
     Args:
         lm: The turn's LM.
         messages: The exact messages list of the call.
 
     Returns:
-        True when the finish reason is ``length``. False when the history has
-        no entry, for example with ``disable_history``.
+        True when the finish reason is ``length``. False when the LM kept no
+        record of the call, for example with ``disable_history``.
     """
+    if getattr(lm, "last_messages", None) is messages:
+        return lm.last_finish_reason == "length"
     for entry in reversed(getattr(lm, "history", None) or []):
         if entry.get("messages") is messages:
             choices = getattr(entry.get("response"), "choices", None) or []
