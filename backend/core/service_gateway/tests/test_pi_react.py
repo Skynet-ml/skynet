@@ -1708,10 +1708,56 @@ async def test_cli_turn_runs_tools_and_answers_through_header_less_replies() -> 
     assert "value of a" in json.dumps(lm.requests[1]["messages"])
 
 
-async def test_bad_cli_reply_raises_a_clear_error_after_the_retries() -> None:
-    """Prose with no tool call is resampled with a new rollout id, then the turn fails with a clear error."""
+async def test_cli_prose_reply_ends_the_turn_as_text_after_the_retries() -> None:
+    """Prose with no tool call is resampled with a new rollout id, then ends the turn as plain text."""
     attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
-    lm = _TextLM(["Sure, here is my answer.\n\n[[ ## completed ## ]]"] * attempts)
+    lm = _TextLM(["Yes, I can search the web with Tavily.\n\n[[ ## completed ## ]]"] * attempts)
+    handlers, _ = _handlers(lm)
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert _merge(chunks) == {"role": "assistant", "content": "Yes, I can search the web with Tavily."}
+    assert [request.get("rollout_id") for request in lm.requests] == [None, *range(1, attempts)]
+
+
+async def test_text_protocol_history_has_no_native_tool_call_fields() -> None:
+    """A text-protocol model gets its earlier calls as protocol text and their results as user messages."""
+    lm = _TextLM(
+        [
+            _text_calls(("_lookup", {"name": "a"})),
+            _text_calls(("submit", {_REPLY: "Done."})),
+        ]
+    )
+
+    handlers, _ = await _run(lm)
+
+    assert handlers.reply == "Done."
+    history = lm.requests[1]["messages"]
+    assert all("tool_calls" not in message and message["role"] != "tool" for message in history)
+    call = next(m for m in history if m["role"] == "assistant" and "[[ ## tool_calls ## ]]" in str(m["content"]))
+    assert '"name": "_lookup"' in call["content"]
+    assert any("Result of `_lookup`" in str(m["content"]) and "value of a" in str(m["content"]) for m in history)
+
+
+async def test_reply_with_only_thinking_is_resampled_with_a_format_reminder() -> None:
+    """A reply that only thinks and stops is resampled with a message that asks for the tool_calls section."""
+    lm = _TextLM([("", "Call share_plan first, then search."), _text_calls(("_lookup", {"name": "a"}))])
+    handlers, _ = _handlers(lm)
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "_lookup"
+    assert len(lm.requests) == 2
+    reminder = lm.requests[1]["messages"][-1]
+    assert reminder["role"] == "user"
+    assert "[[ ## tool_calls ## ]]" in reminder["content"]
+    assert lm.requests[1]["messages"][:-1] == lm.requests[0]["messages"]
+
+
+async def test_broken_cli_tool_calls_raise_a_clear_error_after_the_retries() -> None:
+    """A tool_calls section that never parses is resampled, then the turn fails with a clear error."""
+    attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
+    lm = _TextLM(["[[ ## tool_calls ## ]]\nnot json\n\n[[ ## completed ## ]]"] * attempts)
     handlers, _ = _handlers(lm)
 
     with pytest.raises(AgentReplyFormatError, match="tool-call text protocol"):
@@ -1965,12 +2011,12 @@ async def test_cli_prose_with_whole_headers_at_the_limit_is_the_reply(
     assert len(lm.requests) == 2
 
 
-async def test_cli_prose_before_the_limit_is_still_a_format_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Before the step limit, prose that does not parse is resampled and then raises, as before."""
+async def test_cli_prose_before_the_limit_is_the_reply_after_the_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before the step limit, prose that does not parse is resampled, then the last prose is the reply."""
     attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
     lm = _TextLM(["Just prose."] * attempts)
-    with pytest.raises(AgentReplyFormatError):
+    assert (
         await pi_react.run_react_turn_on_pi(
             _program(max_iters=3),
             {"user_message": "hi"},
@@ -1981,6 +2027,8 @@ async def test_cli_prose_before_the_limit_is_still_a_format_error(monkeypatch: p
             binary="pi",
             pending_skip=frozenset(),
         )
+        == "Just prose."
+    )
     assert len(lm.requests) == attempts
 
 

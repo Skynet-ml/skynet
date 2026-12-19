@@ -107,6 +107,7 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
 
 test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
   assert.equal(getToolTitle("mcp__github__create_issue"), "create issue");
+  assert.equal(getToolTitle("tavily__tavily_search"), "tavily search");
   assert.equal(getToolMeta("mcp__github__create_issue").icon, "Plug");
   assert.equal(getToolMeta("mcp__fs_server__read_file").icon, "FileCode");
   assert.equal(getToolMeta("some_new_tool").icon, "Check");

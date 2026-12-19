@@ -528,6 +528,51 @@ void it("shows no row for the segment still being thought, only the thinking lin
   }
 });
 
+// A model that streams its thoughts shows them as they arrive, not only at the step's end.
+void it("streams the live segment's reasoning under the thinking line as it grows", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (reasoning: string) =>
+    act(async () => {
+      root.render(
+        <TurnActivity
+          thinking={[segment(reasoning, 0, { endedAt: null, streaming: true })]}
+          streaming
+          steps={[]}
+          renderStep={() => null}
+        />,
+      );
+    });
+  try {
+    await render("I need");
+    const live = () => host.querySelector("[data-live-reasoning]");
+    assert.equal(live()?.textContent, "I need", host.innerHTML);
+    await render("I need the config first.");
+    assert.equal(
+      live()?.textContent,
+      "I need the config first.",
+      "the text fills in while the model thinks",
+    );
+    assert.ok(host.querySelector('[role="status"]'), "the thinking line stays");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void it("shows no live reasoning for a finished segment", async () => {
+  const { host, unmount } = await mount([], {
+    streaming: true,
+    thinking: [segment("Done.", 0, { streaming: true })],
+  });
+  try {
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+  } finally {
+    await unmount();
+  }
+});
+
 // In a live turn every segment has streaming set; one with an end time is finished.
 void it("shows a finished segment of a live turn as a row between its tools", async () => {
   const { host, unmount } = await mount(

@@ -310,7 +310,10 @@ export function TurnActivity({
   ));
 
   const thinkingLine = showThinking && (
-    <ThinkingLine label={latestHeading(thinking) ?? msg("shared.agent.thinking")} />
+    <ThinkingLine
+      label={latestHeading(thinking) ?? msg("shared.agent.thinking")}
+      reasoning={liveReasoning(thinking)}
+    />
   );
 
   // Codex shows no header until the turn has history to show.
@@ -370,6 +373,12 @@ function finishedThinking(thinking: readonly TurnThinking[]): Row[] {
   );
 }
 
+/** The reasoning of the segment still being thought, which streams in under the thinking line. */
+function liveReasoning(thinking: readonly TurnThinking[]): string {
+  const last = thinking.at(-1);
+  return last?.streaming && last.endedAt === null ? last.reasoning.trim() : "";
+}
+
 /** Codex's exploration: reading and searching, which fold together into one "Exploring" unit. */
 function isExplore(kind: ActivityKind): boolean {
   return kind === "read" || kind === "search";
@@ -423,15 +432,26 @@ function useSettled(value: boolean): boolean {
   return value && settled;
 }
 
-/** The one line naming what the agent is thinking about, shimmering while it does. */
-function ThinkingLine({ label }: { label: string }) {
+/**
+ * The one line naming what the agent is thinking about, shimmering while it
+ * does. A model that streams its thoughts shows their latest lines under it
+ * as they arrive, so a long think never looks stuck.
+ */
+function ThinkingLine({ label, reasoning }: { label: string; reasoning: string }) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex min-w-0 max-w-full items-center py-0.5 text-[0.8125rem] leading-5 text-muted-foreground"
-    >
-      <span className="min-w-0 flex-1 truncate select-none agent-shimmer-text">{label}</span>
+    <div className="flex min-w-0 max-w-full flex-col py-0.5 text-[0.8125rem] leading-5 text-muted-foreground">
+      <div role="status" aria-live="polite" className="flex min-w-0 items-center">
+        <span className="min-w-0 flex-1 truncate select-none agent-shimmer-text">{label}</span>
+      </div>
+      {reasoning && (
+        // Bottom-anchored, so the newest lines stay in view as the text grows.
+        <div
+          data-live-reasoning
+          className="mt-1 flex max-h-[3.75rem] flex-col justify-end overflow-hidden text-muted-foreground/80"
+        >
+          <p className="whitespace-pre-wrap break-words">{reasoning}</p>
+        </div>
+      )}
     </div>
   );
 }
