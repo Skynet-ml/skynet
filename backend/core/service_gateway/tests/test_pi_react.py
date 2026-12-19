@@ -1533,6 +1533,8 @@ async def test_host_that_refuses_tools_raises_its_own_message() -> None:
         ),
         ("messages.1.content.1: `tool_use` ids must be unique", False),
         ("thinking is enabled but reasoning_content is missing in assistant tool call message at index 2", False),
+        ("property 'reasoning_content' is unsupported, did you mean 'reasoning'?", False),
+        ("Extra inputs are not permitted: messages.1.tool_calls reasoning_details", False),
         ("temperature out of range", False),
     ],
 )

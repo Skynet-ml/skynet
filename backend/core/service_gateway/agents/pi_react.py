@@ -133,7 +133,10 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     hosts such as Moonshot reject a tool-call message without it, and
     LiteLLM drops or converts the field for hosts that do not take it. A
     reply with native and inline thinking comes back with both in one
-    field, the inline part last, so the two parts are split.
+    field, the inline part last, so the two parts are split. After a reply
+    that streamed ``reasoning_details`` (OpenRouter, MiniMax), Pi sends back
+    that field in place of ``reasoning_content``, so it is kept as it is;
+    those hosts send no inline block.
 
     Args:
         message: A message from Pi's request.
@@ -157,6 +160,8 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
         kept: dict[str, Any] = {"role": "assistant", "content": content}
         if native:
             kept["reasoning_content"] = native
+        if message.get("reasoning_details"):
+            kept["reasoning_details"] = message["reasoning_details"]
         if message.get("tool_calls"):
             kept["tool_calls"] = message["tool_calls"]
         return kept
@@ -165,6 +170,27 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     if role == "user":
         return {"role": "user", "content": message.get("content")}
     return None
+
+
+_REPLAYED_THINKING = ("reasoning_content", "reasoning_details")
+# Some hosts take no thinking on assistant messages, for example Groq:
+# "property 'reasoning_content' is unsupported".
+_THINKING_REFUSED = re.compile(r"reasoning_content|reasoning_details", re.IGNORECASE)
+
+
+def _without_thinking(tail: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
+    """Return the tail without replayed native thinking, or ``None`` when it has none.
+
+    Args:
+        tail: The wire messages of the turn.
+
+    Returns:
+        A copy of the tail without the thinking fields, or ``None`` when no
+        message has one.
+    """
+    if not any(field in message for message in tail for field in _REPLAYED_THINKING):
+        return None
+    return [{key: value for key, value in message.items() if key not in _REPLAYED_THINKING} for message in tail]
 
 
 def _blocks(content: Any) -> list[Any]:
@@ -618,12 +644,17 @@ def _tools_refused(error: BaseException) -> bool:
 
     Returns:
         True for a bad request that names tools or function calls, other
-        than a context overflow or a broken tool message in the history.
+        than a context overflow, a broken tool message in the history, or
+        thinking that the host does not take.
     """
     if not isinstance(error, litellm.BadRequestError) or isinstance(error, litellm.ContextWindowExceededError):
         return False
     text = str(error)
-    return bool(_TOOLS_MENTION.search(text)) and not _TOOL_HISTORY_ERROR.search(text)
+    return (
+        bool(_TOOLS_MENTION.search(text))
+        and not _TOOL_HISTORY_ERROR.search(text)
+        and not _THINKING_REFUSED.search(text)
+    )
 
 
 class _ToolCallingLM:
@@ -707,6 +738,9 @@ class ReactOnPi:
         self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
         self._inline_thoughts: set[str] = set()
+        # Turned off for the rest of the turn when the host refuses the
+        # replayed thinking fields.
+        self._replay_thinking = True
         self._lock = asyncio.Lock()
         self.reply: str | None = None
         self.outputs: dict[str, Any] | None = None
@@ -872,6 +906,8 @@ class ReactOnPi:
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
         tail = [kept for message in raw[first_user + 1 :] if (kept := _wire_message(message, self._inline_thoughts))]
+        if not self._replay_thinking:
+            tail = _without_thinking(tail) or tail
         # Kept before the stop below, so a forced submit after the step limit
         # sees the last step's call and result.
         self._tail = tail
@@ -885,18 +921,30 @@ class ReactOnPi:
         names: dict[int, str] = {}
         streamed = False
         result: list[Any] = []
-        stream = self._streamed_call(messages, self._call_kwargs(), result)
         inline = _InlineThinking()
-        async for chunk in _tools_checked(stream):
-            streamed = True
-            for choice in getattr(chunk, "choices", None) or []:
-                for call_delta in getattr(choice.delta, "tool_calls", None) or []:
-                    name = getattr(call_delta.function, "name", None) if call_delta.function else None
-                    if name:
-                        names[call_delta.index or 0] = name
-            chunk_json = _visible_thinking(chunk, inline)
-            async for piece in _paced(_submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget):
-                yield piece
+        while True:
+            stream = self._streamed_call(messages, self._call_kwargs(), result)
+            try:
+                async for chunk in _tools_checked(stream):
+                    streamed = True
+                    for choice in getattr(chunk, "choices", None) or []:
+                        for call_delta in getattr(choice.delta, "tool_calls", None) or []:
+                            name = getattr(call_delta.function, "name", None) if call_delta.function else None
+                            if name:
+                                names[call_delta.index or 0] = name
+                    chunk_json = _visible_thinking(chunk, inline)
+                    async for piece in _paced(
+                        _submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget
+                    ):
+                        yield piece
+            except litellm.BadRequestError as error:
+                retry = None if streamed else self._thinking_refused(error, tail)
+                if retry is None:
+                    raise
+                tail = self._tail = retry
+                messages = self._messages(tail)
+                continue
+            break
         (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
@@ -942,15 +990,21 @@ class ReactOnPi:
         self._calls += 1
         self._forcing = True
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
-        try:
-            outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
-        except litellm.ContextWindowExceededError as error:
-            logger.warning("Forced submit failed: %s", error)
-            return
-        except litellm.BadRequestError as error:
-            if _tools_refused(error):
-                raise ModelToolsUnsupportedError(str(error)) from error
-            raise
+        while True:
+            try:
+                outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
+            except litellm.ContextWindowExceededError as error:
+                logger.warning("Forced submit failed: %s", error)
+                return
+            except litellm.BadRequestError as error:
+                if _tools_refused(error):
+                    raise ModelToolsUnsupportedError(str(error)) from error
+                retry = self._thinking_refused(error, tail)
+                if retry is None:
+                    raise
+                tail = retry
+                continue
+            break
         output = outputs[0] if outputs else ""
         calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
         wire = [_wire_call(index, call)["function"] for index, call in enumerate(calls)]
@@ -965,6 +1019,26 @@ class ReactOnPi:
             return
         self._last_tools = [SUBMIT_TOOL]
         await self._submit(args)
+
+    def _thinking_refused(
+        self, error: litellm.BadRequestError, tail: list[dict[str, Any]]
+    ) -> list[dict[str, Any]] | None:
+        """Turn off the thinking replay when the host refuses it, and give the tail to retry with.
+
+        Args:
+            error: The bad request of one LM call.
+            tail: The wire messages of that call.
+
+        Returns:
+            The tail without thinking fields for one retry, or ``None`` when
+            the error is about something else or the tail has no thinking.
+        """
+        if not self._replay_thinking or not _THINKING_REFUSED.search(str(error)):
+            return None
+        stripped = _without_thinking(tail)
+        if stripped is not None:
+            self._replay_thinking = False
+        return stripped
 
     async def _streamed_call(
         self, messages: list[dict[str, Any]], kwargs: dict[str, Any], result: list[Any]

@@ -12,11 +12,12 @@ from typing import Any
 
 import dspy
 import dspy.clients.lm
+import litellm
 import pytest
 from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
-from core.service_gateway.tests.test_pi_react import _handlers, _ScriptedLM
+from core.service_gateway.tests.test_pi_react import _REPLY, _handlers, _ScriptedLM
 
 # Pi's own record of the first reply's call; the scripted LM streams no call chunk.
 _CALL = [{"id": "c1", "type": "function", "function": {"name": "_lookup", "arguments": '{"name": "a"}'}}]
@@ -188,6 +189,85 @@ async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
     assert replayed[-1]["reasoning_content"] == "Native plan."
+
+
+async def test_reasoning_details_go_back_as_pi_sends_them() -> None:
+    """After a reply with ``reasoning_details`` (OpenRouter), Pi sends back only that field; it is kept."""
+    details = [{"type": "reasoning.text", "text": "I need a.", "format": "unknown", "index": 0}]
+    lm = _DeltaNativeLM([Delta(reasoning_details=details)])
+    lm._script.append("Done")
+    handlers, _ = _handlers(lm)
+    _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "reasoning_details": details, "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert replayed[-1]["reasoning_details"] == details
+
+
+class _RefusesThinkingLM(_ScriptedLM):
+    """An LM whose host answers 400 to an assistant message with thinking fields, as Groq does."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Refuse a request whose history has thinking, else answer as scripted.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped response.
+
+        Raises:
+            litellm.BadRequestError: When an assistant message has ``reasoning_content``.
+        """
+        if any("reasoning_content" in message for message in messages or []):
+            self.requests.append({"messages": messages, **kwargs})
+            raise litellm.BadRequestError(
+                "property 'reasoning_content' is unsupported, did you mean 'reasoning'?",
+                model="byok",
+                llm_provider="openai",
+            )
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+async def test_host_that_refuses_thinking_gets_the_history_without_it() -> None:
+    """A host that rejects the thinking fields gets one retry without them, and no thinking after it."""
+    lm = _RefusesThinkingLM(["Looking", "Done"])
+    handlers, _ = _handlers(lm)
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "reasoning_content": "I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    assert len(lm.requests) == 3
+    assert all("reasoning_content" not in m for request in lm.requests[1:] for m in request["messages"])
+    assert not any("reasoning_content" in m for m in handlers._tail)
+
+
+async def test_forced_submit_retries_without_thinking_when_the_host_refuses_it() -> None:
+    """The forced submit call also drops thinking that the host rejects."""
+    lm = _RefusesThinkingLM([("submit", {_REPLY: "done"})])
+    handlers, _ = _handlers(lm)
+    handlers._tail = [
+        {"role": "assistant", "content": None, "reasoning_content": "I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    await handlers.force_submit("")
+
+    assert len(lm.requests) == 2
+    assert all("reasoning_content" not in m for m in lm.requests[1]["messages"])
 
 
 class _NativeAndInlineLM(_ScriptedLM):
