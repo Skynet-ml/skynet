@@ -1603,8 +1603,9 @@ async def run_react_program_on_pi(
     *,
     input_field: str,
     binary: str,
+    emit: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any] | str:
-    """Run a program with several outputs on Pi, with nothing streamed to the user.
+    """Run a program with several outputs on Pi, by default with nothing streamed to the user.
 
     Args:
         react: The program.
@@ -1612,6 +1613,8 @@ async def run_react_program_on_pi(
         lm: The turn's language model.
         input_field: The input that Pi sends as its first user message.
         binary: The ``pi`` executable.
+        emit: Gets the turn's stream events, as a subagent's transcript does;
+            ``None`` drops them.
 
     Returns:
         The accepted ``submit`` outputs, from a forced ``submit`` when the
@@ -1621,7 +1624,7 @@ async def run_react_program_on_pi(
         react,
         inputs,
         lm,
-        emit=lambda _event: None,
+        emit=emit or (lambda _event: None),
         output_field="",
         input_field=input_field,
         binary=binary,

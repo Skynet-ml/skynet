@@ -101,6 +101,7 @@ from ...service_gateway.agents.subagents import (
     SubagentRouting,
     build_catalog,
 )
+from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
@@ -1637,6 +1638,8 @@ async def _wrap_with_persistence(
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
+    # Tool calls started so far under each subagent, which places its stored text among them.
+    child_tools: dict[str, int] = {}
     model_used: str | None = None
     served_model_used: str | None = None
     turn_stats: dict[str, Any] | None = None
@@ -1850,12 +1853,20 @@ async def _wrap_with_persistence(
                 waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
                 if not waiting_cards:
                     await _mark(ACTIVITY_WORKING)
+            parent = data.get("parent_id")
+            if name in ("message_patch", "reasoning_patch") and isinstance(parent, str) and parent:
+                _add_transcript(
+                    tool_calls.get(parent),
+                    name,
+                    data,
+                    child_tools.get(parent, 0),
+                )
             if name == "message_patch":
                 chunk = data.get("chunk")
                 replace = data.get("replace")
                 cut = replace if isinstance(replace, int) and replace > 0 else 0
                 # A subagent's text is in its card, and commentary is not the reply.
-                if isinstance(chunk, str) and not data.get("parent_id"):
+                if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
                         commentary = _cut_utf16(commentary, cut) + chunk
                     else:
@@ -1914,15 +1925,21 @@ async def _wrap_with_persistence(
                         "payload": {"arguments": data.get("arguments", {}), **_card_start(data)},
                     }
                     tool_order.append(tid)
+                    if isinstance(parent, str) and parent:
+                        child_tools[parent] = child_tools.get(parent, 0) + 1
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
                 if existing is not None:
-                    existing["status"] = "done" if data.get("status") == "ok" else "error"
+                    # A stopped subagent is not a failure: the parent gets its report and goes on.
+                    stopped = data.get("status") == "stopped" or _take_stopped(tid)
+                    existing["status"] = "done" if data.get("status") == "ok" or stopped else "error"
                     existing["endedAt"] = int(datetime.now(UTC).timestamp() * 1000)
                     payload = existing.get("payload") or {}
                     result = data.get("result")
                     payload["result"] = result
+                    if stopped:
+                        payload["stopped"] = True
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
@@ -1994,6 +2011,61 @@ def _cut_utf16(text: str, count: int) -> str:
     """
     units = text.encode("utf-16-le")
     return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+# The subagents a stop request stopped, so their stored row says "stopped" after a reload.
+# A local CLI's own tool_end cannot say it, so the route records the stop here first.
+_STOPPED_CALLS: set[str] = set()
+_STOPPED_LOCK = threading.Lock()
+
+
+def _take_stopped(call_id: str) -> bool:
+    """Tell whether a stop request stopped a call, and forget it.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+
+    Returns:
+        True when the stop route recorded the call.
+    """
+    with _STOPPED_LOCK:
+        if call_id in _STOPPED_CALLS:
+            _STOPPED_CALLS.discard(call_id)
+            return True
+    return False
+
+
+def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any], tools: int) -> None:
+    """Add one text or thinking chunk of a subagent to its stored transcript.
+
+    The transcript lets a reloaded chat show the subagent's text and thinking
+    between its tool rows, as they ran. Each entry is ``{"kind": "text" |
+    "thinking", "text", "at", "end", "tools"}``; ``tools`` counts the
+    subagent's tool calls that started before the entry, so the rows keep
+    their place among the stored calls.
+
+    Args:
+        call: The stored subagent call, or ``None`` when its row is unknown.
+        name: ``message_patch`` or ``reasoning_patch``.
+        data: The event's data.
+        tools: The subagent's tool calls so far.
+    """
+    if call is None:
+        return
+    entries: list[dict[str, Any]] = call["payload"].setdefault("transcript", [])
+    chunk = data.get("chunk")
+    if not isinstance(chunk, str):
+        return
+    kind = "text" if name == "message_patch" else "thinking"
+    replace = data.get("replace")
+    cut = replace if isinstance(replace, int) and replace > 0 else 0
+    now = int(datetime.now(UTC).timestamp() * 1000)
+    last = entries[-1] if entries else None
+    if last is not None and last["kind"] == kind and last["tools"] == tools:
+        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["end"] = now
+    elif chunk:
+        entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
 
 
 def _card_start(data: dict[str, Any]) -> dict[str, Any]:
@@ -3319,10 +3391,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",
-        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
-        dependencies=[Depends(require_local_mode)],
         response_model=SubagentStopResponse,
-        summary="Stop one subagent of a host CLI turn",
+        summary="Stop one subagent of a chat turn",
     )
     def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
         """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
@@ -3337,8 +3407,21 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         Raises:
             HTTPException: 404 when no stoppable subagent runs under the id, 403
                 when another user's turn runs it, 409 when the CLI gave no outcome in time.
+            DomainError: 404 for an id that no remote Pi subagent has, outside local mode.
         """
+        # A remote Pi subagent runs in this process in every mode; host CLI turns only in the Mac app.
+        pi_status = get_pi_subagent_stops().stop(req.call_id, current_user.username)
+        if pi_status == "forbidden":
+            raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
+        if pi_status == "stopped":
+            return SubagentStopResponse(outcome="cancelled")
+        require_local_mode()
+        with _STOPPED_LOCK:
+            _STOPPED_CALLS.add(req.call_id)
         status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
+        if outcome != "cancelled":
+            with _STOPPED_LOCK:
+                _STOPPED_CALLS.discard(req.call_id)
         # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
         if status == "unknown":
             raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")

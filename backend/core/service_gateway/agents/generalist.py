@@ -5190,6 +5190,9 @@ class ThinkingTrail:
         """
         name = ev.get("event")
         data = ev.get("data") or {}
+        # A subagent's thinking belongs to its own transcript, not to the parent's rows.
+        if name == "reasoning_patch" and data.get("parent_id"):
+            return None
         if name == "reasoning_patch":
             chunk = data.get("chunk")
             replace = data.get("replace")
@@ -5899,6 +5902,7 @@ async def _drive_generalist_agent(
                     outer_loop=outer_loop,
                     binary=settings.pi_binary,
                     exclude=frozenset({SHARE_PLAN_TOOL}),
+                    owner=feedback_target.username if feedback_target else None,
                 )
             )
         dspy_tools.append(plan_tool(emit))

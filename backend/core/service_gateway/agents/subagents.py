@@ -22,7 +22,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import dspy
 
@@ -42,6 +42,81 @@ _STOP_POLL_SECONDS = 0.5
 # The subagent call that a nested tool runs under. The turn's emitter reads
 # it, so the nested tool's row shows inside the subagent's row.
 _PARENT_CALL: ContextVar[str | None] = ContextVar("subagent_parent_call", default=None)
+# The parent gets this report from a subagent that the user stopped, and its turn goes on.
+STOPPED_REPORT = "The user stopped this subagent before it finished."
+# The nested turn's events that go to the subagent's transcript. Its message_reset
+# is left out: the transcript keeps the subagent's text before each tool, and a reset
+# would take back the parent's text. Its pending-call events are the main row's.
+_TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
+
+
+class SubagentStops:
+    """The subagents of remote Pi turns that a user can stop, by call id.
+
+    Entries live in this process only, so a stop must reach the API task
+    that runs the turn.
+    """
+
+    def __init__(self) -> None:
+        """Start with no running subagent."""
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[str, threading.Event]] = {}
+
+    def add(self, call_id: str, owner: str) -> threading.Event:
+        """Register a running subagent.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the turn's owner.
+
+        Returns:
+            The event that a stop sets.
+        """
+        event = threading.Event()
+        with self._lock:
+            self._entries[call_id] = (owner, event)
+        return event
+
+    def discard(self, call_id: str) -> None:
+        """Forget a subagent that ended.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+        """
+        with self._lock:
+            self._entries.pop(call_id, None)
+
+    def stop(self, call_id: str, owner: str) -> Literal["stopped", "unknown", "forbidden"]:
+        """Ask one running subagent to stop.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the caller.
+
+        Returns:
+            ``stopped`` when the stop is set, ``unknown`` when no subagent runs
+            under the id, ``forbidden`` when another user's turn runs it.
+        """
+        with self._lock:
+            entry = self._entries.get(call_id)
+        if entry is None:
+            return "unknown"
+        if entry[0] != owner:
+            return "forbidden"
+        entry[1].set()
+        return "stopped"
+
+
+_STOPS = SubagentStops()
+
+
+def get_subagent_stops() -> SubagentStops:
+    """Return the process's registry of stoppable remote Pi subagents.
+
+    Returns:
+        The registry.
+    """
+    return _STOPS
 
 
 class SubagentPickError(ValueError):
@@ -193,18 +268,18 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
         emit: The turn's emitter.
 
     Returns:
-        An emitter that adds ``parent_id`` to a ``tool_start`` sent from a
-        subagent's tool call.
+        An emitter that adds ``parent_id`` to a ``tool_start`` and a
+        ``tool_end`` sent from a subagent's tool call.
     """
 
     def tagged(event: dict[str, Any]) -> None:
-        """Send one event, with the subagent's call id on a nested tool start.
+        """Send one event, with the subagent's call id on a nested tool row.
 
         Args:
             event: The stream event.
         """
         parent = _PARENT_CALL.get()
-        if parent and event.get("event") == "tool_start" and isinstance(event.get("data"), dict):
+        if parent and event.get("event") in ("tool_start", "tool_end") and isinstance(event.get("data"), dict):
             event = {**event, "data": {**event["data"], "parent_id": parent}}
         emit(event)
 
@@ -263,6 +338,7 @@ def subagent_tool(
     outer_loop: asyncio.AbstractEventLoop,
     binary: str,
     exclude: frozenset[str] = frozenset(),
+    owner: str | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -276,6 +352,8 @@ def subagent_tool(
         outer_loop: The loop the turn runs on.
         binary: The ``pi`` executable.
         exclude: More parent tools the subagent does not get.
+        owner: The username of the turn's owner, who can stop each subagent;
+            ``None`` registers no stop.
 
     Returns:
         The tool.
@@ -300,7 +378,19 @@ def subagent_tool(
         lm = build_lm(config)
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
         program = AgentProgram(_SubagentSig, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
-        outputs = await run_react_program_on_pi(program, {"task": task}, lm, input_field="task", binary=binary)
+
+        def transcript(event: dict[str, Any]) -> None:
+            """Send the nested turn's text and thinking as the subagent's, never as the parent's.
+
+            Args:
+                event: The nested turn's stream event.
+            """
+            if event.get("event") in _TRANSCRIPT_EVENTS:
+                emit({**event, "data": {**(event.get("data") or {}), "parent_id": call_id}})
+
+        outputs = await run_react_program_on_pi(
+            program, {"task": task}, lm, input_field="task", binary=binary, emit=transcript
+        )
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
 
     def subagent(task: str, model: str | None = None, effort: str | None = None) -> str:
@@ -312,7 +402,8 @@ def subagent_tool(
             effort: The picked effort, or ``None``.
 
         Returns:
-            The subagent's report.
+            The subagent's report, or :data:`STOPPED_REPORT` when the user
+            stopped this subagent.
 
         Raises:
             SubagentPickError: When the catalogue refuses the pick, or the
@@ -338,6 +429,7 @@ def subagent_tool(
                 },
             }
         )
+        stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
         future = asyncio.run_coroutine_threadsafe(run_nested(task, picked, picked_effort, call_id), outer_loop)
         try:
             # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
@@ -349,6 +441,20 @@ def subagent_tool(
                 if turn_stopped():
                     future.cancel()
                     raise RuntimeError("The agent turn stopped before the subagent finished")
+                if stop.is_set():
+                    future.cancel()
+                    emit(
+                        {
+                            "event": "tool_end",
+                            "data": {
+                                "id": call_id,
+                                "tool": SUBAGENT_TOOL,
+                                "status": "stopped",
+                                "result": STOPPED_REPORT,
+                            },
+                        }
+                    )
+                    return STOPPED_REPORT
         except BaseException as error:
             emit(
                 {
@@ -357,6 +463,8 @@ def subagent_tool(
                 }
             )
             raise
+        finally:
+            get_subagent_stops().discard(call_id)
         emit({"event": "tool_end", "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "ok", "result": report}})
         return report
 
@@ -374,11 +482,14 @@ def subagent_tool(
 
 __all__ = [
     "MAX_SUBAGENTS_PER_TURN",
+    "STOPPED_REPORT",
     "SUBAGENT_TOOL",
     "SubagentCatalog",
     "SubagentPickError",
     "SubagentRouting",
+    "SubagentStops",
     "build_catalog",
+    "get_subagent_stops",
     "model_efforts",
     "resolve_pick",
     "subagent_tool",

@@ -35,7 +35,7 @@ import tempfile
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from core.api.model_catalog import CatalogModel
 from core.local.chat_providers.base import (
@@ -68,6 +68,7 @@ from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
     MAX_SUBAGENTS_PER_TURN,
+    STOPPED_REPORT,
     SubagentCatalog,
     SubagentPickError,
     build_catalog,
@@ -1112,6 +1113,8 @@ class PiChatSession:
         self._child = parent_approvals is not None
         # Subagent tool call id -> its running session; a Stop or a close stops them all.
         self._children: dict[str, PiChatSession] = {}
+        # Subagent calls the user stopped: their report says so, and the parent's turn goes on.
+        self._stopped: set[str] = set()
         self._subagent_runs: set[asyncio.Task[None]] = set()
         # Nested request id -> the subagent session and its own request id.
         self._child_requests: dict[str, tuple[PiChatSession, str]] = {}
@@ -1743,7 +1746,9 @@ class PiChatSession:
         try:
             async for event in child.run_turn(config, task):
                 if isinstance(event, TurnCompleted):
-                    if event.stop_reason != "end_turn":
+                    if call_id in self._stopped:
+                        report = STOPPED_REPORT
+                    elif event.stop_reason != "end_turn":
                         failed = True
                         report = event.error or "The subagent was stopped."
                     continue
@@ -1758,6 +1763,7 @@ class PiChatSession:
                     self._events.put_nowait(nested)
         finally:
             self._children.pop(call_id, None)
+            self._stopped.discard(call_id)
             for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
                 del self._child_requests[request_id]
             await child.close()
@@ -2168,6 +2174,22 @@ class PiChatSession:
         if self._in_turn:
             await self._abort()
 
+    async def stop_subagent(self, call_id: str) -> Literal["cancelled"] | None:
+        """Stop one running subagent; the parent's turn goes on and gets a stopped report.
+
+        Args:
+            call_id: The ``skynet_subagent`` tool call.
+
+        Returns:
+            ``cancelled``, or ``None`` when no subagent runs under the id.
+        """
+        child = self._children.get(call_id)
+        if child is None:
+            return None
+        self._stopped.add(call_id)
+        await child.interrupt()
+        return "cancelled"
+
     async def close(self) -> None:
         """Kill Pi's and its subagents' process groups and remove the temporary folders. Safe to call twice."""
         for child in list(self._children.values()):
@@ -2229,7 +2251,17 @@ class _PiFactory:
     label = "Pi"
     binary = "pi"
     capabilities = frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "user_input"}
+        {
+            "attachments",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "rollback",
+            "steer",
+            "stop_subagent",
+            "user_input",
+        }
     )
 
     def available(self) -> bool:

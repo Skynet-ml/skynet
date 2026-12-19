@@ -1028,7 +1028,7 @@ async def test_rollback_past_history_is_an_error(tmp_path: Path, fake_pi: Path) 
 def test_capabilities() -> None:
     """Pi declares the T3 features it ports, and no plan mode."""
     assert pi.PROVIDER.capabilities == frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "user_input"}
+        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "stop_subagent", "user_input"}
     )
     assert pi.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
@@ -1652,3 +1652,37 @@ async def test_stopping_the_parent_kills_the_subagents(tmp_path: Path, fake_pi: 
     _wait_dead(grandchild)
     if stop == "interrupt":
         assert events[-1] == TurnCompleted("/sessions/new.jsonl", "interrupted")
+
+
+async def test_stopping_one_subagent_lets_the_parent_go_on(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop of one subagent gives the parent a stopped report, and the parent starts its next subagent.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    outcomes = []
+    try:
+        config = _delegate(tmp_path, "interrupt", [{"task": "a"}, {"task": "b"}])
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, TextDelta) and event.parent_call_id is not None:
+                outcomes.append(await session.stop_subagent(event.parent_call_id))
+    finally:
+        await session.close()
+    assert outcomes == ["cancelled", "cancelled"]
+    finished = [(e.call_id, e.output, e.is_error) for e in events if isinstance(e, ToolFinished)]
+    assert finished == [("s0", pi.STOPPED_REPORT, False), ("s1", pi.STOPPED_REPORT, False)]
+    assert events[-1] == TurnCompleted("/sessions/new.jsonl", "end_turn")
+
+
+async def test_stopping_an_unknown_subagent_returns_none(fake_pi: Path) -> None:
+    """A Stop for an id that runs no subagent changes nothing.
+
+    Args:
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    assert await session.stop_subagent("s9") is None
