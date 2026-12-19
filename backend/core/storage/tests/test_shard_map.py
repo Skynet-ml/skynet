@@ -1163,15 +1163,15 @@ def test_a_shard_that_cannot_connect_fails_the_boot_after_main_commits_its_migra
         monkeypatch.setattr(settings, "step_log_shards", {})
         sync_migration_head(main)
         with main.begin() as connection:
-            connection.execute(text("DROP INDEX IF EXISTS ix_jobs_step_log_shard"))
-            connection.execute(text("ALTER TABLE jobs DROP COLUMN step_log_shard"))
-            # e3b7d1f5a9c2 (SKY-733) comes after the merge, so the boot adds its column again.
-            connection.execute(text("ALTER TABLE storage_packs DROP COLUMN needs_rewrite"))
-            # a7c3e5f9b1d4 also comes after e8b2d4f6a9c1, so the boot adds this column again too.
-            connection.execute(text("ALTER TABLE jobs DROP COLUMN automatic_resumes"))
-            # The head merges two parents (SKY-819). Only the shard column's branch rolls back, so main
-            # stays at the other parent and the boot runs the shard column revision and the merge.
-            connection.execute(text("UPDATE alembic_version SET version_num = :rev"), {"rev": "e8b2d4f6a9c1"})
+            config = Config(str(BACKEND_DIR / "alembic.ini"))
+            config.attributes["connection"] = connection
+            config.attributes["configure_logger"] = False
+            # The real downgrades remove each object that a later revision creates again (image_builds, the
+            # artifact tables and more). A list of hand drops broke with each new revision (SKY-1320).
+            command.downgrade(config, "e8b2d4f6a9c1")
+            # The head merges two parents (SKY-819). The downgrade keeps the shard column's parent, so it
+            # also rolls back. The boot then runs the shard column revision, the merge and the later ones.
+            command.downgrade(config, "66cae09708d3@-1")
         # Port 1 refuses the connection at once, so the test does not wait for the connect timeout.
         monkeypatch.setattr(settings, "step_log_shards", {"s2": SecretStr("postgresql://localhost:1/none")})
 
