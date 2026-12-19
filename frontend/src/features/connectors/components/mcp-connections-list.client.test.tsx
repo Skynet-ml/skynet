@@ -1461,6 +1461,28 @@ void test("linked mac: a load after the hosted row connects deletes the old Mac 
   assert.match(row("h-t").textContent ?? "", /Connected/);
 });
 
+void test("linked mac: a failed hosted read still shows the Mac's own rows and deletes nothing", async () => {
+  fakeMac();
+  macConnections = [
+    dataset("postgres", "PostgreSQL"),
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  extra = (call) =>
+    call.hosted && call.method === "GET" && call.path === "/mcp/connections"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections"), "the hosted read ran");
+  assert.ok(!calls.some((c) => c.method === "DELETE"), "no delete");
+  assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
+  assert.match(document.body.textContent ?? "", /PostgreSQL/);
+});
+
 void test("unlinked mac: remote servers ask to sign in; old rows and dataset rows still show", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
   macConnections = [

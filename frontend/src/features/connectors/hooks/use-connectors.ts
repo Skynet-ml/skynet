@@ -135,7 +135,8 @@ async function loadMcpConnections(): Promise<McpConnection[]> {
   const linked = wasLinked();
   const [own, hosted] = await Promise.all([
     listMcpConnections("local"),
-    linked ? listMcpConnections("hosted") : Promise.resolve(null),
+    // A failed hosted read must not hide the Mac's own rows; with no hosted list nothing is stale.
+    linked ? listMcpConnections("hosted").catch(() => null) : Promise.resolve(null),
   ]);
   const { rows, stale } = mergeMacConnections(own.connections, hosted?.connections ?? null);
   // The hosted row serves the name now; a failed delete only leaves the hidden old row for the next load.
