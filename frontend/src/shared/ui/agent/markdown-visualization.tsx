@@ -16,6 +16,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { UiActionsContext } from "./ui-block-view";
 import {
+  quotableError,
   readVisualizationMessage,
   visualizationDocument,
   type VisualizationTheme,
@@ -79,6 +80,8 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
   >({ kind: "loading" });
   const height = React.useRef(0);
   const frame = React.useRef<HTMLIFrameElement>(null);
+  // The loads of each document. Only its own first load is expected.
+  const loads = React.useRef<{ doc: string | null; count: number }>({ doc: null, count: 0 });
   const doc = React.useMemo(
     () =>
       client ? visualizationDocument(code, VISUALIZATION_RUNTIME, readTheme(dark), token) : null,
@@ -98,9 +101,18 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     return () => window.removeEventListener("message", onMessage);
   }, [doc, token]);
 
+  // A second load means the fragment navigated its frame away, maybe with
+  // data in the URL. The CSP cannot stop that, so remove the frame.
+  const onLoad = () => {
+    if (loads.current.doc !== doc) loads.current = { doc, count: 0 };
+    loads.current.count += 1;
+    if (loads.current.count > 1) setState({ kind: "error", message: "" });
+  };
+
   if (state.kind === "error") {
+    // The fragment writes the error text, so it goes in only as one short quoted line.
     const fixPrompt = msg("shared.agent.visualization_fix_prompt", {
-      error: state.message || msg("shared.agent.visualization_error"),
+      error: quotableError(state.message) || msg("shared.agent.visualization_error"),
     });
     return (
       <div
@@ -142,6 +154,7 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
           // No allow-same-origin: the fragment runs in an opaque origin, away from the app.
           sandbox="allow-scripts"
           srcDoc={doc}
+          onLoad={onLoad}
           title={msg("shared.agent.visualization")}
           className={
             ready ? "block w-full border-0" : "invisible absolute inset-x-0 top-0 w-full border-0"

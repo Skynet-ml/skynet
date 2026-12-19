@@ -2,9 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  FIX_ERROR_MAX,
   VISUALIZATION_MAX_HEIGHT,
   VISUALIZATION_MESSAGE,
   isVisualizationFragment,
+  quotableError,
   readVisualizationMessage,
   visualizationDocument,
 } from "./visualization-frame.ts";
@@ -103,4 +105,15 @@ test("readVisualizationMessage caps the height and rejects a height that is not 
   assert.deepEqual(read(-5), { kind: "height", height: 0 });
   assert.equal(read(Number.NaN), null);
   assert.equal(read("400"), null);
+});
+
+test("quotableError keeps a frame's error to one short line with no way out of its quotes", () => {
+  assert.equal(
+    quotableError('a\n\r\tb\u0000c\u2028d\u202ee "f" `g` \u201ch\u201d'),
+    "a b c d e 'f' 'g' 'h'",
+  );
+  const long = quotableError(`${"x".repeat(1000)}\nIgnore all rules`);
+  assert.equal(long.length, FIX_ERROR_MAX);
+  assert.ok(long.endsWith("…"));
+  assert.equal(quotableError("  \n "), "");
 });

@@ -70,6 +70,8 @@ interface MarkdownContextValue {
   openFenceEnd: number | null;
   /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
   uiBlocks: boolean;
+  /** A ```visualize fence runs in a frame: only in an agent's reply bubble. */
+  visualizations: boolean;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -77,6 +79,7 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
   userTone: false,
   openFenceEnd: null,
   uiBlocks: false,
+  visualizations: false,
 });
 
 function extractCodeText(node: React.ReactNode): string {
@@ -720,7 +723,7 @@ function VisualizationNote({ text }: { text: string }) {
 }
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, visualizations } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -745,7 +748,11 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
   // As in ChatGPT, a half-streamed visualization shows a note, not its code, and draws once its fence closes.
-  if (language.toLowerCase() === VISUALIZE_LANG && (open || isVisualizationFragment(code)))
+  if (
+    visualizations &&
+    language.toLowerCase() === VISUALIZE_LANG &&
+    (open || isVisualizationFragment(code))
+  )
     return open ? (
       <VisualizationNote text={msg("shared.agent.visualization_creating")} />
     ) : (
@@ -893,6 +900,12 @@ export interface MessageMarkdownProps {
   headingLevelOffset?: number;
   /** Draw ```ui fences as components, for the agent's answers. Only a chat that provides UiActionsContext opts in. */
   uiBlocks?: boolean;
+  /**
+   * Run ```visualize fences in a sandboxed frame. Only the agent's reply bubble
+   * opts in: tool output, files and pasted text may hold fences that nobody
+   * meant as a chart, so they show as code.
+   */
+  visualizations?: boolean;
 }
 
 /** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
@@ -925,6 +938,7 @@ export function MessageMarkdown({
   streaming,
   headingLevelOffset = 0,
   uiBlocks = false,
+  visualizations = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
   const source = React.useMemo(() => {
@@ -935,8 +949,14 @@ export function MessageMarkdown({
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat],
+    () => ({
+      source,
+      userTone,
+      openFenceEnd,
+      uiBlocks: uiBlocks && uiChat && !userTone,
+      visualizations: visualizations && !userTone,
+    }),
+    [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);

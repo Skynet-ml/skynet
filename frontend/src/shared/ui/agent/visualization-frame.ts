@@ -167,6 +167,36 @@ export function visualizationDocument(
   return `<!doctype html><html><head>${head}</head><body>${fragment}</body></html>`;
 }
 
+/** The most error text that "Ask to fix it" puts into the user's message. */
+export const FIX_ERROR_MAX = 300;
+
+// Control and line characters, and the bidi controls that can make text read
+// in another order than it runs.
+const UNSAFE_CHARS =
+  /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Make a frame's error text safe to quote in the user's fix request.
+ *
+ * The fragment writes this text, so it is untrusted: it must stay one short
+ * quoted line that cannot end its quotes or look like more of the message.
+ *
+ * Args:
+ *   text: The error text the frame sent.
+ *
+ * Returns:
+ *   One line of at most FIX_ERROR_MAX characters, with no control characters
+ *   and no double quotes or backticks.
+ */
+export function quotableError(text: string): string {
+  const line = text
+    .replace(UNSAFE_CHARS, " ")
+    .replace(/["`\u201c\u201d]/g, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+  return line.length > FIX_ERROR_MAX ? `${line.slice(0, FIX_ERROR_MAX - 1)}…` : line;
+}
+
 export type VisualizationMessage =
   | { kind: "ready" }
   | { kind: "height"; height: number }

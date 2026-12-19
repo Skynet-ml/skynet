@@ -25,6 +25,12 @@ setClientLocale("en");
 const render = (content: string, tone?: "user-message", streaming?: boolean) =>
   renderToStaticMarkup(<MessageMarkdown content={content} tone={tone} streaming={streaming} />);
 
+/** Render `content` as an agent's reply bubble, which opts in to visualizations. */
+const renderReply = (content: string, tone?: "user-message", streaming?: boolean) =>
+  renderToStaticMarkup(
+    <MessageMarkdown content={content} tone={tone} streaming={streaming} visualizations />,
+  );
+
 const count = (html: string, part: string) => html.split(part).length - 1;
 
 /** The rendered message without its stylesheet, whose selectors name every feature. */
@@ -185,27 +191,36 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("shows a streaming visualize fence as a note, not as code", () => {
-    const html = render('```visualize\n<div id="c"></div><script>', undefined, true);
+    const html = renderReply('```visualize\n<div id="c"></div><script>', undefined, true);
     assert.ok(html.includes("Creating visualization"), html);
     assert.ok(!html.includes("&lt;div"), html);
     assert.ok(!html.includes("Copy code"), html);
   });
 
   void it("loads a closed visualize fence in a frame, not as code", () => {
-    const html = render('```visualize\n<div id="c"></div>\n```');
+    const html = renderReply('```visualize\n<div id="c"></div>\n```');
     assert.ok(html.includes("Loading visualization"), html);
     assert.ok(!html.includes("&lt;div"), html);
   });
 
+  void it("shows a visualize fence as code where nothing opts in, as in tool output", () => {
+    for (const streaming of [false, true]) {
+      const page = body(render('```visualize\n<div id="c"></div>\n```', undefined, streaming));
+      assert.ok(page.includes("&lt;div"), page);
+      assert.ok(!page.includes("<iframe"), page);
+      assert.ok(!page.includes("isualization"), page);
+    }
+  });
+
   void it("shows a visualize fence it cannot draw as code", () => {
-    const page = body(render("```visualize\n<html><body>x</body></html>\n```"));
+    const page = body(renderReply("```visualize\n<html><body>x</body></html>\n```"));
     assert.ok(page.includes("&lt;html&gt;"), page);
     assert.ok(page.includes('aria-label="Copy code"'), page);
     assert.ok(!page.includes("visualization"), page);
   });
 
   void it("never draws a visualization in a user message", () => {
-    const html = body(render('```visualize\n<div id="c"></div>\n```', "user-message"));
+    const html = body(renderReply('```visualize\n<div id="c"></div>\n```', "user-message"));
     assert.ok(html.includes("&lt;div"), html);
     assert.ok(!html.includes("isualization"), html);
   });
