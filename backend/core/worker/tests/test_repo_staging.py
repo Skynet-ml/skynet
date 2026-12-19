@@ -1705,7 +1705,7 @@ def test_a_mac_clone_content_failure_keeps_its_message(
     assert str(raised.value) == reason
 
 
-def test_a_mac_github_run_with_no_detected_git_method_clones_with_the_macs_git(
+def test_a_mac_github_run_with_no_gh_or_ssh_sign_in_clones_with_the_macs_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Mac GitHub run pins and clones with the Mac's git and never reads the vault (SKY-1265).
