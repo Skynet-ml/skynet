@@ -1133,6 +1133,8 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
     # A permission change or a released lock leaves the stamp as it was, so a failed read is tried again.
     if not scan.failed:
         _file_cache[key] = (stamp, scan, None)
+        # A whole-file parse counts as one byte, not its size, so only the save timer (not the
+        # byte threshold) writes it to disk.
         _disk_dirty_bytes += 1
     return scan
 

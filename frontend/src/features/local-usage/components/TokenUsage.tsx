@@ -522,8 +522,9 @@ export function TokenUsageBlocks({
   ];
   const tokenTotal = usage.cached + usage.uncached + usage.output;
   const fullPrice = usage.cost + usage.cacheSavings;
-  // Each token tile's meter is its share of all tokens; the savings meter is the share of the
-  // full, uncached price that the cache saved.
+  // Each token tile's meter is its share of cached input, uncached input and output tokens (cache
+  // writes are left out); the savings meter is the share of the full, uncached price that the
+  // cache saved.
   const totals: Array<{
     key: MessageKey;
     value: number;
