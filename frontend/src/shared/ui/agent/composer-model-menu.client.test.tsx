@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { MenuSide } from "@/features/local-runtime";
 import type { CatalogModel } from "@/shared/types/api";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -130,6 +131,8 @@ async function mount(
   effort: string | null = null,
   models: CatalogModel[] | null = LISTED,
   allModels?: CatalogModel[],
+  onAddProvider?: () => void,
+  side?: MenuSide,
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
@@ -165,6 +168,8 @@ async function mount(
           }}
           models={models ?? undefined}
           allModels={allModels}
+          onAddProvider={onAddProvider}
+          side={side}
         />
       </TooltipProvider>
     );
@@ -548,6 +553,122 @@ void test("an engine without supported models cannot open an empty slider", asyn
     assert.equal(m.trigger.disabled, true);
     assert.deepEqual(m.calls.model, [null]);
     assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a menu without models still opens its list to add a provider", async () => {
+  let added = 0;
+  const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }], undefined, () => added++);
+  try {
+    assert.equal(m.trigger.disabled, false);
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
+      row.textContent?.includes("Add provider"),
+    );
+    assert.ok(item !== undefined && item.closest("[inert]") === null);
+    await click(item);
+    assert.equal(added, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+const OWN_KEY: CatalogModel = { ...LISTED[1]!, byok_provider: "openai" };
+const CLI_ROW: CatalogModel = {
+  value: "claude-code/opus",
+  label: "Opus",
+  display_name: "Opus",
+  provider: "claude-code",
+  supports_thinking: false,
+  supports_vision: false,
+  available: true,
+};
+
+/** Each model row's text and its line under the name, for the open model list. */
+function rowNotes(): Array<[string, string]> {
+  return [...document.querySelectorAll('[role="menuitem"]')]
+    .filter((el) => !el.textContent?.includes("Add provider"))
+    .map((el) => {
+      const lines = el.querySelectorAll("span.flex-col > span");
+      return [lines[0]?.textContent ?? "", lines[1]?.textContent ?? ""];
+    });
+}
+
+async function openModelList() {
+  await click(document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!);
+}
+
+void test("a web list that mixes credits and a key names the own-key rows", async () => {
+  const m = await mount(null, [LISTED[0]!, OWN_KEY], undefined, undefined, "web");
+  try {
+    await openModelList();
+    assert.deepEqual(rowNotes(), [
+      ["GPT-5.5", ""],
+      ["GPT-5.4 mini", "Bring your own key"],
+    ]);
+    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("the Local list splits CLI models from own-key models with a source switch", async () => {
+  const m = await mount(null, [CLI_ROW, OWN_KEY], undefined, undefined, "local");
+  try {
+    await openModelList();
+    const sources = document.querySelector('[role="radiogroup"][aria-label="Model source"]');
+    assert.ok(sources);
+    assert.deepEqual(rowNotes(), [["Opus", ""]]);
+    await click(sources.querySelector('[role="radio"][aria-label="BYOK"]')!);
+    // The switch names the source, so the rows carry no own-key line.
+    assert.deepEqual(rowNotes(), [["GPT-5.4 mini", ""]]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a split Local list shows a credit row once, under CLI", async () => {
+  const m = await mount(null, [CLI_ROW, OWN_KEY, LISTED[0]!], undefined, undefined, "local");
+  try {
+    await openModelList();
+    const names = () => rowNotes().map(([name]) => name).sort();
+    assert.deepEqual(names(), ["GPT-5.5", "Opus"]);
+    await click(byLabel("BYOK")!);
+    assert.deepEqual(names(), ["GPT-5.4 mini"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a source with no suggested rows lists all its rows and shows no Suggested tab", async () => {
+  const otherKey: CatalogModel = { ...LISTED[0]!, byok_provider: "openai" };
+  const m = await mount(null, [CLI_ROW], [CLI_ROW, OWN_KEY, otherKey], undefined, "local");
+  try {
+    await openModelList();
+    assert.deepEqual(rowNotes().map(([name]) => name), ["Opus"]);
+    await click(byLabel("BYOK")!);
+    assert.deepEqual(rowNotes().map(([name]) => name).sort(), ["GPT-5.4 mini", "GPT-5.5"]);
+    assert.equal(
+      [...document.querySelectorAll('[role="radio"]')].some((r) =>
+        /Suggested/.test(r.getAttribute("aria-label") ?? r.textContent ?? ""),
+      ),
+      false,
+    );
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a credit row on the Local side is no own-key row, so CLI and credits do not split", async () => {
+  const m = await mount(null, [CLI_ROW, LISTED[0]!], undefined, undefined, "local");
+  try {
+    await openModelList();
+    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
+    assert.deepEqual(rowNotes(), [
+      ["Opus", ""],
+      ["GPT-5.5", ""],
+    ]);
   } finally {
     await m.unmount();
   }

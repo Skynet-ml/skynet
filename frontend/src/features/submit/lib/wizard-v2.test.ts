@@ -332,7 +332,7 @@ test("only the host's not-found or forbidden answer holds a repository check", (
   // The connector routes map a host 404 to `not_found` and a 401 or 403 to `rejected`.
   assert.equal(repoCheckRefused({ status: 404, code: "connectors.not_found" }), true);
   assert.equal(repoCheckRefused({ status: 409, code: "connectors.rejected" }), true);
-  // An unlinked GitLab or Bitbucket account: a run still reads a public repository.
+  // An unlinked GitLab account: a run still reads a public repository.
   assert.equal(repoCheckRefused({ status: 409, code: "connectors.not_connected" }), false);
   assert.equal(repoCheckRefused({ status: 502, code: "connectors.provider_error" }), false);
   assert.equal(repoCheckRefused({ status: 502, code: "connectors.unreachable" }), false);

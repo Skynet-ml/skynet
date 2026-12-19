@@ -3,7 +3,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { catalogFallbackModel, modelDisplayName, modelProviderSlug } from "./model-provider.ts";
+import {
+  catalogFallbackModel,
+  modelDisplayName,
+  modelFamilySlug,
+  modelLogoSlug,
+  modelProviderSlug,
+} from "./model-provider.ts";
 
 test("openrouter ids resolve to each featured lab's brand slug", () => {
   const cases: Record<string, string> = {
@@ -57,4 +63,29 @@ test("fallback model prefers the requested flag, then is_default", () => {
   assert.equal(catalogFallbackModel([a, b]), a);
   assert.equal(catalogFallbackModel([a], "is_interview_default"), a);
   assert.equal(catalogFallbackModel([{ value: "c" }], "is_interview_default"), null);
+});
+
+test("own-key model ids take their family's logo by model name, not their host's", () => {
+  const cases: Record<string, string | null> = {
+    "cerebras/qwen-3-32b": "qwen",
+    "cerebras/gpt-oss-120b": "openai",
+    "crusoe/google/gemma-4-31b-it": "google",
+    "crusoe/moonshotai/Kimi-K2-Thinking": "moonshot",
+    "crusoe/deepseek-ai/DeepSeek-R1-0528": "deepseek",
+    "crusoe/nvidia/Nemotron-3.5-Lightning-30B-A3B": "nvidia",
+    "cohere_chat/command-a-plus-05-2026": "cohere",
+    "anthropic/claude-opus-5-5": "anthropic",
+    "openai/o3-mini": "openai",
+    "glmk::openai/huihui-glm-4.5-abliterated": "zai",
+    "custom::openai/ergo-1.0-cyber": "amazon",
+    "openai/my-ergonomic-model": null,
+    // A host or key name alone never matches: only the model part counts.
+    "openai/my-model": null,
+    "cohere_chat/north-mini-code-1.0": null,
+  };
+  for (const [id, slug] of Object.entries(cases)) {
+    assert.equal(modelFamilySlug(id), slug, id);
+  }
+  assert.equal(modelLogoSlug("cerebras/qwen-3-32b"), "qwen");
+  assert.equal(modelLogoSlug("cohere_chat/north-mini-code-1.0"), "cohere_chat");
 });

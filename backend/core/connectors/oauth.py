@@ -1,6 +1,6 @@
 """Provider-agnostic OAuth 2.0 authorization-code flow with PKCE.
 
-Google, GitHub, Notion and Supabase share one flow: mint an authorize URL
+GitHub, GitLab and Notion share one flow: mint an authorize URL
 whose encrypted ``state`` carries the initiating user and the PKCE verifier,
 trade the code for tokens, and refresh when a token lapses. Each provider
 describes itself with an :class:`OAuthApp`; the Hugging Face connector
@@ -47,8 +47,6 @@ class OAuthApp:
     extra_authorize_params: dict[str, str]
     # Notion's token endpoint only takes a JSON body with the client in HTTP Basic auth, and no PKCE verifier.
     basic_auth_json: bool = False
-    # Supabase takes the usual form body, but only accepts the client in HTTP Basic auth.
-    basic_auth_form: bool = False
 
 
 @dataclass(frozen=True)
@@ -188,17 +186,10 @@ def registered_redirect_uri(provider: str) -> str | None:
     Returns:
         The configured URL, or ``None`` when the route's own URL is the registered one.
     """
-    google = settings.google_oauth_redirect_uri
-    # One Google client serves Sheets and Drive; the derived Drive callback must be registered on it too.
-    if provider == "google_drive":
-        return google.replace("google_sheets", provider) if google else None
     return {
-        "google_sheets": google,
         "github": settings.github_oauth_redirect_uri,
         "notion": settings.notion_oauth_redirect_uri,
-        "supabase": settings.supabase_oauth_redirect_uri,
         "gitlab": settings.gitlab_oauth_redirect_uri,
-        "bitbucket": settings.bitbucket_oauth_redirect_uri,
     }.get(provider)
 
 
@@ -208,8 +199,7 @@ def _token_request(app: OAuthApp, form: dict[str, str]) -> TokenSet:
     Args:
         app: The provider's OAuth app.
         form: Grant parameters; the client id/secret are added here, or sent
-            as HTTP Basic auth for :attr:`OAuthApp.basic_auth_json` and
-            :attr:`OAuthApp.basic_auth_form` apps.
+            as HTTP Basic auth for :attr:`OAuthApp.basic_auth_json` apps.
 
     Returns:
         The issued tokens.
@@ -224,14 +214,6 @@ def _token_request(app: OAuthApp, form: dict[str, str]) -> TokenSet:
             response = httpx.post(
                 app.token_url,
                 json={k: v for k, v in form.items() if k != "code_verifier"},
-                auth=(client_id, app.client_secret or ""),
-                headers={"Accept": "application/json"},
-                timeout=API_TIMEOUT,
-            )
-        elif app.basic_auth_form:
-            response = httpx.post(
-                app.token_url,
-                data=form,
                 auth=(client_id, app.client_secret or ""),
                 headers={"Accept": "application/json"},
                 timeout=API_TIMEOUT,

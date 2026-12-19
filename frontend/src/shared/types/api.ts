@@ -385,9 +385,9 @@ interface BlackboxRepoSecret {
   allowed_hosts?: string[];
 }
 
-/** A GitHub, GitLab or Bitbucket repository optimized as a whole; each version is a patch against `commit`. */
+/** A GitHub or GitLab repository optimized as a whole; each version is a patch against `commit`. */
 interface BlackboxRepoSource {
-  provider?: "github" | "gitlab" | "bitbucket";
+  provider?: "github" | "gitlab";
   repository: string;
   branch?: string | null;
   commit?: string | null;

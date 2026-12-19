@@ -210,12 +210,18 @@ def _repo_provider(job_data: dict[str, Any]) -> str:
         job_data: The stored job row, already checked by :func:`_repo_target`.
 
     Returns:
-        ``github``, ``gitlab``, ``bitbucket``, or ``local`` for a folder on this computer.
+        ``github``, ``gitlab``, or ``local`` for a folder on this computer.
+
+    Raises:
+        DomainError: 404 for a run saved with a host that Skynet no longer supports.
     """
     repo = job_data["payload"]["target"]["repo"]
     if repo.get("provider") == LOCAL_PROVIDER:
         return LOCAL_PROVIDER
-    return repo_hosts.provider_of(repo)
+    try:
+        return repo_hosts.provider_of(repo)
+    except RepoFetchError:
+        raise DomainError("connectors.unknown_provider", status=404, provider=str(repo.get("provider"))) from None
 
 
 def _read_local(read: Callable[[], T]) -> T:

@@ -18,10 +18,10 @@
 
 Skynet은 Optimize Anything입니다. 모든 실행은 리포지토리를 최적화합니다. 두 가지 중 하나를 선택합니다.
 
-- **저장소 사용**: 연결한 GitHub, GitLab 또는 Bitbucket 리포지토리의 코드를 최적화합니다.
-- **새 저장소 만들기**: Skynet이 GitHub, GitLab 또는 Bitbucket 계정에 새 리포지토리를 만듭니다. 어시스턴트는 작업과 데이터로 첫 번째 해결책을 작성합니다. 이 해결책이 시작 버전입니다.
+- **저장소 사용**: 연결한 GitHub 또는 GitLab 리포지토리의 코드를 최적화합니다.
+- **새 저장소 만들기**: Skynet이 GitHub 또는 GitLab 계정에 새 리포지토리를 만듭니다. 어시스턴트는 작업과 데이터로 첫 번째 해결책을 작성합니다. 이 해결책이 시작 버전입니다.
 
-시작하기 전에 **설정 → 커넥터**에서 GitHub, GitLab 또는 Bitbucket을 연결하세요.
+시작하기 전에 **설정 → 커넥터**에서 GitHub 또는 GitLab을 연결하세요.
 
 ### 저장소 사용
 
@@ -39,7 +39,7 @@ Skynet은 Optimize Anything입니다. 모든 실행은 리포지토리를 최적
 - **이름**: 새 리포지토리의 이름입니다. 호스트의 계정에 같은 이름의 리포지토리가 이미 있으면 안 됩니다.
 - **비공개** 또는 **공개**: 호스트에서 리포지토리를 볼 수 있는 사람.
 
-GitHub에서는 Skynet이 각 후보를 별도 브랜치에 푸시합니다. `skynet/best` 브랜치는 가장 좋은 버전을 가리킵니다. GitLab과 Bitbucket에서는 가장 좋은 버전이 시작 버전보다 나을 때 Skynet이 그 버전으로 초안 merge request(Bitbucket: pull request)를 엽니다.
+GitHub에서는 Skynet이 각 후보를 별도 브랜치에 푸시합니다. `skynet/best` 브랜치는 가장 좋은 버전을 가리킵니다. GitLab에서는 가장 좋은 버전이 시작 버전보다 나을 때 Skynet이 그 버전으로 초안 merge request를 엽니다.
 
 ## 2단계: 입력
 

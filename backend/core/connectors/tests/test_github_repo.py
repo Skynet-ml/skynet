@@ -655,7 +655,7 @@ def _app_with_submodules(root: Path, gitmodules: str, gitlinks: list[str], libra
     return _git(app, "rev-parse", "HEAD")
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 @pytest.mark.parametrize(
     ("gitmodules", "gitlinks"),
     [
@@ -732,21 +732,9 @@ def test_fetch_never_signs_in_to_another_owners_submodule_through_a_checked_entr
         ("gitlab", "group/sub/app", "group/lib", None, "group/lib", None, None),
         ("gitlab", "group/sub/app", "victim/lib", "victim/lib", "victim/lib", None, None),
         ("gitlab", "group/sub/app", "groupie/lib", "groupie/lib", "groupie/lib", None, None),
-        (
-            "bitbucket",
-            "acme/app",
-            "acme/lib",
-            "acme/lib",
-            "acme/lib",
-            "https://api.bitbucket.org/2.0/repositories/acme/lib",
-            "x-token-auth:tok",
-        ),
-        ("bitbucket", "acme/app", "acme/lib", "victim/lib", "acme/lib", None, None),
-        ("bitbucket", "acme/app", "acme/lib", None, "acme/lib", None, None),
-        ("bitbucket", "acme/app", "victim/lib", "victim/lib", "victim/lib", None, None),
     ],
 )
-def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
+def test_fetch_signs_in_only_to_the_run_owners_submodules_on_gitlab(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     provider: str,
@@ -757,7 +745,7 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
     lookup: str | None,
     credential: str | None,
 ) -> None:
-    """GitLab and Bitbucket send the token only to a repository the host API places under the run's owner (SKY-1256).
+    """GitLab sends the token only to a repository the host API places under the run's owner (SKY-1256).
 
     GitLab serves a moved project at its old path with no redirect, so the server here
     answers every path, and only the API names the owner (``canonical``).
@@ -776,7 +764,6 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
     origin = github_repo.GIT_HOSTS[provider][0]
     server = _serve_git(tmp_path, monkeypatch, provider)
     asked: list[str] = []
-    field = "path_with_namespace" if provider == "gitlab" else "full_name"
 
     def answer(url: str, **_kwargs: Any) -> dict[str, str]:
         """Answer the repository lookup with ``canonical``.
@@ -789,7 +776,7 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
             The repository, or an empty body when the API does not show it.
         """
         asked.append(url)
-        return {field: canonical} if canonical else {}
+        return {"path_with_namespace": canonical} if canonical else {}
 
     monkeypatch.setattr(github_repo, "get_json", answer)
     _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
@@ -814,7 +801,7 @@ def test_fetch_signs_in_only_to_the_run_owners_submodules_on_other_hosts(
         assert asked == [lookup]
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 def test_a_signed_in_submodule_clone_follows_no_redirect(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
@@ -845,65 +832,6 @@ def test_a_signed_in_submodule_clone_follows_no_redirect(
 
     assert any(path.startswith("/acme/lib.git/") and sent for path, sent in _RecordAuth.seen)
     assert not any(sent for path, sent in _RecordAuth.seen if not path.startswith("/acme/lib.git/"))
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        ("https://acme-user@bitbucket.org/acme/lib.git", "acme/lib"),
-        ("https://acme-user:secret@bitbucket.org/acme/lib.git", "acme/lib"),
-        ("https://bitbucket.org/acme/lib.git", "acme/lib"),
-        ("https://bitbucket.org@evil.example/acme/lib.git", None),
-        ("https://acme-user@bitbucket.org.evil.example/acme/lib.git", None),
-        ("https://a@b@bitbucket.org/acme/lib.git", None),
-        ("https://acme-user@evil.example/bitbucket.org/acme/lib.git", None),
-        ("https://evil.example?@bitbucket.org/acme/lib.git", None),
-        ("https://evil.example#@bitbucket.org/acme/lib.git", None),
-        ("https://evil.example\\@bitbucket.org/acme/lib.git", None),
-        ("https://evil.example%3F@bitbucket.org/acme/lib.git", None),
-        ("https://evil.example%2F@bitbucket.org/acme/lib.git", None),
-        ("https://user:pa?ss@bitbucket.org/acme/lib.git", None),
-        ("https://user%40evil.example@bitbucket.org/acme/lib.git", None),
-    ],
-)
-def test_bitbucket_submodule_accepts_the_user_name_bitbucket_puts_in_its_clone_url(
-    url: str, expected: str | None
-) -> None:
-    """Accept ``https://<user>@bitbucket.org/``, the clone URL Bitbucket shows, and no look-alike host.
-
-    Args:
-        url: The submodule URL.
-        expected: The repository, or ``None`` for a refusal.
-    """
-    assert github_repo._host_submodule(url, "acme/app", "bitbucket") == expected
-
-
-def test_a_user_name_in_a_bitbucket_submodule_url_does_not_reach_the_clone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Sign in to a same-workspace submodule whose URL names a Bitbucket user, at the URL without that name.
-
-    Args:
-        tmp_path: Scratch folder.
-        monkeypatch: Points Bitbucket at a local server and fakes the API.
-    """
-    server = _serve_git(tmp_path, monkeypatch, "bitbucket")
-    monkeypatch.setattr(github_repo, "get_json", lambda _url, **_kwargs: {"full_name": "acme/lib"})
-    _, library_commit = _repository(tmp_path / "library", {"lib.py": "LIB = 1\n"})
-    pinned = _app_with_submodule(tmp_path / "app", "https://someone@bitbucket.org/acme/lib.git", library_commit)
-
-    try:
-        with pytest.raises(RepoFetchError, match="'lib'") as raised:
-            fetch_snapshot(
-                "acme/app", pinned, "tok", tmp_path / "work", remote=f"file://{tmp_path}/app", provider="bitbucket"
-            )
-    finally:
-        server.shutdown()
-        server.server_close()
-
-    assert not isinstance(raised.value, RepoSubmoduleError)
-    assert {sent for _, sent in _RecordAuth.seen} - {None} == {"x-token-auth:tok"}
-    assert all(path.startswith("/acme/lib.git/") for path, _ in _RecordAuth.seen)
 
 
 def test_patched_zip_holds_the_whole_tree_with_the_patch_applied(tmp_path: Path) -> None:

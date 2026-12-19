@@ -26,9 +26,10 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local.chat_providers import acp_registry, antigravity, copilot, gemini, kiro
+from core.local.chat_providers import acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
+    AcpProviderFactory,
     acp_disposition,
     bridge_entry,
     changed_paths,
@@ -63,6 +64,16 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+
+
+class _PlainChatProvider(AcpChatProvider):
+    """A generic ACP flavor with no session mode, for the tests of the shared ACP behavior."""
+
+    provider_id = "plain-acp"
+    binary = "plain-acp"
+
+
+_PLAIN = AcpProviderFactory(_PlainChatProvider, "Plain ACP")
 
 _FAKE_AGENT = r"""
 import json, os, subprocess, sys
@@ -462,7 +473,6 @@ async def _turn(
     [
         (antigravity.PROVIDER, ["acp", "--gemini-dir", None, "--app-data-dir", "antigravity-acp"]),
         (kiro.PROVIDER, ["acp", "--agent-engine=v3", "--auth-method=cli"]),
-        (gemini.PROVIDER, ["--experimental-acp"]),
         (copilot.PROVIDER, ["--acp"]),
     ],
 )
@@ -634,7 +644,7 @@ async def test_approval_round_trip(decision: ApprovalDecision, text: str, agent:
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     try:
         events = await _turn(provider, _config(tmp_path, env=_fake_env()), "approve execute", decision)
@@ -651,7 +661,7 @@ async def test_approval_cancel_interrupts_turn(agent: Path, tmp_path: Path) -> N
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     try:
         events = await _turn(provider, _config(tmp_path, env=_fake_env()), "approve execute", ApprovalDecision.CANCEL)
@@ -670,7 +680,7 @@ async def test_auto_accept_edits_allows_workspace_edit(agent: Path, tmp_path: Pa
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     config = _config(tmp_path, ChatMode.AUTO_ACCEPT_EDITS, env=_fake_env())
     try:
@@ -704,7 +714,7 @@ async def test_interrupt_and_close_kill_process_group(agent: Path, tmp_path: Pat
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     events = []
     async for event in provider.run_turn(_config(tmp_path, env=_fake_env()), "hang"):
@@ -737,7 +747,7 @@ async def test_prompt_end_closes_open_tools(
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     events = []
     try:
@@ -757,7 +767,7 @@ async def test_crash_completes_turn_with_error(agent: Path, tmp_path: Path) -> N
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     try:
         events = await _turn(provider, _config(tmp_path, env=_fake_env()), "crash")
@@ -774,7 +784,7 @@ async def test_missing_binary_completes_turn_with_error(tmp_path: Path) -> None:
     Args:
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(tmp_path / "nope")
     events = await _turn(provider, _config(tmp_path), "hello")
     assert events[-1].stop_reason == "error"
@@ -783,7 +793,7 @@ async def test_missing_binary_completes_turn_with_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("factory", "caps", "method"),
     [
-        (gemini.PROVIDER, {"loadSession": True}, "session/load"),
+        (_PLAIN, {"loadSession": True}, "session/load"),
         (antigravity.PROVIDER, {"loadSession": True, "sessionCapabilities": {"resume": {}}}, "session/resume"),
     ],
 )
@@ -824,7 +834,7 @@ async def test_resume_failure_marks_resume_failed(
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     env = _fake_env(caps=caps, **({"load_fail": True} if fail else {}))
     try:
@@ -893,7 +903,7 @@ async def test_permission_policy_reads_tracked_tool(agent: Path, tmp_path: Path)
         ([("s1", child), ("c1", _edit("t9", outside))], request, True),
     ]
     for updates, tool_call, allowed in cases:
-        provider = gemini.PROVIDER.create()
+        provider = _PLAIN.create()
         provider._binary = str(agent)
         try:
             events = await _turn(provider, config, _script(updates, tool_call), ApprovalDecision.ACCEPT)
@@ -910,7 +920,7 @@ async def test_policy_allow_without_allow_option_cancels(agent: Path, tmp_path: 
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     options = [{"optionId": "no", "name": "Reject", "kind": "reject_once"}]
     prompt = _script([], {"toolCallId": "t9", "kind": "execute"}, options=options)
@@ -931,7 +941,7 @@ async def test_list_models_reads_model_option_then_available_models(
         tmp_path: The test's temporary folder.
         monkeypatch: Sets the fake agent's model options and the provider's launch environment.
     """
-    provider = gemini.GeminiChatProvider(str(agent))
+    provider = _PlainChatProvider(str(agent))
     monkeypatch.setenv("FAKE_OPTIONS", json.dumps([_MODEL_OPTION]))
     monkeypatch.setattr(provider, "launch_env", lambda: dict(os.environ))
     models = await provider.list_models()
@@ -943,7 +953,7 @@ async def test_list_models_reads_model_option_then_available_models(
 
 def test_every_acp_agent_rolls_back_by_replay() -> None:
     """T3's ACP capabilities declare ``canRollbackThread`` with no provider truncation, so a rollback replays."""
-    for provider in (AcpChatProvider, antigravity.PROVIDER, copilot.PROVIDER, gemini.PROVIDER, kiro.PROVIDER):
+    for provider in (AcpChatProvider, antigravity.PROVIDER, copilot.PROVIDER, kiro.PROVIDER):
         assert "replay_rollback" in provider.capabilities
         assert "rollback" not in provider.capabilities
 
@@ -1093,8 +1103,8 @@ def test_mcp_bridge_relays_json_sse_and_notifications() -> None:
 
 def test_registry_finds_each_provider() -> None:
     """Each module exports the provider id the registry expects."""
-    ids = [module.PROVIDER.provider_id for module in (antigravity, gemini, kiro, copilot)]
-    assert ids == ["antigravity", "gemini-cli", "kiro", "copilot"]
+    ids = [module.PROVIDER.provider_id for module in (antigravity, kiro, copilot)]
+    assert ids == ["antigravity", "kiro", "copilot"]
     assert inspect.iscoroutinefunction(copilot.PROVIDER.list_models)
 
 
@@ -1386,7 +1396,7 @@ async def test_session_updates_follow_t3_runtime_model(agent: Path, tmp_path: Pa
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     try:
         events = await _turn(provider, _config(tmp_path, env=_fake_env()), "features")
@@ -1421,7 +1431,7 @@ async def test_elicitation_form_round_trip(agent: Path, tmp_path: Path) -> None:
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     events = []
     try:
@@ -1452,7 +1462,7 @@ async def test_interrupt_cancels_open_elicitation(agent: Path, tmp_path: Path) -
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
     """
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     events = []
     try:
@@ -1489,7 +1499,7 @@ async def test_plan_mode_switches_and_restores_session_mode(agent: Path, tmp_pat
     )
     results = []
     for env, interaction_mode, options, resume_id in turns:
-        provider = gemini.PROVIDER.create()
+        provider = _PLAIN.create()
         provider._binary = str(agent)
         try:
             results.append(
@@ -1522,7 +1532,7 @@ async def test_attachments_follow_prompt_capabilities(agent: Path, tmp_path: Pat
     image = tmp_path / "a.png"
     image.write_bytes(b"png")
     caps = {"promptCapabilities": {"image": True}}
-    provider = gemini.PROVIDER.create()
+    provider = _PLAIN.create()
     provider._binary = str(agent)
     try:
         await _turn(

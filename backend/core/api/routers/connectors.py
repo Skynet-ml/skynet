@@ -114,21 +114,8 @@ _HUB_ANONYMOUS_CODES = frozenset(
 )
 # The record connectors read at most ``connector_import_max_rows`` rows
 # (``records.row_cap``); a file provider has only the byte cap.
-RECORD_PROVIDERS = frozenset(
-    {
-        "postgres",
-        "mysql",
-        "supabase",
-        "bigquery",
-        "snowflake",
-        "foundry",
-        "langfuse",
-        "langsmith",
-        "braintrust",
-        "notion",
-    }
-)
-OtherRepoHost = Literal["gitlab", "bitbucket"]
+RECORD_PROVIDERS = frozenset({"langfuse", "notion"})
+OtherRepoHost = Literal["gitlab"]
 HubAnswer = TypeVar("HubAnswer")
 
 
@@ -141,9 +128,6 @@ class ConnectorStatus(BaseModel):
     account_label: str | None = None
     auth_method: str | None = None
     oauth_available: bool
-    picker_available: bool = Field(
-        default=False, description="Whether the Google Picker can choose the files this OAuth link may read."
-    )
     connected_at: str | None = None
 
 
@@ -157,14 +141,6 @@ class SaveTokenRequest(BaseModel):
     """Body for the pasted-token fallback."""
 
     token: str = Field(min_length=1, max_length=512)
-
-
-class PickerResponse(BaseModel):
-    """What the browser needs to open the Google Picker as the caller."""
-
-    access_token: str
-    developer_key: str
-    app_id: str
 
 
 class OAuthStartResponse(BaseModel):
@@ -690,7 +666,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
                     account_label=view.account_label if view else None,
                     auth_method=view.auth_method if view else None,
                     oauth_available=available,
-                    picker_available=registry.picker_available(provider),
                     connected_at=view.connected_at.isoformat() if view else None,
                 )
             )
@@ -1297,17 +1272,17 @@ def create_connectors_router(*, job_store) -> APIRouter:
         "/connectors/{provider}/repos",
         response_model=GithubCreatedRepository,
         status_code=201,
-        summary="Create a GitLab or Bitbucket repository seeded with the run's objective, scorer and cases",
+        summary="Create a GitLab repository seeded with the run's objective, scorer and cases",
     )
     def create_host_repository(
         provider: OtherRepoHost,
         body: GithubCreateRepositoryRequest,
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
     ) -> GithubCreatedRepository:
-        """Create a repository in the linked GitLab or Bitbucket account, seeded like the GitHub one.
+        """Create a repository in the linked GitLab account, seeded like the GitHub one.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             body: Name, visibility, optional description, the objective text,
                 and the optional scorer code and cases.
             user: Authenticated caller.
@@ -1510,7 +1485,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/repos",
         response_model=GithubRepositoriesResponse,
-        summary="List the caller's GitLab or Bitbucket repositories for the repository picker",
+        summary="List the caller's GitLab repositories for the repository picker",
         tags=["agent"],
     )
     def list_host_repositories(
@@ -1518,10 +1493,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
         search: str = Query(default="", max_length=200),
     ) -> GithubRepositoriesResponse:
-        """List repositories the linked GitLab or Bitbucket account can see, most recently updated first.
+        """List repositories the linked GitLab account can see, most recently updated first.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             search: Optional path filter; a full path also offers that public repository.
 
@@ -1535,7 +1510,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/branches",
         response_model=GithubBranchesResponse,
-        summary="List a GitLab or Bitbucket repository's branches",
+        summary="List a GitLab repository's branches",
     )
     def list_host_branches(
         provider: OtherRepoHost,
@@ -1545,7 +1520,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a repository's branch names with its default branch.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path; GitLab paths may include subgroups.
 
@@ -1558,7 +1533,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/commits",
         response_model=RepoCommitsResponse,
-        summary="List a GitLab or Bitbucket branch's newest commits",
+        summary="List a GitLab branch's newest commits",
     )
     def list_host_commits(
         provider: OtherRepoHost,
@@ -1569,7 +1544,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a branch's newest commits, for pinning the commit a run starts from.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path; GitLab paths may include subgroups.
             branch: Branch name; empty for the default branch.
@@ -1584,7 +1559,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/tree",
         response_model=GithubTreeResponse,
-        summary="List every file and folder of a GitLab or Bitbucket repository at a branch",
+        summary="List every file and folder of a GitLab repository at a branch",
     )
     def host_repository_tree(
         provider: OtherRepoHost,
@@ -1595,7 +1570,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a repository's whole tree, for choosing the paths an agent may edit.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path.
             branch: Branch name or commit id; empty for the default branch.
@@ -1609,7 +1584,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/file",
         response_model=GithubFileResponse,
-        summary="Read one file of a GitLab or Bitbucket repository at a branch or commit",
+        summary="Read one file of a GitLab repository at a branch or commit",
     )
     def host_repository_file(
         provider: OtherRepoHost,
@@ -1621,7 +1596,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """Read one repository file for the read-only code view.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path.
             path: File path inside the repository.
@@ -1867,48 +1842,6 @@ def create_connectors_router(*, job_store) -> APIRouter:
         entries = browse_importable(module, secret, location, search)
         location_url = module.web_url(secret, location) if hasattr(module, "web_url") else None
         return BrowseResponse(entries=[BrowseEntry(**vars(e)) for e in entries], location_url=location_url)
-
-    @router.get(
-        "/connectors/{provider}/picker",
-        response_model=PickerResponse,
-        summary="Hand the browser a short-lived token for the Google Picker",
-    )
-    def connector_picker(
-        provider: str,
-        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
-    ) -> PickerResponse:
-        """Return the caller's access token with the Picker's key and app id.
-
-        The OAuth link asks only for ``drive.file``, so the token can read
-        nothing but the files the caller picks, which is why handing it to the
-        browser is safe.
-
-        Args:
-            provider: ``google_drive`` or ``google_sheets``.
-            user: Authenticated caller.
-
-        Returns:
-            The token, the Picker API key and the Cloud project number.
-
-        Raises:
-            DomainError: 404 for a provider without a picker; 503 when the
-                Picker is not configured; 409 when the link is not OAuth.
-        """
-        registry.get_provider(provider)
-        if provider not in registry.PICKER_PROVIDERS:
-            raise DomainError("connectors.unknown_provider", status=404, provider=provider)
-        key, client_id = settings.google_picker_api_key, settings.google_oauth_client_id
-        if key is None or not client_id:
-            raise DomainError("connectors.picker_unavailable", status=503)
-        secret = _secret(user.username, provider)
-        if secret.auth_method != "oauth":
-            raise DomainError("connectors.picker_needs_oauth", status=409, provider=label(provider))
-        # A Google client id starts with its Cloud project number, which is the Picker's app id.
-        return PickerResponse(
-            access_token=secret.access_token,
-            developer_key=key.get_secret_value(),
-            app_id=client_id.split("-", 1)[0],
-        )
 
     @router.get(
         "/connectors/{provider}/preview",

@@ -69,7 +69,7 @@ from ..connectors.vault import vault_cipher
 from ..i18n_en import t_en
 from ..storage.models import McpServerConnectionModel
 from .mcp_broker import EndpointResolutionError, McpToolsBroker, ToolCall, _pinned_address, _PinnedTransport
-from .mcp_server_presets import DATASET_PRESETS, PRESETS
+from .mcp_server_presets import DATASET_PRESETS, PRESETS, McpServerPreset
 
 STATUS_PENDING = "pending"
 STATUS_CONNECTED = "connected"
@@ -775,6 +775,24 @@ def _preregistered_client(preset: str | None) -> tuple[str, str | None] | None:
     return client_id, secret.get_secret_value() if secret else None
 
 
+def preset_ready(preset: McpServerPreset) -> bool:
+    """Tell whether a preset can sign in with the settings of this deployment.
+
+    A preset that requires a pre-registered client needs both its client id
+    and its secret: GitHub and Google refuse a code exchange without the secret.
+
+    Args:
+        preset: The preset.
+
+    Returns:
+        ``False`` only for a preset that requires a client the settings do not hold in full.
+    """
+    if not preset.requires_client:
+        return True
+    client = _preregistered_client(preset.name)
+    return client is not None and bool(client[1])
+
+
 def _cimd_client_id() -> str | None:
     """Return the URL of the Skynet client metadata document, used as the CIMD client id.
 
@@ -1079,7 +1097,7 @@ def start_connection(
     if preset is not None:
         entry = PRESETS.get(preset)
         # A preset's client secret may go only to that preset's own server.
-        if entry is None or entry.url != server_url:
+        if entry is None or entry.url != server_url or not preset_ready(entry):
             raise McpOAuthError("mcp_connection.invalid_preset", 422)
         title = title or entry.title
     title = (title or name)[:200]

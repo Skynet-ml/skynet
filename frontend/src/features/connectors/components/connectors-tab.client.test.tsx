@@ -11,7 +11,7 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { ConnectorStatus, McpConnection } from "@/shared/lib/api";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
-  url: "https://example.test/#oauth_flow=connector%3Agithub&oauth_state=s&oauth_code=c",
+  url: "https://example.test/#oauth_flow=connector%3Anotion&oauth_state=s&oauth_code=c",
   pretendToBeVisual: true,
 });
 Object.assign(globalThis, {
@@ -63,29 +63,36 @@ dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
-/** A link list where only GitHub can be linked, linked or not. */
+/** A link list where only Notion can be linked, linked or not. */
 function list(linked: boolean): { connectors: ConnectorStatus[] } {
   return {
     connectors: [
       {
-        provider: "github",
+        provider: "notion",
         connected: linked,
         status: linked ? "connected" : null,
         account_label: linked ? "octo-linked" : null,
         auth_method: linked ? "oauth" : null,
         oauth_available: true,
-        picker_available: false,
         connected_at: linked ? "2026-11-07T10:00:00Z" : null,
       },
     ],
   };
 }
 
-/** The dataset row that the backend lists for a linked GitHub. */
-const GITHUB_ROW: McpConnection = {
-  id: "ds-github",
-  name: "github",
-  title: "GitHub",
+/** The built-in Notion MCP server of the directory. */
+const NOTION_PRESET = {
+  name: "notion",
+  title: "Notion",
+  url: "https://mcp.notion.com/mcp",
+  connected: false,
+};
+
+/** The dataset row that the backend lists for a linked Notion. */
+const NOTION_ROW: McpConnection = {
+  id: "ds-notion",
+  name: "notion",
+  title: "Notion",
   server_url: "",
   status: "connected",
   enabled: true,
@@ -115,10 +122,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const path = new URL(String(input), "https://api.example.test").pathname;
   const answer = deferred();
   if (path === "/connectors" && (init?.method ?? "GET") === "GET") gets.push(answer);
-  else if (path === "/connectors/github/oauth/finish") finishes.push(answer);
+  else if (path === "/connectors/notion/oauth/finish") finishes.push(answer);
   // mcp-connections-list.client.test.tsx covers the list itself.
   else if (path === "/mcp/connections") answer.resolve({ connections });
-  else if (path === "/mcp/connections/directory") answer.resolve({ presets: [] });
+  else if (path === "/mcp/connections/directory") answer.resolve({ presets: [NOTION_PRESET] });
   else if (path === "/local/mcp/servers") answer.resolve({ servers: [] });
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
@@ -153,7 +160,7 @@ void test("a sign-in finish shows a spinner, then the list loads the new link", 
     assert.ok(!container.querySelector("#mcp-connections-heading"));
     assert.equal(dom.window.location.hash, "");
 
-    connections = [GITHUB_ROW];
+    connections = [NOTION_ROW];
     await React.act(async () => finishes[0]!.resolve(list(true)));
     await React.act(() => new Promise((done) => setTimeout(done, 0)));
     // The list mounts again and reads the links as they are after the finish.
@@ -161,8 +168,8 @@ void test("a sign-in finish shows a spinner, then the list loads the new link", 
     await React.act(async () => gets[1]!.resolve(list(true)));
     // The early read answers last, with the old links; the unmounted list drops it.
     await React.act(async () => gets[0]!.resolve(list(false)));
-    const row = container.querySelector('[data-mcp-connection="ds-github"]');
-    assert.ok(row, "the GitHub row shows");
+    const row = container.querySelector('[data-mcp-connection="ds-notion"]');
+    assert.ok(row, "the Notion row shows");
     assert.match(row.textContent ?? "", /Connected/);
   } finally {
     await React.act(async () => root.unmount());
@@ -171,7 +178,7 @@ void test("a sign-in finish shows a spinner, then the list loads the new link", 
   }
 });
 
-void test("a sign-in deep link frames the dataset connect button until the first press or key", async () => {
+void test("a sign-in deep link frames the preset connect button until the first press or key", async () => {
   for (const end of ["pointerdown", "keydown"] as const) {
     gets.length = 0;
     let settings: ReturnType<typeof useSettingsModal> | null = null;
@@ -190,13 +197,13 @@ void test("a sign-in deep link frames the dataset connect button until the first
     );
     try {
       await React.act(async () => root.render(tree(false)));
-      // The run wizard asks Settings to open on GitHub, as it does for an unlinked host.
-      await React.act(async () => settings!.openTo("connectors", "github"));
+      // An import asks Settings to open on Notion, as it does for an unlinked provider.
+      await React.act(async () => settings!.openTo("connectors", "notion"));
       await React.act(async () => root.render(tree(true)));
       await React.act(async () => gets[0]!.resolve(list(false)));
       await React.act(() => new Promise((done) => setTimeout(done, 50)));
-      const button = container.querySelector<HTMLButtonElement>('[data-dataset-connect="github"]');
-      assert.ok(button, "the GitHub connect button shows");
+      const button = container.querySelector<HTMLButtonElement>('[data-mcp-connect="notion"]');
+      assert.ok(button, "the Notion connect button shows");
       assert.match(button.className, /ring-2/);
       const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
       assert.ok(mask(), "the spotlight dims the page");
@@ -227,17 +234,17 @@ void test("the import menu lists linked providers from the link status, and alwa
   // Hugging Face imports public datasets with no link.
   assert.deepEqual([...importProviders([], byProvider([]))], ["huggingface"]);
   // A Mac copy of the web link makes no dataset row; the link status lists it.
-  assert.ok(importProviders([], byProvider([linked])).has("github"));
+  assert.ok(importProviders([], byProvider([linked])).has("notion"));
   // A remote connection or a custom server with the provider's name does not hide the link.
-  const remote = { ...GITHUB_ROW, id: "remote", server_url: "https://mcp.example.test/mcp" };
-  assert.ok(importProviders([remote], byProvider([linked])).has("github"));
+  const remote = { ...NOTION_ROW, id: "remote", server_url: "https://mcp.example.test/mcp" };
+  assert.ok(importProviders([remote], byProvider([linked])).has("notion"));
   // A dataset row that the user switched off or that needs sign-in does not import.
-  assert.ok(importProviders([GITHUB_ROW], byProvider([])).has("github"));
+  assert.ok(importProviders([NOTION_ROW], byProvider([])).has("notion"));
   assert.ok(
-    !importProviders([{ ...GITHUB_ROW, enabled: false }], byProvider([linked])).has("github"),
+    !importProviders([{ ...NOTION_ROW, enabled: false }], byProvider([linked])).has("notion"),
   );
   assert.ok(
-    !importProviders([{ ...GITHUB_ROW, status: "needs_auth" }], byProvider([linked])).has("github"),
+    !importProviders([{ ...NOTION_ROW, status: "needs_auth" }], byProvider([linked])).has("notion"),
   );
 });
 

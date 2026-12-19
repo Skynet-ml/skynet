@@ -156,11 +156,21 @@ function datasetProvider(connection: McpConnection): ConnectorProvider | null {
   return DATASET_PROVIDERS.find((id) => id === connection.name) ?? null;
 }
 
+/**
+ * An old dataset row of a provider that now connects only as a remote preset
+ * (SKY-1321). It serves no tools, so it is not connected, and its preset
+ * connects it again.
+ */
+function retiredDataset(connection: McpConnection): boolean {
+  return !connection.server_url && datasetProvider(connection) === null;
+}
+
 /** How a dataset connector signs in: OAuth on the web. */
 type DatasetSignIn = "oauth";
 
-// The Mac reads repository hosts with its own git and refuses their tokens (SKY-1265).
-const MAC_GIT_HOSTS: ReadonlySet<ConnectorProvider> = new Set(["github", "gitlab", "bitbucket"]);
+// Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys (SKY-1321).
+// Every other data source connects as a built-in MCP server.
+const KEY_ONLY_PROVIDERS: readonly ConnectorProvider[] = ["langfuse"];
 
 /** The sign-in of a dataset connector; pasted credentials stay a second way when it has fields. */
 function datasetSignIn(meta: ProviderMeta, status: ConnectorStatus | null): DatasetSignIn | null {
@@ -313,6 +323,7 @@ const STATUS_DOT: Record<StatusKind, string> = {
 function statusKind(connection: McpConnection): StatusKind {
   if (connection.legacy) return "sync";
   if (!connection.enabled) return "disabled";
+  if (retiredDataset(connection)) return "pending";
   if (
     connection.status === "connected" ||
     connection.status === "needs_auth" ||
@@ -389,7 +400,7 @@ function McpConnectionRow({
   const source = mcpConnectionSource(connection);
   // An old Mac row only connects again on the hosted account, or goes away.
   const legacy = connection.legacy === true;
-  const connected = !legacy && connection.status === "connected";
+  const connected = !legacy && !retiredDataset(connection) && connection.status === "connected";
   const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
   const error = errorKey ?? connection.last_error;
   const errorText = error
@@ -817,7 +828,7 @@ export function McpConnectionsList({
   const listRef = React.useRef<HTMLElement>(null);
   const connectButton = React.useCallback(
     (id: string) =>
-      listRef.current?.querySelector<HTMLElement>(`[data-dataset-connect="${id}"]`) ?? null,
+      listRef.current?.querySelector<HTMLElement>(`[data-mcp-connect="${id}"]`) ?? null,
     [],
   );
 
@@ -1055,19 +1066,21 @@ export function McpConnectionsList({
   const reconnect = (connection: McpConnection) =>
     connection.legacy
       ? connectAgain(connection)
-      : void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
+      : retiredDataset(connection)
+        ? void begin(connection.id, () =>
+            addMcpConnection({ preset: connection.name, client }, "hosted"),
+          )
+        : void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
 
-  const names = new Set(connections.map((c) => c.name));
+  // A retired dataset row keeps its name, but its preset stays in the directory to connect it again.
+  const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
+  // On the Mac a retired local row stays after its preset connects on the
+  // hosted account (SKY-1321): hide it once a live row has its name.
+  const shown = connections.filter((c) => !retiredDataset(c) || !names.has(c.name));
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
   const linksShown = links.connectors.length > 0 || !links.loading;
   const linksFailed = links.error && links.connectors.length === 0;
-  const datasetIds = new Set<string>(DATASET_PROVIDERS);
-  // A provider that is also a dataset connector (Notion, Hugging Face) links once, as the dataset entry.
-  const available =
-    listShown && remoteOpen
-      ? directory.filter((preset) => !names.has(preset.name) && !datasetIds.has(preset.name))
-      : [];
   // The link status, not a row's name, says that a provider is linked: a Mac
   // copy of the web link or a remote connection that serves it makes no dataset row.
   const rowProviders = new Set(
@@ -1079,11 +1092,20 @@ export function McpConnectionsList({
   const hasEntry = (id: ConnectorProvider) =>
     rowProviders.has(id) || links.byProvider(id)?.connected === true;
   const signInOf = (meta: ProviderMeta) => datasetSignIn(meta, links.byProvider(meta.id)) !== null;
-  const availableDatasets =
+  const datasetIds = new Set<string>(DATASET_PROVIDERS);
+  // A provider that is also a dataset connector (Notion, Hugging Face) links once:
+  // its preset hides while the provider has an entry.
+  const available =
+    listShown && linksShown && remoteOpen
+      ? directory.filter(
+          (preset) =>
+            !names.has(preset.name) &&
+            !(datasetIds.has(preset.name) && hasEntry(preset.name as ConnectorProvider)),
+        )
+      : [];
+  const keyProviders =
     listShown && linksShown
-      ? DATASET_PROVIDERS.filter((id) => !hasEntry(id) && !(local && MAC_GIT_HOSTS.has(id)))
-          .map(providerMeta)
-          .filter((meta) => signInOf(meta) || meta.fields.length > 0)
+      ? KEY_ONLY_PROVIDERS.filter((id) => !hasEntry(id)).map(providerMeta)
       : [];
   const formMeta = formFor ? providerMeta(formFor) : null;
   const formOnRow = formFor !== null && hasEntry(formFor);
@@ -1097,11 +1119,12 @@ export function McpConnectionsList({
     focusDone.current = true;
     const id = DATASET_PROVIDERS.find((p) => p === focusProvider);
     if (!id || hasEntry(id)) return;
-    const meta = providerMeta(id);
-    if (signInOf(meta)) {
-      connectButton(id)?.scrollIntoView({ block: "center" });
-      setSpotlight(id);
-    } else if (meta.fields.length > 0) setFormFor(id);
+    if (KEY_ONLY_PROVIDERS.includes(id)) {
+      setFormFor(id);
+      return;
+    }
+    connectButton(id)?.scrollIntoView({ block: "center" });
+    setSpotlight(id);
     // Runs once, when both lists are loaded.
   }, [focusReady]);
   // Keyboard users start on the marked button; Enter signs in, Tab moves on.
@@ -1144,7 +1167,7 @@ export function McpConnectionsList({
         </div>
       ) : connections.length === 0 && linkedOnly.length === 0 ? null : (
         <ul className="flex flex-col gap-2.5">
-          {connections.map((connection) => {
+          {shown.map((connection) => {
             const provider = datasetProvider(connection);
             const dataset = provider ? providerMeta(provider) : null;
             return (
@@ -1158,7 +1181,11 @@ export function McpConnectionsList({
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
-                canReconnect={!connection.legacy || (remoteOpen && directoryLoaded)}
+                canReconnect={
+                  retiredDataset(connection)
+                    ? remoteOpen && directory.some((preset) => preset.name === connection.name)
+                    : !connection.legacy || (remoteOpen && directoryLoaded)
+                }
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {
@@ -1192,45 +1219,25 @@ export function McpConnectionsList({
         </ul>
       )}
 
-      {(available.length > 0 || availableDatasets.length > 0) && (
+      {(available.length > 0 || keyProviders.length > 0) && (
         <div className="flex flex-col gap-1.5">
           <p className="text-xs font-medium text-foreground">{msg("connectors.mcp.directory")}</p>
           <ul className="flex flex-wrap gap-1.5">
-            {availableDatasets.map((meta) => (
-              <li key={meta.id} className="flex items-center">
+            {keyProviders.map((meta) => (
+              <li key={meta.id}>
                 <Button
                   variant="outline"
                   size="sm"
-                  data-dataset-connect={meta.id}
-                  onClick={() => connectDataset(meta)}
+                  data-mcp-connect={meta.id}
+                  onClick={() => setFormFor(meta.id)}
                   disabled={starting !== null}
-                  className={cn(
-                    spotlight === meta.id && "ring-2 ring-primary motion-safe:animate-pulse",
-                  )}
-                  aria-label={formatMsg("connectors.mcp.connect", { name: meta.name })}
+                  aria-label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
                 >
-                  {starting === meta.id ? (
-                    <Spinner />
-                  ) : (
-                    <span className="flex size-4 items-center justify-center" aria-hidden="true">
-                      <meta.Mark size={14} />
-                    </span>
-                  )}
+                  <span className="flex size-4 items-center justify-center" aria-hidden="true">
+                    <meta.Mark size={14} />
+                  </span>
                   {meta.name}
                 </Button>
-                {/* A sign-in provider with fields also takes a pasted credential, as before. */}
-                {signInOf(meta) && meta.fields.length > 0 && (
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    onClick={() => setFormFor(meta.id)}
-                    disabled={starting !== null}
-                    className="ms-0.5 text-muted-foreground hover:text-foreground"
-                    aria-label={formatMsg("connectors.mcp.add_key", { name: meta.name })}
-                  >
-                    <Key className="size-4" />
-                  </Button>
-                )}
               </li>
             ))}
             {available.map((preset) => (
@@ -1238,8 +1245,12 @@ export function McpConnectionsList({
                 <Button
                   variant="outline"
                   size="sm"
+                  data-mcp-connect={preset.name}
                   onClick={() => connectPreset(preset)}
                   disabled={starting !== null}
+                  className={cn(
+                    spotlight === preset.name && "ring-2 ring-primary motion-safe:animate-pulse",
+                  )}
                   aria-label={formatMsg("connectors.mcp.connect", { name: preset.title })}
                 >
                   {starting === preset.name ? (

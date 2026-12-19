@@ -37,7 +37,7 @@ export const DEFAULT_UNIFIED_SPLIT: Readonly<SplitFractions> = {
 const DEFAULT_METRIC_TIMEOUT_SECONDS = 60;
 
 /**
- * A GitHub, GitLab or Bitbucket repository the run optimizes. Empty
+ * A GitHub or GitLab repository the run optimizes. Empty
  * branch and commit mean the default branch's head; an empty setup command
  * is inferred by the server's setup check.
  */
@@ -515,7 +515,7 @@ export interface RepoCheck {
  * Whether a failed repository check is the host's clear answer that the
  * repository does not exist or that Skynet may not read it. Other failures
  * leave the repository not checked, so they do not hold the run: an unlinked
- * GitLab or Bitbucket account (a run reads a public repository with no token,
+ * GitLab account (a run reads a public repository with no token,
  * SKY-568), a rate limit, a host error or a network drop.
  */
 export function repoCheckRefused(err: unknown): boolean {

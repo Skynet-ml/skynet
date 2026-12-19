@@ -1311,12 +1311,15 @@ def test_hosted_dataset_connections_get_in_process_dataset_tools(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
     """A dataset row gets an in-process broker with no server, and a linked Notion row wraps its remote broker."""
-    kaggle = dataclasses.replace(
-        _connection("kaggle", "c-1", approvals={"dataset_read": "auto"}), server_url="", kind="dataset", preset="kaggle"
+    langfuse = dataclasses.replace(
+        _connection("langfuse", "c-1", approvals={"dataset_read": "auto"}),
+        server_url="",
+        kind="dataset",
+        preset="langfuse",
     )
     notion = dataclasses.replace(_connection("notion", "c-2"), preset="notion")
     linear = _connection("linear", "c-3")
-    asked = _hosted_account(monkeypatch, kaggle, notion, linear)
+    asked = _hosted_account(monkeypatch, langfuse, notion, linear)
     engine = object()
     opened: list[dict[str, Any]] = []
 
@@ -1341,30 +1344,33 @@ def test_hosted_dataset_connections_get_in_process_dataset_tools(
     monkeypatch.setattr(gateway_module, "is_linked", lambda engine, username, provider: provider == "notion")
     monkeypatch.setattr(gateway_module, "DatasetToolsBroker", dataset_broker)
 
-    routes = gateway.protect_payload({CONNECTORS_KEY: ["kaggle", "notion", "linear"]}, managed_key="upstream-secret")[
+    routes = gateway.protect_payload({CONNECTORS_KEY: ["langfuse", "notion", "linear"]}, managed_key="upstream-secret")[
         CONNECTOR_ROUTES_KEY
     ]
 
-    assert set(routes) == {"kaggle", "notion", "linear"}
+    assert set(routes) == {"langfuse", "notion", "linear"}
     assert asked == ["notion", "linear"]
     assert [(item["provider"], item["remote"], item.get("reconnect_errors", False)) for item in opened] == [
-        ("kaggle", None, True),
+        ("langfuse", None, True),
         ("notion", connector_brokers["https://notion.example/mcp"], False),
     ]
     assert all(item["engine"] is engine and item["username"] == "alice" for item in opened)
-    assert _tool_call(gateway, routes["kaggle"]["token"], "dataset_read") == {"approved": True}
+    assert _tool_call(gateway, routes["langfuse"]["token"], "dataset_read") == {"approved": True}
     with pytest.raises(mcp_broker.McpToolBlockedError):
-        _tool_call(gateway, routes["kaggle"]["token"], "dataset_browse")
+        _tool_call(gateway, routes["langfuse"]["token"], "dataset_browse")
 
 
 def test_a_dead_dataset_credential_writes_the_reconnect_notice(
     gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
 ) -> None:
     """A dataset row's dead credential gives the auth failure result and writes the reconnect notice to the run log."""
-    kaggle = dataclasses.replace(
-        _connection("kaggle", "c-1", approvals={"dataset_read": "auto"}), server_url="", kind="dataset", preset="kaggle"
+    langfuse = dataclasses.replace(
+        _connection("langfuse", "c-1", approvals={"dataset_read": "auto"}),
+        server_url="",
+        kind="dataset",
+        preset="langfuse",
     )
-    _hosted_account(monkeypatch, kaggle)
+    _hosted_account(monkeypatch, langfuse)
     monkeypatch.setattr(settings, "app_public_url", "https://app.example.test/")
     monkeypatch.setattr(gateway_module, "connections_engine", object)
 
@@ -1383,15 +1389,15 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
             DatasetCredentialError: When the caller asks for it.
         """
         if reconnect_errors:
-            raise dataset_mcp.DatasetCredentialError("kaggle")
+            raise dataset_mcp.DatasetCredentialError("langfuse")
         return {"content": [], "isError": True}
 
     monkeypatch.setattr(dataset_mcp, "call_tool", call_tool)
     notices: list[tuple[str, str, dict[str, Any]]] = []
     gateway.run_log = lambda event, message, fields: notices.append((event, message, fields))
-    token = gateway.protect_payload({CONNECTORS_KEY: ["kaggle"]}, managed_key="upstream-secret")[CONNECTOR_ROUTES_KEY][
-        "kaggle"
-    ]["token"]
+    token = gateway.protect_payload({CONNECTORS_KEY: ["langfuse"]}, managed_key="upstream-secret")[
+        CONNECTOR_ROUTES_KEY
+    ]["langfuse"]["token"]
 
     answer = _tool_call(gateway, token, "dataset_read")
 
@@ -1406,7 +1412,7 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
         (
             "connector.reauthentication_required",
             {
-                "connector": "kaggle",
+                "connector": "langfuse",
                 "reason": "reauthentication_required",
                 "reconnect_url": "https://app.example.test/?settings=connectors&connection=c-1",
             },
@@ -1414,7 +1420,7 @@ def test_a_dead_dataset_credential_writes_the_reconnect_notice(
     ]
 
 
-@pytest.mark.parametrize(("preset", "status"), [("kaggle", "pending"), ("unknown", "connected"), (None, "connected")])
+@pytest.mark.parametrize(("preset", "status"), [("langfuse", "pending"), ("unknown", "connected"), (None, "connected")])
 def test_a_dataset_row_that_cannot_serve_is_an_unknown_connector(
     gateway: ModelGateway,
     monkeypatch: pytest.MonkeyPatch,
@@ -1423,13 +1429,15 @@ def test_a_dataset_row_that_cannot_serve_is_an_unknown_connector(
     status: str,
 ) -> None:
     """Refuse a dataset row that is not connected or names no dataset provider, and open no broker."""
-    row = dataclasses.replace(_connection("kaggle", "c-1", status=status), server_url="", kind="dataset", preset=preset)
+    row = dataclasses.replace(
+        _connection("langfuse", "c-1", status=status), server_url="", kind="dataset", preset=preset
+    )
     asked = _hosted_account(monkeypatch, row)
     opened: list[str] = []
     monkeypatch.setattr(gateway_module, "DatasetToolsBroker", lambda *args, **kwargs: opened.append("broker"))
 
     with pytest.raises(McpOAuthError) as refused:
-        gateway.protect_payload({CONNECTORS_KEY: ["kaggle"]}, managed_key="upstream-secret")
+        gateway.protect_payload({CONNECTORS_KEY: ["langfuse"]}, managed_key="upstream-secret")
 
     assert (refused.value.code, refused.value.status) == ("mcp_connection.unknown_connector", 404)
     assert (asked, opened, connector_brokers) == ([], [], {})

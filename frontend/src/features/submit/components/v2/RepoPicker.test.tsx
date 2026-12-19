@@ -96,10 +96,6 @@ void describe("pastedRepoPath", () => {
     assert.equal(pastedRepoPath("https://gitlab.com/g/tree/p", "gitlab"), "g/tree/p");
   });
 
-  void it("keeps two Bitbucket segments and drops the page after them", () => {
-    assert.equal(pastedRepoPath("https://bitbucket.org/Team/My.Repo/src/main/a.py", "bitbucket"), "team/my.repo");
-  });
-
   void it("leaves plain paths and GitHub alone", () => {
     assert.equal(pastedRepoPath("group/bot", "gitlab"), null);
     assert.equal(pastedRepoPath("https://github.com/o/r", "github"), null);
@@ -110,9 +106,9 @@ void describe("isOtherHostUrl", () => {
   void it("flags a self-managed server and accepts the cloud host with or without www", () => {
     assert.equal(isOtherHostUrl("https://gitlab.example.com/group/bot", "gitlab"), true);
     assert.equal(isOtherHostUrl("git@gitlab.example.com:group/bot.git", "gitlab"), true);
-    assert.equal(isOtherHostUrl("https://bitbucket.org/team/bot", "gitlab"), true);
+    assert.equal(isOtherHostUrl("https://github.com/team/bot", "gitlab"), true);
     assert.equal(isOtherHostUrl("https://GitLab.com:443/group/bot", "gitlab"), false);
-    assert.equal(isOtherHostUrl("https://www.bitbucket.org/team/bot", "bitbucket"), false);
+    assert.equal(isOtherHostUrl("https://www.gitlab.com/group/bot", "gitlab"), false);
     assert.equal(isOtherHostUrl("group/bot", "gitlab"), false);
     assert.equal(isOtherHostUrl("https://example.com/o/r", "github"), false);
   });
@@ -174,7 +170,7 @@ void describe("RepoPicker in a DOM", () => {
   after(() => dom.window.close());
 
   /** Mount a picker in a tooltip provider, let its list load, and return its container. */
-  async function mountPicker(host: "github" | "gitlab" | "bitbucket", value: string) {
+  async function mountPicker(host: "github" | "gitlab", value: string) {
     setClientLocale("en");
     const { createRoot } = await import("react-dom/client");
     const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
@@ -213,7 +209,6 @@ void describe("RepoPicker in a DOM", () => {
     const cases = [
       ["github", "https://github.com/owner/repo", "GitHub"],
       ["gitlab", "https://gitlab.com/owner/repo", "GitLab"],
-      ["bitbucket", "https://bitbucket.org/owner/repo", "Bitbucket"],
     ] as const;
     for (const [host, href, name] of cases) {
       const { container, unmount } = await mountPicker(host, "");
@@ -252,7 +247,7 @@ void describe("RepoPicker in a DOM", () => {
   });
 
   /** Mount a picker, optionally type ``typed`` into its search, and return its text. */
-  async function render(host: "gitlab" | "bitbucket", typed?: string): Promise<string> {
+  async function render(host: "gitlab", typed?: string): Promise<string> {
     setClientLocale("en");
     calls.length = 0;
     const { createRoot } = await import("react-dom/client");
@@ -342,10 +337,10 @@ void describe("RepoPicker in a DOM", () => {
     assert.doesNotMatch(text, /No repositories match/);
   });
 
-  void it("names Bitbucket, not GitHub, while it looks up a typed path", async () => {
+  void it("names GitLab, not GitHub, while it looks up a typed path", async () => {
     answer = () => ({ status: 200, body: { repositories: [] } });
-    const text = await render("bitbucket", "team/missing");
-    assert.match(text, /Looking for that repository on Bitbucket/);
+    const text = await render("gitlab", "team/missing");
+    assert.match(text, /Looking for that repository on GitLab/);
     assert.doesNotMatch(text, /GitHub/);
   });
 });

@@ -14,11 +14,14 @@ import {
 import {
   Check,
   CaretUp,
+  Key,
   Lightning,
   MagnifyingGlass,
+  Plus,
   RocketLaunch,
   SealCheck,
   SquaresFour,
+  TerminalWindow,
   X,
 } from "@/shared/ui/icons";
 import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
@@ -35,6 +38,7 @@ import {
   catalogFallbackModel,
   modelDisplayName,
   modelLabName,
+  modelLogoSlug,
   modelProviderSlug,
   type DefaultModelFlag,
 } from "@/shared/lib/model-provider";
@@ -80,6 +84,8 @@ interface ComposerModelMenuProps {
   side?: MenuSide;
   /** Lets /model and /thinking open the menu: on the model list, or on the effort slider. */
   openRef?: React.Ref<ModelMenuHandle>;
+  /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
+  onAddProvider?: () => void;
 }
 
 /** Opens the model menu from outside, as the slash commands do. */
@@ -88,6 +94,14 @@ export interface ModelMenuHandle {
 }
 
 type ModelView = "suggested" | "all";
+/** The Local menu's two model sources: signed-in CLIs, or the user's own keys. */
+type ModelSource = "cli" | "byok";
+
+/** A row's source; a credit row is neither, so it never counts as an own-key row. */
+function modelSource(model: CatalogModel): ModelSource | null {
+  if (isHostCliModelId(model.value)) return "cli";
+  return menuModelGroup(model) === "byok" ? "byok" : null;
+}
 
 // Caps the fallback list when the catalog flags no featured models (a
 // listing that carries no release dates or benchmarks).
@@ -135,6 +149,7 @@ export function ComposerModelMenu({
   allModels,
   side,
   openRef,
+  onAddProvider,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -145,6 +160,8 @@ export function ComposerModelMenu({
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
   const [tab, setTab] = React.useState<ModelView>("suggested");
+  // Null follows the current pick, so the menu opens on the pick's source.
+  const [source, setSource] = React.useState<ModelSource | null>(null);
   // The view the list last switched to; it slides in from that tab's side.
   const [slide, setSlide] = React.useState<ModelView | null>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
@@ -271,19 +288,24 @@ export function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
+  // With no models, the list still opens when it can offer "Add provider".
+  const noModels = available.length === 0;
+  const blocked = disabled || (noModels && !onAddProvider);
+
   React.useImperativeHandle(
     openRef,
     () => ({
       open: (view) => {
-        if (disabled || available.length === 0) return;
+        if (blocked) return;
         setSearch("");
         setTab("suggested");
+        setSource(null);
         setSlide(null);
-        setModelsOpen(view === "models");
+        setModelsOpen(view === "models" || noModels);
         setOpen(true);
       },
     }),
-    [disabled, available.length],
+    [blocked, noModels],
   );
 
   const pick = (model: string | null) => {
@@ -323,19 +345,32 @@ export function ComposerModelMenu({
   const query = search.trim().toLocaleLowerCase();
   const terms = query.split(/\s+/);
   // Search always covers every model, so the All tab lights up while a query is typed.
-  const hasTabs = available.length > featured.length;
+  // The Local menu splits CLI models from own-key models when it lists both.
+  const splitSources =
+    side === "local" &&
+    available.some((m) => modelSource(m) === "cli") &&
+    available.some((m) => modelSource(m) === "byok");
+  const activeSource = source ?? (current && modelSource(current)) ?? "cli";
+  // A credit row has no source; a split list shows it once, under CLI.
+  const inSource = (m: CatalogModel) => !splitSources || (modelSource(m) ?? "cli") === activeSource;
+  const sourceAvailable = available.filter(inSource);
+  const sourceFeatured = featured.filter(inSource);
+  // A source with no suggested rows shows only All, never an empty Suggested tab.
+  const hasTabs = sourceFeatured.length > 0 && sourceAvailable.length > sourceFeatured.length;
   const view = query || !hasTabs ? "all" : tab;
+  // With no tabs, the longer list shows, so a menu whose suggested list holds every model keeps its order.
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
-    : view === "all" && hasTabs
-      ? available
-      : featured;
+    : view === "all" && (hasTabs || sourceAvailable.length > sourceFeatured.length)
+      ? sourceAvailable
+      : sourceFeatured;
   const sections = modelSections(visibleModels);
-  const visibleExtra = query || view === "all" ? null : currentExtra;
+  const visibleExtra =
+    query || view === "all" || (currentExtra && !inSource(currentExtra)) ? null : currentExtra;
   const resultsRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
     if (resultsRef.current) resultsRef.current.scrollTop = 0;
-  }, [query, view]);
+  }, [query, view, activeSource]);
   const slideTo = (next: ModelView) => {
     if (next !== view) setSlide(next);
   };
@@ -419,6 +454,51 @@ export function ComposerModelMenu({
             </button>
           </TooltipButton>
         </div>
+        {splitSources && !query && (
+          <div
+            className="model-view-toggle mt-2"
+            onKeyDown={(e) => {
+              if (e.key === "Tab") e.stopPropagation();
+            }}
+          >
+            <Segmented
+              size="sm"
+              iconOnly
+              className="grid w-full"
+              value={activeSource}
+              onChange={(next) => {
+                setSource(next);
+                setTab("suggested");
+                setSlide(null);
+              }}
+              label={msg("agent.model_menu.sources")}
+              options={[
+                {
+                  value: "cli",
+                  label: msg("agent.model_menu.source_cli"),
+                  icon: <TerminalWindow aria-hidden className="size-4 shrink-0" />,
+                  tip: (
+                    <ViewTip
+                      name={msg("agent.model_menu.source_cli")}
+                      text={msg("agent.model_menu.source_cli_tip")}
+                    />
+                  ),
+                },
+                {
+                  value: "byok",
+                  label: msg("agent.model_menu.source_byok"),
+                  icon: <Key aria-hidden className="size-4 shrink-0" />,
+                  tip: (
+                    <ViewTip
+                      name={msg("agent.model_menu.source_byok")}
+                      text={msg("agent.model_menu.source_byok_tip")}
+                    />
+                  ),
+                },
+              ]}
+            />
+          </div>
+        )}
         {hasTabs && (
           // Radix menus trap Tab; the tabs pass it on like the search field does.
           <div className="model-view-toggle mt-2" onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}>
@@ -438,23 +518,23 @@ export function ComposerModelMenu({
                 },
                 {
                   value: "all",
-                  label: `${msg("agent.model_menu.tab_all")} (${available.length})`,
+                  label: `${msg("agent.model_menu.tab_all")} (${sourceAvailable.length})`,
                   icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
-                  tip: <ViewTip name={`${msg("agent.model_menu.tab_all")} · ${available.length}`} text={msg("agent.model_menu.tab_all_tip")} />,
+                  tip: <ViewTip name={`${msg("agent.model_menu.tab_all")} · ${sourceAvailable.length}`} text={msg("agent.model_menu.tab_all_tip")} />,
                 },
               ]}
             />
           </div>
         )}
       </div>
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain px-1 pb-1">
+      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
         <div key={view} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
           {visibleExtra && (
             <MenuItem
               selected
               label={modelDisplayName(visibleExtra.value, available)}
-              icon={<ProviderLogo slug={modelProviderSlug(visibleExtra.value)} size={16} />}
+              icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
               keepOpen
               onSelect={() => choose(visibleExtra.value)}
             />
@@ -467,9 +547,17 @@ export function ComposerModelMenu({
                 selected={effective === m.value}
                 label={modelDisplayName(m.value, available)}
                 description={
-                  mixedBilling && menuModelGroup(m) === "byok" ? msg(MENU_GROUP_LABELS.byok) : undefined
+                  // The source switch already names the own-key rows of a split list.
+                  !splitSources && mixedBilling && menuModelGroup(m) === "byok"
+                    ? msg(MENU_GROUP_LABELS.byok)
+                    : undefined
                 }
-                icon={header ? undefined : <ProviderLogo slug={modelProviderSlug(m.value)} size={16} />}
+                icon={
+                  // Own-key sections group by host, so each row also shows its model's lab.
+                  header && !(side === "local" && modelSource(m) === "byok") ? undefined : (
+                    <ProviderLogo slug={modelLogoSlug(m.value)} size={24} />
+                  )
+                }
                 keepOpen
                 onSelect={() => choose(m.value)}
               />
@@ -477,8 +565,8 @@ export function ComposerModelMenu({
             if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
             return (
               <div key={key} role="group" aria-label={header.label} className="model-section">
-                <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-2 pb-1.5 pt-3 text-sm font-semibold text-foreground">
-                  <ProviderLogo slug={header.slug} size={16} />
+                <DropdownMenuLabel className="sticky top-0 z-10 flex items-center gap-2 bg-card px-3 pb-1.5 pt-3 text-base font-semibold text-foreground">
+                  <ProviderLogo slug={header.slug} size={24} />
                   <span dir="ltr">{header.label}</span>
                 </DropdownMenuLabel>
                 {items}
@@ -494,6 +582,23 @@ export function ComposerModelMenu({
         </div>
         </div>
       </div>
+      {onAddProvider && (
+        <DropdownMenuItem
+          // An action, not a model: it lights up in the brand color, unlike the grey model rows. The list
+          // stops pointer moves while the search has focus, so Radix never highlights it then: hover styles too.
+          className="group/add justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
+          onSelect={() => {
+            setOpen(false);
+            onAddProvider();
+          }}
+        >
+          <Plus
+            aria-hidden
+            className="size-4 shrink-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out group-hover/add:rotate-90 group-data-[highlighted]/add:rotate-90"
+          />
+          {msg("local_providers.add")}
+        </DropdownMenuItem>
+      )}
     </div>
   );
 
@@ -508,6 +613,7 @@ export function ComposerModelMenu({
         if (!modelsOpen) {
           setSearch("");
           setTab("suggested");
+          setSource(null);
           setSlide(null);
         }
         setModelsOpen((was) => !was);
@@ -546,9 +652,10 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(false);
+          setModelsOpen(noModels);
           setSearch("");
           setTab("suggested");
+          setSource(null);
           setSlide(null);
         }
       }}
@@ -556,7 +663,7 @@ export function ComposerModelMenu({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          disabled={disabled || available.length === 0}
+          disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
             "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
@@ -566,7 +673,7 @@ export function ComposerModelMenu({
             open && "bg-accent/60",
           )}
         >
-          {effective && <ProviderLogo slug={modelProviderSlug(effective)} size={16} />}
+          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={16} />}
           <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
             {displayName}
           </span>
@@ -676,12 +783,12 @@ function MenuItem({
         onSelect();
       }}
       data-current={selected || undefined}
-      className="hover:bg-accent duration-150 motion-reduce:transition-none"
+      className="rounded-none px-3 hover:bg-accent duration-150 motion-reduce:transition-none"
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
         <span
-          className={cn("truncate text-sm text-foreground", selected && "font-medium")}
+          className={cn("truncate text-base text-foreground", selected && "font-medium")}
           dir={dir}
         >
           {label}

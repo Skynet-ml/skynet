@@ -1905,8 +1905,6 @@ export interface ConnectorStatus {
   auth_method: "oauth" | "token" | "service_account" | "credentials" | null;
   /** Whether the deployment can offer "Continue with <provider>" (OAuth app configured). */
   oauth_available: boolean;
-  /** Whether the Google Picker can choose the files this OAuth link may read. */
-  picker_available: boolean;
   connected_at: string | null;
 }
 
@@ -2100,35 +2098,21 @@ export function importHuggingFaceDataset(body: {
 /** Every connector the backend knows, in the order ``GET /connectors`` lists them. */
 export type ConnectorProvider =
   | "huggingface"
-  | "kaggle"
-  | "google_sheets"
-  | "google_drive"
   | "github"
   | "gitlab"
-  | "bitbucket"
-  | "gcs"
-  | "postgres"
-  | "mysql"
-  | "supabase"
-  | "bigquery"
-  | "snowflake"
-  | "foundry"
   | "langfuse"
-  | "langsmith"
-  | "braintrust"
   | "notion";
 
 /** A host that Skynet can read, clone and publish a repository on. */
-export type RepoHost = "github" | "gitlab" | "bitbucket";
+export type RepoHost = "github" | "gitlab";
 
 /** Every repository host, in the order the picker shows them. */
-export const REPO_HOSTS: readonly RepoHost[] = ["github", "gitlab", "bitbucket"];
+export const REPO_HOSTS: readonly RepoHost[] = ["github", "gitlab"];
 
 /** Each repository host's brand name, the same in every language. */
 export const REPO_HOST_NAMES: Record<RepoHost, string> = {
   github: "GitHub",
   gitlab: "GitLab",
-  bitbucket: "Bitbucket",
 };
 
 /** One row of a connector's browse listing: a folder to descend into or a file to import. */
@@ -2297,13 +2281,6 @@ export function localFolderTree(folder: string) {
 export function localFolderFile(folder: string, path: string) {
   const params = new URLSearchParams({ path: folder, file: path });
   return request<GithubFileResponse>(`/connectors/local/file?${params}`);
-}
-
-/** A short-lived token, API key and app id for opening the Google Picker as the caller. */
-export function getConnectorPicker(provider: ConnectorProvider) {
-  return request<{ access_token: string; developer_key: string; app_id: string }>(
-    `/connectors/${provider}/picker`,
-  );
 }
 
 /** Decode the first rows of one browse entry. */
@@ -3806,7 +3783,7 @@ export interface SidebarJobItem {
   /** Set by the Mac app's merged lists: which backend owns the run. */
   source?: ApiSource;
   /** Where the run's repository lives; "local" is a folder on this computer. */
-  repo_provider?: "github" | "gitlab" | "bitbucket" | "local" | null;
+  repo_provider?: "github" | "gitlab" | "local" | null;
   /** `owner/name` on a hosted provider; null for a local folder. */
   repository?: string | null;
   /** The folder path for provider "local"; null otherwise. */

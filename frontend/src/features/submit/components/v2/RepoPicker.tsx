@@ -8,7 +8,7 @@ import { SearchField } from "@/shared/ui/search-field";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
+import { GitLab } from "@/shared/ui/brand-marks";
 import { listGithubRepositories, REPO_HOST_NAMES, type GithubRepository, type RepoHost } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -22,12 +22,12 @@ const LOOKUP_DELAY_MS = 400;
 // A pasted web URL or ``git@host:path`` clone address. The server turns it into
 // a path, or answers ``other_repo_host`` for a self-managed server.
 const SCP_URL = /^[\w.-]+@([^:/\s]+):(.+)$/;
-const CLOUD_HOSTS: Record<RepoHost, string> = { github: "github.com", gitlab: "gitlab.com", bitbucket: "bitbucket.org" };
+const CLOUD_HOSTS: Record<RepoHost, string> = { github: "github.com", gitlab: "gitlab.com" };
 // Page words that older GitLab URLs put after the project without ``/-/``.
 const LEGACY_PAGES = new Set(["tree", "blob", "commits", "merge_requests"]);
 
 /**
- * True when ``text`` is a GitLab or Bitbucket URL on another server than the
+ * True when ``text`` is a GitLab URL on another server than the
  * cloud host, as the server's ``repo_path`` compares it. Such a URL must not
  * match a listed repository of the same path; the server names the host.
  */
@@ -48,7 +48,7 @@ export function isOtherHostUrl(text: string, host: RepoHost): boolean {
 }
 
 /**
- * The repository path in a pasted GitLab or Bitbucket URL, lower case, as the
+ * The repository path in a pasted GitLab URL, lower case, as the
  * server's ``repo_path`` reads it; null when ``text`` is not a URL.
  */
 export function pastedRepoPath(text: string, host: RepoHost): string | null {
@@ -64,12 +64,9 @@ export function pastedRepoPath(text: string, host: RepoHost): string | null {
     }
   } else return null;
   let parts = (path.split("/-/")[0] ?? "").replace(/^\/+|\/+$/g, "").split("/");
-  if (host === "bitbucket") parts = parts.slice(0, 2);
-  else {
-    // A project has a group and a name, so only a third or later segment starts a page.
-    const page = parts.findIndex((part, index) => index >= 2 && LEGACY_PAGES.has(part));
-    if (page !== -1) parts = parts.slice(0, page);
-  }
+  // A project has a group and a name, so only a third or later segment starts a page.
+  const page = parts.findIndex((part, index) => index >= 2 && LEGACY_PAGES.has(part));
+  if (page !== -1) parts = parts.slice(0, page);
   return parts.join("/").replace(/^\/+|\/+$/g, "").replace(/\.git$/, "").toLowerCase();
 }
 
@@ -96,13 +93,12 @@ export function githubRepoPath(text: string): string | null {
   return isRepoPath(path, "github") ? path : null;
 }
 
-/** The host's logo: GitHub's icon, or the GitLab or Bitbucket mark at ``size`` pixels. */
+/** The host's logo: GitHub's icon, or the GitLab mark at ``size`` pixels. */
 export function HostMark({ host, size, className }: { host: RepoHost; size: number; className?: string }) {
   if (host === "github") return <GithubLogo className={className} aria-hidden="true" />;
-  const Mark = host === "gitlab" ? GitLab.Mark : Bitbucket.Mark;
   return (
     <span className={cn("inline-flex items-center justify-center", className)} aria-hidden="true">
-      <Mark size={size} />
+      <GitLab.Mark size={size} />
     </span>
   );
 }

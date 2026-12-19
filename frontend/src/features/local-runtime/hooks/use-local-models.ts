@@ -25,6 +25,7 @@ import {
   withCustomEndpointRows,
   type MenuSide,
 } from "../lib/local-models";
+import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 
 // The last host CLI list the local backend gave; the request path reads it
 // so that it resolves a pick against the rows the menu shows.
@@ -38,14 +39,20 @@ onByokModelCatalogChange(() => {
   customRows = null;
   customKeyChanges += 1;
 });
+// Host CLI loads can overlap: an older answer must not replace a newer one.
+let hostCliLoads = 0;
+let hostCliRowsLoad = 0;
 
 /** Load the signed-in host CLI's models; empty when it is missing or signed out. */
 async function loadHostCliModels(): Promise<CatalogModel[]> {
+  const load = ++hostCliLoads;
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models`, {
     method: "GET",
   });
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as { models: HostCliModel[] };
+  if (hostCliRows && load < hostCliRowsLoad) return hostCliRows;
+  hostCliRowsLoad = load;
   hostCliRows = hostCliCatalog(body.models);
   hostCliCaps = hostCliCapabilityMap(body.models);
   return hostCliRows;
@@ -152,11 +159,18 @@ export function useLocalAgentMenuModels(
   const [hostedTries, setHostedTries] = React.useState(0);
   const [cliModels, setCliModels] = React.useState<CatalogModel[] | null>(() => hostCliRows);
   const [cliCaps, setCliCaps] = React.useState(() => hostCliCaps);
+  const [providerChanges, setProviderChanges] = React.useState(0);
+  React.useEffect(() => {
+    if (!local) return;
+    const bump = () => setProviderChanges((n) => n + 1);
+    window.addEventListener(PROVIDERS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(PROVIDERS_CHANGED_EVENT, bump);
+  }, [local]);
   const [customModels, setCustomModels] = React.useState<CatalogModel[] | null>(() => customRows);
   React.useEffect(() => {
     if (!local || web) return;
     let active = true;
-    // Each mount and switch to Local reloads it, so a new sign-in shows up.
+    // Each mount, switch to Local and provider change reloads it, so a new sign-in shows up.
     loadHostCliModels()
       .then((rows) => {
         if (!active) return;
@@ -177,7 +191,7 @@ export function useLocalAgentMenuModels(
       active = false;
       unsubscribe();
     };
-  }, [local, web]);
+  }, [local, web, providerChanges]);
   React.useEffect(() => {
     if (!local) return;
     let active = true;

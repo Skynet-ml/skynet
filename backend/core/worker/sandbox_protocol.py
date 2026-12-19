@@ -8,7 +8,7 @@ bare ``python3 -c`` before it sends the image a request it might not understand.
 # carries the optimizer itself, so this is the only contract the two share; bump
 # it whenever either shape changes, even by an added field: the image silently
 # drops a field its models do not know (``test_sandbox_protocol`` pins the shapes).
-SANDBOX_PROTOCOL = 43
+SANDBOX_PROTOCOL = 44
 
 # Only the current protocol is readable: every older image must be rebuilt. The
 # notes below record what each older protocol added. Protocol 13 added
@@ -137,6 +137,9 @@ SANDBOX_PROTOCOL = 43
 # Protocol 43 (SKY-1190) adds the proposer's ``subscription_model``, the CLI's own
 # ``--model``. An image at 42 refuses the unknown field (extra=forbid), so the
 # worker reads no image before 43.
+# Protocol 44 (SKY-1322) removes ``bitbucket`` from ``target.repo.provider``.
+# The worker sends no Bitbucket run, but an image at 43 still accepts one, so the
+# worker reads no image before 44.
 READABLE_PROTOCOLS = frozenset({SANDBOX_PROTOCOL})
 
 # The first protocol whose image writes the run end verdict of ``[outcome]``.

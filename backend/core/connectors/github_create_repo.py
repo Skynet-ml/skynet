@@ -3,8 +3,8 @@
 Runs only in the trusted parent, with the token of the user's GitHub
 connection. The ``repo`` scope that connection already asks for allows
 ``POST /user/repos`` and pushes, so no new OAuth permission is needed.
-The first-commit push works for every repository host; GitLab and Bitbucket
-create their repositories in their own modules.
+The first-commit push works for every repository host; GitLab creates its
+repositories in its own module.
 """
 
 from __future__ import annotations
@@ -170,7 +170,7 @@ def push_initial_commit(
         message: Commit message.
         token: Host token; ``None`` for a local remote.
         remote: Push URL override, used by tests with a local repository.
-        provider: ``github``, ``gitlab`` or ``bitbucket``.
+        provider: ``github`` or ``gitlab``.
 
     Returns:
         The 40-character commit id on ``branch``.

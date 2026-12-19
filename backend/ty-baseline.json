@@ -10361,22 +10361,6 @@
         "lineCount": 1
       }
     ],
-    "core/connectors/snowflake.py": [
-      {
-        "rule": "no-matching-overload",
-        "startColumn": 21,
-        "endColumn": 43,
-        "lineCount": 1
-      }
-    ],
-    "core/connectors/tests/test_bitbucket.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 33,
-        "endColumn": 37,
-        "lineCount": 1
-      }
-    ],
     "core/connectors/tests/test_github_repo.py": [
       {
         "rule": "missing-union-attribute",

@@ -80,6 +80,7 @@ import { sessionIdentity } from "@/shared/lib/session-identity";
 import { formatMsg } from "@/shared/lib/messages";
 
 import {
+  AddProviderDialog,
   isHostCliModelId,
   menuListable,
   menuPickState,
@@ -1724,21 +1725,28 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
+  const [addingProvider, setAddingProvider] = React.useState(false);
   const modelMenuNode = (
-    <ComposerModelMenu
-      openRef={modelMenuRef}
-      value={agent.model}
-      onChange={agent.setModel}
-      effort={agent.reasoningEffort}
-      onEffortChange={agent.setReasoningEffort}
-      fast={agent.fastMode}
-      onFastChange={agent.setFastMode}
-      ultrafast={agent.ultrafastMode}
-      onUltrafastChange={agent.setUltrafastMode}
-      models={localMenu.models}
-      allModels={localMenu.allModels}
-      side={localMenu.side}
-    />
+    <>
+      <ComposerModelMenu
+        openRef={modelMenuRef}
+        value={agent.model}
+        onChange={agent.setModel}
+        effort={agent.reasoningEffort}
+        onEffortChange={agent.setReasoningEffort}
+        fast={agent.fastMode}
+        onFastChange={agent.setFastMode}
+        ultrafast={agent.ultrafastMode}
+        onUltrafastChange={agent.setUltrafastMode}
+        models={localMenu.models}
+        allModels={localMenu.allModels}
+        side={localMenu.side}
+        onAddProvider={localMenu.side === "local" ? () => setAddingProvider(true) : undefined}
+      />
+      {localMenu.side === "local" && (
+        <AddProviderDialog open={addingProvider} onOpenChange={setAddingProvider} />
+      )}
+    </>
   );
   const runSlash = React.useCallback(
     (command: SlashCommand, arg: string, fromMenu: boolean) => {

@@ -33,6 +33,7 @@ from core.storage.models import McpServerConnectionModel, UserConnectorModel
 
 from ..auth import AuthenticatedUser
 from ..errors import DomainError
+from ..routers import mcp_connections as mcp_connections_router
 from ..routers import mcp_proxy
 from ..routers.mcp_connections import create_mcp_connections_router, get_connectors_user
 from .conftest import TEST_USER
@@ -908,6 +909,9 @@ def _link_provider(engine: Any, monkeypatch: pytest.MonkeyPatch, provider: str) 
         provider: The provider slug.
     """
     monkeypatch.setitem(registry.PROVIDERS, provider, _fake_provider([]))
+    # The fake slug need not be a dataset provider any more (SKY-1321), so serve it as one here.
+    monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {provider})
+    monkeypatch.setattr(mcp_connections_router, "DATASET_PROVIDERS", dataset_mcp.PROVIDERS)
     ConnectorVault(engine).save(
         TEST_USER.username, provider, access_token=DATASET_SECRET, auth_method="token", account_label="a"
     )
@@ -1222,7 +1226,7 @@ def test_deleting_a_shared_preset_row_of_an_unlinked_connector_leaves_no_row(
     assert _rows(connections) == []
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 def test_deleting_a_repository_host_dataset_row_keeps_its_credential(
     api: TestClient,
     connections: Any,  # noqa: F811

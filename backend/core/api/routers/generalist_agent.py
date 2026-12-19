@@ -41,7 +41,7 @@ from starlette.types import Receive, Scope, Send
 
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
-from ...connectors import github
+from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...local.chat_providers.base import LEGACY_TRUST_MODES
@@ -742,13 +742,16 @@ def _chat_environment(job_store, conversation_id: str | None) -> WizardState:
     Returns:
         ``repo_provider`` with ``repo_path`` for a folder, or with
         ``repository`` and an optional ``repo_branch`` for a repository;
-        empty for an unbound or unsaved chat.
+        empty for an unbound or unsaved chat, or one on a retired host.
     """
     if not conversation_id:
         return {}
     with Session(job_store.engine) as session:
         row = session.get(AgentConversationModel, conversation_id)
         if row is None or not row.repo_provider:
+            return {}
+        # A chat saved with a retired host reads as unbound, as in ``row_workspace`` (SKY-1322).
+        if row.repo_provider != LOCAL_PROVIDER and row.repo_provider not in repo_hosts.HOSTS:
             return {}
         if row.repo_provider == LOCAL_PROVIDER:
             return {"repo_provider": LOCAL_PROVIDER, "repo_path": row.repo_path or ""}

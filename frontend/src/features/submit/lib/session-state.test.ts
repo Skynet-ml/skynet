@@ -102,6 +102,29 @@ test("missing, broken or older setups are ignored", () => {
   );
 });
 
+test("a draft on the retired Bitbucket host restores with an empty repository; GitHub, GitLab and local drafts stay", () => {
+  const good = initialWizardV2State("guided");
+  const withRepo = (repo: Record<string, unknown>) => ({
+    ...good,
+    task: { ...good.task, objective: "Answer refund questions", repo: { ...emptyRepoDraft(), ...repo } },
+  });
+  const decode = (state: unknown) => decodeWizardSession(JSON.stringify({ account: "a", state }), "a", STEPS);
+
+  const bitbucket = decode(withRepo({ provider: "bitbucket", repository: "acme/bot", branch: "main" }));
+  assert.ok(bitbucket);
+  assert.deepEqual(bitbucket.task.repo, emptyRepoDraft());
+  assert.equal(bitbucket.task.objective, "Answer refund questions");
+
+  for (const repo of [
+    { provider: "github", repository: "acme/bot", branch: "main" },
+    { provider: "gitlab", repository: "acme/bot", branch: "main" },
+    { localPath: "/home/me/bot" },
+  ]) {
+    const kept = withRepo(repo);
+    assert.deepEqual(decode(kept)?.task.repo, kept.task.repo);
+  }
+});
+
 test("a DSPy program draft from before that target was retired moves onto a repository", () => {
   const good = initialWizardV2State("guided");
   const old = {

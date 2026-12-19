@@ -1,33 +1,10 @@
 "use client";
 
 import type * as React from "react";
-import {
-  workspaceFullName,
-  workspaceShortName,
-  type ChatWorkspace,
-} from "@/features/agent-panel";
-import { Bitbucket } from "@/shared/ui/brand-marks";
+import { workspaceFullName, workspaceShortName, type ChatWorkspace } from "@/features/agent-panel";
 import { CaretRight, ChatsCircle, Folder, GithubLogo, GitlabLogo } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-
-/**
- * Draw the Bitbucket mark in the text color, as the other group icons are drawn.
- *
- * Args:
- *   className: The size and layout classes of the other group icons.
- */
-function BitbucketLogo({ className }: { className?: string }) {
-  // The CSS fill wins over the mark's brand-blue fill attribute.
-  return (
-    <span
-      aria-hidden="true"
-      className={cn("inline-flex [&>svg]:size-full [&>svg]:fill-current", className)}
-    >
-      <Bitbucket.Mark size={12} />
-    </span>
-  );
-}
 
 const PROVIDER_ICONS: Record<
   ChatWorkspace["provider"],
@@ -35,7 +12,6 @@ const PROVIDER_ICONS: Record<
 > = {
   github: GithubLogo,
   gitlab: GitlabLogo,
-  bitbucket: BitbucketLogo,
   local: Folder,
 };
 

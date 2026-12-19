@@ -360,7 +360,7 @@ export interface RepoSeed {
 }
 
 /**
- * A repository run's target: which GitHub, GitLab or Bitbucket repository, the branch or pinned
+ * A repository run's target: which GitHub or GitLab repository, the branch or pinned
  * commit it starts from. The user picks an existing repository or creates
  * a new one on any of the hosts, seeded with the task. The host link lives in
  * Settings; this offers it when it is missing.
