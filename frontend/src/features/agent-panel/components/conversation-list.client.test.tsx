@@ -242,6 +242,20 @@ void test("a new title shows part by part, then as plain text; the first title d
   container.remove();
 });
 
+void test("a new Hindi title shows word by word, so its letters keep their shape", async () => {
+  const { container, root, show } = await mount();
+  await show([{ ...ROWS[0]!, title: "चैट शीर्षक" }, ROWS[1]!]);
+  await React.act(async () => new Promise((r) => setTimeout(r, 250)));
+  const reveal = container.querySelector(".title-reveal");
+  assert.ok(reveal, container.innerHTML);
+  assert.deepEqual(
+    [...reveal.children].map((part) => part.textContent),
+    ["चैट", " ", "शीर्षक"],
+  );
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
 void test("with reduced motion a new title shows at once, with no fade", async () => {
   const win = dom.window as unknown as { matchMedia?: (query: string) => { matches: boolean } };
   win.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
