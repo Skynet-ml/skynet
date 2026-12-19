@@ -56,7 +56,7 @@ logger = logging.getLogger(__name__)
 # Repository reads use these credentials too, so a dataset connection of a
 # repository host never owns them.
 REPOSITORY_HOSTS: frozenset[str] = frozenset({"github", "gitlab", "bitbucket"})
-# GitHub and GitLab serve data through their remote MCP presets now (SKY-1293),
+# GitHub and GitLab serve data through their remote MCP presets now (SKY-1321),
 # so their credential links no dataset connection. An old dataset row of such
 # a host or of a removed provider stays in the database and serves no tools.
 MCP_PRESET_HOSTS: frozenset[str] = frozenset({"github", "gitlab"})

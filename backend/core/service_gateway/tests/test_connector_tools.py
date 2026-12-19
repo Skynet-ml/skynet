@@ -175,7 +175,7 @@ def test_linked_providers_lists_only_the_user_dataset_providers() -> None:
             )
         session.commit()
 
-    # Kaggle and GitHub data now come from their MCP presets (SKY-1293), so an old credential serves no dataset tools.
+    # Kaggle and GitHub data now come from their MCP presets (SKY-1321), so an old credential serves no dataset tools.
     assert linked_providers(engine, "bob") == frozenset({"langfuse"})
 
 

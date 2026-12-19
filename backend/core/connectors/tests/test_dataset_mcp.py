@@ -60,7 +60,7 @@ def _fake_provider(calls: list[tuple[str, Any]]) -> SimpleNamespace:
 
 @pytest.fixture(autouse=True)
 def _fake_kaggle_is_a_dataset_provider(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serve the fake ``kaggle`` slug as a dataset provider; the real Kaggle is an MCP preset now (SKY-1293).
+    """Serve the fake ``kaggle`` slug as a dataset provider; the real Kaggle is an MCP preset now (SKY-1321).
 
     Args:
         monkeypatch: Pytest fixture.

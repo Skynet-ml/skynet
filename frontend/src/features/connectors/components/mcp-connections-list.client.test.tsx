@@ -1059,7 +1059,7 @@ void test("dataset rows show each status, 'Built in by Skynet' and no host", asy
   assert.ok(byLabel("Reconnect Notion"));
 });
 
-// SKY-1293: every data source connects as a built-in MCP server, so the
+// SKY-1321: every data source connects as a built-in MCP server, so the
 // directory shows its preset and no separate dataset connect button.
 void test("a data source shows its MCP preset and no dataset connect button", async () => {
   connections = [];
@@ -1085,6 +1085,49 @@ void test("a data source shows its MCP preset and no dataset connect button", as
   await mount();
   assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
   assert.ok(byLabel("Connect Kaggle"));
+});
+
+// SKY-1321: an old dataset row of a provider that is now a remote preset
+// serves no tools. It must not hide the preset or say it is connected.
+void test("a retired dataset row shows not connected and keeps its preset in the directory", async () => {
+  const kaggleId = "33333333-3333-4333-8333-333333333333";
+  connections = [
+    connection({
+      id: kaggleId,
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "",
+      status: "connected",
+    }),
+  ];
+  presets = [
+    { name: "kaggle", title: "Kaggle", url: "https://www.kaggle.com/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({
+              id: kaggleId,
+              name: "kaggle",
+              title: "Kaggle",
+              server_url: "",
+            }),
+            authorize_url: "https://www.kaggle.com/oauth/authorize?x=1",
+          },
+        }
+      : undefined;
+  await mount();
+  assert.equal(byLabel("Connect Kaggle").getAttribute("data-mcp-connect"), "kaggle");
+  const text = row(kaggleId).textContent ?? "";
+  assert.doesNotMatch(text, /Connected/);
+  assert.match(text, /Not connected/);
+  assert.ok(!document.querySelector('[aria-label="Tools of Kaggle"]'));
+  // Its reconnect connects the preset, which takes the old row.
+  await click(byLabel("Reconnect Kaggle"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.deepEqual(post?.body, { preset: "kaggle", client: "web" });
+  assert.equal(opened.at(-1)!.tab.location.href, "https://www.kaggle.com/oauth/authorize?x=1");
 });
 
 // Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys.

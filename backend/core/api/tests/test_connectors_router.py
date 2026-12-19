@@ -1063,7 +1063,7 @@ def mac(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "hosted_api_url", "https://hosted.test")
     fake = _HostedKaggle()
     monkeypatch.setitem(registry.PROVIDERS, "kaggle", fake)
-    # Kaggle left the dataset providers (SKY-1293); the fake keeps its slug only as a test name.
+    # Kaggle left the dataset providers (SKY-1321); the fake keeps its slug only as a test name.
     monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {"kaggle"})
     hosted = _MemStore()
     ConnectorVault(hosted.engine).save(
@@ -1189,7 +1189,7 @@ def test_the_mac_refuses_and_hides_a_repository_host_token(
 
     assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
     assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
-    # GitHub and GitLab data now come from their MCP presets, so a dataset link is not a valid preset (SKY-1293).
+    # GitHub and GitLab data now come from their MCP presets, so a dataset link is not a valid preset (SKY-1321).
     refusal = (409, "connectors.mac_uses_git") if provider == "bitbucket" else (422, "mcp_connection.invalid_preset")
     assert (pasted.status_code, pasted.json()["code"]) == refusal
     assert (signed_in.status_code, signed_in.json()["code"]) == refusal

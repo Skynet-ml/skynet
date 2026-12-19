@@ -34,7 +34,7 @@ longer item: each page reads the item again, in an order that a database
 source does not fix, so pages could repeat or lose rows.
 
 When the turn has a connector tool other than a sign-in tool, it also gets ``save_as_dataset``
-(SKY-1293). It saves rows that the chat took from any MCP tool result in the
+(SKY-1321). It saves rows that the chat took from any MCP tool result in the
 user's library, through the same gate as an import.
 """
 

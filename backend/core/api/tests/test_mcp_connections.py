@@ -281,7 +281,7 @@ def test_directory_marks_connected_presets(
 def test_a_preset_without_its_required_client_is_hidden_and_refused(
     api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
 ) -> None:
-    """Hide and refuse a preset with no dynamic registration until both its client settings hold a value (SKY-1293)."""
+    """Hide and refuse a preset with no dynamic registration until both its client settings hold a value (SKY-1321)."""
     monkeypatch.setattr(settings, f"mcp_{name}_client_id", "client-id")
     monkeypatch.setattr(settings, f"mcp_{name}_client_secret", None)
 
@@ -296,7 +296,7 @@ def test_a_preset_without_its_required_client_is_hidden_and_refused(
 
 
 def test_the_data_source_presets_use_the_vendor_servers() -> None:
-    """Keep each data source preset on the vendor's documented remote MCP URL (SKY-1293)."""
+    """Keep each data source preset on the vendor's documented remote MCP URL (SKY-1321)."""
     urls = {name: PRESETS[name].url for name in ("kaggle", "gitlab", "supabase", "langsmith", "github")}
     assert urls == {
         "kaggle": "https://www.kaggle.com/mcp",
@@ -327,6 +327,42 @@ def test_add_passes_the_preset_and_title(
 
     [item] = api.get("/mcp/connections").json()["connections"]
     assert (item["id"], item["title"], item["status"]) == (first["id"], "Work", "connected")
+
+
+def test_a_retired_dataset_row_lists_as_needs_auth_and_its_preset_connects_it(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """List an old dataset row of a removed provider as not connected, and let its preset take the row (SKY-1321)."""
+    _tracker_preset(monkeypatch, oauth_server)
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username=TEST_USER.username,
+                name="tracker",
+                title="Tracker",
+                kind="dataset",
+                preset="tracker",
+                server_url="",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+
+    [old] = api.get("/mcp/connections").json()["connections"]
+    assert (old["kind"], old["status"]) == ("dataset", "needs_auth")
+    with Session(connections) as session:
+        assert session.query(McpServerConnectionModel.status).scalar() == "connected"
+
+    added = api.post("/mcp/connections", json={"preset": "tracker"})
+    assert added.status_code == 200, added.text
+    _sign_in(api, added.json()["authorize_url"])
+
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["id"], item["kind"], item["status"]) == (old["id"], "remote", "connected")
 
 
 @pytest.mark.parametrize(

@@ -42,6 +42,7 @@ from ...billing.mcp_oauth_client import (
     KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_FAILED,
+    STATUS_NEEDS_AUTH,
     STATUS_PENDING,
     ConnectionView,
     McpOAuthError,
@@ -237,12 +238,15 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
     Returns:
         The response item.
     """
+    # A dataset row of a provider that is no longer a dataset provider serves
+    # no tools; its stored status stays, and its preset connects it again (SKY-1321).
+    retired = view.kind == KIND_DATASET and dataset_provider(view.kind, view.preset) is None
     return McpConnectionResponse(
         id=view.id,
         name=view.name,
         title=view.title,
         server_url=view.server_url,
-        status=view.status,
+        status=STATUS_NEEDS_AUTH if retired else view.status,
         enabled=view.enabled,
         last_error=view.last_error,
         tool_approvals=view.tool_approvals,
@@ -919,7 +923,7 @@ def create_mcp_connections_router() -> APIRouter:
         provider = dataset_provider(view.kind, view.preset)
         engine = connections_engine()
         if view.kind == KIND_DATASET:
-            # Read the preset, not the provider: an old row of a removed provider (SKY-1293) also drops its stale credential.
+            # Read the preset, not the provider: an old row of a removed provider (SKY-1321) also drops its stale credential.
             if view.preset is not None and view.preset not in REPOSITORY_HOSTS:
                 ConnectorVault(engine).remove(user.username, view.preset)
         elif provider is not None:

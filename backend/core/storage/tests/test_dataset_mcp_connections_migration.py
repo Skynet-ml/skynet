@@ -71,7 +71,7 @@ def _rows(connection: Connection) -> dict[tuple[str, str], dict[str, Any]]:
 def test_the_copied_providers_match_the_code() -> None:
     """Keep the migration's titles for every current provider, and its tool names, equal to the code's.
 
-    The migration also copied providers that later became MCP presets (SKY-1293), so it may name more.
+    The migration also copied providers that later became MCP presets (SKY-1321), so it may name more.
     """
     assert {provider: label(provider) for provider in dataset_mcp.PROVIDERS} == {
         provider: migration._TITLES[provider] for provider in dataset_mcp.PROVIDERS
