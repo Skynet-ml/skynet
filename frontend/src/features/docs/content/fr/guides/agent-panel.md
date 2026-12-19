@@ -47,7 +47,7 @@ Les actions destructrices comprennent :
 - Soumettre, annuler, cloner, réessayer, reprendre ou relancer une exécution, et annuler plusieurs exécutions.
 
 > [!NOTE]
-> L'agent ne lit le web que par un serveur MCP de recherche web que vous connectez dans **Paramètres → Connecteurs**, par exemple Exa, Tavily, Parallel ou Firecrawl. Sans ce serveur, l'agent vous demande de coller le contenu.
+> L'agent ne lit le web que par un serveur MCP de recherche web que vous connectez dans **Paramètres → Connecteurs**, par exemple Exa, Tavily ou Firecrawl. Sans ce serveur, l'agent vous demande de coller le contenu.
 
 ## Modes de confiance
 

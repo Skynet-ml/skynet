@@ -41,7 +41,7 @@ from core.local.chat_providers.base import (
     UserInputRequested,
 )
 
-# The fake replays pi 0.87.1's RPC lines (dist/modes/rpc/rpc-mode.js): `{type, id}` commands,
+# The fake replays pi 1.10.0's RPC lines (dist/modes/rpc/rpc-mode.js): `{type, id}` commands,
 # `{type: "response", id, command, success}` answers, agent events and extension_ui_request dialogs.
 _FAKE = textwrap.dedent(
     """

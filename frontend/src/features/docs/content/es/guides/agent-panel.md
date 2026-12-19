@@ -47,7 +47,7 @@ Las acciones destructivas incluyen:
 - Enviar, cancelar, clonar, reintentar, reanudar o reiniciar una ejecución, y cancelar muchas ejecuciones.
 
 > [!NOTE]
-> El agente lee la web solo a través de un servidor MCP de búsqueda web que conectes en **Ajustes → Conectores**, por ejemplo Exa, Tavily, Parallel o Firecrawl. Sin uno, el agente te pide que pegues el contenido.
+> El agente lee la web solo a través de un servidor MCP de búsqueda web que conectes en **Ajustes → Conectores**, por ejemplo Exa, Tavily o Firecrawl. Sin uno, el agente te pide que pegues el contenido.
 
 ## Modos de confianza
 

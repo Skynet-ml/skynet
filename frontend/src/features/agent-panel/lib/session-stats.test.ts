@@ -21,9 +21,14 @@ registerHooks({
   },
 });
 
-const { DEFAULT_CONTEXT_WINDOW, contextTokens, estimateTokens, meterUsage, sessionStats } = await import(
-  "./session-stats.ts"
-);
+const {
+  DEFAULT_CONTEXT_WINDOW,
+  compactionTokens,
+  contextTokens,
+  estimateTokens,
+  meterUsage,
+  sessionStats,
+} = await import("./session-stats.ts");
 
 const compaction = (reason: "manual" | "threshold", cents: number): ChatCompaction => ({
   summary: "s".repeat(40),
@@ -177,4 +182,55 @@ test("the meter uses a local CLI's own context report, and the estimate without 
     window: 128000,
   });
   assert.deepEqual(meterUsage(estimate, 128000, null), { used: 900, window: 128000 });
+});
+
+test("a /compact notice shows the meter's own numbers", () => {
+  const before: AgentMessage[] = [
+    { role: "user", content: "a".repeat(4000) },
+    { role: "assistant", content: "b".repeat(8000) },
+    { role: "user", content: "c".repeat(400) },
+    { role: "assistant", content: "d".repeat(400) },
+  ];
+  const after = before.map((m, i) => (i === 2 ? { ...m, compaction: compaction("manual", 0) } : m));
+  const tokens = compactionTokens(after, { anchor: 2, after: 3 }, 128_000);
+  // The meter right after the compaction shows the notice's "after" number exactly.
+  assert.equal(tokens?.after, contextTokens(after, 128_000));
+  assert.equal(tokens?.before, contextTokens(before, 128_000));
+  assert.ok(tokens!.before > tokens!.after);
+});
+
+test("a compaction's numbers ignore later turns and later compactions", () => {
+  const messages: AgentMessage[] = [
+    { role: "user", content: "a".repeat(4000) },
+    { role: "assistant", content: "b".repeat(4000) },
+    { role: "user", content: "c".repeat(400), compaction: compaction("manual", 0) },
+    { role: "assistant", content: "d".repeat(400) },
+  ];
+  const first = compactionTokens(messages, { anchor: 2, after: 3 }, 128_000);
+  const later: AgentMessage[] = [
+    ...messages,
+    { role: "user", content: "e".repeat(9000) },
+    { role: "assistant", content: "f".repeat(9000), compaction: compaction("manual", 0) },
+  ];
+  assert.deepEqual(compactionTokens(later, { anchor: 2, after: 3 }, 128_000), first);
+  assert.equal(compactionTokens(messages, { anchor: 0, after: 1 }, 128_000), null);
+});
+
+test("a compaction's numbers use the window it ran with, not the current one", () => {
+  const chat = resultsChat(12);
+  const window = Math.floor(contextTokens(chat, 1_000_000) / 0.4);
+  const messages: AgentMessage[] = [
+    ...chat,
+    { role: "user", content: "c".repeat(400), compaction: compaction("manual", 0) },
+    { role: "assistant", content: "d" },
+  ];
+  const slot = { anchor: 2, after: 3 };
+  const atRun = compactionTokens(messages, slot, window);
+  // A switch to a large-window model later does not change the notice.
+  const ran = messages.map((m, i) =>
+    i === 2 ? { ...m, compaction: { ...compaction("manual", 0), contextWindow: window } } : m,
+  );
+  assert.deepEqual(compactionTokens(ran, slot, 1_000_000), atRun);
+  // An older entry with no window falls back to the current one.
+  assert.notDeepEqual(compactionTokens(messages, slot, 1_000_000), atRun);
 });
