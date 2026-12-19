@@ -1,3 +1,4 @@
+import type { RepoHost } from "@/shared/lib/api";
 import { subscriptionFromPick } from "@/shared/lib/cli-providers";
 import { storedOptimizerChoice } from "@/shared/types/unified-run";
 import { emptyRepoDraft, type WizardV2State } from "./wizard-v2";
@@ -23,6 +24,9 @@ export const WIZARD_VIEW_KEYS = [WIZARD_SCREEN_KEY, WIZARD_HARDENING_KEY] as con
 export const WIZARD_VIEW_CHAT_KEY = "skynet.wizard.view-chat.v1";
 
 const SLICES = ["task", "inputs", "optimizer", "workspace", "meta"] as const;
+// The hosts a stored draft may name. A type-keyed record, not REPO_HOSTS: the api module
+// pulls React in at run time, and the typecheck still keeps the two lists the same.
+const REPO_HOST_SET: Record<RepoHost, true> = { github: true, gitlab: true };
 
 /**
  * Serialize a setup for the tab's session storage, without the values of
@@ -94,7 +98,13 @@ export function decodeWizardSession(
       }
     : decoded;
   const repo = (s.task as Record<string, unknown>).repo;
-  if (repo && typeof repo === "object") return restored;
+  if (repo && typeof repo === "object") {
+    // SKY-1322 removed Bitbucket. A draft saved before that can still name it, and every
+    // repository call and the submit would fail on it, so that repository starts over.
+    const provider = (repo as Record<string, unknown>).provider;
+    const retired = provider !== undefined && !Object.hasOwn(REPO_HOST_SET, provider as string);
+    return retired ? { ...restored, task: { ...restored.task, repo: emptyRepoDraft() } } : restored;
+  }
   // A draft from before DSPy program setups were retired has no repository.
   // It moves onto a repository target and keeps its objective, metric and name.
   // A repository run has no Inputs step until its interview finds one, so a
