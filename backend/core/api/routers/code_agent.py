@@ -263,10 +263,6 @@ def create_code_agent_router(*, job_store=None) -> APIRouter:
 
         Returns:
             A :class:`StreamingResponse` of Server-Sent Events.
-
-        Raises:
-            DomainError: When a billed turn needs the managed route and the
-                account turned on BYOK only.
         """
         billed_store, platform_paid = await asyncio.to_thread(gate_intake_turn, job_store, current_user.username)
         catalog_models, provider_slugs = await asyncio.to_thread(_intake_catalog)

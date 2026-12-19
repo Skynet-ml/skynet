@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { joinInFlight, runKeysByProvider } from "./byok.ts";
+import { byokReturnPending, joinInFlight, runKeysByProvider } from "./byok.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: Error) => void } {
   let resolve!: () => void;
@@ -79,4 +79,20 @@ void test("runKeysByProvider: picks the first enabled key of each provider", () 
 
 void test("runKeysByProvider: a provider with only disabled keys has no run key", () => {
   assert.deepEqual(runKeysByProvider([key("a", "openai", true)]), []);
+});
+
+void test("byokReturnPending: an OpenRouter return fragment or a byok_error param opens the BYOK tab", () => {
+  assert.equal(
+    byokReturnPending("?settings=providers", "#oauth_flow=openrouter&oauth_state=s&oauth_code=c"),
+    true,
+  );
+  assert.equal(
+    byokReturnPending("?settings=providers&byok_error=billing.byok_key_rejected", ""),
+    true,
+  );
+  assert.equal(byokReturnPending("?settings=providers", ""), false);
+  assert.equal(
+    byokReturnPending("", "#oauth_flow=connector-github&oauth_state=s&oauth_code=c"),
+    false,
+  );
 });

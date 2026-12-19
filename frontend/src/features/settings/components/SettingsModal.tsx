@@ -47,7 +47,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
-import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
+import { WalletTab, UsageTab, ByokKeysSection, byokReturnPending } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
 import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
@@ -1218,8 +1218,10 @@ const EXPANDABLE_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set(["usage", "ad
  */
 function ProvidersTab() {
   if (!isLocalMode()) return <ByokKeysSection />;
+  // An OpenRouter sign-in return must land on the BYOK tab: only its section finishes the sign-in.
+  const startTab = byokReturnPending(window.location.search, window.location.hash) ? "byok" : "cli";
   return (
-    <Tabs defaultValue="cli" className="gap-4">
+    <Tabs defaultValue={startTab} className="gap-4">
       <TabsList>
         <TabsTrigger value="cli">{msg("settings.providers.tab.cli")}</TabsTrigger>
         <TabsTrigger value="byok">{msg("settings.providers.tab.byok")}</TabsTrigger>
