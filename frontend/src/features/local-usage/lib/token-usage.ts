@@ -134,7 +134,7 @@ export interface ProviderUsage {
   cacheSavings: number;
   sessions: number;
   records: number;
-  /** The share of records with no price, 0 to 1; the cost total leaves them out. */
+  /** The share of tokens with no price, 0 to 1; the cost total leaves them out. */
   unpricedShare: number;
   /** The cost split by token type; ``other`` is the cost of records the provider reports as one sum. */
   costByType: {
@@ -224,7 +224,7 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
   };
   const models = new Map<string, ModelRow>();
   const series = emptySeries(report);
-  let unpricedRecords = 0;
+  let unpricedTokens = 0;
   for (const bucket of buckets) {
     const tokens = processedTokens(bucket.totals);
     usage.cost += bucket.cost_usd;
@@ -236,7 +236,7 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
     usage.reasoning += bucket.totals.reasoning_tokens;
     usage.cacheSavings += bucket.cache_savings_usd;
     usage.records += bucket.records;
-    unpricedRecords += bucket.unpriced_records;
+    unpricedTokens += bucket.unpriced_tokens;
     if (bucket.category_cost_usd !== null) {
       usage.costByType.input += bucket.category_cost_usd.input;
       usage.costByType.cacheRead += bucket.category_cost_usd.cache_read;
@@ -270,7 +270,7 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
     0,
     usage.cost - usage.costBySpeed.fast - usage.costBySpeed.ultrafast,
   );
-  usage.unpricedShare = usage.records > 0 ? unpricedRecords / usage.records : 0;
+  usage.unpricedShare = usage.tokens > 0 ? unpricedTokens / usage.tokens : 0;
   usage.models = [...models.values()]
     .map((row) => ({ ...row, unpriced: row.records > 0 && row.unpricedRecords >= row.records }))
     .sort((a, b) => b.cost - a.cost || b.tokens - a.tokens || a.model.localeCompare(b.model));

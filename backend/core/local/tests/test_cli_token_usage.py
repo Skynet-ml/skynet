@@ -366,3 +366,63 @@ def test_grok_reads_turns_and_splits_unticked_cost(tmp_path: Path) -> None:
     assert buckets["grok-a"]["cost_usd"] == pytest.approx(1.0)
     assert buckets["grok-b"]["cost_usd"] == pytest.approx(2.0)
     assert buckets["grok-a"]["records"] == 1
+
+
+def test_past_day_has_at_most_24_hours_at_any_second(tmp_path: Path) -> None:
+    """A time that is not on a minute gives 24 hour buckets, and a record at ``now`` joins the last one."""
+    now = _NOW + 59_999
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "a.jsonl",
+        [
+            _claude_line("first", 1, at="2026-03-09T12:00:59.999Z"),
+            _claude_line("last", 2, at="2026-03-10T12:00:59.999Z"),
+        ],
+    )
+    report = usage.read_token_usage(1, "UTC", state_dir="", now_ms=now, env={}, home=tmp_path)
+    assert [bucket["hour_start"] for bucket in report["buckets"]] == [
+        "2026-03-09T12:00:59.999Z",
+        "2026-03-10T11:00:59.999Z",
+    ]
+
+
+def test_out_of_range_numbers_do_not_stop_the_report(tmp_path: Path) -> None:
+    """A huge token count reads as zero, and a time no calendar holds falls outside the window."""
+    huge = _claude_line("huge", 3)
+    huge["message"]["usage"]["input_tokens"] = 10**400
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [huge])
+    far = {
+        "role": "assistant",
+        "modelID": "m",
+        "providerID": "p",
+        "time": {"created": 10**17},
+        "tokens": {"input": 1, "output": 1},
+    }
+    _opencode_db(tmp_path / ".local" / "share" / "opencode" / "opencode.db", [("a", "s", 10**17, far)])
+    for days in (1, 7):
+        [bucket] = _report(tmp_path, days=days)["buckets"]
+        assert bucket["totals"]["uncached_input_tokens"] == 0
+        assert bucket["totals"]["output_tokens"] == 3
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+@pytest.mark.parametrize("locked", [".local/share/opencode", ".local/share", ".claude"])
+def test_an_unreadable_folder_does_not_stop_the_report(tmp_path: Path, locked: str) -> None:
+    """A folder with no read permission loses only its own CLI."""
+    _write_jsonl(
+        tmp_path / ".codex" / "sessions" / "r.jsonl",
+        _codex_lines(
+            ("2026-03-10T09:01:00Z", _counts(100, 40, 10), _counts(100, 40, 10)),
+        ),
+    )
+    (tmp_path / ".local" / "share" / "opencode").mkdir(parents=True)
+    (tmp_path / ".claude" / "projects").mkdir(parents=True)
+    folder = tmp_path / locked
+    folder.chmod(0)
+    try:
+        report = _report(tmp_path)
+    finally:
+        folder.chmod(0o700)
+    assert [bucket["provider"] for bucket in report["buckets"]] == ["codex"]
+    if locked.endswith("opencode"):
+        opencode = next(source for source in report["sources"] if source["provider"] == "opencode")
+        assert opencode["malformed_records"] == 1

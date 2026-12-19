@@ -36,8 +36,9 @@ function timeZone(): string {
  *
  * A cold read scans every log of the period and can take many seconds, so
  * the hook reads only on mount, on a period change and on refresh, and keeps
- * the last report on screen while the next one loads. Hosted builds never
- * call the route.
+ * the last report on screen while the next one loads. A failed read keeps the
+ * report only when it covers the picked period. Hosted builds never call the
+ * route.
  */
 export function useCliTokenUsage(): {
   report: TokenReport | null;
@@ -78,7 +79,10 @@ export function useCliTokenUsage(): {
         setFailed(false);
       })
       .catch(() => {
-        if (current) setFailed(true);
+        if (!current) return;
+        setFailed(true);
+        // A report of another period must not stand under the picked one.
+        setReport((held) => (held?.days === days ? held : null));
       })
       .finally(() => {
         if (current) setLoading(false);

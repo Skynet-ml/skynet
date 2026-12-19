@@ -15,7 +15,8 @@ import type { CliProvider } from "@/shared/lib/cli-providers";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { resetLogoutsForTests } from "../lib/logout-store";
 import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
-import type { TokenReport } from "../lib/token-usage";
+import { providerUsage, type TokenReport } from "../lib/token-usage";
+import { useCliTokenUsage } from "../hooks/use-cli-token-usage";
 import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
   SIGN_IN_POLL_MS,
@@ -621,6 +622,48 @@ const inDom = async (
     }
   }
 };
+
+void describe("useCliTokenUsage", () => {
+  void it("drops a report of another period when the new period fails, and keeps it when a refresh fails", async () => {
+    const realFetch = globalThis.fetch;
+    let status = 200;
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(tokenReport), { status }));
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
+        const Probe = () => {
+          const { report: held, failed, setDays, refresh } = useCliTokenUsage();
+          return (
+            <>
+              <p>{`${held?.days ?? "none"} ${failed ? "failed" : "ok"}`}</p>
+              <button onClick={refresh}>{"refresh"}</button>
+              <button onClick={() => setDays(30)}>30</button>
+            </>
+          );
+        };
+        const text = () => container.querySelector("p")?.textContent;
+        await mount(<Probe />);
+        assert.equal(text(), "7 ok");
+        status = 400;
+        await click("refresh");
+        assert.equal(text(), "7 failed");
+        await click("30");
+        assert.equal(text(), "none failed");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
+void describe("providerUsage", () => {
+  void it("gives the share of tokens with no price, not of records", () => {
+    const priced = bucket("claude", "claude-opus", "2026-11-03", 1, 90);
+    const free = { ...bucket("claude", "new-model", "2026-11-03", 0, 290), unpriced_records: 1, unpriced_tokens: 300 };
+    const usage = providerUsage({ ...tokenReport, buckets: [priced, free] }, "claude");
+    assert.equal(usage?.unpricedShare, 0.75);
+  });
+});
 
 void describe("Sign out", () => {
   void it("signs out at once, with no dialog, and names the terminal command when it fails", async () => {

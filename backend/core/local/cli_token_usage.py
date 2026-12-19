@@ -35,7 +35,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cli_token_pricing as pricing
@@ -91,6 +91,16 @@ class UsageRecord:
         return self.uncached + self.cached + self.cache_creation + self.output
 
 
+class _Channels(TypedDict):
+    """Token counts by channel, with the field names of ``UsageRecord``."""
+
+    uncached: int
+    cached: int
+    cache_creation: int
+    output: int
+    reasoning: int
+
+
 @dataclass
 class _FileScan:
     """The records and malformed-record count parsed from one file."""
@@ -119,9 +129,8 @@ def _tokens(value: Any) -> int:
     Returns:
         The count.
     """
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value <= 0:
-        return 0
-    return int(value)
+    number = _finite(value)
+    return int(value) if number is not None and number > 0 else 0
 
 
 def _text(value: Any) -> str:
@@ -157,9 +166,14 @@ def _finite(value: Any) -> float | None:
     Returns:
         The number as a float.
     """
-    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        # JSON allows integers too large for a float; one bad line must not stop the scan.
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _parse_ts(value: Any) -> int | None:
@@ -185,7 +199,7 @@ def _parse_ts(value: Any) -> int | None:
 # Claude Code
 
 
-def _claude_usage(usage: dict[str, Any]) -> dict[str, int]:
+def _claude_usage(usage: dict[str, Any]) -> _Channels:
     """Map a Claude ``usage`` object to token channels.
 
     Args:
@@ -315,10 +329,10 @@ def _valid_codex(usage: dict[str, Any]) -> dict[str, int] | None:
     """
     counts: dict[str, int] = {}
     for key in _CODEX_FIELDS:
-        value = usage.get(key)
-        if not _is_number(value) or not math.isfinite(value) or value < 0 or int(value) != value:
+        number = _finite(usage.get(key))
+        if number is None or number < 0 or int(number) != number:
             return None
-        counts[key] = int(value)
+        counts[key] = int(number)
     if counts["cached_input_tokens"] + counts["cache_write_input_tokens"] > counts["input_tokens"]:
         return None
     if counts["reasoning_output_tokens"] > counts["output_tokens"]:
@@ -836,7 +850,7 @@ def _parse_grok(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageReco
     timestamp = int(stamp)
     session, prompt = _text(params.get("sessionId")), _text(update.get("prompt_id"))
 
-    def totals(source: dict[str, Any]) -> dict[str, int]:
+    def totals(source: dict[str, Any]) -> _Channels:
         """Map a Grok usage object to token channels.
 
         Args:
@@ -1115,6 +1129,21 @@ def _read_jsonl(
     return _FileScan(records, int(state.get("malformed", 0)))
 
 
+def _is_dir(path: Path) -> bool:
+    """Return whether ``path`` is a folder; one whose parent cannot be read counts as missing.
+
+    Args:
+        path: The path.
+
+    Returns:
+        Whether it is a folder.
+    """
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def _walk(root: Path, accept: Callable[[str], bool], since_ms: int) -> Iterable[tuple[Path, os.stat_result]]:
     """List files under ``root`` that ``accept`` admits and that changed since ``since_ms``.
 
@@ -1250,7 +1279,7 @@ def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, sinc
     accept, markers, parse = _JSONL_FORMATS[provider]
     source = _SourceScan(provider)
     for root in _transcript_roots(provider, env, home):
-        if not root.is_dir():
+        if not _is_dir(root):
             continue
         source.found = True
         for path, stat in _walk(root, accept, since_ms):
@@ -1307,14 +1336,16 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
     """
     source = _SourceScan("opencode")
     for root in _opencode_roots(env, home):
-        if not root.is_dir():
+        if not _is_dir(root):
             continue
         source.found = True
         seen: set[str] = set()
-        names = sorted(
-            (child.name for child in root.iterdir() if _OPENCODE_DB.match(child.name)),
-            key=lambda name: name != "opencode.db",
-        )
+        try:
+            children = [child.name for child in root.iterdir()]
+        except OSError:
+            source.malformed += 1
+            continue
+        names = sorted(filter(_OPENCODE_DB.match, children), key=lambda name: name != "opencode.db")
         for name in names:
             path = root / name
             stamps = []
@@ -1330,7 +1361,7 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
             source.records.extend(scan.records)
             seen.update(record.dedupe_key or "" for record in scan.records)
         legacy = root / "storage" / "message"
-        if not legacy.is_dir():
+        if not _is_dir(legacy):
             continue
         for path, stat in _walk(legacy, lambda name: name.endswith(".json"), since_ms):
             if f"opencode:{path.stem}" in seen:
@@ -1558,7 +1589,7 @@ def aggregate(
     zone = _zone(time_zone)
     hourly = days == 1
     today = datetime.fromtimestamp(now_ms / 1000, zone).date()
-    since_ms = (now_ms - 24 * _HOUR_MS) // 60_000 * 60_000
+    since_ms = now_ms - 24 * _HOUR_MS
     since_day = datetime.fromtimestamp(since_ms / 1000, zone).date() if hourly else today - timedelta(days=days - 1)
     buckets: dict[tuple[str, str | None, str, str], _Bucket] = {}
     keyed: dict[tuple[str, str], list[Any]] = {}
@@ -1572,11 +1603,14 @@ def aggregate(
         Returns:
             The key.
         """
-        day = datetime.fromtimestamp(record.timestamp_ms / 1000, zone).date()
+        try:
+            day = datetime.fromtimestamp(record.timestamp_ms / 1000, zone).date()
+        except (OverflowError, ValueError, OSError):
+            return None
         if hourly:
             if not since_ms <= record.timestamp_ms <= now_ms:
                 return None
-            index = (record.timestamp_ms - since_ms) // _HOUR_MS
+            index = min(23, (record.timestamp_ms - since_ms) // _HOUR_MS)
             return (day.isoformat(), _iso(since_ms + index * _HOUR_MS), record.provider, record.model)
         if not since_day <= day <= today:
             return None
