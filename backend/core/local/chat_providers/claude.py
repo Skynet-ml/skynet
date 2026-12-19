@@ -116,9 +116,15 @@ _TAIL_FIND_ATTEMPTS = 40
 _TAIL_MAX_BYTES = 256 * 1024
 # How long a finished turn waits for the ``get_context_usage`` answer (SKY-1334).
 _CONTEXT_USAGE_WAIT_SECONDS = 3.0
-# The CLI binaries that let one ``get_context_usage`` wait run out. A CLI version that does not answer never
-# will, and each cold start is a new session object, so the provider remembers it by binary (SKY-1334).
+# The CLI binaries that let :data:`_CONTEXT_TIMEOUTS_TO_SILENCE` ``get_context_usage`` waits in a row run out.
+# A CLI version that does not answer never will, and each cold start is a new session object, so the
+# provider remembers it by binary (SKY-1334). One slow answer on a busy machine does not silence it.
+_CONTEXT_TIMEOUTS_TO_SILENCE = 2
 _silent_context_binaries: set[str] = set()
+# The waits in a row that ran out, by binary.
+_context_timeouts: dict[str, int] = {}
+# The timed-out request ids, with their binary: a late answer to one shows the CLI does answer.
+_late_context_requests: dict[str, str] = {}
 # Claude Code's context categories that match Skynet's row ids; any other
 # category keeps its own snake_case name.
 _CONTEXT_ROW_IDS = {
@@ -1158,6 +1164,34 @@ async def _take_spare(key: tuple[Any, ...]) -> _Spare | None:
     return None
 
 
+def _note_context_answer(binary: str | None, request_id: object) -> None:
+    """Clear a binary's timeouts when the CLI answers ``get_context_usage``, also too late (SKY-1334).
+
+    Args:
+        binary: The binary of the session that read the answer.
+        request_id: The answer's request id.
+    """
+    late = _late_context_requests.pop(request_id, None) if isinstance(request_id, str) else None
+    for name in {binary, late} - {None}:
+        _context_timeouts.pop(name, None)
+        _silent_context_binaries.discard(name)
+
+
+def _note_context_timeout(binary: str | None, request_id: str) -> None:
+    """Count a ``get_context_usage`` wait that ran out, and silence the binary after enough in a row.
+
+    Args:
+        binary: The CLI binary the session runs.
+        request_id: The request that got no answer in time.
+    """
+    if binary is None:
+        return
+    _late_context_requests[request_id] = binary
+    _context_timeouts[binary] = _context_timeouts.get(binary, 0) + 1
+    if _context_timeouts[binary] >= _CONTEXT_TIMEOUTS_TO_SILENCE:
+        _silent_context_binaries.add(binary)
+
+
 def _is_idle_output(line: bytes) -> bool:
     """Tell whether a stdout line is one that an idle kept CLI writes between turns.
 
@@ -1763,7 +1797,7 @@ class ClaudeCodeSession:
         The question goes out after the result, not during the stream, so it
         never delays a reply. The answer comes with the title and suggestion
         lines, so no line of a later turn is read here. A CLI binary that let
-        one wait run out is not asked again, so it costs the wait only once.
+        two waits in a row run out is not asked again, until it answers late.
         """
         proc = self._proc
         if self._binary in _silent_context_binaries or proc is None or proc.stdin is None or proc.stdin.is_closing():
@@ -1789,6 +1823,9 @@ class ClaudeCodeSession:
             and rows, or nothing when the answer has no total.
         """
         body = record.get("response")
+        if isinstance(body, dict) and body.get("request_id") in _late_context_requests:
+            _note_context_answer(self._binary, body.get("request_id"))
+            return []
         if (
             self._context_request is None
             or not isinstance(body, dict)
@@ -1796,6 +1833,7 @@ class ClaudeCodeSession:
         ):
             return []
         self._context_request = None
+        _note_context_answer(self._binary, None)
         answer = body.get("response")
         if body.get("subtype") != "success" or not isinstance(answer, dict):
             return []
@@ -1980,9 +2018,8 @@ class ClaudeCodeSession:
                 if self._title_request is not None and self._title_deadline <= now:
                     self._title_request = None
                 if self._context_request is not None and self._context_deadline <= now:
+                    _note_context_timeout(self._binary, self._context_request)
                     self._context_request = None
-                    if self._binary is not None:
-                        _silent_context_binaries.add(self._binary)
                 continue
             line = await self._read_line(remaining)
             if line is None:
@@ -2174,6 +2211,10 @@ class ClaudeCodeSession:
             return await self._control_request(record)
         if kind == "control_response":
             self._usage_response(record)
+            body = record.get("response")
+            if isinstance(body, dict):
+                # A late context answer can come in the next turn's stream.
+                _note_context_answer(None, body.get("request_id"))
             return self._title_response(record)
         if kind == "control_cancel_request":
             self._pending.pop(str(record.get("request_id")), None)

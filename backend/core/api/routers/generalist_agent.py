@@ -40,11 +40,12 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
-from ...constants import TOKEN_SOURCE_MANAGED
+from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...local.chat_providers.base import LEGACY_TRUST_MODES
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
@@ -124,6 +125,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
+from .billing import _byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -2096,6 +2098,55 @@ def _max_output_tokens(model_name: str) -> int | None:
     return entry.max_output_tokens if entry and entry.max_output_tokens else None
 
 
+def _byok_user_entry(engine: Any, username: str, model_name: str) -> Any:
+    """Find a model in the user's narrowed BYOK catalog, the one the billing route lists.
+
+    That catalog puts the vendor listing's window on each model; the static
+    BYOK table has none for a model that LiteLLM's registry does not size
+    (SKY-1334). It is cached for each user, so a turn probes the vendor only
+    when the billing route's cache would too.
+
+    Args:
+        engine: The database engine of the key vault, or ``None``.
+        username: The caller, whose verified keys narrow the catalog.
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog entry, or ``None`` when the catalog does not list the
+        model or cannot be read.
+    """
+    if engine is None:
+        return None
+    try:
+        catalog = _byok_catalog_for_user(ProviderKeyVault(engine=engine), username)
+    except Exception:
+        # The window only sizes the meter and compaction; the static table stands in.
+        logger.warning("Could not read the BYOK catalog of %s", username, exc_info=True)
+        return None
+    return next((m for m in catalog.models if m.value == model_name), None)
+
+
+def _turn_limits(engine: Any, username: str, model_config: ModelConfig) -> tuple[int | None, int | None]:
+    """Read the context window and output limit of a turn's model.
+
+    A BYOK turn takes them from the user's narrowed BYOK catalog first, then
+    from the static catalogs; other turns read the static catalogs only.
+
+    Args:
+        engine: The database engine of the key vault, or ``None``.
+        username: The caller.
+        model_config: The turn's routed model config.
+
+    Returns:
+        ``(window, max_output)``; each is ``None`` when unknown.
+    """
+    name = model_config.name
+    entry = _byok_user_entry(engine, username, name) if model_config.token_source == TOKEN_SOURCE_BYOK else None
+    window = entry.max_input_tokens if entry and entry.max_input_tokens else _context_window(name)
+    max_output = entry.max_output_tokens if entry and entry.max_output_tokens else _max_output_tokens(name)
+    return window, max_output
+
+
 def _summary_key(summary: str | None) -> str | None:
     """Fingerprint the chat's compaction summary, so a new summary forces a new context measure.
 
@@ -2455,6 +2506,7 @@ async def _compaction_events(
     previous_summary: str | None,
     instructions: str | None,
     window: int | None,
+    compact_window: int,
     tokens_before: int,
     kept_history: list[dict[str, Any]],
     user_message: str,
@@ -2476,7 +2528,10 @@ async def _compaction_events(
         turns: The chat turns to summarize, oldest first.
         previous_summary: The summary from the chat's latest compaction, if any.
         instructions: What the summary should focus on, if anything.
-        window: The model's context window, or ``None`` when unknown.
+        window: The model's context window, or ``None`` when unknown; only the
+            entry's ``context_window`` shows it.
+        compact_window: The window that the turn's clearing and compaction use:
+            ``window``, or ``DEFAULT_CONTEXT_WINDOW`` when it is unknown.
         tokens_before: The estimated prompt tokens before the compaction, after
             old tool results are cleared, as the next turn would send them.
         kept_history: The history entries that stay after the cut, with their
@@ -2530,7 +2585,7 @@ async def _compaction_events(
             [turn.model_dump() for turn in turns],
             previous_summary=previous_summary,
             instructions=instructions,
-            window=window,
+            window=compact_window,
         )
     except asyncio.CancelledError:
         if lm is not None:
@@ -2552,7 +2607,7 @@ async def _compaction_events(
         # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
         "tokens_after": compaction.context_tokens(
             compaction.clear_tool_results(
-                kept_history, user_message, summary, window, overhead=overhead, max_output=max_output
+                kept_history, user_message, summary, compact_window, overhead=overhead, max_output=max_output
             ),
             user_message,
             summary,
@@ -2887,8 +2942,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             model_config = await _turn_model_config(
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
-            window = await asyncio.to_thread(_context_window, model_config.name)
-            max_output = await asyncio.to_thread(_max_output_tokens, model_config.name)
+            window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (
@@ -3073,6 +3127,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             previous_summary=summary,
                             instructions=None,
                             window=window,
+                            compact_window=compact_window,
                             tokens_before=tokens,
                             kept_history=full_history[cut:],
                             user_message=req.user_message,
@@ -3295,8 +3350,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await _turn_model_config(
             current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
         )
-        window = await asyncio.to_thread(_context_window, model_config.name)
-        max_output = await asyncio.to_thread(_max_output_tokens, model_config.name)
+        window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
         usage_sink: list = []
 
         async def _source() -> AsyncIterator[dict[str, Any]]:
@@ -3316,7 +3370,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             # The same overhead as the automatic check, so the notice matches the context meter (SKY-1334).
             overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
             history = history_for_agent(req.chat_history)
-            cut = compaction.manual_cut(history, compaction.keep_tokens(window or compaction.DEFAULT_CONTEXT_WINDOW))
+            # As in the turn: a model with no known window compacts at the default window (SKY-1334).
+            compact_window = window or compaction.DEFAULT_CONTEXT_WINDOW
+            cut = compaction.manual_cut(history, compaction.keep_tokens(compact_window))
             if cut == 0:
                 yield {"event": "error", "data": {"code": "nothing_to_compact"}}
                 return
@@ -3329,9 +3385,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     previous_summary=req.compaction_summary,
                     instructions=req.instructions,
                     window=window,
+                    compact_window=compact_window,
                     tokens_before=compaction.context_tokens(
                         compaction.clear_tool_results(
-                            history, "", req.compaction_summary, window, overhead=overhead, max_output=max_output
+                            history,
+                            "",
+                            req.compaction_summary,
+                            compact_window,
+                            overhead=overhead,
+                            max_output=max_output,
                         ),
                         "",
                         req.compaction_summary,

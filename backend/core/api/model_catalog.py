@@ -2086,8 +2086,9 @@ def get_byok_catalog() -> ModelCatalogResponse:
                 supports_thinking=bool(meta.get("supports_reasoning")),
                 supports_vision=bool(meta.get("supports_vision")),
                 available=True,
-                # LiteLLM's table is the fallback; narrow_models_to_served puts the vendor's window over it
-                # when the vendor's model API lists one (OpenAI does not) (SKY-1334).
+                # LiteLLM's table is the fallback. narrow_models_to_served puts the vendor's window over it
+                # in the user's narrowed BYOK catalog, which the chat turn reads first. OpenRouter, Anthropic,
+                # Gemini (inputTokenLimit) and Cohere list a window; OpenAI's model API does not (SKY-1334).
                 max_input_tokens=_meta_max_input_tokens(meta),
                 max_output_tokens=_meta_max_output_tokens(meta),
                 input_cost_per_token=_positive_cost(meta, "input_cost_per_token"),

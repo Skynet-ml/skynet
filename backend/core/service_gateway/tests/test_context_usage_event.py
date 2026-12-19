@@ -513,7 +513,7 @@ async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
 
 
 async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    """One unanswered ``get_context_usage`` costs its wait once; the CLI's later turns do not ask.
+    """Two unanswered ``get_context_usage`` waits in a row silence the CLI binary; one slow answer does not.
 
     Args:
         monkeypatch: Shortens the waits and replaces the session's process and writer.
@@ -546,13 +546,18 @@ async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monke
     monkeypatch.setattr(session, "_proc", proc)
     monkeypatch.setattr(session, "_send", send)
     monkeypatch.setattr(claude, "_silent_context_binaries", set())
+    monkeypatch.setattr(claude, "_context_timeouts", {})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
     session._keep_key = ("kept",)
     session._binary = "/fake/claude"
 
     await session._ask_context_usage()
     assert await session._read_after_result("Hi", False) == []
     await session._ask_context_usage()
-    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+    assert len(sent) == 2
+    assert await session._read_after_result("Hi", False) == []
+    await session._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"] * 2
     if session._reader is not None:
         session._reader.cancel()
 
@@ -562,14 +567,48 @@ async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monke
     monkeypatch.setattr(cold, "_send", send)
     cold._binary = "/fake/claude"
     await cold._ask_context_usage()
-    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+    assert len(sent) == 2
 
     other = claude.ClaudeCodeSession()
     monkeypatch.setattr(other, "_proc", proc)
     monkeypatch.setattr(other, "_send", send)
     other._binary = "/other/claude"
     await other._ask_context_usage()
-    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage", "get_context_usage"]
+    assert len(sent) == 3
+
+
+async def test_a_late_context_answer_takes_the_cli_off_the_silent_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An answer to a timed-out ``get_context_usage`` shows the CLI answers, so later turns ask again.
+
+    Args:
+        monkeypatch: Replaces the module's timeout records and the session's writer.
+    """
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude"})
+    monkeypatch.setattr(claude, "_context_timeouts", {"/fake/claude": 2})
+    monkeypatch.setattr(claude, "_late_context_requests", {"old-id": "/fake/claude"})
+    session = claude.ClaudeCodeSession()
+    proc: Any = type("Proc", (), {"stdin": type("Stdin", (), {"is_closing": lambda self: False})()})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    session._binary = "/fake/claude"
+
+    late = {"type": "control_response", "response": {"subtype": "success", "request_id": "old-id", "response": {}}}
+    assert await session._handle(late) == []
+    assert claude._silent_context_binaries == set()
+    assert claude._context_timeouts == {}
+    assert claude._late_context_requests == {}
+    await session._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
 
 
 class _Provider:

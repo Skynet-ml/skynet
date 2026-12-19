@@ -9,7 +9,9 @@ still reaches :func:`compact_threshold` are the older turns summarized and
 replaced by that summary, so a long chat keeps working. The threshold follows
 Claude Code's rule: the window minus the reply room (the model's output limit,
 at most :data:`OUTPUT_RESERVE_CAP`) and a fixed :data:`COMPACT_BUFFER_TOKENS`,
-but never below half the window. A model with no known window gets no threshold. The summary rules and prompt follow the
+but never below half the window. This module gives a model with no known
+window no threshold; the chat router passes :data:`DEFAULT_CONTEXT_WINDOW` for
+it instead, so it still compacts. The summary rules and prompt follow the
 Pi coding agent's compaction (docs/compaction.md of
 ``@earendil-works/pi-coding-agent``): keep about 20000 tokens of recent turns,
 cut only at a user turn, and fold the previous summary into the next one. A
@@ -54,9 +56,9 @@ KEEP_TOOL_RESULTS = 3
 # so a clear frees enough room for several turns before the next one.
 CLEAR_BATCH = 5
 KEEP_RECENT_TOKENS = 20000
-# Sizes a compaction that the user asks for when the catalog has no window for
-# the model, and trims a CLI replay before the CLI reports its window. The
-# automatic compaction never uses it: no window, no threshold.
+# The window that the chat router uses for a model with no known window: its
+# tool-result clearing, its automatic and manual compaction, and a CLI replay
+# before the CLI reports its window (SKY-1334).
 DEFAULT_CONTEXT_WINDOW = 128000
 # The system prompt and tool schemas of a chat with no measured split yet. The
 # router runs before the prompt and tools are built, so it cannot count them;

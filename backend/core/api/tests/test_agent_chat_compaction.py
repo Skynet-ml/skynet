@@ -482,6 +482,31 @@ def test_threshold_compaction_counts_tokens_as_the_context_meter_does(
     assert entry["tokens_after"] < entry["tokens_before"]
 
 
+def test_an_unknown_window_reports_tokens_after_as_the_next_turn_clears(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model with no known window reports ``tokens_after`` with the default window's clearing (SKY-1334)."""
+    chat = _long_chat(80) + _tool_chat(70)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: None)
+    full_history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "go on", "chat_history": chat, "wizard_state": {}, "trust_mode": "ask"},
+        headers=_auth(),
+    )
+
+    entry = dict(_events(resp.text))["compaction"]
+    assert entry["context_window"] is None
+    kept = full_history[entry["summarized_turns"] :]
+    overhead = compaction.UNMEASURED_OVERHEAD_TOKENS
+    default = compaction.DEFAULT_CONTEXT_WINDOW
+    cleared = compaction.clear_tool_results(kept, "go on", _SUMMARY, default, overhead=overhead)
+    assert cleared != kept
+    assert entry["tokens_after"] == compaction.context_tokens(cleared, "go on", _SUMMARY, overhead)
+
+
 def test_manual_compact_refuses_a_chat_with_nothing_to_summarize(compaction_env: dict[str, Any]) -> None:
     """One exchange has nothing older to fold, so no model call runs."""
     resp = compaction_env["client"].post(
@@ -1066,6 +1091,7 @@ async def test_stop_during_the_summary_meters_the_call_after_it_ends(monkeypatch
             previous_summary=None,
             instructions=None,
             window=60_000,
+            compact_window=60_000,
             tokens_before=1,
             kept_history=[],
             user_message="",
@@ -1184,6 +1210,7 @@ async def test_entry_is_saved_before_the_compaction_event(monkeypatch: pytest.Mo
         previous_summary=None,
         instructions=None,
         window=60_000,
+        compact_window=60_000,
         tokens_before=1,
         kept_history=[],
         user_message="",
@@ -1329,6 +1356,65 @@ def test_a_byok_model_that_the_managed_catalog_does_not_list_takes_the_byok_wind
     assert _REAL_MAX_OUTPUT_TOKENS("anthropic/claude-byok") == 64_000
     assert _REAL_CONTEXT_WINDOW("openai/gpt-test") == 60_000
     assert _REAL_CONTEXT_WINDOW("openai/my-local-llm") is None
+
+
+def test_a_byok_turn_takes_the_window_of_its_vendor_listing(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A BYOK turn reads the user's narrowed BYOK catalog, which carries the vendor listing's window (SKY-1334)."""
+    byok = ModelConfig(name="openai/gpt-test", token_source="byok", byok_provider="openrouter")
+    monkeypatch.setattr(agent_mod, "route_local_byok_model", lambda *_args, **_kwargs: byok)
+    # The static tables know no window for the model; only the user's vendor listing does.
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: None)
+    served = SimpleNamespace(
+        models=[SimpleNamespace(value="openai/gpt-test", max_input_tokens=60_000, max_output_tokens=4_096)]
+    )
+    asked: list[str] = []
+
+    def user_catalog(_vault: Any, username: str) -> Any:
+        """Return the user's narrowed BYOK catalog.
+
+        Args:
+            _vault: Unused.
+            username: The caller.
+
+        Returns:
+            A catalog whose entry has the vendor's window.
+        """
+        asked.append(username)
+        return served
+
+    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", user_catalog)
+    windows: list[int | None] = []
+
+    async def stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the window the agent gets and finish the turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            One ``done`` event.
+        """
+        windows.append(kwargs["context_window"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", stream)
+    chat = _long_chat(20)
+    full = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    tokens = compaction.context_tokens(full, "go on", None, compaction.UNMEASURED_OVERHEAD_TOKENS)
+    assert not compaction.should_compact(tokens, compaction.DEFAULT_CONTEXT_WINDOW)
+    assert compaction.should_compact(tokens, 60_000, 4_096)
+
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent", json=_turn(chat, message="go on"), headers=_auth()
+    )
+
+    events = dict(_events(resp.text))
+    assert events["compaction"]["context_window"] == 60_000
+    assert windows == [60_000]
+    assert asked
 
 
 @pytest.mark.parametrize("managed", [None, SimpleNamespace(models=[])], ids=["cold-catalog", "custom-endpoint"])
