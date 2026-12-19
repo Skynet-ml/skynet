@@ -2882,6 +2882,7 @@
   "shared.agent.ui_chart_drawing": "Будуємо діаграму…",
   "shared.agent.ui_chart_label": "Діаграма",
   "shared.agent.ui_chart_truncated": "Показано перші {shown} з {total} точок.",
+  "shared.agent.ui_chart_truncated_slices": "Показано {shown} найбільших секторів із {total}.",
   "shared.agent.ui_loading": "Завантаження",
   "shared.agent.copy": "Копіювати",
   "shared.agent.copy_code": "Скопіювати код",

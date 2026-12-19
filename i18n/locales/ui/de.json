@@ -2882,6 +2882,7 @@
   "shared.agent.ui_chart_drawing": "Diagramm wird gezeichnet…",
   "shared.agent.ui_chart_label": "Diagramm",
   "shared.agent.ui_chart_truncated": "Zeigt die ersten {shown} von {total} Punkten.",
+  "shared.agent.ui_chart_truncated_slices": "Zeigt die {shown} größten von {total} Segmenten.",
   "shared.agent.ui_loading": "Wird geladen",
   "shared.agent.copy": "Kopieren",
   "shared.agent.copy_code": "Code kopieren",

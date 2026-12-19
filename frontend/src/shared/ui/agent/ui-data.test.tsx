@@ -117,8 +117,26 @@ void describe("chartModel", () => {
     const model = chartModel(chart(`<pie-chart data={${JSON.stringify(rows)}}/>`));
     assert.equal(model?.kind === "pie" && model.slices.length, MAX_SLICES);
     assert.equal(model?.total, 20);
+    // The largest slices stay, in the order of the data.
+    assert.deepEqual(
+      model?.kind === "pie" && model.slices.map((slice) => slice.name),
+      Array.from({ length: MAX_SLICES }, (_, i) => `m${i + 20 - MAX_SLICES}`),
+    );
     const colors = Array.from({ length: MAX_SLICES }, (_, i) => chartColor(i));
     assert.equal(new Set(colors).size, MAX_SLICES);
+  });
+
+  void it("keeps a positive slice that follows more than the limit of zero slices", () => {
+    const rows = [
+      ...Array.from({ length: MAX_SLICES }, (_, i) => ({ m: `z${i}`, v: 0 })),
+      { m: "big", v: 5 },
+    ];
+    const model = chartModel(chart(`<pie-chart data={${JSON.stringify(rows)}}/>`));
+    assert.equal(model?.kind, "pie");
+    if (model?.kind !== "pie") return;
+    assert.equal(model.slices.length, MAX_SLICES);
+    assert.deepEqual(model.slices.at(-1), { name: "big", value: 5 });
+    assert.equal(model.total, MAX_SLICES + 1);
   });
 
   void it("rejects a series that names no key of any row, prototype names included", () => {
@@ -131,6 +149,17 @@ void describe("chartModel", () => {
     const model = chartModel(chart(`<chart type="line" data={${JSON.stringify(rows)}}/>`));
     assert.equal(model?.kind === "cartesian" && model.rows.length, 250);
     assert.equal(model?.total, 300);
+  });
+
+  void it("cuts to the first rows of the data before it sorts numeric x values", () => {
+    // The x values fall, so the first 250 rows hold x from 299 down to 50.
+    const rows = Array.from({ length: 300 }, (_, i) => ({ t: 299 - i, a: 1, b: 2 }));
+    const model = chartModel(chart(`<chart type="line" data={${JSON.stringify(rows)}}/>`));
+    assert.equal(model?.kind, "cartesian");
+    if (model?.kind !== "cartesian") return;
+    assert.equal(model.rows.length, 250);
+    assert.equal(model.rows[0]!.x, 50);
+    assert.equal(model.rows.at(-1)!.x, 299);
   });
 
   void it("reads a pie chart and rejects negative or all-zero slices", () => {
@@ -170,6 +199,20 @@ void describe("chartPending", () => {
     assert.equal(chartPending(`<card><text>see <chart</text><text>more`), false);
     assert.equal(chartPending(`<card><chart data={[]}/><text>a <chart</text>`), false);
   });
+
+  void it("finds a chart tag that streams past the first parse window", () => {
+    const data = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ m: `m${i}`, v: i })));
+    assert.equal(chartPending(`<card><chart data={${data.slice(0, -1)}`), true);
+    assert.equal(chartPending(`<card><chart data={${data}}/>`), false);
+  });
+
+  void it("reads a long run of '<chart' that starts no tag in linear time", () => {
+    const source = "<chart</".repeat(32_768);
+    const start = performance.now();
+    assert.equal(chartPending(source), false);
+    // The old scan took minutes here; the bound is loose for a loaded machine.
+    assert.ok(performance.now() - start < 500, `${performance.now() - start} ms`);
+  });
 });
 
 void describe("UiChart", () => {
@@ -178,7 +221,10 @@ void describe("UiChart", () => {
     // Only the plot is an image, so the legend buttons stay in the a11y tree.
     assert.doesNotMatch(html, /<figure[^>]*role=/);
     assert.match(html, /<div dir="ltr" style="height:240px" role="img" aria-label="Runs"/);
-    assert.match(html, /role="img"[^>]*><div class="recharts-responsive-container[^]*?<\/div><\/div><div class="flex flex-wrap[^"]*"><button/);
+    assert.match(
+      html,
+      /role="img"[^>]*><div class="recharts-responsive-container[^]*?<\/div><\/div><div class="flex flex-wrap[^"]*"><button/,
+    );
     assert.match(html, /recharts-responsive-container/);
     assert.match(html, /aria-pressed="true"[^>]*>.*runs.*aria-pressed="true"[^>]*>.*wins/);
     assert.match(html, /var\(--ui-chart-1\)/);
@@ -216,7 +262,7 @@ void describe("UiChart", () => {
     );
     const slices = Array.from({ length: 20 }, (_, i) => ({ m: `m${i}`, v: 1 }));
     const pie = render(`<pie-chart data={${JSON.stringify(slices)}}/>`);
-    assert.match(pie, /Shows the first 12 of 20 points\./);
+    assert.match(pie, /Shows the 12 largest of 20 slices\./);
     assert.equal(pie.match(/aria-pressed/g)?.length, 12);
   });
 
@@ -285,6 +331,13 @@ void describe("UiChart in a browser", () => {
       ),
     );
     assert.equal(container.querySelectorAll(".recharts-line").length, 2);
+    // The plot is one image: nothing inside it takes the keyboard focus. The check runs after
+    // the unmount, as a failed assert before it leaves the chart's timers alive and hangs.
+    const plot = container.querySelector('[role="img"]')!;
+    const hasSvg = plot.querySelector("svg") !== null;
+    const focusable =
+      plot.querySelector('[tabindex]:not([tabindex="-1"]), [role="application"]')?.outerHTML ??
+      null;
     const runs = container.querySelector("button")!;
     await React.act(async () =>
       runs.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })),
@@ -297,5 +350,7 @@ void describe("UiChart in a browser", () => {
     assert.equal(container.querySelectorAll(".recharts-line").length, 2);
     await React.act(async () => root.unmount());
     dom.window.close();
+    assert.ok(hasSvg);
+    assert.equal(focusable, null);
   });
 });

@@ -2882,6 +2882,7 @@
   "shared.agent.ui_chart_drawing": "Grafik çiziliyor…",
   "shared.agent.ui_chart_label": "Grafik",
   "shared.agent.ui_chart_truncated": "{total} noktanın ilk {shown} tanesi gösteriliyor.",
+  "shared.agent.ui_chart_truncated_slices": "{total} dilimin en büyük {shown} tanesi gösteriliyor.",
   "shared.agent.ui_loading": "Yükleniyor",
   "shared.agent.copy": "Kopyala",
   "shared.agent.copy_code": "Kodu kopyala",

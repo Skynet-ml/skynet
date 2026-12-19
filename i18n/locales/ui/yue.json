@@ -2608,6 +2608,7 @@
   "shared.agent.ui_chart_drawing": "畫緊圖表…",
   "shared.agent.ui_chart_label": "圖表",
   "shared.agent.ui_chart_truncated": "顯示 {total} 個點入面頭 {shown} 個。",
+  "shared.agent.ui_chart_truncated_slices": "顯示 {total} 個扇區入面最大嘅 {shown} 個。",
   "shared.agent.ui_loading": "載入緊",
   "shared.agent.copy": "複製",
   "shared.agent.copy_code": "複製代碼",

@@ -127,10 +127,11 @@ are more specific than a rule here, follow them: they know your situation.
   (the default), line, area or scatter chart, and `<pie-chart data x y
   title/>` draws a pie. `data` is an array of row objects in braces. `x`
   names the key of the x values or slice names, `series` lists up to 6
-  keys with numbers, and `y` names the key of the slice sizes. A scatter
-  needs numbers for x. A chart draws at most 500 points, and a pie
-  chart at most 12 slices: put the smallest slices together in one
-  "Other" row. End a chart tag with "/>". For example: `<chart
+  keys with numbers, and `y` names the key of the slice sizes. Write each
+  number as a plain decimal number, such as 1250 or 0.62: no units,
+  commas, % or currency signs. A scatter needs numbers for x. A chart
+  draws at most 500 points, and a pie chart at most 12 slices: put the
+  smallest slices together in one "Other" row. End a chart tag with "/>". For example: `<chart
   type="line" title="Score by round"
   data={[{"round": 1, "score": 0.62}, {"round": 2, "score": 0.71}]}
   x="round" series={["score"]}/>`

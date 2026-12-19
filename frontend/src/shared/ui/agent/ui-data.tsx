@@ -38,7 +38,8 @@ export type ChartType = (typeof CHART_TYPES)[number];
 export const MAX_SERIES = 6;
 // One chart draws at most this many points; past it, the first rows draw with a note.
 export const MAX_POINTS = 500;
-// A pie draws at most this many slices, so each slice keeps a colour of its own.
+// A pie draws at most this many slices, so each slice keeps a colour of its own; past it,
+// the largest slices draw with a note.
 export const MAX_SLICES = 12;
 
 /** A cartesian chart, ready to draw: rows use the internal keys `x` and `s0`..`s5`. */
@@ -135,8 +136,18 @@ export function chartModel(node: UiElement): ChartModel | null {
       if (name === undefined || typeof value !== "number" || value < 0) return null;
       slices.push({ name, value });
     }
-    if (!slices.some((slice) => slice.value > 0)) return null;
-    return { kind: "pie", title, slices: slices.slice(0, MAX_SLICES), total: slices.length };
+    // Keep the largest slices, in the order of the data, so a cut never drops the slices
+    // that hold the most of the pie.
+    const kept = new Set(
+      slices
+        .map((slice, i) => ({ value: slice.value, i }))
+        .sort((a, b) => b.value - a.value || a.i - b.i)
+        .slice(0, MAX_SLICES)
+        .map(({ i }) => i),
+    );
+    const shownSlices = slices.filter((_, i) => kept.has(i));
+    if (!shownSlices.some((slice) => slice.value > 0)) return null;
+    return { kind: "pie", title, slices: shownSlices, total: slices.length };
   }
   const type = str(props.type)?.toLowerCase();
   if (!CHART_TYPES.includes(type as ChartType)) return null;
@@ -169,12 +180,13 @@ export function chartModel(node: UiElement): ChartModel | null {
   }
   const numericX = out.every((row) => typeof numberCell(row.x) === "number");
   if (type === "scatter" && !numericX) return null;
-  if (numericX && type !== "bar") {
-    for (const row of out) row.x = Number(row.x);
-    // A line drawn over a number axis joins its points in x order.
-    out.sort((a, b) => (a.x as number) - (b.x as number));
-  }
+  // Cut before the sort, so the note's "first" rows are the first rows of the data.
   const shown = out.slice(0, Math.floor(MAX_POINTS / names.length));
+  if (numericX && type !== "bar") {
+    for (const row of shown) row.x = Number(row.x);
+    // A line drawn over a number axis joins its points in x order.
+    shown.sort((a, b) => (a.x as number) - (b.x as number));
+  }
   return {
     kind: "cartesian",
     type: type as ChartType,
@@ -258,10 +270,19 @@ const CHART_START = /<(?:pie-)?chart(?![\w-])/gi;
 export function chartPending(source: string): boolean {
   const starts = [...source.matchAll(CHART_START)].map((m) => m.index);
   for (const at of starts.reverse()) {
-    const { nodes, diagnostics } = parseUiSource(source.slice(at));
-    if (diagnostics.some((d) => d.code === "unterminated_tag" && d.at === 0)) return true;
-    // A complete chart tag ends the search: an earlier tag cannot run past it.
-    if (nodes[0]?.kind === "element") return false;
+    // Parse a window that doubles until it holds the whole first tag. A parse of the whole
+    // tail at each start is quadratic: a long run of "<chart</" took seconds per render.
+    for (let size = 64; ; size *= 2) {
+      const end = at + size;
+      const { nodes, diagnostics } = parseUiSource(source.slice(at, end));
+      if (diagnostics.some((d) => d.code === "unterminated_tag" && d.at === 0)) {
+        if (end >= source.length) return true;
+        continue;
+      }
+      // A complete chart tag ends the search: an earlier tag cannot run past it.
+      if (nodes[0]?.kind === "element") return false;
+      break;
+    }
   }
   return false;
 }
@@ -345,7 +366,7 @@ function ChartView({ model }: { model: ChartModel }) {
       if (!next.delete(i)) next.add(i);
       return next;
     });
-  // The note counts points: a row draws one point in each series.
+  // The note counts points: a row draws one point in each series. A pie counts slices.
   const [shown, total] =
     model.kind === "pie"
       ? [model.slices.length, model.total]
@@ -368,7 +389,9 @@ function ChartView({ model }: { model: ChartModel }) {
       >
         <ResponsiveContainer width="100%" height="100%">
           {model.kind === "pie" ? (
-            <PieChart>
+            // recharts' accessibility layer adds a focusable role="application" inside our
+            // role="img", whose children the a11y tree hides; the legend buttons do the work.
+            <PieChart accessibilityLayer={false}>
               <Tooltip content={<UiTooltip />} />
               <Pie
                 data={model.slices
@@ -390,7 +413,11 @@ function ChartView({ model }: { model: ChartModel }) {
               </Pie>
             </PieChart>
           ) : (
-            <ComposedChart data={model.rows} margin={{ top: 8, right: 12, left: 0, bottom: 8 }}>
+            <ComposedChart
+              data={model.rows}
+              margin={{ top: 8, right: 12, left: 0, bottom: 8 }}
+              accessibilityLayer={false}
+            >
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis
                 dataKey="x"
@@ -434,10 +461,15 @@ function ChartView({ model }: { model: ChartModel }) {
       />
       {total > shown && (
         <p dir="auto" className="m-0 text-xs text-muted-foreground">
-          {formatMsg("shared.agent.ui_chart_truncated", {
-            shown: String(shown),
-            total: String(total),
-          })}
+          {formatMsg(
+            model.kind === "pie"
+              ? "shared.agent.ui_chart_truncated_slices"
+              : "shared.agent.ui_chart_truncated",
+            {
+              shown: String(shown),
+              total: String(total),
+            },
+          )}
         </p>
       )}
     </figure>

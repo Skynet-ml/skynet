@@ -88,6 +88,13 @@ def test_meta_prompt_teaches_the_chart_tags() -> None:
         assert text in META_PROMPT
 
 
+def test_meta_prompt_asks_for_plain_decimal_chart_numbers() -> None:
+    """The chart section asks for plain decimal numbers, as the chart rejects other values."""
+    prompt = " ".join(META_PROMPT.split())
+    assert "Write each number as a plain decimal number, such as 1250 or 0.62" in prompt
+    assert "no units, commas, % or currency signs" in prompt
+
+
 def test_meta_prompt_offers_no_next_message_suggestions() -> None:
     """The composer's Tab suggestion is the only next-message suggestion in the chat."""
     assert "sends its label as the user's next message" not in META_PROMPT

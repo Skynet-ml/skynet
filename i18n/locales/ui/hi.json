@@ -2882,6 +2882,7 @@
   "shared.agent.ui_chart_drawing": "चार्ट बन रहा है…",
   "shared.agent.ui_chart_label": "चार्ट",
   "shared.agent.ui_chart_truncated": "{total} में से पहले {shown} बिंदु दिखाए गए हैं।",
+  "shared.agent.ui_chart_truncated_slices": "{total} में से सबसे बड़े {shown} खंड दिखाए गए हैं।",
   "shared.agent.ui_loading": "लोड हो रहा है",
   "shared.agent.copy": "कॉपी करें",
   "shared.agent.copy_code": "कोड कॉपी करें",
