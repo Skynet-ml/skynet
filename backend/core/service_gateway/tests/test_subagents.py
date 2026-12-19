@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 from types import SimpleNamespace
 from typing import Any, cast
@@ -796,6 +797,51 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     assert instructions.startswith(subagents._SubagentSig.instructions)
     assert "HOST SHELL: run commands in /work." in instructions
     assert "SKILLS: deploy, review." in instructions
+
+
+def _host_files_prompt(*, scratch: bool) -> str:
+    """Build the Mac host shell's files prompt as the turn builds it, with attached files.
+
+    Args:
+        scratch: Whether the chat works in its scratch folder.
+
+    Returns:
+        The files prompt.
+    """
+    return (
+        generalist.HOST_SHELL_PROMPT
+        + f"\n\n{generalist.SECRET_IMPORT_PROMPT}"
+        + (f"\n\n{generalist.SCRATCH_SHELL_PROMPT}" if scratch else "")
+        + "\n\nAttached files: the user's files are in /chat/attachments."
+    )
+
+
+@pytest.mark.parametrize("manage_secrets", [False, True])
+@pytest.mark.parametrize(
+    "files_prompt",
+    [
+        None,
+        generalist.FILE_TOOLS_PROMPT,
+        f"{generalist.FILE_TOOLS_PROMPT}\n\n{generalist.REPO_CHECKOUT_PROMPT}",
+        generalist.FOLDER_FILES_PROMPT,
+        _host_files_prompt(scratch=False),
+        _host_files_prompt(scratch=True),
+    ],
+    ids=["none", "attachments", "repo", "folder", "mac-folder", "mac-scratch"],
+)
+def test_subagent_notes_name_no_tool_it_lacks(files_prompt: str | None, manage_secrets: bool) -> None:
+    """A subagent's notes, in every mode, never tell it to call a parent-only tool."""
+    notes = generalist._subagent_notes(files_prompt, manage_secrets=manage_secrets)
+    notes += [generalist._CHAT_ENVIRONMENT_PROMPT, generalist.SCRATCH_PROMPT]
+    text = "\n\n".join(notes)
+
+    named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", text))
+
+    assert named == []
+    if manage_secrets:
+        assert "list_saved_secrets" in text
+    if files_prompt and generalist.SCRATCH_SHELL_PROMPT in files_prompt:
+        assert "say so in your report" in text
 
 
 def test_a_subagents_tools_do_not_split_the_parents_reasoning() -> None:

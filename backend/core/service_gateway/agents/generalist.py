@@ -4781,6 +4781,16 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset(
         SECRET_REQUEST_TOOL,
     }
 )
+# A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
+_SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
+    f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
+)
+# A subagent cannot ask the user for a secret, so its notes leave out request_secret.
+_SUBAGENT_SECRET_PROMPT = (
+    "Managing saved secrets: list_saved_secrets shows the names and hosts, never values. delete_saved_secret "
+    "removes one, and set_secret_hosts replaces the hosts a secret may go to. You cannot ask the user for a "
+    "secret: when the task needs one that is not saved, say so in your report."
+)
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
@@ -4823,6 +4833,22 @@ _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
 _HEADING_BREAK = "\n"
 _MAX_HEADING_WORDS = 8
+
+
+def _subagent_notes(files_prompt: str | None, *, manage_secrets: bool) -> list[str]:
+    """Build a subagent's first environment notes, which name none of SUBAGENT_EXCLUDED_TOOLS.
+
+    Args:
+        files_prompt: The parent's files prompt, before the folder request and secret notes.
+        manage_secrets: Whether the turn has the saved-secret tools.
+
+    Returns:
+        The notes.
+    """
+    notes = [files_prompt.replace(SCRATCH_SHELL_PROMPT, _SUBAGENT_SCRATCH_SHELL_PROMPT)] if files_prompt else []
+    if manage_secrets:
+        notes.append(_SUBAGENT_SECRET_PROMPT)
+    return notes
 
 
 def plan_tool(emit: Callable[[dict], None]) -> dspy.Tool:
@@ -5785,7 +5811,7 @@ async def _drive_generalist_agent(
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
         # A subagent gets no folder request tool, so it gets the files prompt without the request.
-        subagent_notes: list[str] = [files_prompt] if files_prompt else []
+        subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -5810,7 +5836,7 @@ async def _drive_generalist_agent(
             manage_tools.append(delete_artifacts_tool(ArtifactStore(feedback_target.engine), feedback_target.username))
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
-            subagent_notes.append(SECRET_MANAGE_PROMPT)
+        subagent_notes = _subagent_notes(subagent_files_prompt, manage_secrets=bool(manage_tools))
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
