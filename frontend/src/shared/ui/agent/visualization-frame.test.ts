@@ -1,0 +1,106 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  VISUALIZATION_MAX_HEIGHT,
+  VISUALIZATION_MESSAGE,
+  isVisualizationFragment,
+  readVisualizationMessage,
+  visualizationDocument,
+} from "./visualization-frame.ts";
+
+const THEME = { dark: false, background: "#fff", foreground: "#111" };
+
+test("isVisualizationFragment takes an HTML fragment and refuses an empty fence or a whole page", () => {
+  assert.equal(
+    isVisualizationFragment('<div id="c"></div><script>c.append(Plot.plot({}))</script>'),
+    true,
+  );
+  assert.equal(isVisualizationFragment("  \n "), false);
+  assert.equal(isVisualizationFragment("<!DOCTYPE html><p>x</p>"), false);
+  assert.equal(isVisualizationFragment("<html><body>x</body></html>"), false);
+  assert.equal(isVisualizationFragment("<BODY>x"), false);
+  assert.equal(isVisualizationFragment("x".repeat(200_001)), false);
+});
+
+test("visualizationDocument puts a strict CSP, the theme, the hook and the runtime before the fragment", () => {
+  const doc = visualizationDocument(
+    "<p>chart</p>",
+    ["var d3=1;", "var Plot=2;</script><b>"],
+    THEME,
+    "tok-1",
+  );
+  assert.match(
+    doc,
+    /Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline';/,
+  );
+  assert.doesNotMatch(doc, /connect-src|https?:/);
+  assert.match(doc, /--series-1:light-dark\(rgb\(51 156 255\), ?rgb\(131 195 255\)\)/);
+  assert.match(doc, /--background:#fff/);
+  assert.ok(doc.includes('"tok-1"'));
+  // A runtime script cannot end its own tag early.
+  assert.ok(doc.includes("var Plot=2;<\\/script><b>"));
+  assert.ok(doc.indexOf("var d3=1;") < doc.indexOf("var Plot=2;"));
+  assert.ok(doc.endsWith("<body><p>chart</p></body></html>"));
+});
+
+test("visualizationDocument with no token builds a standalone page with no hook", () => {
+  const doc = visualizationDocument("<p>chart</p>", [], THEME, null);
+  assert.doesNotMatch(doc, new RegExp(VISUALIZATION_MESSAGE));
+  assert.doesNotMatch(doc, /postMessage/);
+});
+
+test("readVisualizationMessage keeps only this frame's messages with this token", () => {
+  const frame = {};
+  const data = (extra: object) => ({ type: VISUALIZATION_MESSAGE, token: "t", ...extra });
+  assert.deepEqual(
+    readVisualizationMessage({ source: frame, data: data({ kind: "ready" }) }, frame, "t"),
+    {
+      kind: "ready",
+    },
+  );
+  assert.equal(
+    readVisualizationMessage({ source: {}, data: data({ kind: "ready" }) }, frame, "t"),
+    null,
+  );
+  assert.equal(
+    readVisualizationMessage({ source: frame, data: data({ kind: "ready" }) }, null, "t"),
+    null,
+  );
+  assert.equal(
+    readVisualizationMessage({ source: frame, data: data({ kind: "ready" }) }, frame, "other"),
+    null,
+  );
+  assert.equal(
+    readVisualizationMessage(
+      { source: frame, data: { type: "x", token: "t", kind: "ready" } },
+      frame,
+      "t",
+    ),
+    null,
+  );
+  assert.equal(readVisualizationMessage({ source: frame, data: "ready" }, frame, "t"), null);
+  assert.deepEqual(
+    readVisualizationMessage(
+      { source: frame, data: data({ kind: "error", message: "boom" }) },
+      frame,
+      "t",
+    ),
+    { kind: "error", message: "boom" },
+  );
+});
+
+test("readVisualizationMessage caps the height and rejects a height that is not a number", () => {
+  const frame = {};
+  const read = (height: unknown) =>
+    readVisualizationMessage(
+      { source: frame, data: { type: VISUALIZATION_MESSAGE, token: "t", kind: "height", height } },
+      frame,
+      "t",
+    );
+  assert.deepEqual(read(120.2), { kind: "height", height: 121 });
+  assert.deepEqual(read(1e9), { kind: "height", height: VISUALIZATION_MAX_HEIGHT });
+  assert.deepEqual(read(-5), { kind: "height", height: 0 });
+  assert.equal(read(Number.NaN), null);
+  assert.equal(read("400"), null);
+});

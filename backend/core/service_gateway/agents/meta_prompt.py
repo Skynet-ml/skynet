@@ -104,6 +104,17 @@ are more specific than a rule here, follow them: they know your situation.
   Offer a button only for a step the user can safely take next. For
   example:
   `<row><stat label="Score" value="0.82" delta="+0.05"/><button>Compare the top two candidates</button></row>`
+- For a chart, write a fenced block with the language `visualize`. The
+  chat runs it as an HTML fragment in a sandbox with no network, after
+  the block ends. Write no `<html>`, `<head>` or `<body>` tags. The
+  global `Plot` (Observable Plot) and `d3` are ready. Prefer Plot, and
+  append its output to the fragment with a short `<script>`.
+- Make the chart easy to read: put `tip: true` on the marks, label the
+  key points on the chart itself, and add a small legend that shows or
+  hides a series when the user clicks it. Use the colours
+  `var(--series-1)` to `var(--series-6)`, and `var(--foreground)` for
+  text. The frame is about 736px wide. Keep the top end corner (about
+  90 by 50 pixels) empty, because the chat puts its buttons there.
 """
 
 

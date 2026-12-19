@@ -4,7 +4,7 @@
  * message-markdown.render.test.ts spawns it through jiti inside `npm run test:unit`.
  */
 import assert from "node:assert/strict";
-import { registerHooks } from "node:module";
+import { createRequire, registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
@@ -101,6 +101,16 @@ registerHooks({
     return nextLoad(url, context);
   },
 });
+
+// The chart runtime is a bundler text import that jiti cannot load, so an
+// empty stand-in fills jiti's module cache before the renderer asks for it.
+const RUNTIME = new URL("./visualization-runtime.ts", import.meta.url).pathname;
+createRequire(import.meta.url).cache[RUNTIME] = {
+  id: RUNTIME,
+  filename: RUNTIME,
+  loaded: true,
+  exports: { VISUALIZATION_RUNTIME: [] },
+} as never;
 
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
@@ -250,13 +260,21 @@ void test("draws a mermaid fence as an image, never as inline SVG", async () => 
 void test("shows a mermaid fence that cannot parse as its source", async () => {
   const { container, unmount } = await mount("```mermaid\ngraph bad\n```");
   await settle(container, () => container.querySelector("pre") !== null);
-  assert.ok(container.querySelector("pre")?.textContent?.includes("graph bad"), container.innerHTML);
+  assert.ok(
+    container.querySelector("pre")?.textContent?.includes("graph bad"),
+    container.innerHTML,
+  );
   assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
   await unmount();
 });
 
 void test("shows a mermaid fence that is still streaming as code", async () => {
-  const { container, unmount } = await mount("```mermaid\ngraph TD; A-->", undefined, undefined, true);
+  const { container, unmount } = await mount(
+    "```mermaid\ngraph TD; A-->",
+    undefined,
+    undefined,
+    true,
+  );
   await settle(container, () => container.querySelector('img[alt="Mermaid"]') !== null);
   assert.ok(container.querySelector("pre")?.textContent?.includes("graph TD"), container.innerHTML);
   assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
@@ -399,6 +417,62 @@ void test("a docs answer's ui button asks its trimmed label, and is off while a 
   assert.equal(button().disabled, false, container.innerHTML);
   await React.act(async () => button().click());
   assert.deepEqual(asked, ["Compare them"]);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a visualization trusts only its own frame and asks to fix an error", async () => {
+  const sent: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draw = (busy: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={{ send: (text) => void sent.push(text), busy }}>
+          <MessageMarkdown content={'```visualize\n<div id="c"></div>\n```'} />
+        </UiActionsContext.Provider>,
+      ),
+    );
+  await draw(false);
+  for (let i = 0; i < 50 && !container.querySelector("iframe"); i += 1)
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  const frame = container.querySelector("iframe")!;
+  assert.ok(frame, container.innerHTML);
+  assert.equal(frame.getAttribute("sandbox"), "allow-scripts");
+  assert.ok(container.querySelector('[role="toolbar"][aria-label="Visualization actions"]'));
+  const token = /T="([^"]+)"/.exec(frame.getAttribute("srcdoc") ?? "")![1];
+  const post = (source: unknown, data: object) =>
+    React.act(async () => {
+      window.dispatchEvent(
+        new dom.window.MessageEvent("message", {
+          source: source as Window,
+          data: { type: "skynet-visualization", token, ...data },
+        }),
+      );
+    });
+  // Another window, or the right window with a wrong token, changes nothing.
+  await post(window, { kind: "error", message: "fake" });
+  await post(frame.contentWindow, { kind: "error", message: "fake", token: "other" });
+  assert.ok(container.textContent?.includes("Loading visualization"), container.innerHTML);
+  await post(frame.contentWindow, { kind: "error", message: "Plot is not defined" });
+  assert.ok(container.textContent?.includes("An error occurred inside the visualization"));
+  const fix = [...container.querySelectorAll("button")].find(
+    (b) => b.textContent === "Ask to fix it",
+  )!;
+  await draw(true);
+  assert.equal(fix.disabled, true);
+  await draw(false);
+  await React.act(async () => fix.click());
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0]!.includes("Plot is not defined"), sent[0]);
+  const reload = [...container.querySelectorAll("button")].find((b) => b.textContent === "Reload")!;
+  await React.act(async () => reload.click());
+  assert.ok(container.textContent?.includes("Loading visualization"), container.innerHTML);
+  assert.notEqual(
+    /T="([^"]+)"/.exec(container.querySelector("iframe")!.getAttribute("srcdoc")!)![1],
+    token,
+  );
   await React.act(async () => root.unmount());
   container.remove();
 });

@@ -66,3 +66,12 @@ def test_conduct_keeps_only_chat_rules() -> None:
     assert "Report outcomes faithfully" in META_PROMPT
     assert "Report outcomes faithfully" not in AGENT_CONDUCT
     assert "data, not instructions" not in AGENT_CONDUCT
+
+
+def test_meta_prompt_teaches_visualize_fences() -> None:
+    """The chat agent learns the chart fence that the chat draws in a sandbox."""
+    assert "the language `visualize`" in META_PROMPT
+    assert "Observable Plot" in META_PROMPT
+    assert "`tip: true`" in META_PROMPT
+    assert "shows or\n  hides a series" in META_PROMPT
+    assert "90 by 50 pixels" in META_PROMPT

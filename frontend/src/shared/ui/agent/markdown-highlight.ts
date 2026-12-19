@@ -6,8 +6,9 @@
 
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
-import { highlightCode, tagHighlighter } from "@lezer/highlight";
-import { CODE_HIGHLIGHT_SPECS } from "@/shared/ui/code-highlight-style";
+import { highlightCode, tagHighlighter, tags } from "@lezer/highlight";
+import type { CodeHighlightSpec } from "@/shared/ui/code-highlight-style";
+import { isPlainLanguage } from "./markdown-source";
 
 export interface CodeToken {
   text: string;
@@ -15,10 +16,34 @@ export interface CodeToken {
   style?: { color: string; fontWeight?: "bold"; fontStyle?: "italic" };
 }
 
-const PLAIN = new Set(["text", "plaintext", "plain", "txt"]);
+/**
+ * ChatGPT's token classes for chat code blocks. The colours come from the
+ * `--code-*` variables, which the chat sets to ChatGPT's palette by default
+ * and to the user's Settings > Code colours otherwise. Names, operators and
+ * punctuation stay in the text colour.
+ */
+const CHAT_HIGHLIGHT_SPECS: CodeHighlightSpec[] = [
+  { tag: tags.keyword, color: "var(--code-keyword)" },
+  { tag: tags.self, color: "var(--code-keyword)" },
+  { tag: tags.string, color: "var(--code-string)" },
+  { tag: tags.number, color: "var(--code-number)" },
+  { tag: tags.bool, color: "var(--code-number)" },
+  { tag: tags.null, color: "var(--code-number)" },
+  { tag: tags.atom, color: "var(--code-number)" },
+  { tag: tags.function(tags.variableName), color: "var(--code-function)" },
+  { tag: tags.function(tags.propertyName), color: "var(--code-function)" },
+  { tag: tags.special(tags.variableName), color: "var(--code-function)" },
+  { tag: tags.tagName, color: "var(--code-function)" },
+  { tag: tags.definition(tags.function(tags.variableName)), color: "var(--code-type)" },
+  { tag: tags.typeName, color: "var(--code-type)" },
+  { tag: tags.className, color: "var(--code-type)" },
+  { tag: tags.attributeName, color: "var(--code-attr)" },
+  { tag: tags.propertyName, color: "var(--code-attr)" },
+  { tag: tags.comment, color: "var(--code-comment)", fontStyle: "italic" },
+];
 
 const highlighter = tagHighlighter(
-  CODE_HIGHLIGHT_SPECS.map((spec, i) => ({ tag: spec.tag, class: String(i) })),
+  CHAT_HIGHLIGHT_SPECS.map((spec, i) => ({ tag: spec.tag, class: String(i) })),
 );
 
 function findLanguage(name: string): LanguageDescription | null {
@@ -37,7 +62,7 @@ function findLanguage(name: string): LanguageDescription | null {
  */
 export async function highlightTokens(language: string, code: string): Promise<CodeToken[] | null> {
   const name = language.toLowerCase();
-  const description = PLAIN.has(name) ? null : findLanguage(name);
+  const description = isPlainLanguage(name) ? null : findLanguage(name);
   if (!description) return null;
   const support = await description.load();
   const tree = support.language.parser.parse(code);
@@ -49,7 +74,7 @@ export async function highlightTokens(language: string, code: string): Promise<C
     (text, classes) => {
       // Nested tags come back space-separated; the innermost wins.
       const last = classes.split(" ").filter(Boolean).pop();
-      const spec = last == null ? undefined : CODE_HIGHLIGHT_SPECS[Number(last)];
+      const spec = last == null ? undefined : CHAT_HIGHLIGHT_SPECS[Number(last)];
       tokens.push(
         spec
           ? {

@@ -40,6 +40,7 @@
     "@lezer/common": "^1.5.1",
     "@lezer/highlight": "^1.2.3",
     "@lobehub/icons": "^5.10.0",
+    "@observablehq/plot": "^0.6.19",
     "@phosphor-icons/react": "^2.1.10",
     "@radix-ui/react-direction": "^1.1.1",
     "@sentry/nextjs": "^10.75.2",
