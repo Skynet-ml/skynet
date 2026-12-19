@@ -1750,14 +1750,23 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 patchMessages(key, (prev) => withCompaction(prev, anchor, entry));
                 // No model call follows a /compact, so no new report comes until the next turn.
                 // The ring takes the compaction's own "after" number; System and tools stay as
-                // they were, and the popover gives the rest to Messages.
+                // they were, and the popover gives the rest to Messages. The last turn's token and
+                // cost counts describe the context before the compaction, so they go until the next report.
+                // Rows larger than the new total would disagree with it, so the popover then shows the total only.
                 const usage = sessionsRef.current.get(key)?.contextUsage;
+                const rows = usage?.rows?.filter((r) => r.id !== "messages");
+                const rowTokens = rows?.reduce((sum, r) => sum + r.tokens, 0) ?? 0;
                 if (usage)
                   patchSession(key, {
                     contextUsage: {
                       ...usage,
                       usedTokens: entry.tokensAfter,
-                      rows: usage.rows?.filter((r) => r.id !== "messages"),
+                      inputTokens: null,
+                      cachedInputTokens: null,
+                      outputTokens: null,
+                      costUsd: null,
+                      reasoningTokens: null,
+                      rows: rowTokens <= entry.tokensAfter ? rows : undefined,
                     },
                   });
               },

@@ -589,3 +589,96 @@ test("the end of /compact runs the held hidden send before the user's queued mes
     await unmount();
   }
 });
+
+test("a /compact clears the pre-compaction token counts, so the popover's numbers agree", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: 120_000,
+        outputTokens: 10_000,
+        costUsd: 0.42,
+        reasoningTokens: 2_000,
+        rows: [
+          { id: "system_prompt", tokens: 5_000 },
+          { id: "messages", tokens: 155_000 },
+        ],
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    assert.equal(agent().contextUsage?.inputTokens, 150_000);
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() =>
+      compacts[0]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        kept_turns: 1,
+        tokens_before: 160_000,
+        tokens_after: 20_000,
+      }),
+    );
+    const usage = agent().contextUsage;
+    assert.equal(usage?.usedTokens, 20_000);
+    assert.equal(usage?.contextWindow, 200_000);
+    assert.equal(usage?.inputTokens, null);
+    assert.equal(usage?.cachedInputTokens, null);
+    assert.equal(usage?.outputTokens, null);
+    assert.equal(usage?.costUsd, null);
+    assert.equal(usage?.reasoningTokens, null);
+    assert.deepEqual(usage?.rows, [{ id: "system_prompt", tokens: 5_000 }]);
+    await act(() => compacts[0]!.close());
+  } finally {
+    await unmount();
+  }
+});
+
+test("a /compact to fewer tokens than the kept rows drops the rows, so they cannot pass the total", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: 120_000,
+        outputTokens: 10_000,
+        costUsd: 0.42,
+        reasoningTokens: 2_000,
+        rows: [
+          { id: "system_prompt", tokens: 5_000 },
+          { id: "messages", tokens: 155_000 },
+        ],
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() =>
+      compacts[0]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        kept_turns: 1,
+        tokens_before: 160_000,
+        tokens_after: 4_000,
+      }),
+    );
+    const usage = agent().contextUsage;
+    assert.equal(usage?.usedTokens, 4_000);
+    assert.equal(usage?.rows, undefined);
+    await act(() => compacts[0]!.close());
+  } finally {
+    await unmount();
+  }
+});
