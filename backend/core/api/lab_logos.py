@@ -31,8 +31,6 @@ ICON_NAMES: dict[str, str] = {
     "friendliai": "friendli",
     "gmi": "gmicloud",
     "amazon": "aws",
-    # LobeHub's "copilot" icon is Microsoft Copilot; the GitHub Copilot CLI has its own.
-    "copilot": "githubcopilot",
 }
 
 # OpenRouter vendor segments spelled differently from the brand slug. This
