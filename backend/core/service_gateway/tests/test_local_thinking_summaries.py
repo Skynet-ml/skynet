@@ -102,6 +102,24 @@ async def test_local_summary_runs_on_the_saved_openrouter_key(built: list[ModelC
     assert sink[0].side_call is True
 
 
+async def test_custom_endpoint_summary_runs_on_the_turn_model(built: list[ModelConfig]) -> None:
+    """Label thinking with the turn's own model on a custom endpoint, which serves no OpenRouter pick."""
+    turn = ModelConfig(
+        name="openai/silk-large",
+        token_source=TOKEN_SOURCE_BYOK,
+        byok_provider="silk",
+        base_url="https://api.silk.example/v1",
+        extra={"api_key": "sk-silk-fake", BYOK_ALLOWED_MODELS_KEY: ["openai/silk-large"]},
+    )
+    summaries = generalist._thinking_summaries("English", asyncio.Queue(), [], turn)
+
+    assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
+    [summary] = built
+    assert summary.name == "openai/silk-large"
+    assert summary.base_url == "https://api.silk.example/v1"
+    assert summary.extra["api_key"] == "sk-silk-fake"
+
+
 async def test_local_summary_drops_the_connection_reasoning_body(
     built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch
 ) -> None:

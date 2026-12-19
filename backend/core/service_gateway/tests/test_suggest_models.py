@@ -136,6 +136,28 @@ def test_byok_suggestion_runs_on_the_scored_pick_on_the_key(
     assert config.base_url is None
 
 
+def test_custom_endpoint_suggestion_runs_on_the_turn_model(
+    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom endpoint serves no OpenRouter pick, so the suggestion and title use the turn's model."""
+    monkeypatch.setattr(generalist, "byok_suggest_model", lambda: "openrouter/acme/tiny")
+    turn = ModelConfig(
+        name="openai/silk-large",
+        token_source=TOKEN_SOURCE_BYOK,
+        byok_provider="silk",
+        base_url="https://api.silk.example/v1",
+        extra={"api_key": "sk-silk-fake", BYOK_ALLOWED_MODELS_KEY: ["openai/silk-large"]},
+    )
+
+    assert generalist.build_local_suggest_lm(turn, 12.0) is not None
+
+    [config] = built
+    assert config.name == "openai/silk-large"
+    assert config.base_url == "https://api.silk.example/v1"
+    assert config.extra["api_key"] == "sk-silk-fake"
+    assert config.max_tokens == 60
+
+
 @pytest.mark.parametrize(("allowed", "suggests"), [(["openrouter/acme/tiny"], True), ([AGENT_MODEL], False)])
 def test_byok_suggestion_runs_only_on_a_model_the_key_allows(
     built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch, allowed: list[str], suggests: bool

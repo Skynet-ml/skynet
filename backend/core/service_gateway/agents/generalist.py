@@ -4902,21 +4902,22 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
     """Build the Mac app's summary model on the engine the turn runs on.
 
     The Mac app has no managed key, so a label runs where the turn runs: a
-    saved OpenRouter key labels with the small interview pick on that key.
+    saved OpenRouter key labels with the small interview pick on that key, and
+    any other saved key labels with the turn's own model.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
 
     Returns:
         The summary LM, or None when the turn has no authorized model route
-        or its key does not allow the interview pick.
+        or its key does not allow the label's model.
     """
     if turn_config is None:
         return None
     if turn_config.extra.get(HOSTED_INFERENCE_KEY):
         config = turn_config.model_copy(update={"extra": _byok_side_extra(turn_config, turn_config.name)})
     elif turn_config.token_source == TOKEN_SOURCE_BYOK:
-        model = interview_model_id() or agent_model_id()
+        model = _own_endpoint_model(turn_config) or interview_model_id() or agent_model_id()
         if not _key_allows(turn_config, model):
             return None
         config = apply_model_reasoning_config(
@@ -4925,6 +4926,20 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
     else:
         return None
     return _summary_lm_from(config)
+
+
+def _own_endpoint_model(turn_config: ModelConfig) -> str | None:
+    """Return the turn's own model when its key cannot run the catalog's side-call picks.
+
+    The picks are OpenRouter ids, so a custom endpoint does not serve them.
+
+    Args:
+        turn_config: The turn's resolved BYOK config.
+
+    Returns:
+        The turn's model id, or ``None`` for an OpenRouter key.
+    """
+    return None if turn_config.byok_provider in (None, "openrouter") else turn_config.name
 
 
 def _key_allows(turn_config: ModelConfig, model: str) -> bool:
@@ -5001,7 +5016,8 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> A
     """Build the Mac app's suggestion model on the turn's engine.
 
     A hosted route stays on its scoped model. A saved OpenRouter key writes
-    on the best-scored catalog model.
+    on the best-scored catalog model, and any other saved key on the turn's
+    own model.
 
     Args:
         turn_config: The turn's resolved model config, or ``None``.
@@ -5021,7 +5037,7 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> A
             }
         )
     elif turn_config.token_source == TOKEN_SOURCE_BYOK:
-        model = byok_suggest_model()
+        model = _own_endpoint_model(turn_config) or byok_suggest_model()
         if model is None or not _key_allows(turn_config, model):
             return None
         config = turn_config.model_copy(

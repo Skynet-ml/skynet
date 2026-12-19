@@ -47,6 +47,7 @@ from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers.billing import create_billing_router
 from ..routers.generalist_agent import create_generalist_agent_router
+from ..routers.models import DiscoverModelsResponse
 from .test_agent_engine import local_settings
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
@@ -452,6 +453,76 @@ def test_custom_endpoint_pick_skips_a_key_that_cannot_run_it(
     assert routed is not None
     assert (routed.byok_provider, routed.extra["api_key"]) == ("openai", custom[1])
     assert "https://a.example/v1" in (routed.base_url, routed.extra.get("api_base"))
+
+
+@pytest.mark.parametrize("custom_first", [False, True])
+def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, custom_first: bool
+) -> None:
+    """With two custom endpoints, send a pick only to the one that lists it, with that endpoint's key.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check, the verify probe and the listings locally.
+        custom_first: Whether the ``custom`` key is saved first.
+    """
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    secrets = {
+        "https://a.example/v1": "sk-a-FAKE00000000000000000000000001",
+        "https://b.example/v1": "sk-b-FAKE00000000000000000000000001",
+    }
+    served = {"https://a.example/v1": ["a-model", "both"], "https://b.example/v1": ["openai/b-model", "both"]}
+    asked: list[tuple[str, str | None]] = []
+
+    def discover(base_url: str, api_key: str | None = None, *, limit: int | None = None) -> DiscoverModelsResponse:
+        """Answer an endpoint's listing; a down endpoint gives an error.
+
+        Args:
+            base_url: The endpoint that is asked.
+            api_key: The key it receives.
+            limit: Unused.
+
+        Returns:
+            The listing.
+        """
+        asked.append((base_url, api_key))
+        models = served.get(base_url)
+        return DiscoverModelsResponse(models=models or [], base_url=base_url, error=None if models else "timeout")
+
+    monkeypatch.setattr(model_router, "discover_models_at_endpoint", discover)
+    store = SimpleNamespace(engine=_engine())
+    vault = byok_vault.ProviderKeyVault(engine=store.engine)
+    keys = [("openai", "https://a.example/v1"), ("custom", "https://b.example/v1")]
+    for provider, base in reversed(keys) if custom_first else keys:
+        vault.save_key(_USER, provider, secrets[base], api_base=base)
+
+    def route(model: str) -> tuple[str | None, str, str]:
+        """Route a pick.
+
+        Args:
+            model: The pick.
+
+        Returns:
+            The provider slug, secret and URL the turn uses.
+        """
+        routed = model_router.route_local_byok_model(model, job_store=store, username=_USER)
+        assert routed is not None
+        return routed.byok_provider, routed.extra["api_key"], routed.base_url or routed.extra["api_base"]
+
+    a = ("openai", secrets["https://a.example/v1"], "https://a.example/v1")
+    b = ("custom", secrets["https://b.example/v1"], "https://b.example/v1")
+    assert route("openai/a-model") == a
+    assert route("openai/b-model") == b
+    assert route("openai/both") == (b if custom_first else a)
+
+    served.pop("https://a.example/v1")
+    assert route("openai/b-model") == b
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+    assert all(secrets[base] == key for base, key in asked)
+    assert local == []
 
 
 def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> None:

@@ -51,7 +51,7 @@ from ..model_catalog import (
     probe_byok_provider_models,
     with_effort_controls,
 )
-from ..model_router import serves_custom_endpoint
+from ..model_router import custom_endpoint_model_value, serves_custom_endpoint
 from .models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
@@ -151,20 +151,14 @@ def _custom_endpoint_models(view: ProviderKeyView, model_ids: list[str]) -> list
     models: list[CatalogModel] = []
     seen: set[str] = set()
     for model_id in model_ids:
-        bare = model_id.strip().strip("/")
-        if not bare:
-            continue
-        if view.provider == "openrouter":
-            value = f"openrouter/{bare.removeprefix('openrouter/')}"
-        else:
-            value = f"openai/{bare.removeprefix('openai/')}"
-        if value in seen:
+        value = custom_endpoint_model_value(view.provider, model_id)
+        if value is None or value in seen:
             continue
         seen.add(value)
         models.append(
             CatalogModel(
                 value=value,
-                label=bare,
+                label=model_id.strip().strip("/"),
                 provider=view.provider,
                 byok_provider=view.provider,
                 available=True,
@@ -198,7 +192,9 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     # One key per provider: the key the run path uses, so the catalog shows the
     # models that key can run and never repeats a provider (SKY-958).
     verified = vault.run_keys(username, verified_only=True)
-    signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
+    signature = tuple(
+        (view.id, view.provider, view.api_base, view.added_at, tuple(view.allowed_models or ())) for view in verified
+    )
     now = time.monotonic()
     with _byok_user_catalog_lock:
         hit = _byok_user_catalog_cache.get(username)
@@ -273,11 +269,16 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     if settings.local_mode and custom_models:
         # The Mac app runs a custom endpoint's models on its saved key. An
         # endpoint lists no effort ladder, so the effort rule must not drop them.
-        listed = {model.value for model in response.models}
+        # A pick of a custom id always runs on its endpoint, so that row replaces
+        # a direct key's row; the first key that lists an id wins, as in the route.
+        custom_rows = {model.value: model for model in reversed(custom_models)}
         slugs = {provider.slug for provider in response.providers}
         response = response.model_copy(
             update={
-                "models": [*response.models, *(m for m in custom_models if m.value not in listed)],
+                "models": [
+                    *(m for m in response.models if m.value not in custom_rows),
+                    *(m for m in custom_models if custom_rows[m.value] is m),
+                ],
                 "providers": [*response.providers, *(p for p in custom_providers if p.slug not in slugs)],
             }
         )

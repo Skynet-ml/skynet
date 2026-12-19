@@ -36,6 +36,7 @@ from .model_catalog import (
     supports_effort_control,
     unpicked_effort,
 )
+from .routers.models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -323,12 +324,58 @@ def serves_custom_endpoint(view: ProviderKeyView) -> bool:
     return upstream.slug == "custom"
 
 
+def custom_endpoint_model_value(provider: str, model_id: str) -> str | None:
+    """Return the catalog id of a model that a custom endpoint lists.
+
+    The catalog and the route share this shape, so the route can find a pick
+    in an endpoint's listing.
+
+    Args:
+        provider: The saved key's provider slug.
+        model_id: The raw id from the endpoint's listing.
+
+    Returns:
+        The ``openai/``- or ``openrouter/``-prefixed id, or ``None`` for an empty id.
+    """
+    bare = model_id.strip().strip("/")
+    if not bare:
+        return None
+    prefix = "openrouter" if provider == "openrouter" else "openai"
+    return f"{prefix}/{bare.removeprefix(f'{prefix}/')}"
+
+
+def _endpoint_lists(name: str, *, provider: str, username: str, vault: ProviderKeyVault) -> bool:
+    """Return whether a provider's saved custom endpoint lists a model.
+
+    Args:
+        name: The model id, as the local key catalog lists it.
+        provider: The saved key's provider slug.
+        username: The caller, who owns the key.
+        vault: The encrypted key vault.
+
+    Returns:
+        ``True`` when the endpoint's own listing has the model; ``False``
+        also when the key cannot be decrypted or the endpoint gives no listing.
+    """
+    try:
+        key = vault.resolve_connection(username, provider, name, verified_only=True)
+    except DomainError as exc:
+        # One broken key must not block a model that another key serves.
+        logger.warning("BYOK connection %s is unusable for a custom endpoint pick: %s", provider, exc.code)
+        return False
+    if key is None or not key.api_base:
+        return False
+    listing = discover_models_at_endpoint(key.api_base, key.secret, limit=None)
+    return any(custom_endpoint_model_value(provider, model_id) == name for model_id in listing.models)
+
+
 def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault) -> ModelConfig | None:
     """Route a pick onto the caller's verified custom-endpoint key that serves it.
 
     A custom endpoint lists its own models, so the curated catalog and the
     OpenRouter listing do not check the pick; the endpoint refuses an id it
-    does not serve.
+    does not serve. Every endpoint's ids share the ``openai/`` prefix, so with
+    more than one endpoint the pick runs on the first that lists it.
 
     Args:
         name: The explicit model id, as the local key catalog lists it.
@@ -348,14 +395,17 @@ def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault)
     # the retired "auto:intelligent") must keep its default route.
     if prefix is None:
         return None
-    view = next(
-        (
-            key
-            for key in vault.run_keys(username, verified_only=True, model=name)
-            if serves_custom_endpoint(key) and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
-        ),
-        None,
-    )
+    views = [
+        key
+        for key in vault.run_keys(username, verified_only=True, model=name)
+        if serves_custom_endpoint(key) and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+    ]
+    if len(views) > 1:
+        # A generator, so the search stops at the first endpoint that lists the pick.
+        listed = (key for key in views if _endpoint_lists(name, provider=key.provider, username=username, vault=vault))
+        view = next(listed, None)
+    else:
+        view = next(iter(views), None)
     if view is None:
         return None
     config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=view.provider)

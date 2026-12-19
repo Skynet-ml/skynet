@@ -222,6 +222,60 @@ def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
     assert [model.value for model in catalog.models] == ["openai/ok"]
 
 
+def test_mac_app_catalog_prefers_the_custom_row_over_a_direct_key_row(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An id that a direct OpenAI key and two endpoints list shows once, on the endpoint the route uses.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-openai")
+    _save_verified(vault, "silk", "sk-silk", api_base="https://silk.example/v1")
+    _save_verified(vault, "custom", "sk-custom", api_base="https://custom.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch(
+            "core.api.routers.billing.discover_models_at_endpoint",
+            side_effect=lambda base, *_, **__: DiscoverModelsResponse(models=["gpt-4o"], base_url=base),
+        ),
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert sorted((m.value, m.byok_provider) for m in catalog.models) == [
+        ("openai/gpt-4.1", "openai"),
+        ("openai/gpt-4o", "silk"),
+    ]
+
+
+def test_mac_app_catalog_follows_a_change_of_the_allowed_models(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A routing save that changes a key's allowed models shows at once, not after the cache time.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
+    [view] = vault.run_keys(ALICE, verified_only=True)
+    discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        before = _byok_catalog_for_user(vault, ALICE)
+        vault.update_key(ALICE, view.id, allowed_models=["openai/ok"])
+        after = _byok_catalog_for_user(vault, ALICE)
+
+    assert [model.value for model in before.models] == ["openai/ok", "openai/no"]
+    assert [model.value for model in after.models] == ["openai/ok"]
+
+
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:
