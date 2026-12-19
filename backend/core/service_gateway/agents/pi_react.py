@@ -229,6 +229,64 @@ def _protocol_tail(tail: list[dict[str, Any]], field: str, nonces: dict[Any, str
     return out
 
 
+def _blocks(content: Any) -> list[Any]:
+    """Return a message content as a list of content blocks.
+
+    Args:
+        content: A string, a list of blocks, or ``None``.
+
+    Returns:
+        The content blocks.
+    """
+    if isinstance(content, list):
+        return content
+    return [{"type": "text", "text": content}] if content else []
+
+
+def _with_user_text(messages: list[dict[str, Any]], text: str) -> list[dict[str, Any]]:
+    """Add text to the prompt as a user message, joined into a last user message.
+
+    Args:
+        messages: The chat messages.
+        text: The text to add.
+
+    Returns:
+        New messages. A call never sends two user messages in a row.
+    """
+    last = messages[-1] if messages else {}
+    if last.get("role") != "user":
+        return [*messages, {"role": "user", "content": text}]
+    if isinstance(last.get("content"), list):
+        return [*messages[:-1], {**last, "content": [*last["content"], {"type": "text", "text": text}]}]
+    return [*messages[:-1], {**last, "content": f"{last.get('content') or ''}\n\n{text}"}]
+
+
+def _join_user_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join each run of user messages into one user message.
+
+    On the text protocol each tool result is a user message, so parallel
+    calls and a steer give user messages in a row; a call never sends that.
+    Each part keeps its own text, so a ``<tool_result>`` wrapper stays whole.
+
+    Args:
+        messages: The chat messages.
+
+    Returns:
+        The messages with no two user messages in a row.
+    """
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        last = out[-1] if out else {}
+        if message.get("role") != "user" or last.get("role") != "user":
+            out.append(message)
+        elif isinstance(last.get("content"), list) or isinstance(message.get("content"), list):
+            joined = [*_blocks(last.get("content")), *_blocks(message.get("content"))]
+            out[-1] = {**last, "content": joined}
+        else:
+            out[-1] = {**last, "content": f"{last.get('content') or ''}\n\n{message.get('content') or ''}"}
+    return out
+
+
 async def _in_thread(func: Callable[..., Any], args: dict[str, Any]) -> Any:
     """Run a blocking tool off the event loop, and wait for the thread when cancelled.
 
@@ -1010,16 +1068,25 @@ class ReactOnPi:
             note = f"{note}\n\n{_STEP_LIMIT if self._calls > self._react.max_iters else _SUBMIT_NOW}"
         if self._reminder is not None:
             messages.append(self._reminder)
-        last = messages[-1]
         # The note joins a last user message (the format reminder must stay
         # last), so a call never sends two user messages in a row.
-        if last.get("role") != "user":
-            messages.append({"role": "user", "content": note})
-        elif isinstance(last.get("content"), list):
-            messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": note}]}
-        else:
-            messages[-1] = {**last, "content": f"{last.get('content') or ''}\n\n{note}"}
+        messages = _with_user_text(_join_user_runs(messages), note)
         return mark_lm_prompt_cache(str(getattr(self._lm, "model", "")), messages)
+
+    def _model_tail(self, tail: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return Pi's tail in the form that the model's protocol takes.
+
+        Args:
+            tail: Pi's tail messages in wire form.
+
+        Returns:
+            The tail as is for a native model, or as text-protocol turns.
+        """
+        if self._native:
+            return tail
+        # DSPy annotates the field name as a bool; str() only satisfies ty.
+        field = self._adapter._get_tool_call_output_field_name(self._signature)
+        return _protocol_tail(tail, str(field), self._result_nonces)
 
     def _call_kwargs(self) -> dict[str, Any]:
         """Return the LM kwargs for the next call.
@@ -1056,12 +1123,7 @@ class ReactOnPi:
             return
         self._forcing = self._calls == self._react.max_iters + 1
         await self._take_steers(len(tail))
-        if self._native:
-            messages = self._messages(tail)
-        else:
-            # DSPy annotates the field name as a bool; str() only satisfies ty.
-            field = self._adapter._get_tool_call_output_field_name(self._signature)
-            messages = self._messages(_protocol_tail(tail, str(field), self._result_nonces))
+        messages = self._messages(self._model_tail(tail))
         budget = _PaceBudget()
         if not self._native:
             async for piece in self._text_protocol_reply(messages):
@@ -1118,7 +1180,9 @@ class ReactOnPi:
         self._forcing = True
         tail = [*self._tail, {"role": "assistant", "content": final_text}] if final_text else self._tail
         try:
-            outputs = await asyncio.to_thread(self._lm, messages=self._messages(tail), **self._call_kwargs())
+            outputs = await asyncio.to_thread(
+                self._lm, messages=self._messages(self._model_tail(tail)), **self._call_kwargs()
+            )
         except litellm.ContextWindowExceededError as error:
             logger.warning("Forced submit failed: %s", error)
             return
@@ -1315,7 +1379,7 @@ class ReactOnPi:
                 # Some models (GLM flash on BYOK hosts) plan in their thinking
                 # and then stop with no content; the same prompt gets the same
                 # empty reply again, so the resample says what was missing.
-                call_messages = [*messages, {"role": "user", "content": _format_nudge(str(field))}]
+                call_messages = _with_user_text(messages, _format_nudge(str(field)))
                 logger.warning(
                     "Agent text-protocol reply did not parse (attempt %d/%d, cut off at the output limit: %s, "
                     "reply %d chars, thinking %d chars)",
@@ -1358,7 +1422,7 @@ class ReactOnPi:
                 yield output_chunk({"text": "", "reasoning_content": reasoning, "tool_calls": wire})
                 return
             problem = "the reply has no tool call"
-            call_messages = [*messages, {"role": "user", "content": _format_nudge(str(field))}]
+            call_messages = _with_user_text(messages, _format_nudge(str(field)))
         if cut:
             raise AgentReplyFormatError(
                 f"The model reached its output limit{_tokens(limit)} before it finished its answer, "
