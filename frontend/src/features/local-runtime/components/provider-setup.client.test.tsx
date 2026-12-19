@@ -55,7 +55,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
-const { ProviderSetupList } = await import("./ProviderSetup");
+const { AddProviderWizard, ProviderSetupList } = await import("./ProviderSetup");
 const { act } = React;
 
 after(() => dom.window.close());
@@ -164,4 +164,49 @@ void test("a failed save unlocks every row", async () => {
   await list.release(list.puts[0]!, 500);
   for (const name of ROW_CONTROLS) assert.ok(!list.button(name).disabled, `${name} is locked`);
   await list.unmount();
+});
+
+void test("the arrow keys move the provider choice and its one Tab stop", async () => {
+  globalThis.fetch = async () =>
+    new Response(JSON.stringify({ agents: [], providers: [] }), { status: 200 });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <AddProviderWizard
+        providers={[row("claude-code", "Claude"), row("codex-cli", "Codex"), row("kiro", "Kiro")]}
+        save={async () => {}}
+        onDone={() => {}}
+        onCancel={() => {}}
+      />,
+    ),
+  );
+  const radios = () => [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
+  const state = () =>
+    radios().map((r) => `${r.textContent}:${r.getAttribute("aria-checked")}:${r.tabIndex}`);
+  const press = async (key: string) => {
+    await act(async () => {
+      document.activeElement!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    });
+  };
+  try {
+    assert.deepEqual(state(), ["Claude:false:0", "Codex:false:-1", "Kiro:false:-1"]);
+    radios()[0]!.focus();
+    await press("ArrowDown");
+    assert.deepEqual(state(), ["Claude:false:-1", "Codex:true:0", "Kiro:false:-1"]);
+    assert.equal(document.activeElement, radios()[1]);
+    await press("ArrowRight");
+    assert.equal(document.activeElement, radios()[2]);
+    await press("ArrowDown");
+    assert.deepEqual(state(), ["Claude:true:0", "Codex:false:-1", "Kiro:false:-1"]);
+    await press("ArrowLeft");
+    assert.equal(document.activeElement, radios()[2]);
+    await press("Home");
+    assert.equal(document.activeElement, radios()[0]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
 });

@@ -169,7 +169,7 @@ def create_local_runtime_router() -> APIRouter:
             HTTPException: 404 for an unknown provider, 422 for a label that is too long.
         """
         try:
-            await asyncio.to_thread(registry.save_provider, provider_id, enabled=choice.enabled, label=choice.label)
+            await registry.save_provider(provider_id, enabled=choice.enabled, label=choice.label)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         except ValueError as error:
@@ -190,10 +190,10 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 when the Mac app gave no state folder.
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
         """
         try:
-            await asyncio.to_thread(registry.remove_provider, provider_id)
+            await registry.remove_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         return {"providers": await registry.provider_list()}

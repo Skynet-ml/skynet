@@ -64,6 +64,9 @@ _LOCK_DELAY_SECONDS = 0.1
 _LOCK_STALE_SECONDS = 5 * 60.0
 _STOP_GRACE_SECONDS = 3.0
 
+# The start of every registry agent's provider id, so ``acp:goose``; no built-in CLI id has it.
+PROVIDER_ID_PREFIX = "acp:"
+
 # T3 web ``FIRST_CLASS_REGISTRY_AGENT_IDS`` (its first-class drivers), plus the agents that
 # Skynet's dedicated copilot and kiro providers run. Skynet supports neither Cursor nor Gemini CLI.
 HIDDEN_AGENT_IDS = frozenset(
@@ -1341,7 +1344,7 @@ class RegistryProviderFactory:
         """
         self._catalog = catalog
         self._agent_id = agent["id"]
-        self.provider_id = f"acp:{agent['id']}"
+        self.provider_id = f"{PROVIDER_ID_PREFIX}{agent['id']}"
         self.binary = agent["id"]
         self.label = agent["name"].strip()
         self._session_class = type(

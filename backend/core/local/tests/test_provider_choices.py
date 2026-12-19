@@ -232,8 +232,8 @@ async def test_models_show_only_installed_and_added(state: Path) -> None:
     """
     rows = await registry.host_cli_models()
     assert sorted({row["provider"] for row in rows}) == ["acp:devin", "claude-code"]
-    registry.save_provider("acp:goose", enabled=True, label="My Goose")
-    registry.save_provider("claude-code", enabled=False, label=None)
+    await registry.save_provider("acp:goose", enabled=True, label="My Goose")
+    await registry.save_provider("claude-code", enabled=False, label=None)
     rows = await registry.host_cli_models()
     assert {row["provider"]: row["provider_label"] for row in rows} == {"acp:goose": "My Goose", "acp:devin": "Devin"}
     assert provider_choices.load(state)["acp:goose"].label == "My Goose"
@@ -254,10 +254,10 @@ async def test_provider_list_and_registry_search(state: Path) -> None:
     assert listed["kiro"]["install_url"] == "https://kiro.dev"
     found = await registry.registry_agents("goose")
     assert [(row["id"], row["added"]) for row in found] == [("acp:goose", False)]
-    registry.save_provider("acp:goose", enabled=True, label=None)
+    await registry.save_provider("acp:goose", enabled=True, label=None)
     assert (await registry.registry_agents("goose"))[0]["added"]
     assert "acp:goose" in {entry["id"] for entry in await registry.provider_list()}
-    registry.remove_provider("acp:goose")
+    await registry.remove_provider("acp:goose")
     assert "acp:goose" not in {entry["id"] for entry in await registry.provider_list()}
 
 
@@ -281,26 +281,52 @@ async def test_removed_agent_stays_away_while_installed(state: Path, enabled: bo
         enabled: The choice before the remove, or ``None`` for no choice.
     """
     if enabled is not None:
-        registry.save_provider("acp:devin", enabled=enabled, label=None)
-    registry.remove_provider("acp:devin")
+        await registry.save_provider("acp:devin", enabled=enabled, label=None)
+    await registry.remove_provider("acp:devin")
     assert "acp:devin" not in {entry["id"] for entry in await registry.provider_list()}
     assert "acp:devin" not in {row["provider"] for row in await registry.host_cli_models()}
     assert [(row["id"], row["added"]) for row in await registry.registry_agents("devin")] == [("acp:devin", False)]
-    registry.save_provider("acp:devin", enabled=True, label=None)
+    await registry.save_provider("acp:devin", enabled=True, label=None)
     assert "acp:devin" in {entry["id"] for entry in await registry.provider_list()}
     assert "acp:devin" in {row["provider"] for row in await registry.host_cli_models()}
 
 
-def test_save_refuses_unknown_provider(state: Path) -> None:
-    """An unknown id and a long label are refused.
+async def test_save_refuses_unknown_provider(state: Path) -> None:
+    """An unknown id and a long label are refused; remove refuses an unknown built-in id.
 
     Args:
         state: The choices file.
     """
     with pytest.raises(KeyError):
-        registry.save_provider("cursor", enabled=True, label=None)
+        await registry.save_provider("cursor", enabled=True, label=None)
     with pytest.raises(ValueError):
-        registry.save_provider("kiro", enabled=True, label="x" * 65)
+        await registry.save_provider("kiro", enabled=True, label="x" * 65)
+    with pytest.raises(KeyError):
+        await registry.remove_provider("cursor")
+    await registry.remove_provider("acp:gone")
+
+
+async def test_save_loads_the_registry_for_an_agent_it_does_not_know_yet(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a restart, a save for a registry agent loads the index first instead of refusing the id.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    refreshes: list[int] = []
+
+    async def refresh() -> None:
+        """Add the agent, as a fresh index does."""
+        refreshes.append(1)
+        registry.PROVIDERS.setdefault("acp:late", _FakeAgent("late", False))
+
+    monkeypatch.setattr(registry, "_refresh", refresh)
+    await registry.save_provider("acp:late", enabled=True, label=None)
+    assert provider_choices.load(state)["acp:late"].enabled
+    await registry.save_provider("claude-code", enabled=True, label=None)
+    assert len(refreshes) == 1
 
 
 def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,6 +353,7 @@ def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyP
     assert {p["id"]: p["label"] for p in added.json()["providers"]}["acp:goose"] == "Work"
     assert client.put("/local/host-cli/providers/cursor", json={}).status_code == 404
     assert client.put("/local/host-cli/providers/kiro", json={"label": "x" * 65}).status_code == 422
+    assert client.delete("/local/host-cli/providers/cursor").status_code == 404
     removed = client.delete("/local/host-cli/providers/acp:goose")
     assert "acp:goose" not in {p["id"] for p in removed.json()["providers"]}
 

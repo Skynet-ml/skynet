@@ -3,8 +3,10 @@
 import * as React from "react";
 import { Collapsible } from "radix-ui";
 import {
+  MENU_GROUP_LABELS,
   isHostCliModelId,
   menuListable,
+  menuModelGroup,
   menuPickState,
   RETIRED_AUTO_MODEL,
   type MenuSide,
@@ -95,8 +97,10 @@ type ModelView = "suggested" | "all";
 /** The Local menu's two model sources: signed-in CLIs, or the user's own keys. */
 type ModelSource = "cli" | "byok";
 
-function modelSource(model: CatalogModel): ModelSource {
-  return isHostCliModelId(model.value) ? "cli" : "byok";
+/** A row's source; a credit row is neither, so it never counts as an own-key row. */
+function modelSource(model: CatalogModel): ModelSource | null {
+  if (isHostCliModelId(model.value)) return "cli";
+  return menuModelGroup(model) === "byok" ? "byok" : null;
 }
 
 // Caps the fallback list when the catalog flags no featured models (a
@@ -210,6 +214,9 @@ export function ComposerModelMenu({
     const rows = available.filter((m) => m.featured);
     return rows.length ? rows : available.slice(0, FALLBACK_LIST_CAP);
   }, [models, available]);
+  // A list that mixes credits and a key names the key rows, since both can
+  // list the same model.
+  const mixedBilling = new Set(available.map(menuModelGroup)).size > 1;
   // A previously chosen model outside the shortlist keeps its checkmarked
   // row next time the menu opens.
   const currentExtra =
@@ -343,8 +350,12 @@ export function ComposerModelMenu({
     side === "local" &&
     available.some((m) => modelSource(m) === "cli") &&
     available.some((m) => modelSource(m) === "byok");
-  const activeSource = source ?? (current ? modelSource(current) : "cli");
-  const inSource = (m: CatalogModel) => !splitSources || modelSource(m) === activeSource;
+  const activeSource = source ?? (current && modelSource(current)) ?? "cli";
+  // A credit row has no source, so a split list shows it under both.
+  const inSource = (m: CatalogModel) => {
+    const from = modelSource(m);
+    return !splitSources || from === null || from === activeSource;
+  };
   const sourceAvailable = available.filter(inSource);
   const sourceFeatured = featured.filter(inSource);
   const hasTabs = sourceAvailable.length > sourceFeatured.length;
@@ -536,6 +547,12 @@ export function ComposerModelMenu({
                 key={m.value}
                 selected={effective === m.value}
                 label={modelDisplayName(m.value, available)}
+                description={
+                  // The source switch already names the own-key rows of a split list.
+                  !splitSources && mixedBilling && menuModelGroup(m) === "byok"
+                    ? msg(MENU_GROUP_LABELS.byok)
+                    : undefined
+                }
                 icon={
                   // Own-key sections group by host, so each row also shows its model's lab.
                   header && !(side === "local" && modelSource(m) === "byok") ? undefined : (

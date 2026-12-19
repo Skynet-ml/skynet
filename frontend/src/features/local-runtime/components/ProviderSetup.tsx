@@ -12,6 +12,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
+import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton } from "@/shared/ui/copy-button";
@@ -161,7 +162,21 @@ export function AddProviderWizard({
     else navigate(step + 1);
   };
 
-  const radio = (provider: HostCliProvider) => {
+  // One radio takes Tab (the chosen one, else the first); the arrows move
+  // the choice, as in a native radio group.
+  const focusIndex = Math.max(0, options.findIndex((p) => p.id === selected?.id));
+  const onRadioKey = (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
+    const next = radioNavigationIndex(event.key, index, options.length, rtl);
+    const provider = next === null ? undefined : options[next];
+    if (next === null || !provider) return;
+    event.preventDefault();
+    choose(provider);
+    event.currentTarget.parentElement
+      ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
+      [next]?.focus();
+  };
+
+  const radio = (provider: HostCliProvider, index: number) => {
     const on = selected?.id === provider.id;
     return (
       <button
@@ -169,6 +184,8 @@ export function AddProviderWizard({
         type="button"
         role="radio"
         aria-checked={on}
+        tabIndex={index === focusIndex ? 0 : -1}
+        onKeyDown={(event) => onRadioKey(index, event)}
         onClick={() => choose(provider)}
         className={cn(
           "flex min-h-11 items-center gap-2.5 rounded-lg border px-3 py-2 text-start text-sm transition-colors",
@@ -286,7 +303,7 @@ export function AddProviderWizard({
       {step === 2 && selected && isAcp && (
         <p className="text-sm leading-relaxed text-muted-foreground">
           {selected.installed
-            ? msg("local_providers.wizard.found", { binary: label.trim() || selected.name })
+            ? msg("local_providers.wizard.found", { name: label.trim() || selected.name })
             : msg("local_providers.wizard.acp_sign_in", { name: label.trim() || selected.name })}
         </p>
       )}
@@ -366,12 +383,12 @@ function ConfigStep({ provider }: { provider: HostCliProvider }) {
     <div className="flex flex-col gap-3 text-sm">
       {provider.installed ? (
         <p className="text-muted-foreground">
-          {msg("local_providers.wizard.found", { binary: provider.binary })}
+          {msg("local_providers.wizard.found", { name: provider.binary })}
         </p>
       ) : (
         <div className="flex flex-col gap-1.5">
           <p className="text-muted-foreground">
-            {msg("local_providers.wizard.not_found", { binary: provider.binary })}
+            {msg("local_providers.wizard.not_found", { name: provider.binary })}
           </p>
           {provider.install_url && (
             <ExternalLink href={provider.install_url}>

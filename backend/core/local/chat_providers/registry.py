@@ -266,7 +266,24 @@ async def registry_agents(query: str = "") -> list[dict[str, Any]]:
     return rows
 
 
-def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None:
+async def _known(provider_id: str) -> bool:
+    """Tell whether a provider has the id, after a fresh registry index when it is not known yet.
+
+    ``PROVIDERS`` holds only the registry agents of the index that the process saw last, so after
+    a restart an added agent is unknown until the index loads again.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        Whether ``PROVIDERS`` has the id.
+    """
+    if provider_id not in PROVIDERS:
+        await _refresh()
+    return provider_id in PROVIDERS
+
+
+async def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None:
     """Save the user's choice for one provider.
 
     Args:
@@ -279,27 +296,32 @@ def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None
         ValueError: When the label is too long.
     """
     path = _choices_path()
-    if path is None or provider_id not in PROVIDERS:
+    if path is None or not await _known(provider_id):
         raise KeyError(provider_id)
     choice = provider_choices.ProviderChoice(enabled=enabled, label=provider_choices.clean_label(label))
-    provider_choices.save_choice(path, provider_id, choice)
+    await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
 
 
-def remove_provider(provider_id: str) -> None:
+async def remove_provider(provider_id: str) -> None:
     """Remove one provider: a built-in CLI goes back to its default, a registry agent goes away.
 
-    A registry agent keeps a removed mark, because an installed one shows without a choice.
+    A registry agent keeps a removed mark, because an installed one shows without a choice. A
+    registry id that the index no longer lists only loses its saved choice.
 
     Args:
         provider_id: The provider.
 
     Raises:
-        KeyError: Outside the Mac app.
+        KeyError: When no provider has the id and it is not a registry id, or outside the Mac app.
     """
     path = _choices_path()
     if path is None:
         raise KeyError(provider_id)
+    known = await _known(provider_id)
+    if not known and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        raise KeyError(provider_id)
     if isinstance(PROVIDERS.get(provider_id), acp_registry.RegistryProviderFactory):
-        provider_choices.save_choice(path, provider_id, provider_choices.ProviderChoice(enabled=False, removed=True))
+        choice = provider_choices.ProviderChoice(enabled=False, removed=True)
+        await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
     else:
-        provider_choices.remove_choice(path, provider_id)
+        await asyncio.to_thread(provider_choices.remove_choice, path, provider_id)
