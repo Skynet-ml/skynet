@@ -19,6 +19,7 @@ import {
 } from "@/shared/types/unified-run";
 import { ArrowCounterClockwise, Cpu, Engine } from "@/shared/ui/icons";
 import { ModelChip } from "@/shared/ui/model-chip";
+import { PanelHeading } from "@/shared/ui/panel-heading";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -101,9 +102,9 @@ export function OptimizationDefaults() {
 
   return (
     <section id="settings-optimization" className="space-y-1 pt-4">
-      <h3 className="px-1 pb-1 text-sm font-semibold text-foreground">
+      <PanelHeading className="mb-0 pb-1">
         {msg("settings.optimization.title")}
-      </h3>
+      </PanelHeading>
       <SettingsRow
         icon={Engine}
         label={msg("settings.optimization.engine.label")}

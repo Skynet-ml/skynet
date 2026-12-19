@@ -16,6 +16,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { SettingsHeading } from "@/shared/ui/settings-row";
 import { cn } from "@/shared/lib/utils";
 
 import { SECRET_NAME, secretNameFromSearch, withoutSecretParam } from "../lib/secret-prefill";
@@ -143,10 +144,7 @@ export function SavedSecretsSection() {
 
   return (
     <section ref={sectionRef} data-setup="saved-secrets" className="flex flex-col gap-2.5">
-      <h4 className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
-        <Key className="size-3.5 shrink-0" aria-hidden="true" />
-        {msg("settings.secrets.title")}
-      </h4>
+      <SettingsHeading icon={Key}>{msg("settings.secrets.title")}</SettingsHeading>
 
       {loadFailed ? (
         <p className="text-sm text-muted-foreground">{msg("settings.secrets.load_failed")}</p>

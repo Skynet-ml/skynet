@@ -114,6 +114,7 @@ import { SecurityTab } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
 import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
 import { SettingsRow } from "@/shared/ui/settings-row";
+import { PanelHeading } from "@/shared/ui/panel-heading";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
@@ -126,7 +127,11 @@ function WizardTab() {
     <div className="space-y-1">
       <OptimizationDefaults />
       {/* Local budgets are uncapped and check no balance, so the setting changes nothing there. */}
-      {!isLocalMode() && <SetupBillingSetting />}
+      {!isLocalMode() && (
+        <div className="border-t border-border/40">
+          <SetupBillingSetting />
+        </div>
+      )}
     </div>
   );
 }
@@ -151,7 +156,7 @@ function AccountTab() {
       )}
 
       <SettingsRow icon={ShieldCheck} label={msg("settings.account.role.label")}>
-        <span className="text-xs uppercase tracking-wide font-semibold text-muted-foreground">
+        <span className="text-sm text-foreground">
           {isAdmin ? msg("settings.account.role.admin") : msg("settings.account.role.user")}
         </span>
       </SettingsRow>
@@ -1317,9 +1322,9 @@ export function SettingsModal() {
               tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
             ).map((group) => (
               <div key={group.key} className="contents md:block">
-                <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
+                <PanelHeading className="mb-0 hidden px-3 pb-1 pt-3 first:pt-1 md:block">
                   {msg(group.labelKey)}
-                </p>
+                </PanelHeading>
                 {tabs
                   .filter((tab) => SETTINGS_TABS[tab].group === group.key)
                   .map((tab) => {

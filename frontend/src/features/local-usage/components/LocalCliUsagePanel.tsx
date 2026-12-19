@@ -29,6 +29,7 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import { Segmented } from "@/shared/ui/segmented";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
+import { SETTINGS_TITLE_CLASS } from "@/shared/ui/settings-row";
 import {
   holdAutoConnect,
   RUNNING_STEPS,
@@ -187,7 +188,7 @@ function QuotaRow({
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
-      <p className="text-base font-medium text-foreground">{title}</p>
+      <p className={SETTINGS_TITLE_CLASS}>{title}</p>
       {children}
     </section>
   );
