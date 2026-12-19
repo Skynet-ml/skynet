@@ -232,9 +232,6 @@ def _parse_ts(value: Any) -> int | None:
     return int(parsed.timestamp() * 1000)
 
 
-# Claude Code
-
-
 def _claude_usage(usage: dict[str, Any]) -> _Channels:
     """Map a Claude ``usage`` object to token channels.
 
@@ -311,9 +308,6 @@ def _parse_claude(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRe
             )
         )
     return records
-
-
-# Codex
 
 
 def _codex_usage(value: Any) -> dict[str, int] | None:
@@ -745,9 +739,6 @@ def _parse_codex_snapshot(entry: dict[str, Any], payload: dict[str, Any], state:
     return records
 
 
-# Pi
-
-
 def _parse_pi(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageRecord]:
     """Read one Pi session line.
 
@@ -809,9 +800,6 @@ def _parse_pi(entry: dict[str, Any], state: dict[str, Any]) -> list[UsageRecord]
     return [record]
 
 
-# Muse
-
-
 def _parse_muse(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRecord]:
     """Read one Muse session event.
 
@@ -857,9 +845,6 @@ def _parse_muse(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageReco
         dedupe_key=json.dumps(["muse", payload.get("source_run_record_id") or entry.get("id")]),
     )
     return [record] if record.total > 0 else []
-
-
-# Grok
 
 
 def _parse_grok(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageRecord]:
@@ -980,9 +965,6 @@ def _parse_grok(entry: dict[str, Any], _state: dict[str, Any]) -> list[UsageReco
     return records
 
 
-# OpenCode
-
-
 def _parse_opencode(
     source: str, fallback_id: str = "", fallback_session: str = "", fallback_ms: Any = None
 ) -> UsageRecord | None:
@@ -1094,9 +1076,6 @@ def _read_opencode_db(path: Path, since_ms: int) -> _FileScan:
     finally:
         connection.close()
     return scan
-
-
-# File scanning
 
 
 _cache_lock = threading.Lock()
@@ -1583,6 +1562,9 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
         The provider's scan.
     """
     source = _SourceScan("opencode")
+    # The 1-day window moves every request. An hour-aligned query start keeps the database scan
+    # cached; aggregation drops the extra rows outside the window.
+    db_since = since_ms - since_ms % _HOUR_MS
     for root in _opencode_roots(env, home):
         if not _is_dir(root):
             continue
@@ -1603,9 +1585,9 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
                     stamps.append((stat.st_size, stat.st_mtime_ns))
                 except OSError:
                     stamps.append(None)
-            scan = _cached_scan(path, (*stamps, since_ms), lambda path=path: _read_opencode_db(path, since_ms))
+            scan = _cached_scan(path, (*stamps, db_since), lambda path=path: _read_opencode_db(path, db_since))
             if not scan.failed:
-                source.stamps.append((str(path), (*stamps, since_ms)))
+                source.stamps.append((str(path), (*stamps, db_since)))
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
@@ -1641,9 +1623,6 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
             source.malformed += scan.malformed
             source.records.extend(scan.records)
     return source
-
-
-# Aggregation
 
 
 def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord:

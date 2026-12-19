@@ -65,10 +65,12 @@ function Rolling({ value, format }: { value: number; format: (value: number) => 
     const start = performance.now();
     const origin = from.current;
     let frame = requestAnimationFrame(function step(now) {
-      const current = origin + (value - origin) * easeOut((now - start) / 700);
+      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
+      const t = (now - start) / 700;
+      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
       from.current = current;
       setShown(current);
-      if (current !== value) frame = requestAnimationFrame(step);
+      if (t < 1) frame = requestAnimationFrame(step);
     });
     return () => cancelAnimationFrame(frame);
   }, [value, reduce]);
