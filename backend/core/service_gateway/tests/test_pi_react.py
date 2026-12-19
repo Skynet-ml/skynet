@@ -1520,6 +1520,11 @@ async def test_host_that_refuses_tools_raises_its_own_message() -> None:
         ("tools.0.function.parameters: invalid JSON schema", True),
         ("messages with role 'tool' must be a response to a preceding message with 'tool_calls'", False),
         ("Invalid tool_call_id: c1", False),
+        (
+            "messages.2.content.0: unexpected `tool_use_id` found in `tool_result` blocks: c1. Each `tool_result`"
+            " block must have a corresponding `tool_use` block in the previous message.",
+            False,
+        ),
         ("temperature out of range", False),
     ],
 )

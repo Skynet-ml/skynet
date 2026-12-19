@@ -18,6 +18,9 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
 from core.service_gateway.tests.test_pi_react import _handlers, _ScriptedLM
 
+# Pi's own record of the first reply's call; the scripted LM streams no call chunk.
+_CALL = [{"id": "c1", "type": "function", "function": {"name": "_lookup", "arguments": '{"name": "a"}'}}]
+
 
 def _send(deltas: list[Delta]) -> None:
     """Send stream chunks to the active stream, one chunk for each delta.
@@ -128,6 +131,42 @@ async def test_native_route_moves_inline_think_into_thinking() -> None:
 
     assert "".join(_thinking(relayed)) == "I need a."
     assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
+
+
+async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply() -> None:
+    """Pi returns the moved block as ``reasoning_content``; the next call gets it inline, as the model wrote it."""
+    lm = _DeltaNativeLM([Delta(content="<think>I need a.</think>Looking")])
+    lm._script.append("Done")
+    handlers, _ = _handlers(lm)
+    _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Looking", "reasoning_content": "I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+
+
+async def test_native_reasoning_is_not_replayed() -> None:
+    """Thinking that came in the native channel stays out of the next call's content."""
+    lm = _DeltaNativeLM([Delta(reasoning_content="I need a.")])
+    lm._script.append("Done")
+    handlers, _ = _handlers(lm)
+    _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "reasoning_content": "I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert "<think>" not in (replayed[-1]["content"] or "")
 
 
 async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
