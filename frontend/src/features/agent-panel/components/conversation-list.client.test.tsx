@@ -226,15 +226,50 @@ void test("a new title shows part by part, then as plain text; the first title d
   const { container, root, show } = await mount();
   assert.equal(container.querySelector(".title-reveal"), null);
   await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+  // The old title fades out first, then the new one shows part by part.
+  assert.ok(container.querySelector(".title-swap[data-out]"), container.innerHTML);
+  assert.equal(container.querySelector(".title-reveal"), null);
+  await React.act(async () => new Promise((r) => setTimeout(r, 250)));
   const reveal = container.querySelector(".title-reveal");
   assert.ok(reveal, container.innerHTML);
   assert.equal(reveal.children.length, 7);
   assert.equal(reveal.textContent, "Ranking");
   await React.act(async () => new Promise((r) => setTimeout(r, 400)));
   assert.equal(container.querySelector(".title-reveal"), null);
+  assert.equal(container.querySelector(".title-swap[data-out]"), null);
   assert.ok(container.textContent!.includes("Ranking"));
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("a new Hindi title shows word by word, so its letters keep their shape", async () => {
+  const { container, root, show } = await mount();
+  await show([{ ...ROWS[0]!, title: "चैट शीर्षक" }, ROWS[1]!]);
+  await React.act(async () => new Promise((r) => setTimeout(r, 250)));
+  const reveal = container.querySelector(".title-reveal");
+  assert.ok(reveal, container.innerHTML);
+  assert.deepEqual(
+    [...reveal.children].map((part) => part.textContent),
+    ["चैट", " ", "शीर्षक"],
+  );
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("with reduced motion a new title shows at once, with no fade", async () => {
+  const win = dom.window as unknown as { matchMedia?: (query: string) => { matches: boolean } };
+  win.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
+  try {
+    const { container, root, show } = await mount();
+    await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+    assert.equal(container.querySelector(".title-swap[data-out]"), null);
+    assert.equal(container.querySelector(".title-reveal"), null);
+    assert.ok(container.textContent!.includes("Ranking"));
+    await React.act(async () => root.unmount());
+    container.remove();
+  } finally {
+    delete win.matchMedia;
+  }
 });
 
 void test("the title that comes back after a rename shows part by part when it is new", async () => {
@@ -243,6 +278,8 @@ void test("the title that comes back after a rename shows part by part when it i
   // The store sets the new title while the field still has the place of the title.
   await show([{ ...ROWS[0]!, title: "New name" }, ROWS[1]!]);
   await press("Escape");
+  // The row mounts again with the new name and writes it in at once, with no blank fade-out.
+  assert.equal(container.querySelector(".title-swap[data-out]"), null);
   assert.equal(container.querySelector(".title-reveal")?.textContent, "New name");
   await pickAction(container, 1, "Rename chat");
   await press("Escape");
@@ -329,4 +366,51 @@ void test("a row shows its repository's short name, with the full name as its ti
   }
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("a row title fades at the end of its own direction, and a fitting title has no tip", async () => {
+  const { container, root } = await mount();
+  const text = [...container.querySelectorAll("li span")].find(
+    (el) => el.textContent === "Tune the ranking prompt" && el.classList.contains("inline-block"),
+  )!;
+  const box = text.parentElement!;
+  // jsdom does no layout, so only the class names show which direction selects the fade.
+  assert.equal(box.getAttribute("dir"), "auto");
+  const classes = box.className.split(/\s+/);
+  assert.ok(
+    classes.includes(
+      "[&:dir(rtl)]:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)]",
+    ),
+    box.className,
+  );
+  assert.ok(classes.includes("[&:dir(rtl)]:[mask-position:right]"), box.className);
+  assert.ok(!classes.some((cls) => cls.startsWith("rtl:")), box.className);
+  assert.equal(box.parentElement!.getAttribute("title"), null);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a clipped row title shows the full title as its tip", async () => {
+  const proto = dom.window.HTMLElement.prototype;
+  const width = Object.getOwnPropertyDescriptor(proto, "offsetWidth");
+  Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => 500 });
+  Object.assign(globalThis, {
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+  try {
+    const { container, root } = await mount();
+    const tip = container.querySelector('li [title="Tune the ranking prompt"]');
+    assert.ok(tip, container.innerHTML);
+    assert.ok(tip.className.includes("flex-1"), tip.className);
+    await React.act(async () => root.unmount());
+    container.remove();
+  } finally {
+    if (width) Object.defineProperty(proto, "offsetWidth", width);
+    else delete (proto as unknown as { offsetWidth?: number }).offsetWidth;
+    delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  }
 });

@@ -10,7 +10,7 @@ import {
   type Icon,
   RocketLaunch,
 } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { ChartTooltip, ChartEmptyState } from "@/shared/charts/chart-utils";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -167,12 +167,12 @@ function bucketDays(byDay: BillingUsageResponse["by_day"], locale: string): Buck
 
 function StatCard({ icon: Icon, label, value }: { icon: Icon; label: string; value: string }) {
   return (
-    <div className="flex flex-col gap-1 rounded-xl border border-border/60 bg-muted/20 px-4 py-3.5">
-      <span className="flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
-        <Icon className="size-3.5" aria-hidden="true" />
-        {label}
+    <div className="flex items-center justify-between gap-4 rounded-xl border border-border/60 bg-muted/20 px-4 py-3.5">
+      <span className="flex min-w-0 items-center gap-2.5 text-2xl font-semibold tracking-tight text-muted-foreground">
+        <Icon className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+        <span className="truncate">{label}</span>
       </span>
-      <span dir="ltr" className="text-2xl font-semibold tabular-nums text-foreground">
+      <span dir="ltr" className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
         {value}
       </span>
     </div>
@@ -536,9 +536,7 @@ export function DayRow({
               }
             />
           ) : calls == null ? (
-            <div className="flex h-14 items-center justify-center" aria-hidden="true">
-              <Spinner className="size-4 text-muted-foreground" />
-            </div>
+            <LoadingState className="py-4" />
           ) : calls.length === 0 ? (
             <p className="py-3 text-xs text-muted-foreground">{msg("usage.day.empty")}</p>
           ) : (
@@ -699,15 +697,16 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   }
 
   const toolbar = (
-    <div className="flex items-center justify-between gap-3">
-      <RangePicker
-        range={range}
-        customFrom={customFrom}
-        customTo={customTo}
-        locale={locale}
-        onPreset={setRange}
-        onCustom={onCustomRange}
-      />
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <RangePicker
+          range={range}
+          customFrom={customFrom}
+          customTo={customTo}
+          onPreset={setRange}
+          onCustom={onCustomRange}
+        />
+      </div>
       {controls}
     </div>
   );

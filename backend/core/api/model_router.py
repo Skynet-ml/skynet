@@ -12,8 +12,10 @@ import logging
 import re
 from typing import get_args
 
-from ..billing.byok_bridge import resolve_byok_model_config
-from ..billing.byok_vault import ProviderKeyVault
+from ..billing.byok_bridge import byok_prefix_routable, provider_slug_for_model, resolve_byok_model_config
+from ..billing.byok_upstreams import resolve_upstream
+from ..billing.byok_vault import ProviderKeyVault, ProviderKeyView
+from ..billing.operation_pricing import UnpricedOperationError
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..local.cli_catalog import RetiredEffort
@@ -34,6 +36,7 @@ from .model_catalog import (
     supports_effort_control,
     unpicked_effort,
 )
+from .routers.models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +52,8 @@ _RETIRED_AUTO_ID = "auto:intelligent"
 # checked only for this shape, because the user's key pays for the turn and
 # the Mac app's curated catalog is empty (it has no platform OpenRouter key).
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
+# Splits a keyed menu id into its key provider and its LiteLLM id.
+_KEYED_PICK_SEPARATOR = "::"
 
 
 def default_model_id() -> str | None:
@@ -223,8 +228,10 @@ def route_local_byok_model(
 ) -> ModelConfig | None:
     """Route a Mac composer through its saved key or its signed-in Skynet account.
 
-    A verified saved key takes precedence. Without one, model inference runs
-    on hosted using the linked account; platform credentials never reach the Mac.
+    A verified saved key takes precedence. An explicit pick that is not an
+    OpenRouter id runs on the saved custom-endpoint key that serves it.
+    Without a key, model inference runs on hosted using the linked account;
+    platform credentials never reach the Mac.
 
     Args:
         model: The pick after the agent engine filled an empty one.
@@ -240,10 +247,9 @@ def route_local_byok_model(
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
-            an OpenRouter model id; 400 ``billing.byok_missing_connection``
+            an OpenRouter model id and no saved custom endpoint serves it; 400 ``billing.byok_missing_connection``
             when the key is deleted after the verified-key check; 400
-            ``billing.byok_model_not_allowed`` when no saved key allows the
-            model; 400 ``billing.byok_model_not_served`` when the saved connection cannot
+            ``billing.byok_model_not_served`` when the saved connection cannot
             route the model; 409 ``billing.byok_key_undecryptable`` when the
             saved key cannot be decrypted; 503 ``billing.byok_not_configured``
             when the vault key is unconfigured.
@@ -256,6 +262,10 @@ def route_local_byok_model(
     if engine is None or not username:
         return None
     vault = ProviderKeyVault(engine=engine)
+    if name and not _OPENROUTER_MODEL_ID.fullmatch(name):
+        custom = _route_custom_endpoint(name, username=username, vault=vault)
+        if custom is not None:
+            return custom
     if not vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
         if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
             if not _OPENROUTER_MODEL_ID.fullmatch(name):
@@ -272,13 +282,6 @@ def route_local_byok_model(
     try:
         resolved = resolve_byok_model_config(config, username=username, vault=vault)
     except ValueError as exc:
-        if not vault.has_verified_connection(
-            username, _LOCAL_BYOK_PROVIDER, config.normalized_identifier()
-        ) and vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
-            # A key exists, but its allowed models exclude this one (SKY-960).
-            raise DomainError(
-                "billing.byok_model_not_allowed", status=400, provider=_LOCAL_BYOK_PROVIDER, model=name
-            ) from exc
         # The key was deleted or failed a new check after the check above.
         raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER) from exc
     known = get_byok_catalog_cached().models
@@ -289,6 +292,153 @@ def route_local_byok_model(
         if not any(entry.value == name for entry in served):
             raise DomainError("models.unknown_model", status=422)
     return resolved
+
+
+def serves_custom_endpoint(view: ProviderKeyView) -> bool:
+    """Return whether a run can use a saved key's URL as a custom endpoint.
+
+    The catalog and the route share this rule, so the Mac app lists a model
+    only when its own key runs it. A run refuses a foreign URL on a provider
+    with a fixed endpoint, and that provider's own URL is not a custom one.
+
+    Args:
+        view: The saved key.
+
+    Returns:
+        ``True`` when the key's URL resolves to a custom endpoint.
+    """
+    if not view.api_base:
+        return False
+    try:
+        upstream = resolve_upstream(
+            {"name": "openai/custom", "byok_provider": view.provider, "base_url": view.api_base}
+        )
+    except UnpricedOperationError:
+        return False
+    return upstream.slug == "custom"
+
+
+def custom_endpoint_model_value(provider: str, model_id: str) -> str | None:
+    """Return the catalog id of a model that a custom endpoint lists.
+
+    The catalog and the route share this shape, so the route can find a pick
+    in an endpoint's listing.
+
+    Args:
+        provider: The saved key's provider slug.
+        model_id: The raw id from the endpoint's listing.
+
+    Returns:
+        The ``openai/``- or ``openrouter/``-prefixed id, or ``None`` for an empty id.
+    """
+    bare = model_id.strip().strip("/")
+    if not bare:
+        return None
+    prefix = "openrouter" if provider == "openrouter" else "openai"
+    return f"{prefix}/{bare.removeprefix(f'{prefix}/')}"
+
+
+def keyed_custom_pick(provider: str, value: str) -> str:
+    """Return the Mac app's menu id of a custom endpoint's model, which names its key.
+
+    Two saved keys can list one model under one LiteLLM id. The provider in
+    the menu id gives each key its own row, and the route runs that row on
+    that key only.
+
+    Args:
+        provider: The saved key's provider slug.
+        value: The model's LiteLLM id, from :func:`custom_endpoint_model_value`.
+
+    Returns:
+        The ``<provider>::<value>`` menu id.
+    """
+    return f"{provider}{_KEYED_PICK_SEPARATOR}{value}"
+
+
+def _endpoint_lists(name: str, *, provider: str, username: str, vault: ProviderKeyVault) -> bool:
+    """Return whether a provider's saved custom endpoint lists a model.
+
+    Args:
+        name: The model id, as the local key catalog lists it.
+        provider: The saved key's provider slug.
+        username: The caller, who owns the key.
+        vault: The encrypted key vault.
+
+    Returns:
+        ``True`` when the endpoint's own listing has the model; ``False``
+        also when the key cannot be decrypted or the endpoint gives no listing.
+    """
+    try:
+        key = vault.resolve_connection(username, provider, name, verified_only=True)
+    except DomainError as exc:
+        # One broken key must not block a model that another key serves.
+        logger.warning("BYOK connection %s is unusable for a custom endpoint pick: %s", provider, exc.code)
+        return False
+    if key is None or not key.api_base:
+        return False
+    listing = discover_models_at_endpoint(key.api_base, key.secret, limit=None)
+    return any(custom_endpoint_model_value(provider, model_id) == name for model_id in listing.models)
+
+
+def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault) -> ModelConfig | None:
+    """Route a pick onto the caller's verified custom-endpoint key that serves it.
+
+    A custom endpoint lists its own models, so the curated catalog and the
+    OpenRouter listing do not check the pick; the endpoint refuses an id it
+    does not serve. A menu id from :func:`keyed_custom_pick` runs on the key
+    it names. An older id without a key runs on the first endpoint that
+    lists it, because every endpoint's ids share the ``openai/`` prefix.
+
+    Args:
+        name: The explicit model id, as the local key catalog lists it.
+        username: The caller, who owns the key.
+        vault: The encrypted key vault.
+
+    Returns:
+        A BYOK config with the key and endpoint injected, or ``None`` when no
+        verified custom-endpoint key serves the pick.
+
+    Raises:
+        DomainError: 400 ``billing.byok_missing_connection`` when the key is
+            deleted or fails a new check after it was found.
+    """
+    # A provider slug may hold any text, so the id is matched against the saved
+    # slugs instead of split at the separator.
+    owner = next(
+        (
+            key.provider
+            for key in vault.run_keys(username, verified_only=True)
+            if name.startswith(f"{key.provider}{_KEYED_PICK_SEPARATOR}")
+        ),
+        None,
+    )
+    if owner is not None:
+        name = name.removeprefix(f"{owner}{_KEYED_PICK_SEPARATOR}")
+    prefix = provider_slug_for_model(name)
+    # The custom catalog always emits a prefixed id; a bare id (for example
+    # the retired "auto:intelligent") must keep its default route.
+    if prefix is None:
+        return None
+    views = [
+        key
+        for key in vault.run_keys(username, verified_only=True, model=name)
+        if serves_custom_endpoint(key)
+        and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+        and owner in (None, key.provider)
+    ]
+    if owner is None and len(views) > 1:
+        # A generator, so the search stops at the first endpoint that lists the pick.
+        listed = (key for key in views if _endpoint_lists(name, provider=key.provider, username=username, vault=vault))
+        view = next(listed, None)
+    else:
+        view = next(iter(views), None)
+    if view is None:
+        return None
+    config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=view.provider)
+    try:
+        return resolve_byok_model_config(config, username=username, vault=vault)
+    except ValueError as exc:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=view.provider) from exc
 
 
 def metering_token_source(model_config: ModelConfig | None) -> str:

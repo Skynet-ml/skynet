@@ -12,7 +12,6 @@ const RUNNER_CODES = [
   "hardening.no_managed_models",
   "hardening.byok_missing",
   "hardening.byok_not_served",
-  "hardening.byok_only",
   "hardening.runner_failed",
 ];
 

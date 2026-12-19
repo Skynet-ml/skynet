@@ -293,6 +293,19 @@ def _owned(user: AuthenticatedUser, connection_id: str) -> ConnectionView:
     return view
 
 
+def _refuse_mac_remote() -> None:
+    """Stop a remote MCP sign-in on the Mac, so no remote server token is kept there.
+
+    The Mac app adds and signs in remote servers on the linked hosted account,
+    through the hosted proxy, so the Mac and the web show the same servers.
+
+    Raises:
+        DomainError: 409 ``mcp_connection.mac_uses_hosted`` in ``local_mode``.
+    """
+    if settings.local_mode:
+        raise DomainError("mcp_connection.mac_uses_hosted", status=409)
+
+
 def _start(
     user: AuthenticatedUser,
     request: Request,
@@ -641,8 +654,10 @@ def create_mcp_connections_router() -> APIRouter:
         Raises:
             DomainError: 422 for an unknown preset, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client, or ``connectors.mac_uses_git``
-                for a repository host's dataset link on the Mac; 502 when discovery fails.
+                server needs a pre-registered client, ``connectors.mac_uses_git``
+                for a repository host's dataset link on the Mac, or
+                ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
+                502 when discovery fails.
         """
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
@@ -653,6 +668,7 @@ def create_mcp_connections_router() -> APIRouter:
                 view = _link_dataset_credentials(user.username, body.preset, body.credentials)
                 return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
             return _start_dataset(user, request, body.preset, body.client)
+        _refuse_mac_remote()
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
             if preset is None:
@@ -687,11 +703,13 @@ def create_mcp_connections_router() -> APIRouter:
         Raises:
             DomainError: 404 for an unknown connection; 409 for a dataset
                 connection, whose credential the user links again in
-                Connectors; the sign-in failures of the add route.
+                Connectors, or for any connection on the Mac, which signs in
+                remote servers on the hosted account; the sign-in failures of the add route.
         """
         view = _owned(user, connection_id)
         if view.kind == KIND_DATASET:
             raise DomainError("connectors.reconnect_required", status=409, provider=label(view.preset or view.name))
+        _refuse_mac_remote()
         return _start(
             user,
             request,

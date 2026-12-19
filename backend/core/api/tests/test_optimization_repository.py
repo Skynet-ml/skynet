@@ -654,11 +654,11 @@ def test_archive_reports_a_failed_clone(store: FakeJobStore) -> None:
     assert response.json()["code"] == "optimization.repo_archive_failed"
 
 
-def test_archive_on_the_mac_uses_the_saved_git_method(
+def test_archive_on_the_mac_uses_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a saved method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    """With the detected method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
@@ -693,11 +693,11 @@ def test_archive_on_the_mac_uses_the_saved_git_method(
     assert (options["remote"], options["git_env"]) == (remote, environment)
 
 
-def test_tree_and_file_on_the_mac_read_with_the_saved_git_method(
+def test_tree_and_file_on_the_mac_read_with_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a saved method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""
-    git_access.save_method(str(tmp_path), "gh")
+    """With the detected method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "gh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
@@ -753,7 +753,7 @@ def test_a_failed_mac_git_read_is_a_502_with_gits_reason(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A git failure on the Mac becomes a 502 that keeps git's reason and advice (SKY-1249)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
 

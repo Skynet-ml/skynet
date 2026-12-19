@@ -163,9 +163,8 @@ def create_transcription_router(job_store: Any) -> APIRouter:
             The transcript and which provider produced it.
 
         Raises:
-            DomainError: 400 when BYOK only is on and no own key serves
-                the dictation model, 413 when the clip exceeds the size cap, 429 when
-                the caller is over the hourly clip cap, 503 when no OpenRouter key is
+            DomainError: 413 when the clip exceeds the size cap, 429 when the
+                caller is over the hourly clip cap, 503 when no OpenRouter key is
                 configured or the monthly budget is spent, 502 when the
                 provider call failed.
         """

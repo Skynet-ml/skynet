@@ -6,6 +6,7 @@ user's own CLI in the Mac app. It needs no Skynet balance, and the hosted app re
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -272,7 +273,13 @@ def test_a_mac_app_turn_passes_the_composer_options_to_the_cli(
         "fast_mode": True,
     }
     assert client.post("/optimizations/generalist-agent", json=body).status_code == 200
-    assert seen[0]["cli_settings"] == CliTurnSettings(effort="high", fast_mode=True, interaction_mode="plan")
+    settings = seen[0]["cli_settings"]
+    # A new chat also asks the CLI to name it from the first message.
+    assert settings.title_message == "hi"
+    assert callable(settings.on_title)
+    assert dataclasses.replace(settings, title_message="", on_title=None) == CliTurnSettings(
+        effort="high", fast_mode=True, interaction_mode="plan"
+    )
 
 
 def test_an_edit_rewinds_the_cli_to_the_session_index_of_the_last_kept_turn(

@@ -635,11 +635,6 @@ export function setCodeAppearance(patch: Partial<CodeAppearance>) {
   listeners.forEach((l) => l());
 }
 
-/** Put every code setting back to its default. */
-export function resetCodeAppearance() {
-  setCodeAppearance(DEFAULTS);
-}
-
 function subscribe(listener: () => void) {
   listeners.add(listener);
   // Another tab changed the settings.

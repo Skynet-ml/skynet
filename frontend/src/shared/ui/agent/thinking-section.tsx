@@ -35,9 +35,10 @@ interface ThinkingSectionProps {
   onOpenChange?: (open: boolean) => void;
 }
 
-// Raw reasoning never shows on its own, as in Codex: the row reads
-// "Thinking" while the model reasons and only "Thought for Ns" after. The
-// summary stays off the row; the text itself only opens on request.
+// As in Codex, the row reads "Thinking" while the model reasons and only
+// "Thought for Ns" after. The summary stays off the row; here the text only
+// opens on request. While a turn streams, TurnActivity's thinking line shows
+// the latest raw reasoning live (SKY-1313).
 export function ThinkingSection({ thinking, compact = false, open: openProp, onOpenChange }: ThinkingSectionProps) {
   const { reasoning, startedAt, endedAt, streaming } = thinking;
   const isThinking = streaming && !endedAt && Boolean(startedAt);

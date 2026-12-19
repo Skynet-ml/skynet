@@ -38,7 +38,6 @@ from ...storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
-    ModelPrivacyPreferenceModel,
     UserModel,
 )
 from .. import auth as auth_mod
@@ -559,17 +558,15 @@ def test_sync_token_is_refused_on_excluded_routes(harness: Any) -> None:
     assert _code(response) == "auth.desktop_token_not_allowed"
 
 
-def test_sync_token_cannot_change_byok_only(harness: Any) -> None:
-    """A ``sync`` access token cannot turn the account's BYOK only switch on or off (SKY-960)."""
+def test_sync_token_cannot_read_byok_routing(harness: Any) -> None:
+    """A ``sync`` access token cannot read the account's BYOK key routing (SKY-960)."""
     client, engine, _ = harness
     client.app.include_router(create_model_privacy_router(job_store=_Store(engine)))
     pair = _link(client)
     client.app.dependency_overrides.clear()
-    response = client.put("/account/byok-routing", json={"byok_only": True}, headers=_bearer(pair["access_token"]))
+    response = client.get("/account/byok-routing", headers=_bearer(pair["access_token"]))
     assert response.status_code == 401
     assert _code(response) == "auth.desktop_token_not_allowed"
-    with Session(engine) as session:
-        assert session.get(ModelPrivacyPreferenceModel, "alice@example.test") is None
 
 
 def test_allowlisted_route_needs_the_sync_scope(harness: Any) -> None:

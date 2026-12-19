@@ -3,7 +3,8 @@
  * Both chat sides list models from the linked web account: the Web side its
  * whole catalog, the Local side its OpenRouter rows, which the Mac's own
  * backend runs. When the Mac's own `claude` CLI is signed in, the Local side
- * lists its models instead (SKY-1286).
+ * lists its models instead (SKY-1286). The Local side also lists the models of
+ * the custom endpoints saved on this Mac.
  */
 import {
   SUBSCRIPTION_CLIS,
@@ -12,7 +13,12 @@ import {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
-import type { BlackboxHarness, BlackboxProposer, CatalogModel } from "@/shared/types/api";
+import type {
+  BlackboxHarness,
+  BlackboxProposer,
+  CatalogModel,
+  ModelCatalogResponse,
+} from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
 
 /**
@@ -92,6 +98,17 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
+/**
+ * The model a Local-side request sends when no CLI or hosted row resolves: the
+ * first custom-endpoint row, which the chip names when no pick applies here.
+ */
+export function customFallbackModel(
+  pick: string | null,
+  custom: CatalogModel[] | null,
+): string | null {
+  return pick && !otherSidePick(pick, "local") ? null : (custom?.[0]?.value ?? null);
+}
+
 // The Mac's own agent CLIs that the local backend can chat through
 // (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
 // The backend also lists each public ACP registry agent as `acp:<id>`; those
@@ -123,11 +140,78 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
 }
 
 /**
- * Whether the composer menu lists a row: one that takes the effort slider, or
- * a local CLI's, whose CLI may take no effort level.
+ * Whether the composer menu lists a row: one that takes the effort slider, a
+ * local CLI's, whose CLI may take no effort level, or a custom endpoint's row
+ * from customEndpointCatalog, which takes one only when its endpoint declares
+ * thinking.
  */
 export function menuListable(row: CatalogModel): boolean {
-  return supportsEffortSlider(row) || isHostCliModelId(row.value);
+  return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
+}
+
+// The rows customEndpointCatalog made. Only these custom-endpoint rows skip
+// the effort rule, so the web account's own custom rows stay as they are.
+const customEndpointRows = new WeakSet<CatalogModel>();
+
+/** Whether a row is a custom endpoint's: the backend keys its id as `<provider>::<model>`. */
+function isKeyedCustomRow(model: CatalogModel): boolean {
+  return !!model.byok_provider && model.value.startsWith(`${model.byok_provider}::`);
+}
+
+/**
+ * The Mac's own custom-endpoint models (for example an OpenAI-compatible
+ * endpoint) as Local-side menu rows, from the local `/billing/byok/models`
+ * list. Only a custom endpoint's row has an id that starts with its key's
+ * provider and "::": a built-in provider (Anthropic, OpenAI, OpenRouter)
+ * also has a base URL, but its rows keep their plain ids. The local backend
+ * runs these rows on the saved key. Two endpoints can list one model, so a
+ * repeated label names its provider.
+ */
+export function customEndpointCatalog(
+  catalog: ModelCatalogResponse | null | undefined,
+): CatalogModel[] {
+  const names = new Map(
+    (catalog?.providers ?? []).map((provider) => [provider.slug, provider.label]),
+  );
+  const rows = (catalog?.models ?? []).filter(
+    (model) => model.available && isKeyedCustomRow(model),
+  );
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+  return rows.map((model) => {
+    const name = names.get(model.byok_provider ?? model.provider);
+    const label =
+      (counts.get(model.label) ?? 0) > 1 && name ? `${model.label} · ${name}` : model.label;
+    // Thinking shows only when the endpoint declared it; the backend then
+    // sends the levels. With no declaration the row takes no effort.
+    const thinks = !!model.supports_thinking && !!model.reasoning_efforts?.length;
+    const row = {
+      ...model,
+      supports_thinking: thinks,
+      reasoning_efforts: thinks ? model.reasoning_efforts : [],
+      label,
+      display_name: label,
+      featured: true,
+      is_default: false,
+    };
+    customEndpointRows.add(row);
+    return row;
+  });
+}
+
+/**
+ * A Local-side menu with the custom-endpoint rows added after its own rows.
+ * A row the menu already lists keeps its place.
+ */
+export function withCustomEndpointRows(
+  menu: { models: CatalogModel[]; allModels: CatalogModel[] },
+  custom: CatalogModel[] | null | undefined,
+): { models: CatalogModel[]; allModels: CatalogModel[] } {
+  const added = (custom ?? []).filter(
+    (row) => !menu.allModels.some((model) => model.value === row.value),
+  );
+  if (!added.length) return menu;
+  return { models: [...menu.models, ...added], allModels: [...menu.allModels, ...added] };
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
@@ -389,16 +473,18 @@ export function otherSidePick(pick: string | null, side: MenuSide | undefined): 
 /**
  * Whether the composer menu lists a saved pick, and whether the pick is stale
  * (the menu clears it). Only a non-empty list judges a pick, so a list that
- * still loads or failed never clears one. A pick from the other side is
- * unlisted but not stale.
+ * still loads or failed never clears one. Custom-endpoint rows load on their
+ * own, so they alone do not judge a pick. A pick from the other side is
+ * unlisted but not stale, unless the list holds it (a Local-side custom
+ * endpoint's row).
  */
 export function menuPickState(
   pick: string | null,
   listed: CatalogModel[] | undefined,
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
-  const omitted =
-    !!pick && !!listed && listed.length > 0 && !listed.some((model) => model.value === pick);
-  const hidden = otherSidePick(pick, side);
+  const held = !!pick && !!listed?.some((model) => model.value === pick);
+  const omitted = !!pick && !!listed?.some((model) => !customEndpointRows.has(model)) && !held;
+  const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
 }

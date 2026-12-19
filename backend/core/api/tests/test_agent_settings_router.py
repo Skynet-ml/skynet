@@ -148,12 +148,12 @@ def test_list_settings_hides_hosted_tabs_in_an_unlinked_mac_app(monkeypatch: pyt
 
 
 def test_list_settings_shows_billing_but_not_security_in_a_linked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A linked Mac app lists the billing areas again, but never the security or providers area."""
+    """A linked Mac app lists the billing and providers areas, but never the security area."""
     monkeypatch.setattr(agent_settings_module.settings, "local_mode", True)
     monkeypatch.setattr(agent_settings_module.hosted_link, "link_status", lambda _engine, _username: object())
     tabs = _area_tabs(_LinkStore())
-    assert "billing" in tabs
-    assert not tabs & {"security", "providers"}
+    assert {"billing", "providers"} <= tabs
+    assert "security" not in tabs
 
 
 def _mac_client(monkeypatch: pytest.MonkeyPatch, *, linked: bool) -> tuple[TestClient, list[dict[str, Any]]]:
@@ -184,7 +184,7 @@ def _assert_hosted_only(resp: Any, tab: str) -> None:
 
 
 def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every tool refuses the security, billing and providers areas in an unlinked Mac app."""
+    """Every tool refuses the security and billing areas in an unlinked Mac app, and opens the Keys tab."""
     client, calls = _mac_client(monkeypatch, linked=False)
     _assert_hosted_only(client.get("/agent/settings/security"), "security")
     _assert_hosted_only(client.get("/agent/settings/payment_methods"), "billing")
@@ -195,9 +195,10 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
     )
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "billing"}), "billing")
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
-    _assert_hosted_only(client.get("/agent/settings/provider_keys"), "providers")
-    _assert_hosted_only(client.post("/agent/open-page", json={"tab": "providers"}), "providers")
     assert calls == []
+    assert client.post("/agent/open-page", json={"tab": "providers"}).json() == {
+        "navigate": {"kind": "settings", "tab": "providers"}
+    }
     assert client.post("/agent/open-page", json={"tab": "account"}).status_code == 200
 
 

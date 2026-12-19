@@ -1551,17 +1551,17 @@ def _no_hosted_token(*_: Any) -> str:
 
 
 @pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
-def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
+def test_a_mac_run_with_a_detected_git_method_uses_the_macs_own_git(
     method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With a saved method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
+    """With the detected method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
 
     Args:
-        method: The saved git access method.
+        method: The detected git access method.
         tmp_path: The local state folder.
         monkeypatch: Pytest monkeypatch.
     """
-    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(git_access, "detected_method", lambda: method)
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
@@ -1633,7 +1633,7 @@ def test_a_mac_clone_that_fails_gives_the_git_login_advice(tmp_path: Path, monke
         tmp_path: The local state folder.
         monkeypatch: Pytest monkeypatch.
     """
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
 
@@ -1679,7 +1679,7 @@ def test_a_mac_clone_content_failure_keeps_its_message(
         monkeypatch: Pytest monkeypatch.
         reason: Why the snapshot failed after git read the repository.
     """
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
 
@@ -1705,10 +1705,10 @@ def test_a_mac_clone_content_failure_keeps_its_message(
     assert str(raised.value) == reason
 
 
-def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(
+def test_a_mac_github_run_with_no_gh_or_ssh_sign_in_clones_with_the_macs_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no saved method, a Mac GitHub run pins and clones with the Mac's git and never reads the vault (SKY-1265).
+    """A Mac GitHub run pins and clones with the Mac's git and never reads the vault (SKY-1265).
 
     Args:
         tmp_path: An empty local state folder.
@@ -1852,16 +1852,14 @@ def test_a_private_mac_repository_without_git_access_gives_the_gh_advice(
     assert "Connect GitHub" not in message
 
 
-def test_a_saved_git_method_outside_local_mode_keeps_the_token_path(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A hosted worker ignores a git-access file, so only the Mac app uses the Mac's own git.
+def test_a_git_method_outside_local_mode_keeps_the_token_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hosted worker ignores the Mac git detection, so only the Mac app uses the Mac's own git.
 
     Args:
-        tmp_path: A state folder that holds a saved method.
+        tmp_path: The local state folder.
         monkeypatch: Pytest monkeypatch.
     """
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(repo_staging.settings, "local_mode", False)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(git_access, "resolve_commit", _no_hosted_token)
@@ -1913,7 +1911,7 @@ def test_a_mac_clone_refuses_a_submodule_on_a_local_path(tmp_path: Path, monkeyp
     _fixture_git(app, "commit", "--quiet", "-m", "app")
     pinned = _fixture_git(app, "rev-parse", "HEAD")
     state = tmp_path / "state"
-    git_access.save_method(str(state), "credential_helper")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "credential_helper")
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(state))
     _, environment = git_access.remote_and_env("credential_helper", "acme/app")
@@ -3451,24 +3449,6 @@ def test_a_watch_without_the_managed_key_fails_setup(tmp_path: Path) -> None:
     assert "_skynet_evaluator_route" not in payload
 
 
-def test_a_watch_on_a_byok_only_account_fails_setup(tmp_path: Path) -> None:
-    """BYOK only forbids the managed watch hook, so the run stops before any paid call (SKY-960).
-
-    Args:
-        tmp_path: Scratch folder.
-    """
-    payload, staged = _ruled_binding(tmp_path, ("Do not hardcode answers.",), watch=True)
-    gateway = _Gateway()
-
-    with pytest.raises(ConstraintsError, match="BYOK only"):
-        repo_staging.bind_repo_scorer(
-            payload, staged, gateway, owner_id="job-1", managed_key="managed-key", byok_only=lambda: True
-        )
-
-    assert gateway.boxes == []
-    assert "_skynet_evaluator_route" not in payload
-
-
 def test_a_constraints_file_without_rules_blocks_without_judge_models(tmp_path: Path) -> None:
     """Path rules alone still get the fixed block message, and no hook model is registered or paid for.
 
@@ -3921,10 +3901,10 @@ def _mac_publish(
     failure: Exception | None = None,
     during_push: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
-    """Publish an improved result in local mode with a saved Mac git method and fake pushes.
+    """Publish an improved result in local mode with a detected Mac git method and fake pushes.
 
     Args:
-        method: The saved git access method.
+        method: The detected git access method.
         tmp_path: The local state folder and scratch folder.
         monkeypatch: Pytest monkeypatch.
         failure: The error each push raises; ``None`` lets it succeed.
@@ -3933,7 +3913,7 @@ def _mac_publish(
     Returns:
         The outcome, the push calls, and the gh pull request calls.
     """
-    git_access.save_method(str(tmp_path), method)
+    monkeypatch.setattr(git_access, "detected_method", lambda: method)
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repo_staging, "github_token", _no_hosted_token)
@@ -3980,10 +3960,10 @@ def _mac_publish(
 def test_a_mac_publish_pushes_with_the_macs_own_git(
     method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With a saved method in local mode, the push uses the Mac's git and no Skynet token (SKY-1259).
+    """With the detected method in local mode, the push uses the Mac's git and no Skynet token (SKY-1259).
 
     Args:
-        method: The saved git access method.
+        method: The detected git access method.
         tmp_path: The local state folder.
         monkeypatch: Pytest monkeypatch.
     """
@@ -4135,7 +4115,7 @@ def test_a_mac_publish_without_gh_records_the_branch_and_its_link(
     """Plain git cannot open a pull request, so the outcome links GitHub's page that opens one (SKY-1259).
 
     Args:
-        method: The saved git access method.
+        method: The detected git access method.
         tmp_path: The local state folder.
         monkeypatch: Pytest monkeypatch.
     """

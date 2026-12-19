@@ -29,7 +29,6 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...billing.budgets import CHUNK_CENTS, BudgetConflictError
-from ...billing.byok_vault import ProviderKeyVault
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...models.hardening import HardeningJobModel
@@ -1932,26 +1931,19 @@ def test_an_empty_scorer_without_a_draft_contract_leaves_the_entry_to_staging() 
     assert "must give [metric] entry as a command" in notes[0]
 
 
-@pytest.mark.parametrize(
-    ("byok_only", "status", "code"),
-    [(True, 400, "billing.byok_only_managed_model"), (False, 402, "billing.insufficient_funds")],
-)
-def test_preflight_refuses_byok_only_before_the_wallet_and_the_budget(
-    preflight: Any, monkeypatch: pytest.MonkeyPatch, byok_only: bool, status: int, code: str
-) -> None:
-    """Answer the BYOK-only refusal before the empty-wallet refusal, and make no budget (SKY-960)."""
-    client, engine, record = preflight
+def test_preflight_refuses_an_empty_wallet_before_the_budget(preflight: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse an empty wallet at preflight, and make no budget (SKY-960)."""
+    client, _, record = preflight
 
     def empty_wallet(store: Any, user: str, source: Any) -> None:
         """Refuse as an account with no spendable balance does."""
         raise DomainError("billing.insufficient_funds", status=402)
 
     monkeypatch.setattr(remote_mcp_repo, "_enforce_balance", empty_wallet)
-    ProviderKeyVault(engine=engine).set_account_byok_only(USER, byok_only)
     draft_id = _complete_draft(client)
     arguments = {"draft_id": draft_id, "max_cost_cents": 500, "confirm": True}
     error = json.loads(_error_text(_call(client, "repo_draft_preflight", arguments)))
-    assert (error.get("status"), error["code"]) == (status, code)
+    assert (error.get("status"), error["code"]) == (402, "billing.insufficient_funds")
     assert record["creates"] == []
     assert record["checks"] == []
 
@@ -1978,10 +1970,10 @@ def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
 def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no saved method, the Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
+    """The Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
 
     Args:
-        tmp_path: An empty local state folder, so no method is saved.
+        tmp_path: An empty local state folder.
         monkeypatch: Pytest fixture.
     """
     _refuse_every_tree_read(monkeypatch, "GitHub")

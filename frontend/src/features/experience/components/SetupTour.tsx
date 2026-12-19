@@ -107,7 +107,8 @@ function place(rect: DOMRect, cardH: number, rtl: boolean, inSettings: boolean):
     top = side === "bottom" ? rect.bottom + GAP : rect.top - cardH - GAP;
     left = rect.left + rect.width / 2 - w / 2;
   } else {
-    top = rect.top + rect.height / 2 - cardH / 2;
+    // A short anchor high on the screen would push a centred card up into the title bar, so the card lines up with its top.
+    top = rect.height >= cardH ? rect.top + rect.height / 2 - cardH / 2 : rect.top;
     left = side === "right" ? rect.right + GAP : rect.left - w - GAP;
   }
   return {
@@ -149,8 +150,7 @@ export function SetupTour({
     let last = "";
     let scrolled = false;
     const started = performance.now();
-    setRect(null);
-    setPlacement(null);
+    // The last stop's frame and card stay until this stop's anchor shows, so both glide there.
     // Polled rather than observed: the anchor can mount late (the sidebar's
     // run list loads after the page) and move as the level reshapes the page.
     const tick = (now: number) => {
@@ -187,10 +187,11 @@ export function SetupTour({
   }, [stop.anchor, stop.settings, stop.above, reduceMotion]);
 
   // Menus and tooltips opened from the framed Settings controls rise over the dim (globals.css).
+  // The value names the sidebar list the stop shows (use-sidebar-mode.ts).
   React.useEffect(() => {
-    document.documentElement.setAttribute("data-setup-tour", "");
-    return () => document.documentElement.removeAttribute("data-setup-tour");
-  }, []);
+    document.documentElement.setAttribute("data-setup-tour", stop.sidebar ?? "");
+  }, [stop.sidebar]);
+  React.useEffect(() => () => document.documentElement.removeAttribute("data-setup-tour"), []);
 
   const onArrow = React.useEffectEvent((event: KeyboardEvent) => {
     const step = arrowStep(event, getActiveDir() === "rtl");
@@ -207,6 +208,11 @@ export function SetupTour({
 
   // Focus moves to a stop's card once, when it first shows, never on a later move.
   const placed = placement !== null;
+  // Set after the first placement renders, so only later moves glide.
+  const [placedBefore, setPlacedBefore] = React.useState(false);
+  React.useEffect(() => {
+    if (placed) setPlacedBefore(true);
+  }, [placed]);
   React.useEffect(() => {
     if (placed) cardRef.current?.focus({ preventScroll: true });
   }, [placed, stop.id]);
@@ -224,87 +230,104 @@ export function SetupTour({
       >
         <SpotlightMask targetRect={rect} interactive={!!stop.settings} />
       </div>
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={stop.id}
-          ref={cardRef}
-          role="dialog"
-          aria-labelledby={`setup-stop-${stop.id}`}
-          tabIndex={-1}
-          dir={getActiveDir()}
-          className={cn(
-            "fixed flex max-h-[calc(100dvh-24px)] w-[min(calc(100vw-24px),360px)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background p-4 text-foreground shadow-[var(--shadow-float)] outline-none sm:p-5",
-            !placement && "invisible",
-          )}
-          style={{
-            top: placement?.top ?? 0,
-            left: placement?.left ?? 0,
-            width: placement?.width,
-            zIndex: CARD_Z,
-          }}
-          initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: [0.22, 1, 0.36, 1] }}
-        >
-          <div className="flex gap-1" aria-hidden>
-            {Array.from({ length: total }, (_, i) => (
-              <span
-                key={i}
-                className={cn(
-                  "h-1 flex-1 rounded-full transition-colors duration-300",
-                  i <= index ? "bg-foreground" : "bg-border",
-                )}
-              />
-            ))}
-          </div>
-          <div className="flex flex-col gap-1">
-            <h2
-              id={`setup-stop-${stop.id}`}
-              className="text-base font-semibold leading-snug text-balance"
-            >
-              {msg(stop.title)}
-            </h2>
-            {stop.body && (
-              <p className="text-sm leading-relaxed text-muted-foreground">{msg(stop.body)}</p>
-            )}
-          </div>
-          {children}
-          <div className="flex items-center gap-2 pt-1">
-            <Button
-              variant="ghost"
-              size="icon"
-              className={cn(TOUCH_TAP_SQUARE, "-ms-2 text-muted-foreground hover:text-foreground")}
-              autoTooltip={false}
-              aria-label={msg("experience.intake.skip")}
-              onClick={onSkip}
-            >
-              <X className="size-4" aria-hidden />
-            </Button>
-            <div className="ms-auto flex items-center gap-2">
-              <Button
-                variant="outline"
-                size="icon"
-                className={TOUCH_TAP_SQUARE}
-                autoTooltip={false}
-                aria-label={msg("experience.intake.back")}
-                onClick={onBack}
+      <motion.div
+        ref={cardRef}
+        role="dialog"
+        aria-labelledby={`setup-stop-${stop.id}`}
+        tabIndex={-1}
+        dir={getActiveDir()}
+        className={cn(
+          "fixed top-0 left-0 flex max-h-[calc(100dvh-24px)] flex-col gap-3 overflow-y-auto overscroll-contain rounded-2xl border border-border bg-background p-4 text-foreground shadow-[var(--shadow-float)] outline-none sm:p-5",
+          !placement && "invisible",
+        )}
+        style={{ zIndex: CARD_Z }}
+        initial={reduceMotion ? { opacity: 0 } : { opacity: 0, scale: 0.98 }}
+        animate={
+          placement
+            ? {
+                opacity: 1,
+                scale: 1,
+                x: placement.left,
+                y: placement.top,
+                width: placement.width ?? Math.min(CARD_W, window.innerWidth - EDGE * 2),
+              }
+            : { opacity: 0 }
+        }
+        transition={{
+          // The first placement lands in place; each later one glides with the spotlight.
+          default: { duration: reduceMotion || !placedBefore ? 0 : 0.34, ease: [0.16, 1, 0.3, 1] },
+          opacity: { duration: reduceMotion ? 0.12 : 0.2, ease: "easeOut" },
+          scale: { duration: reduceMotion ? 0 : 0.24, ease: [0.16, 1, 0.3, 1] },
+        }}
+      >
+        <div className="flex gap-1" aria-hidden>
+          {Array.from({ length: total }, (_, i) => (
+            <span
+              key={i}
+              className={cn(
+                "h-1 flex-1 rounded-full transition-colors duration-300",
+                i <= index ? "bg-foreground" : "bg-border",
+              )}
+            />
+          ))}
+        </div>
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={stop.id}
+            className="flex flex-col gap-3"
+            initial={reduceMotion ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{
+              opacity: 0,
+              transition: { duration: reduceMotion ? 0.08 : 0.1, ease: "easeIn" },
+            }}
+            transition={{ duration: reduceMotion ? 0.12 : 0.2, ease: [0.16, 1, 0.3, 1] }}
+          >
+            <div className="flex flex-col gap-1">
+              <h2
+                id={`setup-stop-${stop.id}`}
+                className="text-base font-semibold leading-snug text-balance"
               >
-                <BackArrow className="size-4" aria-hidden />
-              </Button>
-              <Button
-                size="icon"
-                className={TOUCH_TAP_SQUARE}
-                autoTooltip={false}
-                aria-label={msg("experience.intake.next")}
-                onClick={onNext}
-              >
-                <NextArrow className="size-4" aria-hidden />
-              </Button>
+                {msg(stop.title)}
+              </h2>
+              {stop.body && (
+                <p className="text-sm leading-relaxed text-muted-foreground">{msg(stop.body)}</p>
+              )}
             </div>
+            {children}
+          </motion.div>
+        </AnimatePresence>
+        <div className="flex items-center gap-2 pt-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn(TOUCH_TAP_SQUARE, "-ms-2 text-muted-foreground hover:text-foreground")}
+            aria-label={msg("experience.intake.skip")}
+            onClick={onSkip}
+          >
+            <X className="size-4" aria-hidden />
+          </Button>
+          <div className="ms-auto flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              className={TOUCH_TAP_SQUARE}
+              aria-label={msg("experience.intake.back")}
+              onClick={onBack}
+            >
+              <BackArrow className="size-4" aria-hidden />
+            </Button>
+            <Button
+              size="icon"
+              className={TOUCH_TAP_SQUARE}
+              aria-label={msg("experience.intake.next")}
+              onClick={onNext}
+            >
+              <NextArrow className="size-4" aria-hidden />
+            </Button>
           </div>
-        </motion.div>
-      </AnimatePresence>
+        </div>
+      </motion.div>
     </>,
     document.body,
   );

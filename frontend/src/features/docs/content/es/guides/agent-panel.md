@@ -47,7 +47,7 @@ Las acciones destructivas incluyen:
 - Enviar, cancelar, clonar, reintentar, reanudar o reiniciar una ejecución, y cancelar muchas ejecuciones.
 
 > [!NOTE]
-> Las herramientas web (buscar, abrir una URL, rastrear un sitio) solo están disponibles cuando el servidor tiene configurada una clave de búsqueda web. Si no las ves, tu instancia de Skynet no las ofrece.
+> El agente lee la web solo a través de un servidor MCP de búsqueda web que conectes en **Ajustes → Conectores**, por ejemplo Exa, Tavily, Parallel o Firecrawl. Sin uno, el agente te pide que pegues el contenido.
 
 ## Modos de confianza
 

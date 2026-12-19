@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import settings
+from ..local.cli_token_usage import warm_up_once
 from ..storage.models import ApiTokenModel, UserModel
 from .desktop_auth import desktop_sync_route_allowed, resolve_desktop_principal
 from .errors import DomainError
@@ -369,6 +370,8 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
         user.username,
         exempt=is_admin(user),
     )
+    # The Mac app's first signed-in request starts the token usage warm-up; later calls return at once.
+    warm_up_once(local_mode=settings.local_mode, state_dir=settings.local_state_dir)
     return user
 
 

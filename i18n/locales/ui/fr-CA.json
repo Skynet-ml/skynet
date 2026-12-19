@@ -71,7 +71,6 @@
   "settings.code.markers.description": "Affichez les changements avec des couleurs ou des signes +/−.",
   "settings.code.markers.color": "Couleur",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Rétablir les valeurs par défaut",
   "shared.agent.media_open": "Ouvrir {name}",
   "shared.agent.media_play": "Lire {name}",
   "shared.agent.media_pause": "Mettre {name} en pause",

@@ -36,7 +36,7 @@ const { createRoot } = await import("react-dom/client");
 // Animations finish at once, so a panel that would collapse reads as height 0 at once.
 const { MotionGlobalConfig } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
-const { TurnActivity } = await import("./turn-activity");
+const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
 
 function call(id: string, status: Call["status"] = "done"): Call {
   return { id, tool: id, reason: "", status, startedAt: 1_000, endedAt: 2_000 };
@@ -510,6 +510,47 @@ void it("shows a finished thinking segment as a folded row between the tools it 
   await unmount();
 });
 
+// SKY-1313: a text-protocol thought streams live, and with no call it is also the reply.
+for (const reply of ["The answer is 42.", "The answer is 42.\n\nSix times seven."]) {
+  void it(`shows no thinking row that repeats the reply: ${JSON.stringify(reply)}`, async () => {
+    const thinking = [segment("Check the config first.", 0), segment("  The answer is 42.\n", 1)];
+    const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+      thinking: withoutRepeatedReply(thinking, reply),
+    });
+    await openTurn(host);
+    const rows = thoughtRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    await act(async () => (rows[0] as HTMLButtonElement).click());
+    assert.ok(host.textContent?.includes("Check the config first."), "the earlier reasoning stays");
+    assert.ok(!host.textContent?.includes("The answer is 42."), "the repeated thought shows no row");
+    await unmount();
+  });
+}
+
+void it("keeps a last thinking row that differs from the reply", async () => {
+  for (const thought of ["Six times seven is 42.", "The answer is 42, since six times seven is 42."]) {
+    const thinking = [segment(thought, 1)];
+    assert.equal(withoutRepeatedReply(thinking, "The answer is 42."), thinking, thought);
+    const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+      thinking: withoutRepeatedReply(thinking, "The answer is 42."),
+    });
+    await openTurn(host);
+    const rows = thoughtRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    await act(async () => (rows[0] as HTMLButtonElement).click());
+    assert.ok(host.textContent?.includes(thought), "the real reasoning shows");
+    await unmount();
+  }
+  const thinking = [segment("The answer is 42.", 0)];
+  assert.equal(withoutRepeatedReply(thinking, "  "), thinking, "a turn with no reply hides nothing");
+});
+
+void it("hides a repeated thought only when the reply repeats it as whole words", () => {
+  const thinking = [segment("Ok", 0)];
+  assert.equal(withoutRepeatedReply(thinking, "Okay, here is the plan."), thinking, "Ok is not Okay");
+  assert.equal(withoutRepeatedReply(thinking, "Ok\n\nHere is the plan.")[0]!.reasoning, "", "a joined reply hides it");
+});
+
 void it("shows no row for the segment still being thought, only the thinking line", async () => {
   const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
     streaming: true,
@@ -523,6 +564,58 @@ void it("shows no row for the segment still being thought, only the thinking lin
     assert.equal(liveRows.length, 0, host.innerHTML);
     assert.equal(thoughtRows(host).length, 0, host.innerHTML);
     assert.ok(host.querySelector('[role="status"]'), "the thinking line shows");
+  } finally {
+    await unmount();
+  }
+});
+
+// A model that streams its thoughts shows them as they arrive, not only at the step's end.
+void it("streams the live segment's reasoning under the thinking line as it grows", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (reasoning: string) =>
+    act(async () => {
+      root.render(
+        <TurnActivity
+          thinking={[segment(reasoning, 0, { endedAt: null, streaming: true })]}
+          streaming
+          steps={[]}
+          renderStep={() => null}
+        />,
+      );
+    });
+  try {
+    await render("I need");
+    const live = () => host.querySelector("[data-live-reasoning]");
+    assert.equal(live()?.textContent, "I need", host.innerHTML);
+    assert.equal(live()?.getAttribute("dir"), "auto", "Hebrew thinking takes its own direction");
+    await render("I need the config first.");
+    assert.equal(
+      live()?.textContent,
+      "I need the config first.",
+      "the text fills in while the model thinks",
+    );
+    assert.ok(host.querySelector('[role="status"]'), "the thinking line stays");
+    const long = Array.from({ length: 400 }, (_, n) => `Line ${n} of the plan.`).join("\n");
+    await render(long);
+    const tail = live()?.textContent ?? "";
+    assert.ok(tail.length <= 2000 && tail.length > 1000, `the live line holds only the tail (${tail.length})`);
+    assert.ok(long.endsWith(tail), "the tail ends where the thinking ends");
+    assert.ok(tail.startsWith("Line "), "the tail starts at a line start");
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void it("shows no live reasoning for a finished segment", async () => {
+  const { host, unmount } = await mount([], {
+    streaming: true,
+    thinking: [segment("Done.", 0, { streaming: true })],
+  });
+  try {
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
   } finally {
     await unmount();
   }

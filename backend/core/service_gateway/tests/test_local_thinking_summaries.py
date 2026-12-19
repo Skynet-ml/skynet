@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 
-from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from core.constants import TOKEN_SOURCE_BYOK
 from core.models import ModelConfig
 from core.service_gateway import language_models
@@ -100,6 +99,24 @@ async def test_local_summary_runs_on_the_saved_openrouter_key(built: list[ModelC
     assert summary.base_url is None
     assert len(sink) == 1
     assert sink[0].side_call is True
+
+
+async def test_custom_endpoint_summary_runs_on_the_turn_model(built: list[ModelConfig]) -> None:
+    """Label thinking with the turn's own model on a custom endpoint, which serves no OpenRouter pick."""
+    turn = ModelConfig(
+        name="openai/silk-large",
+        token_source=TOKEN_SOURCE_BYOK,
+        byok_provider="silk",
+        base_url="https://api.silk.example/v1",
+        extra={"api_key": "sk-silk-fake"},
+    )
+    summaries = generalist._thinking_summaries("English", asyncio.Queue(), [], turn)
+
+    assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
+    [summary] = built
+    assert summary.name == "openai/silk-large"
+    assert summary.base_url == "https://api.silk.example/v1"
+    assert summary.extra["api_key"] == "sk-silk-fake"
 
 
 async def test_local_summary_drops_the_connection_reasoning_body(
@@ -211,31 +228,6 @@ async def test_hosted_summary_stays_on_the_managed_model(monkeypatch: pytest.Mon
 
     assert await summaries._summarize(REASONING) == generalist._clean_summary(LABEL)
     assert sink == [managed]
-
-
-@pytest.mark.parametrize(("allowed", "labels"), [([INTERVIEW_MODEL], True), (["openrouter/openai/gpt-5"], False)])
-async def test_local_summary_runs_only_on_a_model_the_key_allows(
-    built: list[ModelConfig], allowed: list[str], labels: bool
-) -> None:
-    """Skip the label when the turn's key does not allow the interview pick (SKY-960)."""
-    turn = _byok_turn()
-    turn.extra[BYOK_ALLOWED_MODELS_KEY] = allowed
-    summaries = generalist._thinking_summaries("English", asyncio.Queue(), [], turn)
-
-    label = await summaries._summarize(REASONING)
-
-    assert (label is not None) is labels
-    assert [config.name for config in built] == ([INTERVIEW_MODEL] if labels else [])
-
-
-def test_allowed_models_marker_never_reaches_the_provider() -> None:
-    """Drop the key's allowed models list before the LM call, so the provider never sees it."""
-    lm = build_language_model(
-        ModelConfig(name="openrouter/openai/gpt-5", extra={BYOK_ALLOWED_MODELS_KEY: ["openrouter/openai/gpt-5"]}),
-        disable_cache=True,
-    )
-
-    assert BYOK_ALLOWED_MODELS_KEY not in lm.kwargs
 
 
 def test_reasoning_off_side_call_gets_no_default_effort(monkeypatch: pytest.MonkeyPatch) -> None:

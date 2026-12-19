@@ -208,7 +208,7 @@ export function webPages(
     return {
       pages: asList(r.pages).flatMap((p) => webPage(p) ?? []),
       partial: r.status === "partial",
-      // ``truncated``: the crawl used up its character budget (web_tools.crawl_site).
+      // ``truncated``: the crawl used up its character budget (the old crawl_site tool).
       budget: r.truncated === true,
     };
   }

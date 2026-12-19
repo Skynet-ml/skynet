@@ -1332,6 +1332,13 @@ def test_title_falls_back_to_the_first_media_file_name() -> None:
     assert agent_mod._derive_title("") == ""
 
 
+def test_long_title_keeps_the_message_without_an_ellipsis() -> None:
+    """A long first message fills the title column; the UI, not the title, marks the cut."""
+    long = "word " * 60
+    assert agent_mod._derive_title(long) == long.strip()[: agent_mod.TITLE_MAX_CHARS].rstrip()
+    assert "…" not in agent_mod._derive_title(long)
+
+
 def test_history_for_agent_keeps_every_turn_and_tool_result_in_full() -> None:
     """No turn, tool call or result is cut: compaction alone bounds the history."""
     calls = [ChatToolCall(tool=f"t{i}", status="done", result="r" * 5000) for i in range(50)]
