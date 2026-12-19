@@ -298,3 +298,13 @@ async def test_forced_submit_ignores_a_call_inside_inline_thinking(after: str) -
     await handlers.force_submit("")
 
     assert handlers.outputs is None
+
+
+async def test_cache_hit_prose_reply_shows_its_inline_thinking_once() -> None:
+    """A cache hit streams nothing, so its ``<think>`` block shows once as thinking, apart from the prose."""
+    text = "<think>I should just answer.</think>\n\nHello there"
+
+    relayed = await _deltas(_TextLM([text] * (PARSE_RETRY_ATTEMPTS + 1)))
+
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Hello there"
+    assert _thinking(relayed) == ["I should just answer."]

@@ -484,8 +484,8 @@ class _InlineThinking:
         return "", held
 
 
-def _without_inline_thinking(text: str) -> str:
-    """Return a whole reply without its leading inline ``<think>`` block.
+def _split_inline_thinking(text: str) -> tuple[str, str]:
+    """Split a whole reply into its leading inline ``<think>`` block and its content.
 
     The live deltas lose the block in ``_InlineThinking``, but the assembled
     reply keeps it. Its text must not reach the parser, the user's reply or
@@ -495,12 +495,12 @@ def _without_inline_thinking(text: str) -> str:
         text: The assembled reply.
 
     Returns:
-        The reply's content.
+        The thinking and the reply's content.
     """
     inline = _InlineThinking()
-    _, content = inline.feed(text)
-    _, rest = inline.flush()
-    return content + rest
+    thinking, content = inline.feed(text)
+    more, rest = inline.flush()
+    return thinking + more, content + rest
 
 
 def _thinking_and_content(chunk: Any, inline: _InlineThinking) -> tuple[str, str]:
@@ -1219,7 +1219,7 @@ class ReactOnPi:
                 logger.warning("Forced submit arguments are not JSON")
                 return
         else:
-            text = _without_inline_thinking((output.get("text") if isinstance(output, dict) else output) or "")
+            _, text = _split_inline_thinking((output.get("text") if isinstance(output, dict) else output) or "")
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError:
@@ -1374,7 +1374,16 @@ class ReactOnPi:
                 yield _delta_chunk({}, "tool_calls")
                 return
             output = outputs[0] if outputs else ""
-            text = _without_inline_thinking((output.get("text") if isinstance(output, dict) else output) or "")
+            inline_thought, text = _split_inline_thinking(
+                (output.get("text") if isinstance(output, dict) else output) or ""
+            )
+            # A cache hit streams nothing, so its inline thinking goes out here,
+            # once. Its own reasoning_content goes out with its tool calls instead.
+            if inline_thought and not (
+                thought or shown or (isinstance(output, dict) and output.get("reasoning_content"))
+            ):
+                shown = True
+                yield _delta_chunk({"reasoning_content": inline_thought})
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError as error:
