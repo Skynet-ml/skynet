@@ -70,8 +70,8 @@ const [{ cond: slotCond, name: menuName }] = slotGuards;
 assert.match(slotCond, /^![A-Za-z_]\w*$/, "the slot hides the menu under a negated flag");
 const setupFlag = slotCond.slice(1);
 
-const messages = [{ role: "user", content: "hi" }];
-const cliUsage = { usedTokens: 1_200, contextWindow: 200_000 };
+const usage = { usedTokens: 1_200, contextWindow: 200_000 };
+const contextCompact = { onCompact: () => {}, blocked: null, compacting: false, lastCompactedAt: null };
 const meterProps: unknown[] = [];
 
 // The panel's `modelMenu` slot, run without mounting the panel around it.
@@ -82,9 +82,8 @@ function modelMenuSlot(inSetup: boolean): string {
   const context: Record<string, unknown> = {
     React,
     [setupFlag]: inSetup,
-    agent: { messages, contextUsage: cliUsage },
-    contextWindow: 100_000,
-    streaming: true,
+    agent: { contextUsage: usage },
+    contextCompact,
     ChatContextUsage: (props: unknown) => {
       meterProps.push(props);
       return React.createElement("span", { "data-meter": "" });
@@ -98,14 +97,14 @@ function modelMenuSlot(inSetup: boolean): string {
 test("a chat outside the setup shows the context meter next to the model menu (SKY-736)", () => {
   meterProps.length = 0;
   assert.equal(modelMenuSlot(false), '<span data-meter=""></span><span data-model-menu=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
-  assert.equal((meterProps[0] as { messages: unknown }).messages, messages, "the chat's own list");
+  assert.deepEqual(meterProps, [{ usage, compact: contextCompact }]);
+  assert.equal((meterProps[0] as { usage: unknown }).usage, usage, "the chat's own report");
 });
 
 test("the setup chat keeps only the meter in the slot; its model menu sits in leadingControls", () => {
   meterProps.length = 0;
   assert.equal(modelMenuSlot(true), '<span data-meter=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
+  assert.deepEqual(meterProps, [{ usage, compact: contextCompact }]);
   // The same menu shows on the start side under the opposite condition.
   const start = guardedNames(composerAttribute("leadingControls")).filter(
     (g) => g.name === menuName,
