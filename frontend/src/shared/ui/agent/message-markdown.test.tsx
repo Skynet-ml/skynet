@@ -330,7 +330,7 @@ void describe("MessageMarkdown", () => {
       block.includes('<div dir="auto" class="text-xs text-muted-foreground tabular-nums">+0.05'),
       block,
     );
-    assert.ok(block.includes('<span dir="auto">Done</span>'), block);
+    assert.match(block, /<span[^>]*dir="auto"[^>]*>Done<\/span>/);
     // jsdom and the server have no layout, so the wrap classes stand in for a wrapped label.
     const badge = block.match(/<span[^>]*data-slot="badge"[^>]*>/)?.[0] ?? "";
     assert.ok(badge.includes('dir="auto"'), badge);

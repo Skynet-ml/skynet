@@ -52,8 +52,35 @@ function Nodes({ nodes, only }: { nodes: readonly UiNode[]; only?: readonly stri
   );
 }
 
+// Screen readers get the shown share in percent and the written value, so a 0.82 of 1 score is
+// not rounded to 1. With no label, the written value names the bar.
+function UiProgress({ label, value, max }: { label?: string; value?: string; max?: string }) {
+  const labelId = React.useId();
+  const valueId = React.useId();
+  const top = num(max, 100);
+  const pct = top > 0 ? Math.round(Math.max(0, Math.min(1, num(value, 0) / top)) * 100) : 0;
+  return (
+    <div className="flex min-w-40 flex-1 flex-col gap-1">
+      <div className="flex justify-between gap-2 text-xs text-muted-foreground">
+        <span id={labelId} dir="auto">
+          {label}
+        </span>
+        <span id={valueId} className="tabular-nums">
+          {value}
+        </span>
+      </div>
+      <ProgressBar
+        value={pct}
+        aria-valuenow={pct}
+        aria-valuetext={value}
+        aria-labelledby={label ? labelId : valueId}
+      />
+    </div>
+  );
+}
+
 // A long label wraps, so the whole text that the button sends or copies stays in view.
-const BUTTON_CLASS = "h-auto min-h-8 max-w-full whitespace-normal break-words text-start";
+const BUTTON_CLASS = "h-auto min-h-8 py-1.5 max-w-full whitespace-normal break-words text-start";
 
 // A button sends or copies only its visible label, so model text cannot hide a different payload.
 // A button that the source never closed may hold half its label, also after the reply stops.
@@ -178,19 +205,8 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
           <Nodes nodes={children} />
         </li>
       );
-    case "progress": {
-      const max = num(attrs.max, 100);
-      const value = num(attrs.value, 0);
-      return (
-        <div className="flex min-w-40 flex-1 flex-col gap-1">
-          <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-            <span dir="auto">{attrs.label}</span>
-            <span className="tabular-nums">{attrs.value}</span>
-          </div>
-          <ProgressBar value={value} max={max} aria-label={attrs.label} />
-        </div>
-      );
-    }
+    case "progress":
+      return <UiProgress label={attrs.label} value={attrs.value} max={attrs.max} />;
     case "badge":
       return (
         // A badge is inline, so it shows only its text.

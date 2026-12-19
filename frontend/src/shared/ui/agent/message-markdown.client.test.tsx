@@ -294,6 +294,33 @@ void test("a ui block's buttons send or copy only their label, and its nodes sta
   container.remove();
 });
 
+void test("a ui progress bar tells screen readers its shown share and written value", async () => {
+  const wrap = (node: React.ReactElement) => (
+    <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+      {node}
+    </UiActionsContext.Provider>
+  );
+  const { container, unmount } = await mount(
+    '```ui\n<progress label="Score" value="0.82" max="1"/><progress value="7"/>\n```',
+    undefined,
+    (node) =>
+      wrap(
+        React.cloneElement(node as React.ReactElement<{ uiBlocks?: boolean }>, { uiBlocks: true }),
+      ),
+  );
+  const [score, bare] = container.querySelectorAll('[role="progressbar"]');
+  assert.ok(score && bare, container.innerHTML);
+  assert.equal(score.getAttribute("aria-valuenow"), "82");
+  assert.equal(score.getAttribute("aria-valuemax"), "100");
+  assert.equal(score.getAttribute("aria-valuetext"), "0.82");
+  const name = (el: Element) =>
+    document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent;
+  assert.equal(name(score), "Score");
+  assert.equal(bare.getAttribute("aria-valuenow"), "7");
+  assert.equal(name(bare), "7");
+  await unmount();
+});
+
 void test("an agent bubble draws a ui block only inside a chat that provides ui actions", async () => {
   const msg = { role: "assistant" as const, content: '```ui\n<stat label="A" value="1"/>\n```' };
   const container = document.createElement("div");
