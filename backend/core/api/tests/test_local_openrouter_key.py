@@ -101,19 +101,20 @@ def _client(store: object) -> TestClient:
     return TestClient(app)
 
 
-def _save(client: TestClient, status_code: int = 200) -> dict[str, Any]:
+def _save(client: TestClient, status_code: int = 200, expected: int = 200) -> dict[str, Any]:
     """Save the fake OpenRouter key through the settings API, with the verify probe answered locally.
 
     Args:
         client: The test client.
         status_code: What the verify probe answers.
+        expected: The HTTP status the save must return.
 
     Returns:
         The response body.
     """
     with patch("core.billing.byok_vault.httpx.get", return_value=_probe(status_code)) as probe:
         response = client.put("/billing/byok/keys", json={"provider": "openrouter", "secret": _FAKE_KEY})
-    assert response.status_code == 200, response.text
+    assert response.status_code == expected, response.text
     [call] = probe.call_args_list
     assert call.args[0] == "https://openrouter.ai/api/v1/key"
     return response.json()
@@ -207,7 +208,7 @@ def test_hosted_mode_never_reads_the_vault(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_without_a_verified_key_local_turns_stay_refused(local: list[object]) -> None:
-    """Refuse managed turns with no key, and route nothing on a key OpenRouter rejected.
+    """Refuse managed turns with no key, and store nothing for a key OpenRouter rejected.
 
     Args:
         local: The blocked remote addresses.
@@ -219,7 +220,9 @@ def test_without_a_verified_key_local_turns_stay_refused(local: list[object]) ->
         model_router.route_agent_model(None)
     assert caught.value.code == "models.managed_unavailable_local"
 
-    assert _save(client, status_code=401)["status"] == "invalid"
+    assert _save(client, status_code=401, expected=400)["code"] == "billing.byok_key_rejected"
+    with Session(store.engine) as session:
+        assert session.query(BillingProviderKeyModel).count() == 0
     assert model_router.route_local_byok_model(_MODEL, job_store=store, username=_USER) is None
 
 

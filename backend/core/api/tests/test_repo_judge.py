@@ -28,7 +28,6 @@ from sqlalchemy.orm import Session
 from vercel.sandbox import SandboxApiError, SandboxFilesystemWriteError
 
 from ...billing.budgets import BudgetFencedError, BudgetInsufficientError, BudgetService
-from ...billing.byok_vault import ProviderKeyVault
 from ...billing.runtime import UsagePendingError
 from ...billing.signals import BudgetReached
 from ...config import settings
@@ -2062,19 +2061,12 @@ def _open_request() -> repo_judge.BlackboxRunRequest:
     )
 
 
-@pytest.mark.parametrize(
-    ("byok_only", "status", "code"),
-    [(True, 400, "billing.byok_only_managed_model"), (False, 402, "billing.insufficient_funds")],
-)
-def test_open_session_refuses_byok_only_before_an_empty_wallet(
-    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch, byok_only: bool, status: int, code: str
-) -> None:
-    """A BYOK-only account with no balance learns that its managed model is the problem (SKY-960)."""
+def test_open_session_refuses_an_empty_wallet(store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An account with no balance cannot open a judge session on a managed model (SKY-960)."""
     _fake_open_gates(monkeypatch)
     monkeypatch.setattr(repo_judge, "_enforce_balance", submissions._enforce_balance)
     monkeypatch.setattr(repo_judge, "_admit_byok_models", submissions._admit_byok_models)
     monkeypatch.setattr(repo_judge, "normalize_model_token_sources", model_billing.normalize_model_token_sources)
-    ProviderKeyVault(engine=store.engine).set_account_byok_only(USER, byok_only)
     with Session(store.engine) as session:
         session.execute(update(BillingCustomerModel).values(balance_cents=0))
         session.commit()
@@ -2089,7 +2081,7 @@ def test_open_session_refuses_byok_only_before_an_empty_wallet(
             floor_cents=100,
             draft_id="d1",
         )
-    assert (error.value.status_code, error.value.code) == (status, code)
+    assert (error.value.status_code, error.value.code) == (402, "billing.insufficient_funds")
 
 
 def test_open_session_in_the_mac_app_caps_the_budget_at_the_limit(

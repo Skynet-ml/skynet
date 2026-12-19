@@ -21,7 +21,7 @@ import re
 from typing import Any
 
 from ..api.errors import DomainError
-from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from ..constants import TOKEN_SOURCE_BYOK
 from ..models.common import ModelConfig
 from .byok_upstreams import ProviderUpstream, byok_model_prefix, resolve_upstream
 from .byok_vault import (
@@ -45,11 +45,6 @@ _GRID_MODEL_LIST_KEYS = ("generation_models", "reflection_models", "extra_reflec
 # ``base_url``) or the managed route (``managed``, ``model``). The gateway pops
 # it before the guest sees the config.
 BYOK_ROUTES_KEY = "_skynet_byok_routes"
-
-# ``extra`` field of an in-process config that lists the allowed models of the
-# key it carries (SKY-960). A side call on another model reads it, so the key
-# never carries a model it does not allow. ``build_language_model`` pops it.
-BYOK_ALLOWED_MODELS_KEY = "_skynet_byok_allowed_models"
 
 # Vault slug -> the vendor name OpenRouter uses for the same lab's models. The
 # managed catalog keeps no such map. Hosts (Groq, Together, Fireworks and the
@@ -190,24 +185,6 @@ def payload_uses_token_source(payload_dict: dict[str, Any], source: str, *, defa
     return any((cfg.get("token_source") or default_token_source) == source for cfg in _model_config_dicts(payload_dict))
 
 
-def managed_model_names(payload_dict: dict[str, Any], *, default_token_source: str) -> list[str]:
-    """Return the names of the payload's models that run on the managed route.
-
-    Args:
-        payload_dict: Raw run, grid or preview payload.
-        default_token_source: Legacy job-level source used when a config omits it.
-
-    Returns:
-        The model names, in payload order, without repeats.
-    """
-    names = [
-        str(cfg.get("name") or "")
-        for cfg in _model_config_dicts(payload_dict)
-        if (cfg.get("token_source") or default_token_source) == TOKEN_SOURCE_MANAGED
-    ]
-    return list(dict.fromkeys(name for name in names if name))
-
-
 def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault: ProviderKeyVault) -> ModelConfig:
     """Return a model config with its verified BYOK connection injected.
 
@@ -217,9 +194,7 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
         vault: Encrypted connection vault.
 
     Returns:
-        A copied config carrying the decrypted runtime key and endpoint, and
-        the key's allowed models under :data:`BYOK_ALLOWED_MODELS_KEY` when
-        the key does not serve every model.
+        A copied config carrying the decrypted runtime key and endpoint.
 
     Raises:
         ValueError: When a BYOK config has no verified matching connection.
@@ -238,9 +213,6 @@ def resolve_byok_model_config(model_config: ModelConfig, *, username: str, vault
     inject_byok_connections(payload, username=username, vault=vault)
     # An in-process ``dspy.LM`` sends with its own key and never switches.
     payload["model_config"]["extra"].pop(BYOK_ROUTES_KEY, None)
-    run_key = next((key for key in vault.run_keys(username, model=name) if key.provider == provider), None)
-    if run_key is not None and run_key.allowed_models is not None:
-        payload["model_config"]["extra"][BYOK_ALLOWED_MODELS_KEY] = list(run_key.allowed_models)
     return ModelConfig.model_validate(payload["model_config"])
 
 

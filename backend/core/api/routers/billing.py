@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
-from ...billing.byok_vault import ProviderKeyView, ResolvedConnection, serves_model
+from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
 from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
@@ -216,9 +216,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     # One key per provider: the key the run path uses, so the catalog shows the
     # models that key can run and never repeats a provider (SKY-958).
     verified = vault.run_keys(username, verified_only=True)
-    signature = tuple(
-        (view.id, view.provider, view.api_base, view.added_at, tuple(view.allowed_models or ())) for view in verified
-    )
+    signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
     now = time.monotonic()
     with _byok_user_catalog_lock:
         hit = _byok_user_catalog_cache.get(username)
@@ -258,11 +256,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
             listing_missing = True
             continue
         if view.api_base and listing is not None:
-            provider_models = [
-                model
-                for model in _custom_endpoint_models(view, listing)
-                if serves_model(view.allowed_models, model.value)
-            ]
+            provider_models = _custom_endpoint_models(view, listing)
             if serves_custom_endpoint(view):
                 custom_models.extend(provider_models)
         elif listing is not None:
@@ -1320,6 +1314,10 @@ def create_billing_router(*, job_store) -> APIRouter:
     def finish_openrouter_oauth(body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep) -> Response:
         """Trade the code for a key when the caller started this sign-in.
 
+        OpenRouter mints the key once, and the code cannot be traded again. So
+        a probe with no verdict, after one retry, still stores the key as
+        ``unverified``; only a key that OpenRouter rejects is refused.
+
         Args:
             body: The state and code from the callback.
             user: Authenticated caller.
@@ -1329,14 +1327,14 @@ def create_billing_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 for a forged or expired state, or a refused code;
-                403 when another user started the sign-in; 503 when the vault
-                is not configured.
+                403 when another user started the sign-in; 400 when OpenRouter
+                rejects the minted key; 503 when the vault is not configured.
         """
         payload = openrouter_oauth.parse_state(body.state)
         if payload["u"] != user.username:
             raise DomainError("billing.openrouter_oauth_state_invalid", status=403)
         key = openrouter_oauth.exchange_code(body.code, payload["v"])
-        vault.save_key(user.username, openrouter_oauth.PROVIDER, key)
+        vault.save_key(user.username, openrouter_oauth.PROVIDER, key, keep_unverified=True)
         _invalidate_byok_user_catalog(user.username)
         return Response(status_code=204)
 

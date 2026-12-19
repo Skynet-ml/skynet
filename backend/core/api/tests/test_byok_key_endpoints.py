@@ -59,7 +59,12 @@ def client(engine: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]
         return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code})
 
     ok = SimpleNamespace(status_code=200, is_success=True)
-    with patch("core.billing.byok_vault.httpx.get", return_value=ok):
+    # A custom endpoint is probed through a pinned client, so it needs its own stand-in.
+    monkeypatch.setattr("core.billing.byok_vault._pinned_address", lambda *args, **kwargs: "8.8.8.8")
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=ok),
+        patch("core.billing.byok_vault.httpx.Client.get", return_value=ok),
+    ):
         yield TestClient(app)
 
 
@@ -271,6 +276,34 @@ def test_adding_past_the_key_limit_is_refused(client: TestClient, monkeypatch: p
     assert response.json()["code"] == "billing.byok_too_many_keys"
     client.delete(f"/billing/byok/keys/{first['id']}")
     _add(client, "sk-test-cccc3333")
+
+
+@pytest.mark.parametrize(
+    ("probe_status", "status", "code"),
+    [(401, 400, "billing.byok_key_rejected"), (500, 502, "billing.byok_key_unverifiable")],
+)
+def test_a_key_the_probe_does_not_verify_is_not_stored(
+    client: TestClient, probe_status: int, status: int, code: str
+) -> None:
+    """Add and replace refuse a key the provider rejects or cannot check, and store nothing.
+
+    Args:
+        client: Test client with the billing router mounted.
+        probe_status: The HTTP status the verify probe returns.
+        status: The HTTP status the route must return.
+        code: The error code the route must return.
+    """
+    kept = _add(client, "sk-test-aaaa1111")
+    with patch(
+        "core.billing.byok_vault.httpx.get",
+        return_value=SimpleNamespace(status_code=probe_status, is_success=False),
+    ):
+        added = client.post("/billing/byok/keys", json={"provider": "openai", "secret": "sk-test-bbbb2222"})
+        replaced = client.patch(f"/billing/byok/keys/{kept['id']}", json={"secret": "sk-test-cccc3333"})
+    for response in (added, replaced):
+        assert response.status_code == status, response.text
+        assert response.json()["code"] == code
+    assert [(key["id"], key["last4"], key["status"]) for key in _listed(client)] == [(kept["id"], "1111", "verified")]
 
 
 def test_patch_secret_alone_keeps_the_custom_endpoint(client: TestClient) -> None:

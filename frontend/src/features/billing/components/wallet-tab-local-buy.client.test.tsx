@@ -111,7 +111,14 @@ const savedKey = {
   disabled: false,
   sort_order: 0,
 };
-const keyRouting = { id: "key-1", mode: "prefer", is_fallback: false, allowed_models: null };
+// A key from before keys were checked on save: runs refuse it until it verifies.
+const staleKey = { ...savedKey, id: "key-2", last4: "0002", status: "unverified", sort_order: 1 };
+const routingFor = (id: string, mode = "prefer") => ({
+  id,
+  mode,
+  is_fallback: false,
+  allowed_models: null,
+});
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const wallet = (cents: number) => ({ balance_cents: cents, usage: [] });
@@ -152,11 +159,15 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         ? json({ client_secret: "cs_local", publishable_key: "pk_test_local" })
         : json({ code: checkoutCode, detail: "no form" }, checkoutStatus);
     case "/billing/byok/keys":
-      return json({ keys: [savedKey] });
+      return json({ keys: [savedKey, staleKey] });
     case "/account/byok-routing":
-      return json({ byok_only: method === "PUT", keys: [keyRouting] });
+      return json({ keys: [routingFor("key-1"), routingFor("key-2")] });
     case "/billing/byok/keys/key-1/routing":
-      return json({ ...keyRouting, allowed_models: ["openai/ok"] });
+      return json(routingFor("key-1", (init?.body && JSON.parse(String(init.body)).mode) || "prefer"));
+    case "/billing/byok/keys/key-2/verify":
+      return json({ ...staleKey, status: "verified" });
+    case "/billing/byok/openrouter/oauth/finish":
+      return new Response(null, { status: 204 });
     case "/billing/byok/models":
       return json({ providers: [], models: [] });
     default:
@@ -394,7 +405,8 @@ void test("a form that Stripe refuses closes with an error and does not poll the
   }
 });
 
-void test("a saved key routing change drops the picker's cached key catalog", async () => {
+/** Render the Providers key list and wait until both saved keys show. */
+async function renderKeys() {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -409,44 +421,91 @@ void test("a saved key routing change drops the picker's cached key catalog", as
             <ByokKeysProvider>
               <ByokKeysSection />
             </ByokKeysProvider>
+            <ToastContainer />
           </TooltipProvider>
         </LocaleProvider>
       </SessionProvider>,
     ),
   );
-  try {
-    const label = () =>
-      [...container.querySelectorAll("label")].find(
-        (l) => l.textContent === msg("settings.keys.allowed_models"),
-      );
-    await waitFor(() => label() !== undefined, "the allowed models field");
-    const input = document.getElementById(label()!.htmlFor) as HTMLInputElement;
-    await getByokModelCatalog();
-    assert.notEqual(cachedByokCatalog(), null);
-    const setValue = Object.getOwnPropertyDescriptor(
-      dom.window.HTMLInputElement.prototype,
-      "value",
-    )!.set!;
-    await React.act(async () => {
-      setValue.call(input, "openai/ok");
-      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-    });
-    await React.act(async () => {
-      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    });
-    await waitFor(() => count("/billing/byok/keys/key-1/routing", "PATCH") === 1, "the save");
-    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the key change");
+  await waitFor(
+    () => container.querySelectorAll("[data-key-id]").length === 2,
+    "the two saved keys",
+  );
+  return {
+    card: (id: string) => container.querySelector<HTMLElement>(`[data-key-id="${id}"]`)!,
+    async cleanup() {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
 
+void test("a saved key routing change drops the picker's cached key catalog", async () => {
+  const view = await renderKeys();
+  try {
+    const modeLabel = `${msg("settings.keys.routing")}: ${msg("settings.keys.mode.prefer")}`;
+    const trigger = () =>
+      view.card("key-1").querySelector<HTMLButtonElement>(`button[aria-label="${modeLabel}"]`);
+    await waitFor(() => trigger() !== null, "the routing mode menu");
     await getByokModelCatalog();
     assert.notEqual(cachedByokCatalog(), null);
-    const byokOnly = container.querySelector<HTMLButtonElement>(
-      `[role="switch"][aria-label="${msg("settings.keys.byok_only")}"]`,
+    await React.act(async () => {
+      trigger()!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    const required = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+        (item) => item.textContent === msg("settings.keys.mode.required"),
+      );
+    await waitFor(() => required() !== undefined, "the mode menu");
+    await React.act(async () => required()!.click());
+    await waitFor(() => count("/billing/byok/keys/key-1/routing", "PATCH") === 1, "the save");
+    assert.deepEqual(
+      calls.find((c) => c.path === "/billing/byok/keys/key-1/routing")?.body,
+      { mode: "required" },
     );
-    await React.act(async () => byokOnly!.click());
-    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the switch");
+    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the key change");
   } finally {
-    await React.act(async () => root.unmount());
-    container.remove();
+    await view.cleanup();
+  }
+});
+
+void test("a key that is not verified shows its status and re-checks it on demand", async () => {
+  const view = await renderKeys();
+  try {
+    const verify = (id: string) =>
+      [...view.card(id).querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent === msg("settings.keys.verify"),
+      );
+    assert.equal(verify("key-1"), undefined, "a verified key shows no re-check");
+    assert.match(view.card("key-2").textContent ?? "", new RegExp(msg("settings.keys.unverified")));
+    await React.act(async () => verify("key-2")!.click());
+    await waitFor(() => count("/billing/byok/keys/key-2/verify", "POST") === 1, "the re-check");
+    await waitFor(() => verify("key-2") === undefined, "the badge to clear");
+    assert.doesNotMatch(
+      view.card("key-2").textContent ?? "",
+      new RegExp(msg("settings.keys.unverified")),
+    );
+    await waitFor(() => toastText().includes(msg("settings.keys.verified")), "the toast");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a finished OpenRouter sign-in says the key is saved, not that it is verified", async () => {
+  window.history.replaceState(null, "", "/#oauth_flow=openrouter&oauth_state=s1&oauth_code=c1");
+  const view = await renderKeys();
+  try {
+    await waitFor(
+      () => count("/billing/byok/openrouter/oauth/finish", "POST") === 1,
+      "the finish call",
+    );
+    await waitFor(() => toastText().includes(msg("settings.keys.saved_toast")), "the toast");
+    assert.ok(!toastText().includes(msg("settings.keys.verified_toast")));
+    assert.equal(window.location.hash, "", "the code is cleared from the address");
+  } finally {
+    await view.cleanup();
   }
 });
 

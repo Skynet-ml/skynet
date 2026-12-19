@@ -47,7 +47,7 @@ import {
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
-import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
+import { WalletTab, UsageTab, ByokKeysSection, byokReturnPending } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
 import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
@@ -1217,6 +1217,30 @@ const SETTINGS_RAIL_ITEM_CLASS =
 // toggle that grows the modal to fill the screen.
 const EXPANDABLE_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set(["usage", "admin"]);
 
+/**
+ * Providers: in the Mac app a CLI tab (the CLI sign-ins) and a BYOK tab (the
+ * saved keys). The web has no CLIs, so it shows only the keys.
+ */
+function ProvidersTab() {
+  if (!isLocalMode()) return <ByokKeysSection />;
+  // An OpenRouter sign-in return must land on the BYOK tab: only its section finishes the sign-in.
+  const startTab = byokReturnPending(window.location.search, window.location.hash) ? "byok" : "cli";
+  return (
+    <Tabs defaultValue={startTab} className="gap-4">
+      <TabsList>
+        <TabsTrigger value="cli">{msg("settings.providers.tab.cli")}</TabsTrigger>
+        <TabsTrigger value="byok">{msg("settings.providers.tab.byok")}</TabsTrigger>
+      </TabsList>
+      <TabsContent value="cli">
+        <LocalCliUsagePanel />
+      </TabsContent>
+      <TabsContent value="byok">
+        <ByokKeysSection />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
   const { data: session } = useSession();
@@ -1395,7 +1419,7 @@ export function SettingsModal() {
                 <UsageTab localPanel={<LocalCliUsagePanel />} />
               </TabsContent>
               <TabsContent value="providers">
-                <ByokKeysSection />
+                <ProvidersTab />
               </TabsContent>
               <TabsContent value="connectors">
                 <ConnectorsTab />

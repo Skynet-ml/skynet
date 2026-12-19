@@ -120,6 +120,18 @@ interface OrderedKey {
 }
 
 /**
+ * Whether the URL holds an OpenRouter sign-in return for the keys section: the
+ * ``#oauth_flow=openrouter`` fragment or a ``?byok_error`` param. The Mac app
+ * opens the BYOK tab then, because only that tab reads and clears them.
+ */
+export function byokReturnPending(search: string, hash: string): boolean {
+  const fragment = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
+  return (
+    fragment.get("oauth_flow") === "openrouter" || new URLSearchParams(search).has("byok_error")
+  );
+}
+
+/**
  * The key a run uses for each provider: the first enabled key in key order.
  * `keys` must already be in key order.
  */
@@ -127,58 +139,4 @@ export function runKeysByProvider<K extends OrderedKey>(keys: K[]): K[] {
   const runKeys = new Map<string, K>();
   for (const k of keys) if (!k.disabled && !runKeys.has(k.provider)) runKeys.set(k.provider, k);
   return [...runKeys.values()];
-}
-
-/**
- * The account-wide id list after one key swaps places with its neighbour of
- * the same provider, or null when it has no neighbour in that direction. The
- * order is account-wide, so the reorder request sends the whole list.
- */
-export function swapWithNeighbour(keys: OrderedKey[], id: string, step: -1 | 1): string[] | null {
-  const key = keys.find((k) => k.id === id);
-  if (!key) return null;
-  const own = keys.filter((k) => k.provider === key.provider);
-  const neighbour = own[own.findIndex((k) => k.id === id) + step];
-  if (!neighbour) return null;
-  return keys.map((k) => {
-    if (k.id === id) return neighbour.id;
-    if (k.id === neighbour.id) return id;
-    return k.id;
-  });
-}
-
-const MAX_ALLOWED_MODELS = 100;
-const MAX_MODEL_ID_LENGTH = 255;
-
-/**
- * Catalog key of the allowed-models placeholder for a provider. OpenRouter
- * routes need the "openrouter/" prefix, so its example shows that prefix.
- */
-export function allowedModelsPlaceholderKey(
-  slug: string,
-): "settings.keys.allowed_models_placeholder_openrouter" | "settings.keys.allowed_models_placeholder" {
-  return slug === "openrouter"
-    ? "settings.keys.allowed_models_placeholder_openrouter"
-    : "settings.keys.allowed_models_placeholder";
-}
-
-/**
- * Read an allowed-models field: ids split on commas or new lines, cleaned as
- * the server's `_model_id` does (spaces, then "/" at both ends), without
- * repeats. Empty means every model (`null`); `undefined` means the list
- * breaks the server's limits, for example an id that is only "/".
- */
-export function parseAllowedModels(text: string): string[] | null | undefined {
-  const trimmed = text
-    .split(/[,\n]/)
-    .map((id) => id.trim())
-    .filter(Boolean);
-  if (trimmed.length === 0) return null;
-  // The server checks the length before it strips "/", so check it here first too.
-  if (trimmed.some((id) => [...id].length > MAX_MODEL_ID_LENGTH)) return undefined;
-  const ids = [...new Set(trimmed.map((id) => id.replace(/^\/+|\/+$/g, "")))];
-  if (ids.length > MAX_ALLOWED_MODELS || ids.some((id) => id.length === 0)) {
-    return undefined;
-  }
-  return ids;
 }

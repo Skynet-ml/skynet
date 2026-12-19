@@ -41,7 +41,7 @@ from ..api.errors import DomainError
 from ..api.model_catalog import agent_model_id
 from ..billing.budgets import BudgetService
 from ..billing.byok_bridge import inject_byok_connections, payload_uses_token_source
-from ..billing.byok_vault import ProviderKeyVault, account_byok_only
+from ..billing.byok_vault import ProviderKeyVault
 from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import ChargePolicy, OperationQuote, json_fingerprint
 from ..billing.protected_execution import bind_protected_sandbox
@@ -1439,11 +1439,6 @@ def _start_failure(
         return "hardening.no_python_metric"
     if settings.openrouter_api_key is None:
         return "hardening.no_managed_models"
-    # The attacker and judge always use the managed key. The router refuses a
-    # new job under BYOK only; this check stops a job queued before the switch
-    # turned on (SKY-960).
-    if account_byok_only(engine, username):
-        return "hardening.byok_only"
     scorer = {"scorer": copy.deepcopy(job.scorer)}
     if payload_uses_token_source(scorer, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
         try:

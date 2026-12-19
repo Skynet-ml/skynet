@@ -25,12 +25,12 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import create_engine, text
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import Session
 
 from core.api.errors import DomainError
 from core.billing import byok_vault
-from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY, resolve_byok_model_config
+from core.billing.byok_bridge import resolve_byok_model_config
 from core.billing.byok_upstreams import UPSTREAMS, resolve_upstream
 from core.billing.byok_vault import (
     _PROVIDER_PROBES,
@@ -42,7 +42,7 @@ from core.billing.byok_vault import (
 from core.billing.mcp_broker import _pinned_address
 from core.config import app_env, settings
 from core.models.common import ModelConfig
-from core.storage.models import Base, BillingProviderKeyModel
+from core.storage.models import Base, BillingProviderKeyModel, ModelPrivacyPreferenceModel
 
 
 @pytest.fixture
@@ -74,6 +74,38 @@ def _probe_response(status_code: int) -> object:
         An object exposing the ``status_code`` / ``is_success`` httpx reads.
     """
     return SimpleNamespace(status_code=status_code, is_success=200 <= status_code < 300)
+
+
+def _set_legacy_status(engine: object, username: str, status: str, key_id: str | None = None) -> None:
+    """Give stored keys a status the save path no longer writes.
+
+    Rows saved before the verified-only rule can still be unverified or invalid.
+
+    Args:
+        engine: Vault database.
+        username: Account whose keys change.
+        status: The stored status to set.
+        key_id: The one key to change; every key of the account when ``None``.
+    """
+    with Session(engine) as session:
+        rows = session.query(BillingProviderKeyModel).filter_by(username=username)
+        for row in rows:
+            if key_id is None or row.id == key_id:
+                row.status = status
+        session.commit()
+
+
+def _key_count(engine: object) -> int:
+    """Return how many key rows the vault stores.
+
+    Args:
+        engine: Vault database.
+
+    Returns:
+        The number of stored key rows.
+    """
+    with Session(engine) as session:
+        return session.query(BillingProviderKeyModel).count()
 
 
 def test_save_key_stores_ciphertext_not_plaintext(engine: object, vault_key: str) -> None:
@@ -130,28 +162,66 @@ def test_save_openrouter_key_uses_credential_specific_probe(
     assert [call.args[0] for call in get.call_args_list] == ["https://openrouter.ai/api/v1/key"]
 
 
-def test_save_key_invalid_on_auth_rejection(engine: object, vault_key: str) -> None:
-    """A 401 probe response marks the key invalid."""
+def test_save_key_rejected_on_auth_rejection(engine: object, vault_key: str) -> None:
+    """A 401 probe response refuses the key with a 400 and stores nothing."""
     vault = ProviderKeyVault(engine=engine)
-    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(401)):
-        view = vault.save_key("u@x.com", "openrouter", "sk-bad-9999")
-    assert view.status == STATUS_INVALID
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(401)),
+        pytest.raises(DomainError) as exc,
+    ):
+        vault.save_key("u@x.com", "openrouter", "sk-bad-9999")
+    assert exc.value.code == "billing.byok_key_rejected"
+    assert exc.value.status_code == 400
+    assert _key_count(engine) == 0
 
 
-def test_save_key_unverified_on_network_error(engine: object, vault_key: str) -> None:
-    """A transient/network error leaves the key unverified — not condemned as invalid."""
+def test_save_key_unverifiable_on_network_error(engine: object, vault_key: str) -> None:
+    """A network error gives no verdict, so the key is refused with a 502 and nothing is stored."""
     vault = ProviderKeyVault(engine=engine)
-    with patch("core.billing.byok_vault.httpx.get", side_effect=httpx.ConnectError("down")):
-        view = vault.save_key("u@x.com", "openrouter", "sk-maybe-0000")
-    assert view.status == STATUS_UNVERIFIED
+    with (
+        patch("core.billing.byok_vault.httpx.get", side_effect=httpx.ConnectError("down")),
+        pytest.raises(DomainError) as exc,
+    ):
+        vault.save_key("u@x.com", "openrouter", "sk-maybe-0000")
+    assert exc.value.code == "billing.byok_key_unverifiable"
+    assert exc.value.status_code == 502
+    assert _key_count(engine) == 0
 
 
-def test_save_key_unverified_on_unexpected_status(engine: object, vault_key: str) -> None:
-    """A 500 from the provider is inconclusive, so the key stays unverified."""
+def test_save_key_unverifiable_on_unexpected_status(engine: object, vault_key: str) -> None:
+    """A 500 from the provider is inconclusive, so the key is refused and nothing is stored."""
     vault = ProviderKeyVault(engine=engine)
-    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(500)):
-        view = vault.save_key("u@x.com", "openrouter", "sk-shrug-1111")
-    assert view.status == STATUS_UNVERIFIED
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(500)),
+        pytest.raises(DomainError) as exc,
+    ):
+        vault.save_key("u@x.com", "openrouter", "sk-shrug-1111")
+    assert exc.value.code == "billing.byok_key_unverifiable"
+    assert _key_count(engine) == 0
+
+
+@pytest.mark.parametrize(
+    ("code", "error"), [(401, "billing.byok_key_rejected"), (500, "billing.byok_key_unverifiable")]
+)
+def test_add_key_stores_nothing_without_a_verified_probe(engine: object, vault_key: str, code: int, error: str) -> None:
+    """A second key that the probe does not verify is refused and leaves the first key alone.
+
+    Args:
+        engine: Vault database.
+        vault_key: Configured encryption key fixture.
+        code: The HTTP status the probe returns.
+        error: The expected error code.
+    """
+    vault = ProviderKeyVault(engine=engine)
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        vault.add_key("u@x.com", "openrouter", "sk-first-1111")
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(code)),
+        pytest.raises(DomainError) as exc,
+    ):
+        vault.add_key("u@x.com", "openrouter", "sk-second-2222")
+    assert exc.value.code == error
+    assert [view.last4 for view in vault.list_keys("u@x.com").keys] == ["1111"]
 
 
 def test_save_key_rotates_in_place(engine: object, vault_key: str) -> None:
@@ -207,11 +277,11 @@ def test_list_keys_is_secret_free_and_works_without_vault_key(
 
 
 def test_verify_key_reprobe_updates_status(engine: object, vault_key: str) -> None:
-    """Re-verifying a key saved while the provider was down flips it to verified."""
+    """Re-verifying a legacy key saved while the provider was down flips it to verified."""
     vault = ProviderKeyVault(engine=engine)
-    with patch("core.billing.byok_vault.httpx.get", side_effect=httpx.ConnectError("down")):
-        view = vault.save_key("u@x.com", "openrouter", "sk-later-8888")
-    assert view.status == STATUS_UNVERIFIED
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
+        vault.save_key("u@x.com", "openrouter", "sk-later-8888")
+    _set_legacy_status(engine, "u@x.com", STATUS_UNVERIFIED)
     with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
         reverified = vault.verify_key("u@x.com", "openrouter")
     assert reverified.status == STATUS_VERIFIED
@@ -334,9 +404,8 @@ def test_verify_key_classifies_legacy_endpoint_failures(
 ) -> None:
     """Return a verification status for unsafe legacy URLs and DNS outages."""
     vault = ProviderKeyVault(engine=engine)
-    with patch("core.billing.byok_vault.httpx.Client.get", side_effect=httpx.ConnectError("offline")):
-        saved = vault.save_key("u@x.com", "custom", "secret", api_base="https://public.example/v1")
-    assert saved.status == STATUS_UNVERIFIED
+    vault.save_key("u@x.com", "custom", "secret", api_base="https://public.example/v1")
+    _set_legacy_status(engine, "u@x.com", STATUS_UNVERIFIED)
     with Session(engine) as session:
         row = session.query(BillingProviderKeyModel).filter_by(username="u@x.com", provider="custom").one()
         if failure == "shape":
@@ -366,8 +435,10 @@ def test_vault_probe_unverified_on_dns_failure(engine: object, monkeypatch: pyte
     assert ProviderKeyVault(engine=engine)._probe("custom", "secret", "https://public.example/v1") == STATUS_UNVERIFIED
 
 
-def test_vault_save_unverified_on_dns_failure(engine: object, vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Save a safe endpoint when DNS is temporarily unavailable."""
+def test_vault_save_unverifiable_on_dns_failure(
+    engine: object, vault_key: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse a safe endpoint with a 502 and store nothing while DNS is unavailable."""
 
     def fail(*args: object, **kwargs: object) -> object:
         """Simulate a DNS outage."""
@@ -375,8 +446,11 @@ def test_vault_save_unverified_on_dns_failure(engine: object, vault_key: str, mo
 
     monkeypatch.setattr("core.billing.byok_vault._pinned_address", _pinned_address)
     monkeypatch.setattr(socket, "getaddrinfo", fail)
-    view = ProviderKeyVault(engine=engine).save_key("u@x.com", "custom", "secret", api_base="https://public.example/v1")
-    assert view.status == STATUS_UNVERIFIED
+    with pytest.raises(DomainError) as exc:
+        ProviderKeyVault(engine=engine).save_key("u@x.com", "custom", "secret", api_base="https://public.example/v1")
+    assert exc.value.code == "billing.byok_key_unverifiable"
+    assert exc.value.status_code == 502
+    assert _key_count(engine) == 0
 
 
 def test_vault_save_rejects_unsafe_shape(engine: object, vault_key: str) -> None:
@@ -521,7 +595,7 @@ def test_save_key_drops_connection_overrides_from_plaintext_params(
 
 
 def test_save_key_recursively_drops_case_varied_plaintext_credentials(
-    engine: object,
+    engine: Engine,
     vault_key: str,
 ) -> None:
     """Credential-shaped params never persist, regardless of nesting or casing."""
@@ -576,7 +650,7 @@ def test_save_key_recursively_drops_case_varied_plaintext_credentials(
 
 
 def test_resolve_connection_redacts_credentials_from_legacy_params(
-    engine: object,
+    engine: Engine,
     vault_key: str,
 ) -> None:
     """Resolution strips unsafe fields from rows saved before recursive filtering."""
@@ -616,19 +690,18 @@ def test_resolve_connection_missing_returns_none(engine: object, vault_key: str)
     assert vault.resolve_connection("u@x.com", "openrouter") is None
 
 
-def _add_keys(vault: ProviderKeyVault, *secrets: str, provider: str = "openai", status: int = 200) -> list[str]:
+def _add_keys(vault: ProviderKeyVault, *secrets: str, provider: str = "openai") -> list[str]:
     """Add one key for each secret and return their ids, in order.
 
     Args:
         vault: The vault under test.
         *secrets: Fake plaintext keys to add.
         provider: Provider slug for every key.
-        status: HTTP status the fake verify probe reports.
 
     Returns:
         The new key ids.
     """
-    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(status)):
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
         return [vault.add_key("u@x.com", provider, secret).id for secret in secrets]
 
 
@@ -686,10 +759,10 @@ def test_deleted_key_is_never_listed_or_used(engine: object, vault_key: str) -> 
 
 
 def test_run_key_follows_key_order_even_when_unverified(engine: object, vault_key: str) -> None:
-    """Runs use the first enabled key; an unverified first key is not skipped for a verified one."""
+    """Runs use the first enabled key; a legacy unverified first key is not skipped for a verified one."""
     vault = ProviderKeyVault(engine=engine)
-    _add_keys(vault, "sk-test-aaaa1111", status=500)
-    _add_keys(vault, "sk-test-bbbb2222")
+    first, _second = _add_keys(vault, "sk-test-aaaa1111", "sk-test-bbbb2222")
+    _set_legacy_status(engine, "u@x.com", STATUS_UNVERIFIED, first)
     assert vault.resolve_connection("u@x.com", "openai").secret == "sk-test-aaaa1111"
     assert vault.resolve_connection("u@x.com", "openai", verified_only=True) is None
     assert vault.has_verified_connection("u@x.com", "openai") is False
@@ -776,14 +849,22 @@ def test_save_key_creates_a_new_key_after_the_others(engine: object, vault_key: 
 
 
 def test_update_key_changes_label_and_secret(engine: object, vault_key: str) -> None:
-    """A patch renames a key, clears the name, and rotates its secret with a fresh verdict."""
+    """A patch renames a key, clears the name, and rotates its secret only when the new one verifies."""
     vault = ProviderKeyVault(engine=engine)
     (key_id,) = _add_keys(vault, "sk-test-aaaa1111")
     assert vault.update_key("u@x.com", key_id, label="work").label == "work"
     assert vault.update_key("u@x.com", key_id, clear_label=True).label is None
-    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(401)):
+    with (
+        patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(401)),
+        pytest.raises(DomainError) as rejected,
+    ):
+        vault.update_key("u@x.com", key_id, secret="sk-test-dddd4444")
+    assert rejected.value.code == "billing.byok_key_rejected"
+    unchanged = vault.list_keys("u@x.com").keys[0]
+    assert (unchanged.last4, unchanged.status) == ("1111", STATUS_VERIFIED)
+    with patch("core.billing.byok_vault.httpx.get", return_value=_probe_response(200)):
         view = vault.update_key("u@x.com", key_id, secret="sk-test-dddd4444")
-    assert (view.last4, view.status) == ("4444", STATUS_INVALID)
+    assert (view.last4, view.status) == ("4444", STATUS_VERIFIED)
     with pytest.raises(DomainError) as exc:
         vault.update_key("u@x.com", key_id, api_base="https://llm.example.com/v1")
     assert exc.value.status_code == 400
@@ -880,17 +961,17 @@ def test_verify_does_not_stamp_its_verdict_on_a_secret_replaced_during_the_probe
     calls: list[int] = []
 
     def probe(*args: object, **kwargs: object) -> object:
-        """Replace the secret with a rejected one during the first re-verify probe."""
+        """Replace the secret with a verified one while the re-verify rejects the old one."""
         calls.append(1)
         if len(calls) == 1:
-            vault.update_key("u@x.com", key_id, secret="sk-test-bad02222")
-            return _probe_response(200)
-        return _probe_response(401)
+            vault.update_key("u@x.com", key_id, secret="sk-test-new02222")
+            return _probe_response(401)
+        return _probe_response(200)
 
     with patch("core.billing.byok_vault.httpx.get", side_effect=probe):
         view = vault.verify_key("u@x.com", key_id)
-    assert (view.last4, view.status) == ("2222", STATUS_INVALID)
-    assert vault.list_keys("u@x.com").keys[0].status == STATUS_INVALID
+    assert (view.last4, view.status) == ("2222", STATUS_VERIFIED)
+    assert vault.list_keys("u@x.com").keys[0].status == STATUS_VERIFIED
 
 
 def test_deleted_key_is_marked_invalid_for_older_code(engine: object, vault_key: str) -> None:
@@ -979,115 +1060,92 @@ def verified_probe(vault_key: str) -> Iterator[None]:
         yield
 
 
-def test_a_key_with_allowed_models_serves_only_those_models(engine: object, verified_probe: None) -> None:
-    """A key limited to one model is never the run key, nor in the plan, for another model (SKY-960)."""
-    vault = ProviderKeyVault(engine=engine)
-    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
-    vault.add_key("u", "openai", "sk-test-bbbb2222")
-    for_a = vault.resolve_connection("u", "openai", model="openai/gpt-4o")
-    assert for_a is not None
-    assert for_a.secret == "sk-test-aaaa1111"
-    assert [key.secret for key in for_a.plan.keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
-    for_b = vault.resolve_connection("u", "openai", model="openai/gpt-4o-mini")
-    assert for_b is not None
-    assert for_b.secret == "sk-test-bbbb2222"
-    assert [key.secret for key in for_b.plan.keys] == ["sk-test-bbbb2222"]
-    assert vault.has_verified_connection("u", "openai", model="/openai/gpt-4o-mini/") is True
+def _store_old_settings(engine: object, key_id: str, *, fallback: bool, models: list[str] | None) -> None:
+    """Write a fallback flag and an allowed models list that Settings can no longer set.
 
-
-def test_resolved_config_carries_its_key_allowed_models(engine: object, verified_probe: None) -> None:
-    """An in-process config lists its own key's allowed models, so side calls can check them (SKY-960)."""
-    vault = ProviderKeyVault(engine=engine)
-    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
-    vault.add_key("u", "openai", "sk-test-bbbb2222")
-    limited = resolve_byok_model_config(
-        ModelConfig(name="openai/gpt-4o", token_source="byok"), username="u", vault=vault
-    )
-    open_key = resolve_byok_model_config(ModelConfig(name="openai/o3", token_source="byok"), username="u", vault=vault)
-    assert limited.extra["api_key"] == "sk-test-aaaa1111"
-    assert limited.extra[BYOK_ALLOWED_MODELS_KEY] == ["openai/gpt-4o"]
-    assert open_key.extra["api_key"] == "sk-test-bbbb2222"
-    assert BYOK_ALLOWED_MODELS_KEY not in open_key.extra
-
-
-def test_no_key_for_the_model_resolves_to_none(engine: object, verified_probe: None) -> None:
-    """When every key is limited to other models, the model has no connection."""
-    vault = ProviderKeyVault(engine=engine)
-    vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=["openai/gpt-4o"])
-    assert vault.resolve_connection("u", "openai", model="openai/o3") is None
-    assert vault.has_verified_connection("u", "openai", model="openai/o3") is False
-    assert vault.run_keys("u", model="openai/o3", verified_only=True) == []
-    assert [view.last4 for view in vault.run_keys("u", model="openai/gpt-4o", verified_only=True)] == ["1111"]
-    assert vault.has_verified_connection("u", "openai") is True
-
-
-def test_a_required_key_for_other_models_keeps_the_managed_route(engine: object, verified_probe: None) -> None:
-    """Required and exclusive apply to the key's own models; BYOK only applies to the whole provider."""
-    vault = ProviderKeyVault(engine=engine)
-    vault.add_key("u", "openai", "sk-test-aaaa1111")
-    strict = vault.add_key("u", "openai", "sk-test-bbbb2222", is_required=True, allowed_models=["openai/gpt-4o"])
-    assert vault.resolve_connection("u", "openai", model="openai/o3").plan.managed is True
-    assert vault.resolve_connection("u", "openai", model="openai/gpt-4o").plan.managed is False
-    vault.update_key("u", strict.id, is_required=False, is_byok_only=True)
-    assert vault.resolve_connection("u", "openai", model="openai/o3").plan.managed is False
-
-
-def test_allowed_models_are_cleaned_and_limited(engine: object, verified_probe: None) -> None:
-    """Ids are trimmed and deduplicated; an empty list, an empty id or more than 100 ids are refused."""
-    vault = ProviderKeyVault(engine=engine)
-    view = vault.add_key("u", "openai", "sk-test-aaaa1111", allowed_models=[" openai/gpt-4o ", "openai/gpt-4o"])
-    assert view.allowed_models == ["openai/gpt-4o"]
-    for bad in ([], [" "], [f"openai/m{i}" for i in range(101)]):
-        with pytest.raises(ValueError, match="allowed models"):
-            vault.add_key("u", "openai", "sk-test-bbbb2222", allowed_models=bad)
-        with pytest.raises(ValueError, match="allowed models"):
-            vault.update_key("u", view.id, allowed_models=bad)
-    assert vault.update_key("u", view.id, clear_allowed_models=True).allowed_models is None
-    assert len(vault.update_key("u", view.id, allowed_models=[f"m{i}" for i in range(100)]).allowed_models) == 100
-
-
-def test_an_allowed_models_change_makes_a_saved_preflight_stale(engine: object, verified_probe: None) -> None:
-    """A new allowed models list changes which key a run uses, so ``updated_at`` moves."""
-    vault = ProviderKeyVault(engine=engine)
-    view = vault.add_key("u", "openai", "sk-test-aaaa1111")
+    Args:
+        engine: SQLAlchemy engine of the billing tables.
+        key_id: Id of the key to change.
+        fallback: The stored fallback flag.
+        models: The stored allowed models list.
+    """
     with Session(engine) as session:
-        before = session.get(BillingProviderKeyModel, view.id).updated_at
-    vault.update_key("u", view.id, allowed_models=["openai/gpt-4o"])
-    with Session(engine) as session:
-        assert session.get(BillingProviderKeyModel, view.id).updated_at > before
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert row is not None
+        row.is_fallback = fallback
+        row.allowed_models = models
+        session.commit()
 
 
-def test_account_byok_only_forbids_the_managed_route_and_promotes_fallback_keys(
-    engine: object, verified_probe: None
-) -> None:
-    """With BYOK only on, the plan has no managed route and fallback keys keep their key order."""
+def test_a_stored_allowed_models_list_has_no_effect(engine: object, verified_probe: None) -> None:
+    """A key with an old allowed models list serves every model, like a plain key."""
     vault = ProviderKeyVault(engine=engine)
-    vault.add_key("u", "openai", "sk-test-ffff0000", is_fallback=True)
+    limited = vault.add_key("u", "openai", "sk-test-aaaa1111")
+    vault.add_key("u", "openai", "sk-test-bbbb2222")
+    _store_old_settings(engine, limited.id, fallback=False, models=["openai/gpt-4o"])
+    for model in ("openai/gpt-4o", "openai/o3"):
+        resolved = vault.resolve_connection("u", "openai", model=model)
+        assert resolved is not None
+        assert resolved.plan is not None
+        assert resolved.secret == "sk-test-aaaa1111"
+        assert [key.secret for key in resolved.plan.keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
+        assert vault.has_verified_connection("u", "openai", model=model) is True
+        assert [view.last4 for view in vault.run_keys("u", model=model, verified_only=True)] == ["1111"]
+    config = resolve_byok_model_config(ModelConfig(name="openai/o3", token_source="byok"), username="u", vault=vault)
+    assert config.extra["api_key"] == "sk-test-aaaa1111"
+    assert "_skynet_byok_allowed_models" not in config.extra
+
+
+def test_a_stored_fallback_flag_has_no_effect(engine: object, verified_probe: None) -> None:
+    """A key with an old fallback flag keeps its place in the key order and is no fallback."""
+    vault = ProviderKeyVault(engine=engine)
+    first = vault.add_key("u", "openai", "sk-test-ffff0000")
     vault.add_key("u", "openai", "sk-test-aaaa1111")
-    assert vault.account_byok_only("u") is False
-    assert vault.resolve_connection("u", "openai").plan.managed is True
-    vault.set_account_byok_only("u", True)
-    assert vault.account_byok_only("u") is True
+    _store_old_settings(engine, first.id, fallback=True, models=None)
     resolved = vault.resolve_connection("u", "openai")
+    assert resolved is not None
+    assert resolved.plan is not None
     assert resolved.secret == "sk-test-ffff0000"
     assert [key.secret for key in resolved.plan.keys] == ["sk-test-ffff0000", "sk-test-aaaa1111"]
     assert resolved.plan.fallbacks == ()
-    assert resolved.plan.managed is False
-    assert vault.account_byok_only("other") is False
+    assert resolved.plan.managed is True
+    assert [view.last4 for view in vault.run_keys("u")] == ["0000"]
 
 
-def test_the_byok_only_switch_makes_a_saved_preflight_stale(engine: object, verified_probe: None) -> None:
-    """The switch changes every route, so it moves ``updated_at`` on the account's keys, but only on a change."""
+def test_a_mode_change_clears_a_stored_fallback_flag(engine: Engine, verified_probe: None) -> None:
+    """The table refuses a fallback flag next to exclusive, so setting a mode clears the old flag."""
     vault = ProviderKeyVault(engine=engine)
     view = vault.add_key("u", "openai", "sk-test-aaaa1111")
+    _store_old_settings(engine, view.id, fallback=True, models=None)
+    changed = vault.update_key("u", view.id, is_exclusive=True)
+    assert changed.is_exclusive is True
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, view.id)
+        assert row is not None
+        assert row.is_fallback is False
 
-    def stamp() -> datetime:
-        """Return the key's ``updated_at``."""
-        with Session(engine) as session:
-            return session.get(BillingProviderKeyModel, view.id).updated_at
 
-    before = stamp()
-    vault.set_account_byok_only("u", False)
-    assert stamp() == before
-    vault.set_account_byok_only("u", True)
-    assert stamp() > before
+def test_a_required_key_turns_off_the_managed_route(engine: object, verified_probe: None) -> None:
+    """Every key serves every model, so a required key turns off the managed route for each model."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-aaaa1111")
+    strict = vault.add_key("u", "openai", "sk-test-bbbb2222", is_required=True)
+    _store_old_settings(engine, strict.id, fallback=False, models=["openai/gpt-4o"])
+    for model in ("openai/o3", "openai/gpt-4o"):
+        resolved = vault.resolve_connection("u", "openai", model=model)
+        assert resolved is not None
+        assert resolved.plan is not None
+        assert resolved.plan.managed is False
+
+
+def test_a_stored_account_byok_only_flag_has_no_effect(engine: object, verified_probe: None) -> None:
+    """The retired account BYOK only flag stays in the table, but the plan ignores it."""
+    vault = ProviderKeyVault(engine=engine)
+    vault.add_key("u", "openai", "sk-test-ffff0000")
+    with Session(vault._engine) as session:
+        session.add(ModelPrivacyPreferenceModel(username="u", byok_only=True))
+        session.commit()
+    resolved = vault.resolve_connection("u", "openai")
+    assert resolved is not None
+    assert resolved.plan is not None
+    assert resolved.plan.managed is True

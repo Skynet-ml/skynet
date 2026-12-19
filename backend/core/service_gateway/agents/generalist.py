@@ -61,8 +61,6 @@ from sqlalchemy.orm import Session
 from ...api.interview_model import interview_model_id
 from ...api.model_catalog import agent_model_id, catalog_snapshot
 from ...api.suggest_model import byok_suggest_model
-from ...billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
-from ...billing.byok_vault import serves_model
 from ...billing.model_dispatch import BYOK_FUNDS_EXHAUSTED
 from ...brand import APP_NAME
 from ...config import settings
@@ -4909,8 +4907,7 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
         turn_config: The turn's resolved model config, or ``None``.
 
     Returns:
-        The summary LM, or None when the turn has no authorized model route
-        or its key does not allow the label's model.
+        The summary LM, or None when the turn has no authorized model route.
     """
     if turn_config is None:
         return None
@@ -4918,8 +4915,6 @@ def _build_local_summary_lm(turn_config: ModelConfig | None) -> Any | None:
         config = turn_config.model_copy(update={"extra": _byok_side_extra(turn_config, turn_config.name)})
     elif turn_config.token_source == TOKEN_SOURCE_BYOK:
         model = _own_endpoint_model(turn_config) or interview_model_id() or agent_model_id()
-        if not _key_allows(turn_config, model):
-            return None
         config = apply_model_reasoning_config(
             turn_config.model_copy(update={"name": model, "extra": _byok_side_extra(turn_config, model)})
         )
@@ -4940,19 +4935,6 @@ def _own_endpoint_model(turn_config: ModelConfig) -> str | None:
         The turn's model id, or ``None`` for an OpenRouter key.
     """
     return None if turn_config.byok_provider in (None, "openrouter") else turn_config.name
-
-
-def _key_allows(turn_config: ModelConfig, model: str) -> bool:
-    """Return whether a BYOK turn's key may carry a side call on ``model`` (SKY-960).
-
-    Args:
-        turn_config: The turn's resolved BYOK config.
-        model: The side call's catalog model id.
-
-    Returns:
-        True when the key serves every model or lists ``model``.
-    """
-    return serves_model(turn_config.extra.get(BYOK_ALLOWED_MODELS_KEY), model)
 
 
 def _byok_side_extra(turn_config: ModelConfig, model: str) -> dict[str, Any]:
@@ -5024,8 +5006,8 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> A
         timeout: Seconds before the call gives up.
 
     Returns:
-        The suggestion LM, or ``None`` when the turn has no BYOK key, the
-        route has no suggestion model, or the key does not allow it.
+        The suggestion LM, or ``None`` when the turn has no BYOK key or the
+        route has no suggestion model.
     """
     if turn_config is None:
         return None
@@ -5038,7 +5020,7 @@ def build_local_suggest_lm(turn_config: ModelConfig | None, timeout: float) -> A
         )
     elif turn_config.token_source == TOKEN_SOURCE_BYOK:
         model = _own_endpoint_model(turn_config) or byok_suggest_model()
-        if model is None or not _key_allows(turn_config, model):
+        if model is None:
             return None
         config = turn_config.model_copy(
             update={

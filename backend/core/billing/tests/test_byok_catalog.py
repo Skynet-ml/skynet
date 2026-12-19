@@ -9,20 +9,20 @@ the account holds no verified key for.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
 from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from core.api.model_catalog import CatalogModel, CatalogProvider, ModelCatalogResponse
 from core.api.routers.billing import _byok_catalog_for_user, _invalidate_byok_user_catalog
 from core.api.routers.models import DiscoverModelsResponse
 from core.billing.byok_vault import ProviderKeyVault
 from core.config import settings
-from core.storage.models import Base
+from core.storage.models import Base, BillingProviderKeyModel
 
 ALICE = "alice@example.com"
 
@@ -76,10 +76,17 @@ def _static_catalog() -> ModelCatalogResponse:
     )
 
 
-def _save_verified(vault: ProviderKeyVault, provider: str, secret: str, **kwargs: str) -> None:
+def _save_verified(
+    vault: ProviderKeyVault,
+    provider: str,
+    secret: str,
+    *,
+    label: str | None = None,
+    api_base: str | None = None,
+) -> None:
     """Save a key that verifies without touching the network."""
     with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
-        vault.save_key(ALICE, provider, secret, **kwargs)
+        vault.save_key(ALICE, provider, secret, label=label, api_base=api_base)
 
 
 def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVault) -> None:
@@ -244,10 +251,10 @@ def test_mac_app_catalog_adds_nothing_while_a_custom_endpoint_is_down(
     assert [model.value for model in recovered.models] == ["openai::openai/silk"]
 
 
-def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
+def test_mac_app_catalog_ignores_a_stored_allowed_models_list(
     vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A custom key's allowed models narrow the endpoint's listing.
+    """An old allowed models list on a custom key does not narrow the endpoint's listing.
 
     Args:
         vault: The provider-key vault.
@@ -255,7 +262,12 @@ def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
     """
     monkeypatch.setattr(settings, "local_mode", True)
     with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
-        vault.add_key(ALICE, "openai", "sk-gw", api_base="https://gateway.example/v1", allowed_models=["openai/ok"])
+        view = vault.add_key(ALICE, "openai", "sk-gw", api_base="https://gateway.example/v1")
+    with Session(vault._engine) as session:
+        row = session.get(BillingProviderKeyModel, view.id)
+        assert row is not None
+        row.allowed_models = ["openai/ok"]
+        session.commit()
     discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
     with (
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
@@ -263,7 +275,7 @@ def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
     ):
         catalog = _byok_catalog_for_user(vault, ALICE)
 
-    assert [model.value for model in catalog.models] == ["openai::openai/ok"]
+    assert [model.value for model in catalog.models] == ["openai::openai/ok", "openai::openai/no"]
 
 
 def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
@@ -297,31 +309,6 @@ def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
     ]
 
 
-def test_mac_app_catalog_follows_a_change_of_the_allowed_models(
-    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A routing save that changes a key's allowed models shows at once, not after the cache time.
-
-    Args:
-        vault: The provider-key vault.
-        monkeypatch: Turns on local mode.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
-    [view] = vault.run_keys(ALICE, verified_only=True)
-    discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
-    with (
-        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
-        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
-    ):
-        before = _byok_catalog_for_user(vault, ALICE)
-        vault.update_key(ALICE, view.id, allowed_models=["openai/ok"])
-        after = _byok_catalog_for_user(vault, ALICE)
-
-    assert [model.value for model in before.models] == ["openai::openai/ok", "openai::openai/no"]
-    assert [model.value for model in after.models] == ["openai::openai/ok"]
-
-
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:
@@ -352,10 +339,11 @@ def test_only_providers_with_a_verified_key_are_listed(vault: ProviderKeyVault) 
 
 
 def test_unverified_key_contributes_nothing(vault: ProviderKeyVault) -> None:
-    """A key that failed verification does not unlock its provider's models."""
-    response = SimpleNamespace(status_code=401, is_success=False)
-    with patch("core.billing.byok_vault.httpx.get", return_value=response):
-        vault.save_key(ALICE, "openai", "sk-bad")
+    """A legacy key stored as invalid does not unlock its provider's models."""
+    _save_verified(vault, "openai", "sk-bad")
+    with Session(vault._engine) as session:
+        session.query(BillingProviderKeyModel).filter_by(username=ALICE).update({"status": "invalid"})
+        session.commit()
     with patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()):
         catalog = _byok_catalog_for_user(vault, ALICE)
 

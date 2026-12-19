@@ -5,7 +5,6 @@ import { useSession } from "next-auth/react";
 import {
   addProviderKey,
   getProviderKeys,
-  reorderProviderKeys,
   saveProviderKey,
   updateProviderKey,
   verifyProviderKey,
@@ -50,10 +49,6 @@ interface ByokContextValue {
   addKey: (provider: string, secret: string, opts?: SaveProviderKeyOptions) => Promise<KeyStatus>;
   /** Change one key by id: its label, on or off, or a new secret. Resolves to its status. */
   updateKey: (id: string, changes: UpdateProviderKeyChanges) => Promise<KeyStatus>;
-  /** Put the account's keys in a new order (key ids, first to last). */
-  reorderKeys: (ids: string[]) => Promise<void>;
-  /** True while a reorder is in flight; another reorder would send a stale id list. */
-  reordering: boolean;
   /** Re-run the verify probe against one stored key (by id) and persist the fresh verdict. */
   verifyKey: (id: string) => Promise<KeyStatus>;
   /** Forget one key (by id). */
@@ -123,9 +118,6 @@ export function ByokKeysProvider({
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
   const [openrouterOAuthAvailable, setOpenrouterOAuthAvailable] = React.useState(false);
-  const [reordering, setReordering] = React.useState(false);
-  // The state updates on the next render; the ref also stops a second click in the same tick.
-  const reorderInFlight = React.useRef(false);
   const { status: sessionStatus } = useSession();
   // Bumped when a save, verify, or remove sets the keys: a list fetch that
   // started before then may hold the older server list, so it is dropped.
@@ -271,28 +263,6 @@ export function ByokKeysProvider({
     [upsert],
   );
 
-  const reorderKeys = React.useCallback(
-    async (ids: string[]): Promise<void> => {
-      if (reorderInFlight.current) return;
-      reorderInFlight.current = true;
-      setReordering(true);
-      const gen = keysGen.current;
-      try {
-        const ordered = await reorderProviderKeys(ids);
-        replaceAll(ordered.keys, gen);
-      } catch (err) {
-        // The id list may be stale (a key changed in another tab): refresh it,
-        // so the next move sends the current keys.
-        void reload();
-        throw err;
-      } finally {
-        reorderInFlight.current = false;
-        if (mounted.current) setReordering(false);
-      }
-    },
-    [replaceAll, reload],
-  );
-
   const verifyKey = React.useCallback(
     async (id: string): Promise<KeyStatus> => {
       const verified = await verifyProviderKey(id);
@@ -322,8 +292,6 @@ export function ByokKeysProvider({
       saveKey,
       addKey,
       updateKey,
-      reorderKeys,
-      reordering,
       verifyKey,
       removeKey,
     }),
@@ -337,8 +305,6 @@ export function ByokKeysProvider({
       saveKey,
       addKey,
       updateKey,
-      reorderKeys,
-      reordering,
       verifyKey,
       removeKey,
     ],
