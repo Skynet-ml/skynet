@@ -1151,7 +1151,9 @@ void test("mac: a retired local dataset row hides once its preset connects on ho
     }),
   ];
   await mount();
-  assert.ok(!document.querySelector('[data-mcp-connection="44444444-4444-4444-8444-444444444444"]'));
+  assert.ok(
+    !document.querySelector('[data-mcp-connection="44444444-4444-4444-8444-444444444444"]'),
+  );
   assert.ok(row("55555555-5555-4555-8555-555555555555"));
 });
 
