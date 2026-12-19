@@ -39,7 +39,7 @@ const { createRoot } = await import("react-dom/client");
 const { MotionGlobalConfig } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
 const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
-const { ThinkingSection, lastLine, liveTail } = await import("./thinking-section");
+const { growTransition, ThinkingSection, lastLine, liveTail, rtlText } = await import("./thinking-section");
 
 function call(id: string, status: Call["status"] = "done"): Call {
   return { id, tool: id, reason: "", status, startedAt: 1_000, endedAt: 2_000 };
@@ -613,8 +613,7 @@ void it("streams only the newest line of the live reasoning", async () => {
     const line = () => host.querySelector("[data-live-reasoning]");
     await render({ thinking: [live("I need")] });
     assert.equal(line()?.textContent, "I need", host.innerHTML);
-    assert.equal(line()?.getAttribute("dir"), "auto", "Hebrew thinking takes its own direction");
-    assert.ok(line()?.classList.contains("justify-end"), "a long line keeps its end in view");
+    assert.equal(line()?.querySelector("bdi")?.getAttribute("dir"), "ltr", "the line takes its own direction");
     assert.equal(liveRows(host).length, 1, host.innerHTML);
     assert.ok(!host.textContent?.includes("shared.agent.work"), "the row shows with no header");
     await render({ thinking: [live("I need the config first.\n**Reading it**\nThen the tests.\n\n")] });
@@ -637,7 +636,7 @@ void it("closes the live row by itself when the next tool starts", async () => {
     await render({ thinking: [segment("Check the config.\nThen edit it.", 0, { streaming: true })], steps: [edit] });
     const rows = thoughtRows(host);
     assert.equal(rows.length, 1, host.innerHTML);
-    assert.equal(rows[0], row, "the same row closes, it is not swapped for a new one");
+    assert.ok(rows[0] === row, "the same row closes, it is not swapped for a new one");
     assert.equal(rows[0]!.getAttribute("aria-expanded"), "false", "the row closed by itself");
     assert.equal(host.querySelector("[data-live-reasoning]"), null, "the live line is gone");
     assert.ok(before(rows[0]!, host.querySelector('[data-step="edit-a"]')!), "the tool comes after the row");
@@ -1089,6 +1088,99 @@ void it("reads the newest line of the reasoning as plain text", () => {
   assert.equal(lastLine("\n\n"), "");
   assert.equal(liveTail("short"), "short");
   assert.equal(liveTail("x".repeat(400)).length, 161, "an ellipsis and the newest characters");
+});
+
+void it("never reads a line of bare markup as the live line", () => {
+  assert.equal(lastLine("```ts"), "", "an open fence alone has no line");
+  assert.equal(lastLine("**"), "");
+  assert.equal(lastLine("Plan it.\n-\n---\n"), "Plan it.", "a lone dash and a rule are skipped");
+  assert.equal(lastLine("Plan it.\n* * *\n__\n"), "Plan it.");
+});
+
+void it("cuts a long live line between characters, never inside a surrogate pair", () => {
+  const tail = liveTail(`${"😀".repeat(100)}a`);
+  assert.ok(tail.startsWith("…"), tail);
+  assert.ok(!/^[\uDC00-\uDFFF]/.test(tail.slice(1)), "no lone low surrogate after the ellipsis");
+  assert.ok(tail.endsWith("😀a"), tail);
+});
+
+void it("keeps the height motion off under reduced motion", () => {
+  assert.deepEqual(growTransition(true), { duration: 0 });
+  assert.ok(growTransition(false).duration > 0, "Reveal's timing otherwise");
+});
+
+void it("shows the thinking line, not a blank open row, while the reasoning has no text line", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    await render({ thinking: [live("```ts")] });
+    assert.equal(liveRows(host).length, 0, host.innerHTML);
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+    assert.match(host.querySelector('[role="status"]')?.textContent ?? "", /shared\.agent\.thinking/);
+    await render({ thinking: [live("```ts\nconst a = 1;")] });
+    assert.equal(host.querySelector("[data-live-reasoning]")?.textContent, "const a = 1;", host.innerHTML);
+  } finally {
+    await unmount();
+  }
+});
+
+void it("keeps a standalone live row shut while its reasoning has no text line", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => {
+      root.render(<ThinkingSection compact thinking={{ reasoning: "**", startedAt: 1_500, endedAt: null, streaming: true }} />);
+    });
+    assert.equal(host.querySelector("button")?.getAttribute("aria-expanded"), "false", host.innerHTML);
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+// A Hebrew word, built from code points: Hebrew literals live in the catalogs.
+const HEBREW = String.fromCharCode(0x5e7, 0x5d5, 0x5e8, 0x5d0);
+
+// jsdom has no layout, so these check the structure that does the work: the
+// padding sits outside the clip box, the clip box runs against the text's
+// direction with an ellipsis, and its alignment follows the row's direction.
+void it("lays a short live line at the start and clips a long one at its start", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const parts = () => {
+      const p = host.querySelector<HTMLElement>("[data-live-reasoning]")!;
+      const clip = p.querySelector<HTMLElement>("[data-live-clip]")!;
+      return { p, clip, text: clip.querySelector("bdi")! };
+    };
+    await render({ thinking: [live("Short.")] });
+    const short = parts();
+    assert.ok(short.p.classList.contains("ps-5.5") && short.p.classList.contains("text-start"), short.p.className);
+    assert.ok(!short.p.classList.contains("overflow-hidden"), "the indent is outside the clip");
+    for (const c of ["overflow-hidden", "text-ellipsis", "whitespace-nowrap", "[text-align:match-parent]"]) {
+      assert.ok(short.clip.classList.contains(c), `${c}: ${short.clip.className}`);
+    }
+    assert.equal(short.clip.getAttribute("dir"), "rtl", "an English line clips at its start, the left");
+    assert.equal(short.text.getAttribute("dir"), "ltr");
+    assert.equal(short.text.textContent, "Short.");
+
+    await render({ thinking: [live(`${HEBREW}.`)] });
+    const hebrew = parts();
+    assert.equal(hebrew.clip.getAttribute("dir"), "ltr", "a Hebrew line clips at its start, the right");
+    assert.equal(hebrew.text.getAttribute("dir"), "rtl");
+
+    const words = Array.from({ length: 60 }, (_, i) => `word${i}`).join(" ");
+    await render({ thinking: [live(words)] });
+    assert.ok(parts().text.textContent?.endsWith("word59"), "a long line keeps its end");
+  } finally {
+    await unmount();
+  }
+});
+
+void it("reads a line's direction from its first letter", () => {
+  assert.equal(rtlText(`${HEBREW} world`), true);
+  assert.equal(rtlText(`… 42 hello ${HEBREW}`), false);
+  assert.equal(rtlText("123"), false);
 });
 
 void it("announces Thinking once to a screen reader while the live row shows", async () => {

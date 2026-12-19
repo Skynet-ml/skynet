@@ -57,12 +57,16 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   // A parent that keeps the choice owns it; this row's own state would
   // follow a row that a steer moved to an earlier turn.
   const choice = onOpenChange ? openProp : ownOpen;
-  const open = choice ?? isThinking;
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const stickToBottomRef = React.useRef(true);
   const reduce = useReducedMotion();
   const [Markdown, setMarkdown] = React.useState(() => loadedMarkdown);
   const hasReasoning = Boolean(reasoning);
+  // Empty when no line has text yet (only a fence or bare markup): the row
+  // then stays shut under its "Thinking" label, never open on a blank line.
+  const live = isThinking ? liveTail(lastLine(reasoning)) : "";
+  const liveRtl = rtlText(live);
+  const open = choice ?? Boolean(live);
 
   React.useEffect(() => {
     if (Markdown || !hasReasoning) return;
@@ -152,18 +156,26 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
           />
         )}
       </button>
-      <Reveal open={open && Boolean(reasoning)}>
+      <Reveal open={open && (isThinking ? Boolean(live) : Boolean(reasoning))}>
         <Grow>
           {isThinking ? (
             // One line, never the whole text: the reasoning is still moving.
-            // The line keeps to its end edge and spills over its start edge,
-            // so the newest tokens stay in view in either direction.
+            // The clip box runs against the text's direction, so a line that
+            // does not fit keeps its end in view and gets the "…" at its
+            // start. A line that fits sits at the row's start edge, by the
+            // label, through match-parent. The padding stays outside the
+            // clip, so the indent holds.
             <p
               data-live-reasoning
-              dir="auto"
-              className="mb-1.5 flex justify-end overflow-hidden whitespace-nowrap ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80"
+              className="mb-1.5 ps-5.5 pe-2 text-start text-[0.8125rem] leading-relaxed text-muted-foreground/80"
             >
-              <span className="shrink-0">{liveTail(lastLine(reasoning))}</span>
+              <span
+                data-live-clip
+                dir={liveRtl ? "ltr" : "rtl"}
+                className="block overflow-hidden text-ellipsis whitespace-nowrap [text-align:match-parent]"
+              >
+                <bdi dir={liveRtl ? "rtl" : "ltr"}>{live}</bdi>
+              </span>
             </p>
           ) : (
             <div
@@ -211,12 +223,40 @@ function Grow({ children }: { children: React.ReactNode }) {
     <motion.div
       initial={false}
       animate={{ height }}
-      transition={reduce ? { duration: 0 } : GROW}
+      transition={growTransition(reduce)}
       className="overflow-hidden"
     >
       <div ref={inner}>{children}</div>
     </motion.div>
   );
+}
+
+/**
+ * The height motion for Grow.
+ *
+ * Args:
+ *   reduce: Whether the reader asks for reduced motion.
+ *
+ * Returns:
+ *   No motion when reduced; otherwise Reveal's timing.
+ */
+export function growTransition(reduce: boolean | null) {
+  return reduce ? { duration: 0 } : GROW;
+}
+
+/**
+ * Whether a line reads right to left, by its first strong letter, as
+ * ``dir="auto"`` decides.
+ *
+ * Args:
+ *   line: The text.
+ *
+ * Returns:
+ *   True when the first letter is Hebrew or Arabic.
+ */
+export function rtlText(line: string): boolean {
+  const first = /\p{L}/u.exec(line)?.[0];
+  return first !== undefined && /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(first);
 }
 
 /**
@@ -247,17 +287,19 @@ export function lastLine(text: string): string {
  *   line: The raw line.
  *
  * Returns:
- *   The line without its markup, trimmed; empty for a code fence.
+ *   The line without its markup, trimmed; empty for a code fence, a rule
+ *   ("---") or a lone marker ("-", "**").
  */
 function plainLine(line: string): string {
   const text = line.trim();
   if (/^(```|~~~)/.test(text)) return "";
-  return text
+  const plain = text
     .replace(/^#{1,6}\s+/, "")
     .replace(/^>\s*/, "")
     .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
     .replace(/\*\*|__|`/g, "")
     .trim();
+  return /^[-*_+=#>\s]*$/.test(plain) ? "" : plain;
 }
 
 /**
@@ -267,10 +309,14 @@ function plainLine(line: string): string {
  *   line: The live line.
  *
  * Returns:
- *   The line itself when short; otherwise "…" and its newest characters.
+ *   The line itself when short; otherwise "…" and its newest characters,
+ *   never half of a surrogate pair.
  */
 export function liveTail(line: string): string {
-  return line.length > LIVE_TAIL_CHARS ? `…${line.slice(-LIVE_TAIL_CHARS).trimStart()}` : line;
+  if (line.length <= LIVE_TAIL_CHARS) return line;
+  let tail = line.slice(-LIVE_TAIL_CHARS);
+  if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
+  return `…${tail.trimStart()}`;
 }
 
 /** A duration as Codex writes it: "42s", "1m 5s", "1h 2m 3s", in the active locale. Never under 1s. */

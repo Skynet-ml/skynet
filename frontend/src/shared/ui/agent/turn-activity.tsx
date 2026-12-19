@@ -19,7 +19,7 @@ import {
 import { ActivityGroup } from "./activity-steps";
 import { CLOSE_S, Reveal } from "./reveal";
 import { RevealText } from "./reveal-text";
-import { formatSpan, ThinkingSection } from "./thinking-section";
+import { formatSpan, lastLine, ThinkingSection } from "./thinking-section";
 import { deniedCount } from "./denied-count";
 import { DeniedCount } from "./denied-count-note";
 import {
@@ -456,11 +456,15 @@ export function withoutRepeatedReply<T extends { reasoning: string }>(
   return thinking.map((t, i) => (i === at ? { ...t, reasoning: "" } : t));
 }
 
-/** The segment still being thought, as a row, once it has reasoning to show. */
+/**
+ * The segment still being thought, as a row, once it has a line of text to
+ * show. Until then (only a fence or bare markup) the thinking line stands
+ * in, so the row never opens on a blank line.
+ */
 function liveThinking(thinking: readonly TurnThinking[]): Row | null {
   const order = thinking.length - 1;
   const last = thinking[order];
-  return last?.reasoning.trim() && last.streaming && last.endedAt === null ? { ...last, order } : null;
+  return last?.streaming && last.endedAt === null && lastLine(last.reasoning) ? { ...last, order } : null;
 }
 
 /** Codex's exploration: reading and searching, which fold together into one "Exploring" unit. */
