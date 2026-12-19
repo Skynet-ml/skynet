@@ -540,13 +540,13 @@ def test_gateway_reasoning_translates_effort_to_native_param() -> None:
 
 
 def test_gateway_reasoning_passes_anthropic_max_through() -> None:
-    """Claude's ``max`` reaches OpenRouter unchanged in the native param only (SKY-1324)."""
+    """Claude's ``max`` reaches OpenRouter unchanged on both wire forms."""
     kwargs: dict[str, object] = {
         "model": "openrouter/anthropic/claude-opus-5.5",
         "reasoning_effort": "max",
     }
     _translate_gateway_reasoning(kwargs)
-    assert kwargs["reasoning_effort"] is None
+    assert kwargs["reasoning_effort"] == "max"
     assert kwargs["extra_body"] == {"reasoning": {"effort": "max", "summary": "auto"}}
 
 
@@ -557,7 +557,7 @@ def test_gateway_reasoning_preserves_glm_max_effort() -> None:
         "reasoning_effort": "max",
     }
     _translate_gateway_reasoning(kwargs)
-    assert kwargs["reasoning_effort"] is None
+    assert kwargs["reasoning_effort"] == "max"
     assert kwargs["extra_body"] == {"reasoning": {"effort": "max", "summary": "auto"}}
 
 

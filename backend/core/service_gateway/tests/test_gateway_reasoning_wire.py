@@ -9,10 +9,12 @@ top-level ``reasoning_effort`` and ``reasoning.effort`` disagree.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from typing import Any
 
+import dspy
 import httpx
 import litellm
 import pytest
@@ -95,7 +97,7 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(model_catalog, "_cached_at_monotonic", time.monotonic())
     bodies: list[dict[str, Any]] = []
 
-    def send(_client: httpx.Client, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+    def send(_client: httpx.Client | httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
         """Record the body and answer without the network.
 
         Args:
@@ -110,7 +112,21 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         bodies.append(body)
         return httpx.Response(200, json=_completion(str(body.get("model"))), request=request)
 
+    async def asend(client: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        """Record the body and answer without the network, for async calls.
+
+        Args:
+            client: The httpx async client.
+            request: The outgoing request.
+            **kwargs: Send options.
+
+        Returns:
+            A canned completion.
+        """
+        return send(client, request, **kwargs)
+
     monkeypatch.setattr(httpx.Client, "send", send)
+    monkeypatch.setattr(httpx.AsyncClient, "send", asend)
     monkeypatch.setattr(litellm, "drop_params", True)
     return bodies
 
@@ -176,3 +192,38 @@ def test_side_call_lm_sends_openrouter_one_effort(sent: list[dict[str, Any]], mo
     lm(messages=[{"role": "user", "content": "hi"}])
 
     _assert_one_effort(_openrouter_body(sent))
+
+
+class _ThinkThenAnswer(dspy.Signature):
+    """Answer the question."""
+
+    question: str = dspy.InputField()
+    reasoning: dspy.Reasoning = dspy.OutputField()
+    answer: str = dspy.OutputField()
+
+
+@pytest.mark.parametrize("model", [_GLM, _CLAUDE])
+def test_max_effort_keeps_reasoning_fields_native(sent: list[dict[str, Any]], model: str) -> None:
+    """At ``max``, dspy drops a ``Reasoning`` output field for native thinking, and the call sends one effort."""
+    lm = build_turn_lm(ModelConfig(name=model, extra={"reasoning_effort": "max"}))
+    call_kwargs: dict[str, Any] = {}
+
+    adapted = dspy.Reasoning.adapt_to_native_lm_feature(_ThinkThenAnswer, "reasoning", lm, call_kwargs)
+    lm(messages=[{"role": "user", "content": "hi"}], **call_kwargs)
+    final = _openrouter_body(sent)
+
+    assert list(adapted.output_fields) == ["answer"]
+    assert call_kwargs == {"reasoning_effort": "max"}
+    _assert_one_effort(final)
+    assert final["reasoning"]["effort"] == "max"
+
+
+def test_async_turn_lm_sends_openrouter_one_effort(sent: list[dict[str, Any]]) -> None:
+    """An async call at ``max`` also reaches OpenRouter with one effort."""
+    lm = build_turn_lm(ModelConfig(name=_GLM, extra={"reasoning_effort": "max"}))
+
+    asyncio.run(lm.acall(messages=[{"role": "user", "content": "hi"}]))
+    final = _openrouter_body(sent)
+
+    _assert_one_effort(final)
+    assert final["reasoning"]["effort"] == "max"

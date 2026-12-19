@@ -234,7 +234,8 @@ def _translate_gateway_reasoning(lm_kwargs: dict[str, object]) -> None:
     ``Reasoning`` signature field injects ``reasoning_effort="low"`` at call
     time whenever the LM carries no effort of its own, and OpenRouter rejects
     requests whose ``reasoning_effort`` and ``reasoning.effort`` disagree.
-    A ``max`` effort is the exception: the kwarg is set to ``None``.
+    A ``max`` kwarg stays here so dspy makes ``Reasoning`` fields native;
+    ``MeteredLM`` removes it from the wire (SKY-1324).
 
     Args:
         lm_kwargs: The ``dspy.LM`` kwargs assembled so far, mutated in place.
@@ -254,12 +255,7 @@ def _translate_gateway_reasoning(lm_kwargs: dict[str, object]) -> None:
         native.setdefault("summary", "auto")
         if isinstance(native.get("effort"), str) and native["effort"]:
             mapped = native["effort"]
-    # LiteLLM's OpenRouter config rewrites a top-level ``max`` to ``xhigh`` (in
-    # the proxy and on a direct ``openrouter/`` call) but leaves
-    # ``reasoning.effort`` alone, so OpenRouter got two efforts and answered
-    # 400 (SKY-1324). An explicit ``None`` still stops dspy's injection, and
-    # LiteLLM drops it, so only the native ``max`` goes out.
-    lm_kwargs["reasoning_effort"] = None if mapped == "max" else mapped
+    lm_kwargs["reasoning_effort"] = mapped
     lm_kwargs["extra_body"] = merged
 
 
@@ -449,6 +445,29 @@ class MeteredLM(dspy.LM):
             return bool(litellm.supports_function_calling(model=f"openrouter/{canonical_model_id(self.model)}"))
         return super().supports_function_calling
 
+    def _one_wire_effort(self, kwargs: dict[str, object]) -> dict[str, object]:
+        """Drop a top-level ``max`` effort when ``reasoning.effort`` carries it.
+
+        LiteLLM's OpenRouter config rewrites a top-level ``max`` to ``xhigh`` (in
+        the proxy and on a direct ``openrouter/`` call) but leaves
+        ``reasoning.effort`` alone, so OpenRouter got two efforts and answered
+        400 (SKY-1324). ``lm.kwargs`` keeps ``max`` so dspy still treats
+        ``Reasoning`` fields as native; only the wire loses the copy. A per-call
+        ``None`` overrides ``self.kwargs``, and LiteLLM drops it.
+
+        Args:
+            kwargs: The per-call kwargs for ``dspy.LM.forward``.
+
+        Returns:
+            The kwargs, with ``reasoning_effort=None`` when the effort is ``max``.
+        """
+        effort = kwargs.get("reasoning_effort", self.kwargs.get("reasoning_effort"))
+        extra_body = kwargs.get("extra_body", self.kwargs.get("extra_body"))
+        reasoning = extra_body.get("reasoning") if isinstance(extra_body, Mapping) else None
+        if effort == "max" and isinstance(reasoning, Mapping) and reasoning.get("effort"):
+            return {**kwargs, "reasoning_effort": None}
+        return kwargs
+
     def forward(self, *args: object, **kwargs: object) -> object:
         """Run the LM call, honouring the job-child LM concurrency budget.
 
@@ -459,6 +478,7 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.forward`` result.
         """
+        kwargs = self._one_wire_effort(kwargs)
         try:
             gate = _job_lm_gate
             if gate is None:
@@ -477,6 +497,18 @@ class MeteredLM(dspy.LM):
                 if _gateway_failure_code(error) in _TRANSIENT_GATEWAY_CODES:
                     raise InfrastructureInterruptionError("The model provider transport was interrupted.") from error
             raise
+
+    async def aforward(self, *args: Any, **kwargs: Any) -> object:
+        """Run the async LM call with one reasoning effort on the wire.
+
+        Args:
+            *args: Positional arguments forwarded to ``dspy.LM.aforward``.
+            **kwargs: Keyword arguments forwarded to ``dspy.LM.aforward``.
+
+        Returns:
+            The upstream ``dspy.LM.aforward`` result.
+        """
+        return await super().aforward(*args, **self._one_wire_effort(kwargs))
 
     def update_history(self, entry: object) -> None:
         """Fold one call's usage into the running totals and discard the entry.
