@@ -1,7 +1,8 @@
 /*
- * Mounts ChatContextUsage in jsdom and checks when the meter recounts.
+ * Mounts ChatContextUsage in jsdom and checks the ring and its popover.
  * chat-context-usage.render.test.ts runs this file through jiti inside
- * `npm run test:unit`. To run it by hand from frontend/:
+ * `npm run test:unit`; this file also runs chat-context-popover.client.test.tsx.
+ * To run it by hand from frontend/:
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
@@ -9,12 +10,18 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import type { ContextReport } from "@/shared/ui/agent/context-usage";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
   pretendToBeVisual: true,
 });
+// Radix measures the popover's trigger; jsdom has no ResizeObserver.
+class NoResize {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
 Object.assign(globalThis, {
   React,
   window: dom.window,
@@ -24,9 +31,17 @@ Object.assign(globalThis, {
   Element: dom.window.Element,
   Node: dom.window.Node,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  NodeFilter: dom.window.NodeFilter,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  MouseEvent: dom.window.MouseEvent,
+  PointerEvent: dom.window.MouseEvent,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  ResizeObserver: NoResize,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+Object.assign(dom.window, { ResizeObserver: NoResize, PointerEvent: dom.window.MouseEvent });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
@@ -34,39 +49,74 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 const { createRoot } = await import("react-dom/client");
 const { ChatContextUsage } = await import("./ChatContextUsage");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+// The popover's own tests share this jsdom.
+await import("./chat-context-popover.client.test");
 
 after(() => dom.window.close());
 
-void test("the meter holds its count while a turn streams and recounts when it ends", async () => {
+const report = (over: Partial<ContextReport> = {}): ContextReport => ({
+  usedTokens: 84_400,
+  contextWindow: 200_000,
+  autoCompactThreshold: 167_000,
+  bufferTokens: 33_000,
+  rows: [
+    { id: "system_prompt", tokens: 3_000 },
+    { id: "builtin_tools", tokens: 12_000 },
+    { id: "messages", tokens: 69_400 },
+  ],
+  inputTokens: 84_000,
+  cachedInputTokens: 80_000,
+  outputTokens: 400,
+  costUsd: 0.12,
+  ...over,
+});
+
+/** Mount the ring with `usage`; returns the container and a cleanup. */
+async function mount(usage: ContextReport | null) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const render = (messages: AgentMessage[], streaming: boolean) =>
-    React.act(async () =>
-      root.render(
-        <TooltipProvider>
-          <ChatContextUsage messages={messages} contextWindow={100_000} streaming={streaming} />
-        </TooltipProvider>,
-      ),
-    );
-  const label = () => container.querySelector("[role=img]")?.getAttribute("aria-label") ?? "";
-  const user: AgentMessage = { role: "user", content: "Hi" };
-  const reply = (chars: number): AgentMessage => ({
-    role: "assistant",
-    content: "x".repeat(chars),
+  await React.act(async () =>
+    root.render(
+      <TooltipProvider>
+        <ChatContextUsage usage={usage} />
+      </TooltipProvider>,
+    ),
+  );
+  return {
+    container,
+    cleanup: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("without a report the ring renders nothing: no estimate", async () => {
+  const { container, cleanup } = await mount(null);
+  assert.equal(container.querySelector("button"), null);
+  await cleanup();
+});
+
+void test("the ring shows the report's percent, and a click opens the popover with the same numbers", async () => {
+  const { container, cleanup } = await mount(report());
+  const ring = container.querySelector("button")!;
+  assert.equal(ring.getAttribute("aria-label"), "Context usage: 42%");
+  await React.act(async () => {
+    ring.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    ring.click();
   });
+  const popover = document.querySelector("[data-testid=context-popover]");
+  assert.ok(popover, "the popover opens");
+  assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
+  assert.equal(popover.querySelector("[data-testid=context-total]")?.textContent, "84.4K / 200K tokens");
+  const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) => r.getAttribute("data-row"));
+  assert.deepEqual(rows, ["messages", "builtin_tools", "system_prompt", "autocompact_buffer", "free_space"]);
+  await cleanup();
+});
 
-  await render([user], false);
-  const before = label();
-  assert.match(before, /12/);
-
-  await render([user, reply(20_000)], true);
-  await render([user, reply(40_000)], true);
-  assert.equal(label(), before, "streamed tokens do not recount the meter");
-
-  await render([user, reply(40_000)], false);
-  assert.notEqual(label(), before, "the meter recounts when the turn ends");
-  assert.match(label(), /22/);
-  await React.act(async () => root.unmount());
-  container.remove();
+void test("an unknown window shows tokens with no percent", async () => {
+  const { container, cleanup } = await mount(report({ contextWindow: null, autoCompactThreshold: null }));
+  assert.equal(container.querySelector("button")?.getAttribute("aria-label"), "Context usage: 84,400 tokens");
+  await cleanup();
 });

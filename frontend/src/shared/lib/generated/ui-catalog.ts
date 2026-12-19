@@ -85,6 +85,30 @@ export type MessageKey =
   | "agent.composer.suggestion_hint"
   | "agent.composer.transcribe_failed"
   | "agent.composer.transcribing"
+  | "agent.context.aria_tokens"
+  | "agent.context.compact"
+  | "agent.context.compact_wait_answer"
+  | "agent.context.compact_wait_files"
+  | "agent.context.compact_wait_turn"
+  | "agent.context.compacted"
+  | "agent.context.compacts_soon"
+  | "agent.context.over"
+  | "agent.context.row.autocompact_buffer"
+  | "agent.context.row.builtin_tools"
+  | "agent.context.row.cli_context"
+  | "agent.context.row.connector_instructions"
+  | "agent.context.row.connector_tools"
+  | "agent.context.row.free_space"
+  | "agent.context.row.memory_files"
+  | "agent.context.row.messages"
+  | "agent.context.row.other"
+  | "agent.context.row.skills"
+  | "agent.context.row.system_prompt"
+  | "agent.context.segment"
+  | "agent.context.segment_tokens"
+  | "agent.context.until_compact"
+  | "agent.context.used_of"
+  | "agent.context.used_only"
   | "agent.copy_chat.copied"
   | "agent.copy_chat.internals"
   | "agent.copy_chat.label"
@@ -269,6 +293,8 @@ export type MessageKey =
   | "agent.session.assistant_messages"
   | "agent.session.compactions"
   | "agent.session.context"
+  | "agent.session.context_tokens"
+  | "agent.session.context_unknown"
   | "agent.session.context_value"
   | "agent.session.cost"
   | "agent.session.title"
@@ -4983,6 +5009,30 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.composer.suggestion_hint": "הודעה מוצעת: {text}. לחצו Tab כדי להשתמש בה, או Escape כדי לסגור אותה.",
   "agent.composer.transcribe_failed": "התמלול נכשל — אפשר לנסות שוב",
   "agent.composer.transcribing": "מתמלל...",
+  "agent.context.aria_tokens": "שימוש בהקשר: {tokens} טוקנים",
+  "agent.context.compact": "לדחוס עכשיו",
+  "agent.context.compact_wait_answer": "יש להשיב קודם לבקשת הסוכן.",
+  "agent.context.compact_wait_files": "יש לשלוח או להסיר קודם את הקבצים המצורפים.",
+  "agent.context.compact_wait_turn": "יש להמתין לסיום התשובה.",
+  "agent.context.compacted": "נדחס {time}",
+  "agent.context.compacts_soon": "דחיסה אוטומטית בקרוב",
+  "agent.context.over": "{over} מעבר למגבלה",
+  "agent.context.row.autocompact_buffer": "מרווח לדחיסה אוטומטית",
+  "agent.context.row.builtin_tools": "כלים מובנים",
+  "agent.context.row.cli_context": "הודעות והקשר CLI",
+  "agent.context.row.connector_instructions": "הנחיות חיבורים",
+  "agent.context.row.connector_tools": "כלי חיבורים",
+  "agent.context.row.free_space": "מקום פנוי",
+  "agent.context.row.memory_files": "קובצי זיכרון",
+  "agent.context.row.messages": "הודעות",
+  "agent.context.row.other": "אחר",
+  "agent.context.row.skills": "מיומנויות",
+  "agent.context.row.system_prompt": "הנחיית מערכת",
+  "agent.context.segment": "{label}: {amount}, {share}",
+  "agent.context.segment_tokens": "{label}: {amount}",
+  "agent.context.until_compact": "{tokens} עד דחיסה אוטומטית",
+  "agent.context.used_of": "{used} / {window} טוקנים",
+  "agent.context.used_only": "{used} טוקנים",
   "agent.copy_chat.copied": "הצ'אט הועתק",
   "agent.copy_chat.internals": "הודעות ופעולות הסוכן",
   "agent.copy_chat.label": "העתקת הצ'אט",
@@ -5167,6 +5217,8 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.session.assistant_messages": "תשובות הסוכן",
   "agent.session.compactions": "דחיסות",
   "agent.session.context": "הקשר",
+  "agent.session.context_tokens": "{tokens} טוקנים",
+  "agent.session.context_unknown": "עדיין לא דווח",
   "agent.session.context_value": "{tokens} / {window} ({percent})",
   "agent.session.cost": "עלות כוללת",
   "agent.session.title": "נתוני השיחה",
@@ -19770,6 +19822,30 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.composer.suggestion_hint": "Suggested message: {text}. Press Tab to use it, or Escape to dismiss it.",
   "agent.composer.transcribe_failed": "Transcription failed — try again",
   "agent.composer.transcribing": "Transcribing...",
+  "agent.context.aria_tokens": "Context usage: {tokens} tokens",
+  "agent.context.compact": "Compact now",
+  "agent.context.compact_wait_answer": "Answer the agent's request first.",
+  "agent.context.compact_wait_files": "Send or remove the attached files first.",
+  "agent.context.compact_wait_turn": "Wait for the reply to finish.",
+  "agent.context.compacted": "Compacted {time}",
+  "agent.context.compacts_soon": "Auto-compacts soon",
+  "agent.context.over": "{over} over limit",
+  "agent.context.row.autocompact_buffer": "Autocompact buffer",
+  "agent.context.row.builtin_tools": "Built-in tools",
+  "agent.context.row.cli_context": "Messages and CLI context",
+  "agent.context.row.connector_instructions": "Connector instructions",
+  "agent.context.row.connector_tools": "Connector tools",
+  "agent.context.row.free_space": "Free space",
+  "agent.context.row.memory_files": "Memory files",
+  "agent.context.row.messages": "Messages",
+  "agent.context.row.other": "Other",
+  "agent.context.row.skills": "Skills",
+  "agent.context.row.system_prompt": "System prompt",
+  "agent.context.segment": "{label}: {amount}, {share}",
+  "agent.context.segment_tokens": "{label}: {amount}",
+  "agent.context.until_compact": "{tokens} until auto-compact",
+  "agent.context.used_of": "{used} / {window} tokens",
+  "agent.context.used_only": "{used} tokens",
   "agent.copy_chat.copied": "Chat copied",
   "agent.copy_chat.internals": "Messages and internals",
   "agent.copy_chat.label": "Copy chat",
@@ -19954,6 +20030,8 @@ const ui_en: Partial<Record<MessageKey, string>> = {
   "agent.session.assistant_messages": "Agent replies",
   "agent.session.compactions": "Compactions",
   "agent.session.context": "Context",
+  "agent.session.context_tokens": "{tokens} tokens",
+  "agent.session.context_unknown": "Not reported yet",
   "agent.session.context_value": "{tokens} / {window} ({percent})",
   "agent.session.cost": "Total cost",
   "agent.session.title": "Chat stats",
