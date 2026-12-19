@@ -116,6 +116,19 @@ def test_mono_icon_is_tagged_for_the_text_color() -> None:
     assert body.startswith(b'<svg data-tone="mono" fill="currentColor"')
 
 
+def test_copilot_uses_the_github_copilot_icon() -> None:
+    """Fetch GitHub Copilot's icon for the Copilot CLI, never LobeHub's Microsoft Copilot icon."""
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        """Record the icon name and serve only the one-color icon."""
+        seen.append(request.url.path.rsplit("/", 1)[-1])
+        return httpx.Response(404) if request.url.path.endswith("-color.svg") else _svg(MONO_SVG)
+
+    assert LabLogoCache(_client_factory(handler)).get("copilot") is not None
+    assert seen == ["githubcopilot-color.svg", "githubcopilot.svg"]
+
+
 def test_lab_without_a_cdn_icon_is_404_so_the_frontend_draws_its_mark() -> None:
     """Return 404 for Thinking Machines, which LobeHub lacks, so the page shows its bundled framed mark."""
     seen: list[str] = []
