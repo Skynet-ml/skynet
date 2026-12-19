@@ -258,25 +258,25 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "signing_in" && setup.folder === "not_installed" && (
         <Line tone="ok">{msg("localUsage.terminal.installed", { cli: name })}</Line>
       )}
-      {step === "signing_in" && !setup.url && <Line tone="run">{msg("localUsage.terminal.starting")}</Line>}
-      {step === "signing_in" && setup.url && (
+      {step === "signing_in" && !page && (
+        <Line tone="run">{msg("localUsage.terminal.starting")}</Line>
+      )}
+      {page && (
         <>
           <Line
             tone="dim"
             actions={
-              page && (
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  className={`group/action ${ACTION_CLASS}`}
-                  data-terminal-action
-                  data-terminal-first={opened ? undefined : ""}
-                  aria-label={msg("localUsage.terminal.openPage")}
-                  onClick={openPage}
-                >
-                  <ArrowSquareOut className={`size-3.5 ${OPEN_GLYPH}`} aria-hidden="true" />
-                </Button>
-              )
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className={`group/action ${ACTION_CLASS}`}
+                data-terminal-action
+                data-terminal-first={opened ? undefined : ""}
+                aria-label={msg("localUsage.terminal.openPage")}
+                onClick={openPage}
+              >
+                <ArrowSquareOut className={`size-3.5 ${OPEN_GLYPH}`} aria-hidden="true" />
+              </Button>
             }
           >
             {msg(opened ? "localUsage.terminal.pageOpened" : "localUsage.terminal.pressEnter")}
@@ -540,7 +540,12 @@ export function CliTerminal({
     holdAutoConnect(autoTarget);
     pick(autoTarget);
   }, [autoTarget]);
-  const view = clis.map((cli) => `${setups[cli].step}:${setups[cli].folder}:${setups[cli].url ?? ""}`).join("|");
+  const view = clis
+    .map((cli) => {
+      const { step, folder, url, userCode } = setups[cli];
+      return `${step}:${folder}:${url ?? ""}:${userCode ?? ""}`;
+    })
+    .join("|");
   useEffect(() => {
     const terminal = terminalRef.current;
     // The terminal is keyboard-only, so it takes the keys at once, but never from a text field.

@@ -103,10 +103,11 @@ class _Channels(TypedDict):
 
 @dataclass
 class _FileScan:
-    """The records and malformed-record count parsed from one file."""
+    """The records and malformed-record count parsed from one file; ``failed`` when it could not be read."""
 
     records: list[UsageRecord]
     malformed: int = 0
+    failed: bool = False
 
 
 @dataclass
@@ -1030,7 +1031,7 @@ def _read_opencode_db(path: Path, since_ms: int) -> _FileScan:
     try:
         connection = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0.1)
     except sqlite3.Error:
-        return _FileScan([], 1)
+        return _FileScan([], 1, failed=True)
     try:
         connection.execute("PRAGMA busy_timeout = 100")
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
@@ -1054,6 +1055,7 @@ def _read_opencode_db(path: Path, since_ms: int) -> _FileScan:
                     scan.records.append(record)
     except sqlite3.Error:
         scan.malformed += 1
+        scan.failed = True
     finally:
         connection.close()
     return scan
@@ -1082,7 +1084,9 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
     if held is not None and held[0] == stamp:
         return held[1]
     scan = read()
-    _file_cache[key] = (stamp, scan)
+    # A permission change or a released lock leaves the stamp as it was, so a failed read is tried again.
+    if not scan.failed:
+        _file_cache[key] = (stamp, scan)
     return scan
 
 
@@ -1125,7 +1129,7 @@ def _read_jsonl(
                 if isinstance(entry, dict):
                     records.extend(parse(entry, state))
     except OSError:
-        return _FileScan(records, 1)
+        return _FileScan(records, 1, failed=True)
     return _FileScan(records, int(state.get("malformed", 0)))
 
 
@@ -1378,12 +1382,15 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
                 """
                 try:
                     record = _parse_opencode(path.read_text("utf-8"), path.stem)
-                except (OSError, UnicodeDecodeError):
+                except OSError:
+                    return _FileScan([], 1, failed=True)
+                except UnicodeDecodeError:
                     return _FileScan([], 1)
                 return _FileScan([record] if record else [])
 
             scan = _cached_scan(path, (stat.st_size, stat.st_mtime_ns), read)
             source.files += 1
+            source.malformed += scan.malformed
             source.records.extend(scan.records)
     return source
 

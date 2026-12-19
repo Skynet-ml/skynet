@@ -40,6 +40,8 @@ interface Backend {
   folderErrors: Partial<Record<CliProvider, number>>;
   /** Sign-in answers that come before the CLI prints its URL and code. */
   lateUrls: number;
+  /** Codex sign-in answers that have the URL but not yet the code. */
+  lateCodes: number;
   /** The usage status of a signed-in CLI. */
   signedInQuota: "ok" | "unknown" | "unavailable";
 }
@@ -86,6 +88,7 @@ async function withSetup(
     installHangs: false,
     folderErrors: {},
     lateUrls: 0,
+    lateCodes: 0,
     signedInQuota: "ok",
   };
   before?.(backend);
@@ -167,10 +170,12 @@ async function withSetup(
       backend.folders[id] = "signing_in";
       const late = backend.lateUrls > 0;
       if (late) backend.lateUrls--;
+      const lateCode = id === "codex" && backend.lateCodes > 0;
+      if (lateCode) backend.lateCodes--;
       return json({
         status: "started",
         url: late ? null : `https://example.test/${id}`,
-        user_code: id === "codex" && !late ? "ABCD-1234" : null,
+        user_code: id === "codex" && !late && !lateCode ? "ABCD-1234" : null,
         seconds_left: backend.loginSeconds,
       });
     }
@@ -617,6 +622,19 @@ void describe("CliTerminal edge cases", () => {
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
       await poll();
       assert.deepEqual(backend.calls, ["login claude", "login claude"]);
+    });
+  });
+
+  void it("waits for a Codex code that comes after its URL, then focuses the open button", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
+      backend.lateCodes = 1;
+      await pick("codex");
+      assert.match(container.innerHTML, /localUsage\.terminal\.starting/);
+      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.pressEnter/);
+      await poll();
+      assert.match(container.innerHTML, /localUsage\.terminal\.pressEnter/);
+      const open = container.querySelector('[aria-label="localUsage.terminal.openPage"]');
+      assert.ok(open !== null && document.activeElement === open, "Enter opens the page");
     });
   });
 

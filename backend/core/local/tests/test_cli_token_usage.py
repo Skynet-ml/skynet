@@ -426,3 +426,43 @@ def test_an_unreadable_folder_does_not_stop_the_report(tmp_path: Path, locked: s
     if locked.endswith("opencode"):
         opencode = next(source for source in report["sources"] if source["provider"] == "opencode")
         assert opencode["malformed_records"] == 1
+
+
+def test_an_unreadable_legacy_opencode_message_is_malformed(tmp_path: Path) -> None:
+    """A legacy message that is not UTF-8 makes the OpenCode totals partial."""
+    message = tmp_path / ".local" / "share" / "opencode" / "storage" / "message" / "s1" / "a1.json"
+    message.parent.mkdir(parents=True)
+    message.write_bytes(b"\xff\xfe")
+    opencode = next(source for source in _report(tmp_path)["sources"] if source["provider"] == "opencode")
+    assert opencode == {"provider": "opencode", "status": "partial", "scanned_files": 1, "malformed_records": 1}
+
+
+def test_a_locked_opencode_database_is_read_again_after_the_lock(tmp_path: Path) -> None:
+    """A failed database read is not cached, because a released lock does not change the file."""
+    created = _NOW - 3600 * 1000
+    data = {"role": "assistant", "modelID": "m", "time": {"created": created}, "tokens": {"input": 1, "output": 2}}
+    path = tmp_path / ".local" / "share" / "opencode" / "opencode.db"
+    _opencode_db(path, [("a1", "s1", created, data)])
+    lock = sqlite3.connect(path)
+    try:
+        lock.execute("BEGIN EXCLUSIVE")
+        assert _report(tmp_path)["buckets"] == []
+        lock.rollback()
+    finally:
+        lock.close()
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 2
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+def test_an_unreadable_transcript_is_read_again_after_a_permission_change(tmp_path: Path) -> None:
+    """A failed file read is not cached, because a permission change does not change the stamp."""
+    path = tmp_path / ".claude" / "projects" / "p" / "a.jsonl"
+    _write_jsonl(path, [_claude_line("m1", 5)])
+    path.chmod(0)
+    try:
+        assert _report(tmp_path)["buckets"] == []
+    finally:
+        path.chmod(0o600)
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 5
