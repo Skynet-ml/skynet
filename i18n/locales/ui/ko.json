@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "사용자 지정 기본 URL (선택)",
   "settings.keys.cancel": "취소",
   "settings.keys.description": "내 공급자 키를 저장하면 {term.appName} 잔액 대신 내 계정으로 실행할 수 있습니다.",
-  "settings.keys.description_local": "사용자 지정 엔드포인트를 포함한 내 키를 저장하면 이 앱에서 해당 모델을 실행할 수 있습니다.",
+  "settings.keys.description_local": "OpenRouter 키 또는 OpenAI 호환 사용자 지정 엔드포인트를 저장하면 이 앱에서 해당 모델을 실행할 수 있습니다.",
   "settings.keys.disabled": "꺼짐",
   "settings.keys.enable_toggle": "이 키 사용",
   "settings.keys.invalid": "유효하지 않음",

@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "自定义基础 URL（可选）",
   "settings.keys.cancel": "取消",
   "settings.keys.description": "保存你自己的提供方密钥，即可使用你的账户而非 {term.appName} 余额来运行。",
-  "settings.keys.description_local": "保存你自己的密钥（包括自定义端点），即可在此应用中运行其模型。",
+  "settings.keys.description_local": "保存你的 OpenRouter 密钥或兼容 OpenAI 的自定义端点，即可在此应用中运行其模型。",
   "settings.keys.disabled": "已关闭",
   "settings.keys.enable_toggle": "使用此密钥",
   "settings.keys.invalid": "无效",

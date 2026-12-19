@@ -628,7 +628,8 @@ test("the picker lists a registry agent and names a CLI by the backend's label",
 });
 
 test("the Local menu adds the Mac's custom-endpoint models next to its OpenRouter key rows", () => {
-  const silk = "openai/silk-large";
+  // The backend keys a custom endpoint's row id with its provider.
+  const silk = "silk::openai/silk-large";
   const plainSilk = { reasoning_efforts: [], supports_thinking: false };
   const catalog = {
     providers: [
@@ -638,7 +639,7 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
     ],
     models: [
       keyRow(silk, { provider: "silk", byok_provider: "silk", ...plainSilk }),
-      keyRow("openai/silk-gone", { provider: "silk", byok_provider: "silk", available: false, ...plainSilk }),
+      keyRow("silk::openai/silk-gone", { provider: "silk", byok_provider: "silk", available: false, ...plainSilk }),
       keyRow("openai/gpt-5", { provider: "openai", byok_provider: "openai" }),
       keyRow("azure/gpt-5", { provider: "azure", byok_provider: "azure" }),
     ],
@@ -646,6 +647,19 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   const custom = customEndpointCatalog(catalog);
   assert.deepEqual(values(custom), [silk]);
   assert.equal(customEndpointCatalog(null).length, 0);
+  // A direct Anthropic key and an OpenRouter key also have a base URL and no
+  // data center, but their plain ids are not custom rows.
+  const builtIn = customEndpointCatalog({
+    providers: [
+      { slug: "anthropic", label: "Anthropic", default_base_url: "https://api.anthropic.com", has_env_key: true },
+      { slug: "openrouter", label: "OpenRouter", default_base_url: "https://openrouter.ai/api/v1", has_env_key: true },
+    ],
+    models: [
+      keyRow("anthropic/claude-sonnet-4-5", { provider: "anthropic", byok_provider: "anthropic", ...plainSilk }),
+      keyRow("openrouter/lab/plain", { provider: "openrouter", byok_provider: "openrouter", ...plainSilk }),
+    ],
+  } as Parameters<typeof customEndpointCatalog>[0]);
+  assert.deepEqual(builtIn, []);
   // A model the endpoint did not declare as thinking gets no Thinking and no effort.
   assert.equal(custom[0].supports_thinking, false);
   assert.deepEqual(custom[0].reasoning_efforts, []);
@@ -695,7 +709,7 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
 
   // With only custom rows, a request sends the row the chip names, and never swaps a kept pick.
   assert.equal(customFallbackModel(null, custom), early.models[0]?.value);
-  assert.equal(customFallbackModel("openai/silk-old", custom), silk);
+  assert.equal(customFallbackModel("silk::openai/silk-old", custom), silk);
   assert.equal(customFallbackModel(SONNET, custom), null);
   assert.equal(customFallbackModel(null, null), null);
 });

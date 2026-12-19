@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "कस्टम बेस URL (वैकल्पिक)",
   "settings.keys.cancel": "रद्द करें",
   "settings.keys.description": "{term.appName} बैलेंस के बजाय अपने खाते पर चलाने के लिए अपनी प्रदाता कुंजियाँ सहेजें।",
-  "settings.keys.description_local": "इस ऐप में उनके मॉडल चलाने के लिए अपनी कुंजियाँ सहेजें, कस्टम एंडपॉइंट सहित।",
+  "settings.keys.description_local": "इस ऐप में मॉडल चलाने के लिए अपनी OpenRouter key या कोई custom OpenAI-compatible endpoint सेव करें।",
   "settings.keys.disabled": "बंद",
   "settings.keys.enable_toggle": "इस कुंजी का उपयोग करें",
   "settings.keys.invalid": "अमान्य",

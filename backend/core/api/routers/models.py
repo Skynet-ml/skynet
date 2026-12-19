@@ -177,8 +177,11 @@ class DiscoverModelsResponse(BaseModel):
     reasoning_models: list[str] = []
 
 
-# OpenRouter-style listings name the request parameters each model takes.
-_REASONING_PARAMETERS = frozenset({"reasoning", "reasoning_effort"})
+# OpenRouter-style listings name the request parameters each model takes. The
+# effort slider sends a top-level ``reasoning_effort``, which LiteLLM's
+# ``openai/`` route passes through unchanged. A listing that names only the
+# ``reasoning`` object may refuse that field, so only this name counts.
+_REASONING_PARAMETERS = frozenset({"reasoning_effort"})
 
 
 def discover_models_at_endpoint(
@@ -197,7 +200,7 @@ def discover_models_at_endpoint(
 
     Returns:
         Discovered model ids, or a bounded error response. ``reasoning_models``
-        holds the ids whose listing declares a reasoning parameter.
+        holds the ids whose listing declares ``reasoning_effort``.
     """
     base = base_url.rstrip("/")
     _, pinned_ip, validation_error = _validate_discover_url(base)

@@ -27,19 +27,16 @@ function supportedCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
 }
 
 /**
- * The supported catalog plus its custom-endpoint rows. Only the Mac's own
- * backend lists those rows: they take no effort level, and it runs them on
- * the saved key. A custom endpoint is a provider with its own base URL and no
- * data center.
+ * The supported catalog without the Mac's custom-endpoint rows. Their ids
+ * name their key (`<provider>::<model>`), and only the chat menu runs them;
+ * a run refuses them, so the run picker must not offer them.
  */
 function supportedByokCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
-  const custom = new Set(
-    catalog.providers.filter((p) => p.default_base_url && !p.data_center).map((p) => p.slug),
-  );
+  const supported = supportedCatalog(catalog);
   return {
-    ...catalog,
-    models: catalog.models.filter(
-      (m) => supportsEffortSlider(m) || custom.has(m.byok_provider ?? m.provider),
+    ...supported,
+    models: supported.models.filter(
+      (m) => !m.byok_provider || !m.value.startsWith(`${m.byok_provider}::`),
     ),
   };
 }

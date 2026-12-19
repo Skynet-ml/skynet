@@ -1741,7 +1741,7 @@
   "settings.keys.base_url_placeholder": "Custom base URL (optional)",
   "settings.keys.cancel": "Cancel",
   "settings.keys.description": "Save your own provider keys to run on your account instead of your {term.appName} balance.",
-  "settings.keys.description_local": "Save your own keys, including custom endpoints, to run their models in this app.",
+  "settings.keys.description_local": "Save your OpenRouter key or a custom OpenAI-compatible endpoint to run its models in this app.",
   "settings.keys.disabled": "Off",
   "settings.keys.enable_toggle": "Use this key",
   "settings.keys.invalid": "Invalid",

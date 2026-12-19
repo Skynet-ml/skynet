@@ -175,22 +175,30 @@ test("the web BYOK catalog fetches again on each open, so a key added on the web
   }
 });
 
-test("the Mac's BYOK catalog keeps custom-endpoint models, which take no effort level", async () => {
+test("the Mac's BYOK catalog keeps custom-endpoint rows out of the run picker", async () => {
+  // A run refuses a custom endpoint's keyed row, so only the chat menu lists it.
   const thinker = model("openai/gpt-5", { provider: "openai", reasoning_efforts: ["low", "medium", "high"] });
   const plain = { supports_thinking: false, reasoning_efforts: [] };
-  const silk = model("openai/silk-large", { provider: "silk", byok_provider: "silk", ...plain });
+  const silk = model("silk::openai/silk-large", { provider: "silk", byok_provider: "silk", ...plain });
+  const silkThinker = model("silk::openai/silk-think", {
+    provider: "silk",
+    byok_provider: "silk",
+    supports_thinking: true,
+    reasoning_efforts: ["low", "medium", "high"],
+  });
   const vendorPlain = model("openai/gpt-4o-mini", { provider: "openai", ...plain });
   const reply = {
     providers: [
       { slug: "openai", label: "OpenAI", has_env_key: true },
       { slug: "silk", label: "Silk", default_base_url: "https://api.silk.example/v1", has_env_key: true },
     ],
-    models: [thinker, silk, vendorPlain],
+    models: [thinker, silk, silkThinker, vendorPlain],
   };
   Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply] } });
   try {
-    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5", "openai/silk-large"]);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5"]);
   } finally {
+    invalidateByokModelCatalog();
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");
   }

@@ -153,23 +153,28 @@ export function menuListable(row: CatalogModel): boolean {
 // the effort rule, so the web account's own custom rows stay as they are.
 const customEndpointRows = new WeakSet<CatalogModel>();
 
+/** Whether a row is a custom endpoint's: the backend keys its id as `<provider>::<model>`. */
+function isKeyedCustomRow(model: CatalogModel): boolean {
+  return !!model.byok_provider && model.value.startsWith(`${model.byok_provider}::`);
+}
+
 /**
  * The Mac's own custom-endpoint models (for example an OpenAI-compatible
  * endpoint) as Local-side menu rows, from the local `/billing/byok/models`
- * list. A custom endpoint is a provider with its own base URL and no data
- * center. The local backend runs these rows on the saved key. Two endpoints
- * can list one model, so a repeated label names its provider.
+ * list. Only a custom endpoint's row has an id that starts with its key's
+ * provider and "::": a built-in provider (Anthropic, OpenAI, OpenRouter)
+ * also has a base URL, but its rows keep their plain ids. The local backend
+ * runs these rows on the saved key. Two endpoints can list one model, so a
+ * repeated label names its provider.
  */
 export function customEndpointCatalog(
   catalog: ModelCatalogResponse | null | undefined,
 ): CatalogModel[] {
   const names = new Map(
-    (catalog?.providers ?? [])
-      .filter((provider) => provider.default_base_url && !provider.data_center)
-      .map((provider) => [provider.slug, provider.label]),
+    (catalog?.providers ?? []).map((provider) => [provider.slug, provider.label]),
   );
   const rows = (catalog?.models ?? []).filter(
-    (model) => model.available && names.has(model.byok_provider ?? model.provider),
+    (model) => model.available && isKeyedCustomRow(model),
   );
   const counts = new Map<string, number>();
   for (const row of rows) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
