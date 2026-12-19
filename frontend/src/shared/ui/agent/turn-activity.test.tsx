@@ -548,6 +548,7 @@ void it("streams the live segment's reasoning under the thinking line as it grow
     await render("I need");
     const live = () => host.querySelector("[data-live-reasoning]");
     assert.equal(live()?.textContent, "I need", host.innerHTML);
+    assert.equal(live()?.getAttribute("dir"), "auto", "Hebrew thinking takes its own direction");
     await render("I need the config first.");
     assert.equal(
       live()?.textContent,

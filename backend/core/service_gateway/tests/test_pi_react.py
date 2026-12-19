@@ -1783,6 +1783,21 @@ def test_text_protocol_tool_result_cannot_forge_a_field_marker() -> None:
         assert pi_react._TOOL_DATA_NOTICE in result
 
 
+def test_text_protocol_thought_in_content_parts_is_its_text() -> None:
+    """An assistant thought sent as content parts becomes its text parts, never a Python repr."""
+    call = {"id": "c1", "type": "function", "function": {"name": "web", "arguments": "{}"}}
+    parts = [
+        {"type": "text", "text": "I look it up."},
+        {"type": "image_url", "image_url": {"url": "data:x"}},
+        {"type": "text", "text": "Then I read it."},
+    ]
+
+    (out,) = pi_react._protocol_tail([{"role": "assistant", "content": parts, "tool_calls": [call]}], "tool_calls", {})
+
+    assert out["content"].startswith("I look it up.\n\nThen I read it.\n\n[[ ## tool_calls ## ]]")
+    assert "image_url" not in out["content"]
+
+
 def _roles_alternate(messages: list[dict[str, Any]]) -> bool:
     """Tell whether the messages after the system prompt alternate user and assistant, from a user.
 
@@ -2132,6 +2147,29 @@ async def test_cli_prose_before_the_limit_is_the_reply_after_the_retries(monkeyp
             pending_skip=frozenset(),
         )
         == "Just prose."
+    )
+    assert len(lm.requests) == attempts
+
+
+async def test_cli_thought_only_before_the_limit_is_the_reply_after_the_retries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Before the step limit, a thought with no tool call is prose: after the retries it is the reply, not an error."""
+    attempts = pi_react.PARSE_RETRY_ATTEMPTS + 1
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    lm = _TextLM(["[[ ## next_thought ## ]]\nThe answer is 42."] * attempts)
+    assert (
+        await pi_react.run_react_turn_on_pi(
+            _program(max_iters=3),
+            {"user_message": "hi"},
+            cast(dspy.LM, lm),
+            emit=lambda _event: None,
+            output_field=_REPLY,
+            input_field="user_message",
+            binary="pi",
+            pending_skip=frozenset(),
+        )
+        == "The answer is 42."
     )
     assert len(lm.requests) == attempts
 

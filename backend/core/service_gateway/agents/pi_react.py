@@ -206,6 +206,13 @@ def _protocol_tail(tail: list[dict[str, Any]], field: str, nonces: dict[Any, str
                 written.append({"name": name, "args": args})
             text = f"[[ ## {field} ## ]]\n{json.dumps({field: written})}\n\n[[ ## completed ## ]]"
             thought = message.get("content")
+            if isinstance(thought, list):
+                # Only text parts are the model's own words; other parts have no protocol text.
+                thought = "\n\n".join(
+                    part["text"]
+                    for part in thought
+                    if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str)
+                )
             out.append({"role": "assistant", "content": f"{thought}\n\n{text}" if thought else text})
         elif message.get("role") == "tool":
             call_id = message.get("tool_call_id")
@@ -1405,8 +1412,12 @@ class ReactOnPi:
                     # at once; empty text gets the caller's forced submit (SKY-1165).
                     # Before the step limit, a model that keeps answering in
                     # prose (a plain question) ends the turn with that prose
-                    # after its last attempt, instead of failing the turn.
-                    broken = bool(_LOOSE_CALLS_MARKER.search(text) or _LOOSE_MARKER.search(plain))
+                    # after its last attempt, instead of failing the turn. A
+                    # thought with no tool call counts as that prose too, so the
+                    # turn ends with text, not a format error (SKY-1313).
+                    # A reply cut at the output limit is never the final prose,
+                    # since its text stops in the middle; it counts as broken.
+                    broken = bool(cut or _LOOSE_CALLS_MARKER.search(text) or _LOOSE_MARKER.search(plain))
                     if (self._forcing and (not broken or last)) or (not broken and plain.strip()):
                         self._last_tools = []
                         yield output_chunk({"text": "" if broken else plain})

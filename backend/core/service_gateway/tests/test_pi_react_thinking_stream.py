@@ -17,7 +17,14 @@ from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
 from core.service_gateway.agents.pi_react import PARSE_RETRY_ATTEMPTS, AgentReplyFormatError, _InlineThinking
-from core.service_gateway.tests.test_pi_react import _REPLY, _handlers, _ScriptedLM, _text_calls, _TextLM
+from core.service_gateway.tests.test_pi_react import (
+    _REPLY,
+    _handlers,
+    _program,
+    _ScriptedLM,
+    _text_calls,
+    _TextLM,
+)
 
 _CALL = _text_calls(("_lookup", {"name": "a"}))
 
@@ -287,6 +294,37 @@ async def test_text_reply_cut_off_only_on_the_last_attempt_counts_one_and_does_n
     assert "on 1 of 3 attempts" in str(error.value)
     assert "thinking used up" not in str(error.value)
     assert str(error.value).endswith("attempts. Choose another model.")
+
+
+async def test_text_reply_cut_off_in_its_thought_on_the_last_attempt_is_not_the_reply() -> None:
+    """A thought cut at the output limit is not final prose: the turn fails with the output-limit error."""
+    broken = "[[ ## tool_calls ## ]]\n{bro"
+    partial = "[[ ## next_thought ## ]]\nI will first read the config and then"
+    lm = _ResampledTextLM(
+        [([Delta(content=broken)], broken, None)] * 2 + [([Delta(content=partial)], partial, "length")],
+        max_tokens=4000,
+    )
+    handlers, _ = _handlers(lm)
+
+    with pytest.raises(AgentReplyFormatError, match="output limit"):
+        async for chunk in handlers.complete({"messages": [], "tools": []}):
+            assert not json.loads(chunk)["choices"][0]["delta"].get("content"), chunk
+
+
+async def test_text_reply_cut_off_at_the_step_limit_is_resampled_not_the_reply() -> None:
+    """At the step limit a cut-off thought is not the turn's text; the resample's submit answers."""
+    partial = "[[ ## next_thought ## ]]\nI will first read the config and then"
+    submit = _text_calls(("submit", {_REPLY: "Done."}))
+    lm = _ResampledTextLM([([Delta(content=partial)], partial, "length"), ([Delta(content=submit)], submit, None)])
+    handlers, _ = _handlers(lm, program=_program(max_iters=0))
+
+    relayed = [
+        json.loads(chunk)["choices"][0]["delta"] async for chunk in handlers.complete({"messages": [], "tools": []})
+    ]
+
+    assert not any(delta.get("content") for delta in relayed)
+    assert any(delta.get("tool_calls") for delta in relayed)
+    assert len(lm.requests) == 2
 
 
 async def test_text_resample_after_shown_thinking_shows_no_more_thinking() -> None:

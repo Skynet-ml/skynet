@@ -447,6 +447,7 @@ function ThinkingLine({ label, reasoning }: { label: string; reasoning: string }
         // Bottom-anchored, so the newest lines stay in view as the text grows.
         <div
           data-live-reasoning
+          dir="auto"
           className="mt-1 flex max-h-[3.75rem] flex-col justify-end overflow-hidden text-muted-foreground/80"
         >
           <p className="whitespace-pre-wrap break-words">{reasoning}</p>
