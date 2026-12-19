@@ -647,8 +647,9 @@ def stop_chunk() -> str:
 # A host that cannot take tools says so in many ways: "tools is not
 # supported", "Function calling is not enabled", "Unrecognized request
 # argument supplied: tools", vLLM's "auto" tool choice needs
-# --enable-auto-tool-choice, or a rejected parallel_tool_calls. Every 400
-# that names tools or function calls counts. The chat shows the host's own
+# --enable-auto-tool-choice. Every 400 that names tools or function calls
+# counts, except one about ``parallel_tool_calls``: the relay retries that
+# call without the field. The chat shows the host's own
 # text after a hedged hint, so a 400 about something else on the tool list
 # still names its real cause.
 _TOOLS_MENTION = re.compile(r"tool|function.?call", re.IGNORECASE)
@@ -671,7 +672,7 @@ def _tools_refused(error: BaseException) -> bool:
     Returns:
         True for a bad request that names tools or function calls, other
         than a context overflow, a broken tool message in the history, or
-        thinking that the host does not take.
+        thinking that the host does not take, or ``parallel_tool_calls``.
     """
     if not isinstance(error, litellm.BadRequestError) or isinstance(error, litellm.ContextWindowExceededError):
         return False
@@ -680,6 +681,7 @@ def _tools_refused(error: BaseException) -> bool:
         bool(_TOOLS_MENTION.search(text))
         and not _TOOL_HISTORY_ERROR.search(text)
         and not _THINKING_REFUSED.search(text)
+        and "parallel_tool_calls" not in text
     )
 
 
@@ -697,6 +699,10 @@ def _single_call_kwargs(model: str) -> dict[str, Any]:
     Returns:
         The extra completion arguments.
     """
+    # LiteLLM prints its "Provider List" banner to stdout for a model with no
+    # known provider, so such a model skips the probe and gets no field.
+    if model.split("/", 1)[0] not in litellm.provider_list and model not in litellm.model_cost:
+        return {}
     supported = litellm.get_supported_openai_params(model=model) or []
     return {"parallel_tool_calls": False} if "parallel_tool_calls" in supported else {}
 
@@ -993,6 +999,8 @@ class ReactOnPi:
                     ):
                         yield piece
             except litellm.BadRequestError as error:
+                if not streamed and self._parallel_refused(error):
+                    continue
                 retry = None if streamed else self._thinking_refused(error, tail)
                 if retry is None:
                     raise
@@ -1056,6 +1064,8 @@ class ReactOnPi:
                 logger.warning("Forced submit failed: %s", error)
                 return
             except litellm.BadRequestError as error:
+                if self._parallel_refused(error):
+                    continue
                 if _tools_refused(error):
                     raise ModelToolsUnsupportedError(str(error)) from error
                 retry = self._thinking_refused(error, tail)
@@ -1078,6 +1088,24 @@ class ReactOnPi:
             return
         self._last_tools = [SUBMIT_TOOL]
         await self._submit(args)
+
+    def _parallel_refused(self, error: litellm.BadRequestError) -> bool:
+        """Drop ``parallel_tool_calls`` for the rest of the turn when the host refuses it.
+
+        A custom OpenAI-compatible BYOK host can answer 400 to the field that
+        LiteLLM lists for every ``openai/`` route.
+
+        Args:
+            error: The bad request of one LM call.
+
+        Returns:
+            True when the turn sent the field and the error names it, so the
+            call can retry once without it.
+        """
+        if "parallel_tool_calls" not in self._lm_kwargs or "parallel_tool_calls" not in str(error):
+            return False
+        del self._lm_kwargs["parallel_tool_calls"]
+        return True
 
     def _thinking_refused(
         self, error: litellm.BadRequestError, tail: list[dict[str, Any]]

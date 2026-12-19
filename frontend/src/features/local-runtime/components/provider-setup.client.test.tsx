@@ -22,6 +22,7 @@ Object.assign(globalThis, {
   HTMLInputElement: dom.window.HTMLInputElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  NodeFilter: dom.window.NodeFilter,
   Event: dom.window.Event,
   KeyboardEvent: dom.window.KeyboardEvent,
   MouseEvent: dom.window.MouseEvent,
@@ -55,7 +56,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 dom.window.__APP_ENV__ = { apiUrl: "http://api.test", appVersion: "0", localMode: true };
 
 const { createRoot } = await import("react-dom/client");
-const { AddProviderWizard, ProviderSetupList } = await import("./ProviderSetup");
+const { AddProviderDialog, AddProviderWizard, ProviderSetupList } = await import("./ProviderSetup");
 const { act } = React;
 
 after(() => dom.window.close());
@@ -241,6 +242,75 @@ void test("the arrow keys move the provider choice and its one Tab stop", async 
     assert.equal(document.activeElement, radios()[2]);
     await press("Home");
     assert.equal(document.activeElement, radios()[0]);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void test("the add-provider dialog opens at once and loads the list once per open", async () => {
+  let fetches = 0;
+  let fail = false;
+  let hold: (() => void) | null = null;
+  globalThis.fetch = async (input) => {
+    // The wizard's registry search is not the provider list.
+    if (String(input).includes("/registry")) {
+      return new Response(JSON.stringify({ agents: [] }), { status: 200 });
+    }
+    fetches += 1;
+    await new Promise<void>((resolve) => (hold = resolve));
+    if (fail) return new Response("{}", { status: 500 });
+    return new Response(JSON.stringify({ providers: [row("claude-code", "Claude")] }), {
+      status: 200,
+    });
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () =>
+    act(async () => {
+      for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+  const render = async (open: boolean) => {
+    await act(async () => root.render(<AddProviderDialog open={open} onOpenChange={() => {}} />));
+    await flush();
+  };
+  const release = async () => {
+    hold?.();
+    hold = null;
+    await flush();
+  };
+  const status = () =>
+    [...document.querySelectorAll('[role="status"]')]
+      .map((node) => node.textContent)
+      .find((text) => text === "Loading providers…") ?? null;
+  const alert = () => document.querySelector('[role="alert"]');
+  try {
+    await render(false);
+    assert.equal(fetches, 0, "the closed dialog loads nothing");
+
+    await render(true);
+    assert.equal(fetches, 1);
+    assert.equal(status(), "Loading providers…", "the dialog shows the loading line at once");
+    await release();
+    assert.equal(fetches, 1, "one open loads the list once");
+    assert.equal(status(), null);
+    assert.ok(document.querySelector('[role="radio"]'), "the wizard shows the loaded list");
+
+    await render(false);
+    fail = true;
+    await render(true);
+    assert.equal(fetches, 2);
+    await release();
+    assert.ok(alert(), "a failed load shows the error");
+
+    await render(false);
+    fail = false;
+    await render(true);
+    assert.equal(fetches, 3);
+    assert.equal(status(), "Loading providers…", "a reopen after an error shows the loading line");
+    assert.equal(alert(), null);
+    await release();
+    assert.ok(document.querySelector('[role="radio"]'));
   } finally {
     await act(async () => root.unmount());
     host.remove();

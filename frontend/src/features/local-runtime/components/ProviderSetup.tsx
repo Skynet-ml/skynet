@@ -170,7 +170,10 @@ export function AddProviderWizard({
 
   // One radio takes Tab (the chosen one, else the first); the arrows move
   // the choice, as in a native radio group.
-  const focusIndex = Math.max(0, options.findIndex((p) => p.id === selected?.id));
+  const focusIndex = Math.max(
+    0,
+    options.findIndex((p) => p.id === selected?.id),
+  );
   const onRadioKey = (index: number, event: React.KeyboardEvent<HTMLButtonElement>) => {
     const next = radioNavigationIndex(event.key, index, options.length, rtl);
     const provider = next === null ? undefined : options[next];
@@ -526,10 +529,9 @@ function RegistrySearch({
 }
 
 /**
- * The composer's "Add provider" dialog (Mac app only). The list loads before
- * the dialog shows, so it opens at its full size instead of growing from a
- * loading line. Each open reloads it; the content mounts on each open, so the
- * wizard starts fresh.
+ * The composer's "Add provider" dialog (Mac app only). It opens at once and
+ * shows the loading line while the list loads. The content mounts on each
+ * open, so each open loads the list once and the wizard starts fresh.
  */
 export function AddProviderDialog({
   open,
@@ -538,24 +540,27 @@ export function AddProviderDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { providers, error, reload, save } = useHostCliProviders();
-  React.useEffect(() => {
-    if (open) reload();
-  }, [open, reload]);
-  const close = () => onOpenChange(false);
   return (
-    <Dialog open={open && (providers !== null || error)} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[min(36rem,92vw)]" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="sr-only">{msg("local_providers.wizard.title")}</DialogTitle>
         </DialogHeader>
-        <ProviderBody providers={providers} error={error} reload={reload}>
-          {(rows) => (
-            <AddProviderWizard providers={rows} save={save} onDone={close} onCancel={close} />
-          )}
-        </ProviderBody>
+        <AddProviderContent onClose={() => onOpenChange(false)} />
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The dialog's body; it loads the list when it mounts, not with the composer. */
+function AddProviderContent({ onClose }: { onClose: () => void }) {
+  const { providers, error, reload, save } = useHostCliProviders();
+  return (
+    <ProviderBody providers={providers} error={error} reload={reload}>
+      {(rows) => (
+        <AddProviderWizard providers={rows} save={save} onDone={onClose} onCancel={onClose} />
+      )}
+    </ProviderBody>
   );
 }
 

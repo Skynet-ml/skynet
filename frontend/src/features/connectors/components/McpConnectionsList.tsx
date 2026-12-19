@@ -382,7 +382,6 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
   );
 }
 
-/** One MCP server: title, host, status, last error and its actions. */
 /** Draw a remote server preset's brand mark, or the plug icon when it has none. */
 function PresetMark({ name }: { name: string }) {
   const Mark = PRESET_MARKS[name];
@@ -394,6 +393,7 @@ function PresetMark({ name }: { name: string }) {
   );
 }
 
+/** One MCP server: title, host, status, last error and its actions. */
 function McpConnectionRow({
   connection,
   dataset,
@@ -569,17 +569,13 @@ function McpConnectionRow({
               onClick={() => setToolsOpen((open) => !open)}
               aria-expanded={toolsOpen}
               className={cn(
-                "text-muted-foreground hover:text-foreground",
+                // On the button: its icon-button [&_svg] timing beats a class on the icon itself.
+                "text-muted-foreground hover:text-foreground [&_svg]:duration-300 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)]",
                 toolsOpen && "text-foreground",
               )}
               aria-label={formatMsg("connectors.mcp.tools", { name: connection.title })}
             >
-              <Wrench
-                className={cn(
-                  "size-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                  toolsOpen && "-rotate-45",
-                )}
-              />
+              <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
             </Button>
           )}
           {!legacy && (
@@ -857,7 +853,11 @@ export function McpConnectionsList({
   const account = useLinkedAccount();
   // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
   const remoteOpen = !local || (account ? account.linked : wasLinked());
-  const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
+  const client: McpClientApp = !local
+    ? "web"
+    : getRuntimeEnv().appUrlScheme === "skynet-staging"
+      ? "mac-staging"
+      : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
   // An old Mac row connects again only after the read: with no presets known, a
   // preset's name would go as a custom server, which hosted can refuse as reserved.

@@ -109,6 +109,7 @@ function LocalToolApprovals({
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
     const before = server.tool_approvals;
+    if ((before[tool] ?? DEFAULT_MODE) === mode) return;
     const approvals = { ...before, [tool]: mode };
     // The PATCH replaces the whole map, so one change saves at a time and none is lost.
     setSaving(true);

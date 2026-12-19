@@ -203,6 +203,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
 const { mergeMacConnections } = await import("../hooks/use-connectors");
+const { setClientLocale } = await import("@/shared/lib/runtime-locale");
 
 after(() => dom.window.close());
 
@@ -554,6 +555,195 @@ void test("a tool mode change calls PATCH with that tool only", async () => {
   assert.equal(approve.getAttribute("aria-checked"), "true");
 });
 
+async function press(el: HTMLElement, key: string) {
+  await React.act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await React.act(flush);
+}
+
+function radios(group: HTMLElement): HTMLElement[] {
+  return [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+}
+
+/** Mount one Linear tool on "Ask" whose PATCH answers echo the saved modes. */
+async function mountModeSlider(): Promise<HTMLElement> {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return { body: { tools: [{ name: "create_issue", description: null, approval: "prompt" }] } };
+    }
+    if (call.method === "PATCH") {
+      const approvals = (call.body as { tool_approvals: Record<string, McpToolApproval> })
+        .tool_approvals;
+      return { body: connection({ tool_approvals: approvals }) };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  return byLabel("How runs call create_issue");
+}
+
+function checkedLabel(group: HTMLElement): string | null {
+  return (
+    radios(group)
+      .find((r) => r.getAttribute("aria-checked") === "true")
+      ?.getAttribute("aria-label") ?? null
+  );
+}
+
+void test("the mode slider has one tab stop: the selected mode", async () => {
+  const group = await mountModeSlider();
+  assert.deepEqual(
+    radios(group).map((r) => [r.getAttribute("aria-label"), r.tabIndex]),
+    [
+      ["Auto", -1],
+      ["Ask", 0],
+      ["Approve", -1],
+    ],
+  );
+});
+
+void test("arrow keys move and select the mode, and focus follows", async () => {
+  const group = await mountModeSlider();
+  const ask = radios(group)[1]!;
+  ask.focus();
+  await press(ask, "ArrowRight");
+  assert.equal(checkedLabel(group), "Approve");
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Approve");
+  assert.equal((document.activeElement as HTMLElement).tabIndex, 0);
+  await press(document.activeElement as HTMLElement, "ArrowLeft");
+  await press(document.activeElement as HTMLElement, "ArrowLeft");
+  assert.equal(checkedLabel(group), "Auto");
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Auto");
+  assert.deepEqual(
+    calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+    [
+      { tool_approvals: { create_issue: "approve" } },
+      { tool_approvals: { create_issue: "prompt" } },
+      { tool_approvals: { create_issue: "auto" } },
+    ],
+  );
+});
+
+void test("in RTL, ArrowRight moves back and ArrowLeft moves forward", async () => {
+  const group = await mountModeSlider();
+  // Switch after mount so the labels stay English; the keys read the direction on each press.
+  setClientLocale("he");
+  try {
+    const ask = radios(group)[1]!;
+    ask.focus();
+    await press(ask, "ArrowRight");
+    assert.equal(checkedLabel(group), "Auto");
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Auto");
+    await press(document.activeElement as HTMLElement, "ArrowLeft");
+    await press(document.activeElement as HTMLElement, "ArrowLeft");
+    assert.equal(checkedLabel(group), "Approve");
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Approve");
+  } finally {
+    setClientLocale("en");
+  }
+});
+
+void test("while a save is pending, the slider is locked and sends no second PATCH", async () => {
+  const group = await mountModeSlider();
+  const serve = globalThis.fetch;
+  // Each PATCH waits for the test to answer it; `sent` counts them as they start.
+  let sent = 0;
+  let answer: () => void = () => undefined;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      sent += 1;
+      await new Promise<void>((done) => (answer = done));
+    }
+    return serve(input, init);
+  }) as typeof fetch;
+  try {
+    const [auto, , approve] = radios(group);
+    await click(approve!);
+    assert.equal(sent, 1);
+    assert.deepEqual(
+      radios(group).map((r) => r.getAttribute("aria-disabled")),
+      ["true", "true", "true"],
+    );
+    await click(auto!);
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"].map((key) => {
+      const event = new dom.window.KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      approve!.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    // The keys do not scroll the page, and they change nothing.
+    assert.deepEqual(keys, [true, true, true, true]);
+    await React.act(flush);
+    assert.equal(sent, 1);
+    assert.equal(checkedLabel(group), "Approve");
+    await React.act(async () => {
+      answer();
+      await flush();
+    });
+    await React.act(flush);
+    assert.deepEqual(
+      calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+      [{ tool_approvals: { create_issue: "approve" } }],
+    );
+    assert.deepEqual(
+      radios(group).map((r) => r.getAttribute("aria-disabled")),
+      [null, null, null],
+    );
+  } finally {
+    globalThis.fetch = serve;
+  }
+});
+
+void test("a mode the slider does not know still leaves one tab stop", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return { body: { tools: [{ name: "create_issue", description: null, approval: "later" }] } };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  assert.deepEqual(
+    radios(byLabel("How runs call create_issue")).map((r) => r.tabIndex),
+    [0, -1, -1],
+  );
+});
+
+void test("screen readers read the tool totals of each mode", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return {
+        body: {
+          tools: [
+            { name: "search_issues", description: "Search", approval: "auto" },
+            { name: "create_issue", description: null, approval: "prompt" },
+            { name: "delete_issue", description: null, approval: "prompt" },
+          ],
+        },
+      };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  const totals = [...document.querySelectorAll<HTMLElement>(".sr-only")].map(
+    (el) => el.textContent,
+  );
+  assert.deepEqual(
+    totals.filter((t) => /^(Auto|Ask|Approve): \d+$/.test(t ?? "")),
+    ["Auto: 1", "Ask: 2", "Approve: 0"],
+  );
+  assert.ok(!document.querySelector('span[aria-label="Ask: 2"]'));
+});
+
 void test("a failed tool save puts back only that tool, not a save that worked", async () => {
   connections = [connection()];
   extra = (call) => {
@@ -847,7 +1037,12 @@ void test("staging mac: connect sends client mac-staging", async () => {
   ];
   extra = (call) =>
     call.method === "POST" && call.path === "/mcp/connections"
-      ? { body: { connection: connection({ status: "pending" }), authorize_url: "https://linear.app/auth" } }
+      ? {
+          body: {
+            connection: connection({ status: "pending" }),
+            authorize_url: "https://linear.app/auth",
+          },
+        }
       : undefined;
   await mount();
   await click(byLabel("Connect Linear"));
@@ -1067,10 +1262,7 @@ void test("a data source shows its MCP preset and no dataset connect button", as
     { name: "notion", title: "Notion", url: "https://mcp.notion.com/mcp", connected: false },
     { name: "kaggle", title: "Kaggle", url: "https://www.kaggle.com/mcp", connected: false },
   ];
-  links = [
-    link("notion", { oauth_available: true }),
-    link("github", { oauth_available: true }),
-  ];
+  links = [link("notion", { oauth_available: true }), link("github", { oauth_available: true })];
   await mount();
   assert.ok(!document.querySelector("[data-dataset-connect]"));
   assert.equal(byLabel("Connect Notion").getAttribute("data-mcp-connect"), "notion");
@@ -1516,7 +1708,10 @@ void test("linked mac: a failed hosted read still shows the Mac's own rows and d
       ? { status: 503, body: { detail: "down" } }
       : undefined;
   await mount();
-  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections"), "the hosted read ran");
+  assert.ok(
+    calls.some((c) => c.hosted && c.path === "/mcp/connections"),
+    "the hosted read ran",
+  );
   assert.ok(!calls.some((c) => c.method === "DELETE"), "no delete");
   assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
   assert.match(document.body.textContent ?? "", /PostgreSQL/);
