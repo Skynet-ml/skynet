@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "로그인",
   "local_providers.wizard.title": "공급자 추가",
   "connectors.mcp.status.sync": "동기화하려면 다시 연결",
-  "connectors.mcp.link_prompt": "원격 서버를 추가하려면 로그인하세요. 이 Mac과 웹에서 같은 서버를 사용합니다."
+  "connectors.mcp.link_prompt": "원격 서버를 추가하려면 로그인하세요. 이 Mac과 웹에서 같은 서버를 사용합니다.",
+  "agent.subagents.tab": "하위 에이전트",
+  "agent.subagents.active": "실행 중",
+  "agent.subagents.done": "완료",
+  "agent.subagents.empty": "이 채팅에 아직 하위 에이전트가 없습니다.",
+  "agent.subagents.back": "하위 에이전트로 돌아가기",
+  "agent.subagents.open": "열기",
+  "agent.subagents.open_named": "하위 에이전트 열기: {title}",
+  "agent.subagents.stop": "중지",
+  "agent.subagents.stop_all": "모두 중지",
+  "agent.subagents.summary": "하위 에이전트: {total} · 실행 중: {working} · 완료: {done}",
+  "agent.subagents.status.running": "실행 중",
+  "agent.subagents.status.done": "완료",
+  "agent.subagents.status.failed": "실패",
+  "agent.subagents.status.stopped": "중지됨",
+  "agent.subagents.unnamed": "하위 에이전트"
 }

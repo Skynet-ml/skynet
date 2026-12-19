@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "登录",
   "local_providers.wizard.title": "添加提供商",
   "connectors.mcp.status.sync": "重新连接以同步",
-  "connectors.mcp.link_prompt": "登录后才能添加远程服务器。此 Mac 和网页版使用相同的服务器。"
+  "connectors.mcp.link_prompt": "登录后才能添加远程服务器。此 Mac 和网页版使用相同的服务器。",
+  "agent.subagents.tab": "子代理",
+  "agent.subagents.active": "进行中",
+  "agent.subagents.done": "已完成",
+  "agent.subagents.empty": "此对话中还没有子代理。",
+  "agent.subagents.back": "返回子代理列表",
+  "agent.subagents.open": "打开",
+  "agent.subagents.open_named": "打开子代理：{title}",
+  "agent.subagents.stop": "停止",
+  "agent.subagents.stop_all": "全部停止",
+  "agent.subagents.summary": "子代理：{total} · 进行中：{working} · 已完成：{done}",
+  "agent.subagents.status.running": "进行中",
+  "agent.subagents.status.done": "已完成",
+  "agent.subagents.status.failed": "失败",
+  "agent.subagents.status.stopped": "已停止",
+  "agent.subagents.unnamed": "子代理"
 }

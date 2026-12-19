@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "تسجيل الدخول",
   "local_providers.wizard.title": "إضافة مزوّد",
   "connectors.mcp.status.sync": "اربط مجددًا للمزامنة",
-  "connectors.mcp.link_prompt": "سجّل الدخول لإضافة خوادم بعيدة. تظهر الخوادم نفسها على جهاز Mac هذا وعلى الويب."
+  "connectors.mcp.link_prompt": "سجّل الدخول لإضافة خوادم بعيدة. تظهر الخوادم نفسها على جهاز Mac هذا وعلى الويب.",
+  "agent.subagents.tab": "الوكلاء الفرعيون",
+  "agent.subagents.active": "نشطة",
+  "agent.subagents.done": "منتهية",
+  "agent.subagents.empty": "لا يوجد وكلاء فرعيون في هذه المحادثة بعد.",
+  "agent.subagents.back": "العودة إلى الوكلاء الفرعيين",
+  "agent.subagents.open": "فتح",
+  "agent.subagents.open_named": "فتح الوكيل الفرعي: {title}",
+  "agent.subagents.stop": "إيقاف",
+  "agent.subagents.stop_all": "إيقاف الكل",
+  "agent.subagents.summary": "الوكلاء الفرعيون: {total} · قيد العمل: {working} · منتهية: {done}",
+  "agent.subagents.status.running": "قيد العمل",
+  "agent.subagents.status.done": "انتهى",
+  "agent.subagents.status.failed": "فشل",
+  "agent.subagents.status.stopped": "أُوقف",
+  "agent.subagents.unnamed": "وكيل فرعي"
 }

@@ -97,6 +97,13 @@ import {
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
+import {
+  openSubagents,
+  publishSubagents,
+  SubagentsStrip,
+  unpublishSubagents,
+  type SubagentsSource,
+} from "@/features/artifacts/tabs/subagents-tab";
 import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
@@ -113,7 +120,7 @@ import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
-import { subagentChildren } from "../lib/subagent-calls";
+import { listSubagents, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
@@ -246,6 +253,8 @@ const RICH_CARD_TOOLS = new Set<string>([
 // Submit tools whose success should mirror the manual wizard submit button:
 // play the splash banner, then route to the new optimization's details.
 const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_post"]);
+// The subagent tool of a Skynet Pi chat on the server; the backend can stop its subagents (SKY-1341).
+const SKYNET_SUBAGENT_TOOL = "subagent";
 const NO_COMMENTS: readonly LineComment[] = [];
 
 /** Whether a composer file is read into dataset rows before it becomes a file card. */
@@ -1397,7 +1406,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // the CLI of the turn that started it, which a later chip change does not change.
   const turnPick = agent.turnModel ?? agent.model;
   const turnCliModel = cliRows?.some((m) => m.value === turnPick) ? turnPick : localMenu.models?.[0]?.value;
-  const subagentStoppable = localMenu.capabilities?.get(turnCliModel ?? "")?.has("stop_subagent") === true;
+  const cliStoppable = localMenu.capabilities?.get(turnCliModel ?? "")?.has("stop_subagent") === true;
+  const subagentStoppable = React.useCallback(
+    (call: AgentToolCall) =>
+      call.payload?.kind === "subagent" && (cliStoppable || call.tool === SKYNET_SUBAGENT_TOOL),
+    [cliStoppable],
+  );
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.
@@ -1452,9 +1466,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           awaitingApproval={pendingApprovalIds.has(c.id)}
           nested={subagentCalls.get(c.id)?.map((child) => row(child, false))}
           subagentCalls={subagentCalls.get(c.id)}
-          onStop={
-            subagentStoppable && c.payload?.kind === "subagent" ? () => void agentStopSubagent(c.id) : undefined
-          }
+          onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
+          onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
         />
       );
       return row(call, ctx.isRetry);
@@ -1557,6 +1570,32 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
     [],
   );
+  // The Subagents tab and the strip above the composer read the chat's subagents (SKY-1341).
+  const subagentItems = React.useMemo(() => listSubagents(agent.messages), [agent.messages]);
+  const agentStopAllSubagents = agent.stopAllSubagents;
+  React.useEffect(() => {
+    const source: SubagentsSource = {
+      items: subagentItems,
+      renderToolCall,
+      isStepCall,
+      stepKind,
+      stepLabel,
+      canStop: subagentStoppable,
+      stop: (id) => void agentStopSubagent(id),
+      stopAll: () => void agentStopAllSubagents(),
+    };
+    publishSubagents(source);
+    return () => unpublishSubagents(source);
+  }, [
+    subagentItems,
+    renderToolCall,
+    isStepCall,
+    stepKind,
+    stepLabel,
+    subagentStoppable,
+    agentStopSubagent,
+    agentStopAllSubagents,
+  ]);
 
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
@@ -2097,6 +2136,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       </div>
 
       <Composer
+        strip={<SubagentsStrip />}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}

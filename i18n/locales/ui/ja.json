@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "サインイン",
   "local_providers.wizard.title": "プロバイダーを追加",
   "connectors.mcp.status.sync": "同期するには再接続",
-  "connectors.mcp.link_prompt": "リモートサーバーを追加するにはサインインしてください。この Mac と Web で同じサーバーが使われます。"
+  "connectors.mcp.link_prompt": "リモートサーバーを追加するにはサインインしてください。この Mac と Web で同じサーバーが使われます。",
+  "agent.subagents.tab": "サブエージェント",
+  "agent.subagents.active": "実行中",
+  "agent.subagents.done": "完了",
+  "agent.subagents.empty": "このチャットにはまだサブエージェントがありません。",
+  "agent.subagents.back": "サブエージェント一覧に戻る",
+  "agent.subagents.open": "開く",
+  "agent.subagents.open_named": "サブエージェントを開く: {title}",
+  "agent.subagents.stop": "停止",
+  "agent.subagents.stop_all": "すべて停止",
+  "agent.subagents.summary": "サブエージェント: {total} · 実行中: {working} · 完了: {done}",
+  "agent.subagents.status.running": "実行中",
+  "agent.subagents.status.done": "完了",
+  "agent.subagents.status.failed": "失敗",
+  "agent.subagents.status.stopped": "停止済み",
+  "agent.subagents.unnamed": "サブエージェント"
 }

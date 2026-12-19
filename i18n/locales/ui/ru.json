@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "Вход",
   "local_providers.wizard.title": "Добавить провайдера",
   "connectors.mcp.status.sync": "Подключите снова для синхронизации",
-  "connectors.mcp.link_prompt": "Войдите, чтобы добавить удалённые серверы. Они одинаковы на этом Mac и в веб-версии."
+  "connectors.mcp.link_prompt": "Войдите, чтобы добавить удалённые серверы. Они одинаковы на этом Mac и в веб-версии.",
+  "agent.subagents.tab": "Субагенты",
+  "agent.subagents.active": "Активные",
+  "agent.subagents.done": "Завершённые",
+  "agent.subagents.empty": "В этом чате пока нет субагентов.",
+  "agent.subagents.back": "Назад к субагентам",
+  "agent.subagents.open": "Открыть",
+  "agent.subagents.open_named": "Открыть субагента: {title}",
+  "agent.subagents.stop": "Остановить",
+  "agent.subagents.stop_all": "Остановить все",
+  "agent.subagents.summary": "Субагенты: {total} · в работе: {working} · завершено: {done}",
+  "agent.subagents.status.running": "В работе",
+  "agent.subagents.status.done": "Завершён",
+  "agent.subagents.status.failed": "Сбой",
+  "agent.subagents.status.stopped": "Остановлен",
+  "agent.subagents.unnamed": "Субагент"
 }

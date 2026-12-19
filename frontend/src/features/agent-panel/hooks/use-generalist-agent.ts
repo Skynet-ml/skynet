@@ -79,6 +79,8 @@ import type {
   UserInputRequestPayload,
   WizardState,
 } from "../lib/types";
+import { withSubagentHandlers } from "../lib/stream-events";
+import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent-calls";
 
 /** Where a stream event came from, relative to what the panel is showing. */
 export interface SessionEventContext {
@@ -155,9 +157,11 @@ export interface GeneralistAgentState {
   cancelApproval: (callId: string) => Promise<void>;
   /**
    * Stop the running subagent call `callId` of a local CLI that declares
-   * `stop_subagent`; the turn goes on. When the CLI does not stop it, the turn stops.
+   * `stop_subagent`, or of a Skynet Pi chat; the turn goes on. When the CLI does not stop it, the turn stops.
    */
   stopSubagent: (callId: string) => Promise<void>;
+  /** Stop every running subagent of the turn on screen, one after the other; the turn goes on. */
+  stopAllSubagents: () => Promise<void>;
   /** Start a fresh empty chat; every other chat keeps streaming untouched. */
   newSession: () => void;
   /**
@@ -433,6 +437,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const activeKeyRef = React.useRef(activeKey);
 
   const runtimesRef = React.useRef(new Map<string, SessionRuntime>());
+  // The subagent calls that the user asked to stop and that have not ended yet.
+  const stopAskedRef = React.useRef(new Set<string>());
   const streamingKeysRef = React.useRef(new Set<string>());
   const queueRef = React.useRef<string[]>([]);
 
@@ -707,6 +713,29 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     [patchMessages],
   );
 
+  // A subagent's text and thinking, kept on its call in the shape the saved turn has (SKY-1341).
+  const appendTranscript = React.useCallback(
+    (key: string, id: string, kind: "text" | "thinking", chunk: string, replace: number) => {
+      patchMessages(key, (prev) => {
+        const last = prev[prev.length - 1];
+        if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
+        const tools = last.toolCalls.filter((t) => t.payload?.parentId === id).length;
+        let changed = false;
+        const toolCalls = last.toolCalls.map((t) => {
+          if (t.id !== id || t.status !== "running") return t;
+          changed = true;
+          const transcript = addTranscriptChunk(transcriptOf(t.payload), kind, chunk, replace, tools, Date.now());
+          return { ...t, payload: { ...(t.payload ?? {}), transcript } };
+        });
+        if (!changed) return prev;
+        const next = prev.slice();
+        next[next.length - 1] = { ...last, toolCalls };
+        return next;
+      });
+    },
+    [patchMessages],
+  );
+
   // An artifact call's text, streamed into its placeholder row's arguments.
   const appendToolContent = React.useCallback(
     (key: string, id: string, chunk: string) => {
@@ -923,7 +952,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
-          {
+          withSubagentHandlers({
             signal: controller.signal,
             onReconnect: (progress) => {
               if (settled) return;
@@ -1115,9 +1144,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onToolEnd: (ev) => {
               if (ended()) return;
-              finishToolCall(key, ev.id, ev.status === "ok" ? "done" : "error", ev.result, {
+              // A stopped subagent ends as a done call that says it stopped, as the saved turn keeps it.
+              const stopped = ev.status === "stopped" || stopAskedRef.current.delete(ev.id);
+              finishToolCall(key, ev.id, ev.status === "ok" || stopped ? "done" : "error", ev.result, {
                 ...(ev.changes ? { changes: ev.changes } : {}),
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+                ...(stopped ? { stopped: true } : {}),
               });
               patchSession(key, {
                 statusLabel: waitLabel(msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1")),
@@ -1157,6 +1189,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               patchApprovals(key, (prev) => prev.filter((pa) => pa.id !== id));
               patchSession(key, { statusLabel: waitLabel() });
+            },
+            onSubagentPatch: (patch) => {
+              if (ended()) return;
+              appendTranscript(key, patch.parentId, patch.kind, patch.chunk, patch.replace);
             },
             onMessagePatch: (chunk, meta) => {
               if (ended()) return;
@@ -1316,7 +1352,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               });
               releaseSlot();
             },
-          },
+          }),
           source,
         ).finally(() => {
           openTailsRef.current.delete(controller);
@@ -1330,6 +1366,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       appendReply,
       appendToolContent,
       appendToolOutput,
+      appendTranscript,
       eventContext,
       finishToolCall,
       getRuntime,
@@ -2012,14 +2049,24 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const turn = runtimesRef.current.get(key)?.controller;
+      // A local CLI ends the stopped call as done or failed, often before the stop answers, so the
+      // panel marks it stopped by its own ask.
+      stopAskedRef.current.add(callId);
       // The user asked to stop that work; if the CLI did not, stopping the turn still does, unless
       // that turn ended and a next queued turn runs now.
-      if (!(await stopCliSubagent(callId, source)) && runtimesRef.current.get(key)?.controller === turn) {
-        stopSession(key);
+      if (!(await stopCliSubagent(callId, source))) {
+        stopAskedRef.current.delete(callId);
+        if (runtimesRef.current.get(key)?.controller === turn) stopSession(key);
       }
     },
     [stopSession],
   );
+
+  const stopAllSubagents = React.useCallback(async () => {
+    const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
+    const running = listSubagents(messages.slice(-1)).filter((s) => s.call.status === "running");
+    for (const { call } of running) await stopSubagent(call.id);
+  }, [stopSubagent]);
 
   const answerInput = React.useCallback(
     async (requestId: string, answers: Record<string, string[]>) => {
@@ -2134,6 +2181,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     confirmApproval,
     cancelApproval,
     stopSubagent,
+    stopAllSubagents,
     newSession,
     activateConversation,
     openConversation,

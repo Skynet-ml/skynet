@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "साइन इन",
   "local_providers.wizard.title": "प्रोवाइडर जोड़ें",
   "connectors.mcp.status.sync": "सिंक करने के लिए फिर से कनेक्ट करें",
-  "connectors.mcp.link_prompt": "रिमोट सर्वर जोड़ने के लिए साइन इन करें। ये इस Mac और वेब पर एक जैसे रहते हैं।"
+  "connectors.mcp.link_prompt": "रिमोट सर्वर जोड़ने के लिए साइन इन करें। ये इस Mac और वेब पर एक जैसे रहते हैं।",
+  "agent.subagents.tab": "सबएजेंट",
+  "agent.subagents.active": "सक्रिय",
+  "agent.subagents.done": "पूरे",
+  "agent.subagents.empty": "इस चैट में अभी कोई सबएजेंट नहीं है।",
+  "agent.subagents.back": "सबएजेंट पर वापस जाएँ",
+  "agent.subagents.open": "खोलें",
+  "agent.subagents.open_named": "सबएजेंट खोलें: {title}",
+  "agent.subagents.stop": "रोकें",
+  "agent.subagents.stop_all": "सभी रोकें",
+  "agent.subagents.summary": "सबएजेंट: {total} · सक्रिय: {working} · पूरे: {done}",
+  "agent.subagents.status.running": "काम कर रहा है",
+  "agent.subagents.status.done": "पूरा",
+  "agent.subagents.status.failed": "विफल",
+  "agent.subagents.status.stopped": "रोका गया",
+  "agent.subagents.unnamed": "सबएजेंट"
 }

@@ -86,6 +86,8 @@ interface ComposerProps {
    *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers.
    *  Without it the composer locks while streaming. */
   midTurn?: MidTurnQueue;
+  /** A line above the queued messages, such as the chat's subagents (SKY-1341). */
+  strip?: React.ReactNode;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
   acceptsMidTurn?: (text: string) => boolean;
@@ -265,6 +267,7 @@ export function Composer({
   layout = "stacked",
   className,
   midTurn,
+  strip,
   acceptsMidTurn,
   claimsFile,
   onAttachFile,
@@ -736,6 +739,7 @@ export function Composer({
           {tooLong(value.trim().length)}
         </p>
       )}
+      {strip}
       {midTurn && (
         <PendingMessages
           queued={midTurn.queued}

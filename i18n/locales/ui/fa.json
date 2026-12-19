@@ -4895,5 +4895,20 @@
   "local_providers.wizard.step.sign_in": "ورود",
   "local_providers.wizard.title": "افزودن ارائه‌دهنده",
   "connectors.mcp.status.sync": "برای همگام‌سازی دوباره وصل کن",
-  "connectors.mcp.link_prompt": "برای افزودن سرورهای راه‌دور وارد شو. همین سرورها روی این Mac و در وب هستند."
+  "connectors.mcp.link_prompt": "برای افزودن سرورهای راه‌دور وارد شو. همین سرورها روی این Mac و در وب هستند.",
+  "agent.subagents.tab": "زیرعامل‌ها",
+  "agent.subagents.active": "فعال",
+  "agent.subagents.done": "پایان‌یافته",
+  "agent.subagents.empty": "هنوز زیرعاملی در این گفتگو نیست.",
+  "agent.subagents.back": "بازگشت به زیرعامل‌ها",
+  "agent.subagents.open": "باز کردن",
+  "agent.subagents.open_named": "باز کردن زیرعامل: {title}",
+  "agent.subagents.stop": "توقف",
+  "agent.subagents.stop_all": "توقف همه",
+  "agent.subagents.summary": "زیرعامل‌ها: {total} · فعال: {working} · پایان‌یافته: {done}",
+  "agent.subagents.status.running": "در حال کار",
+  "agent.subagents.status.done": "پایان یافت",
+  "agent.subagents.status.failed": "ناموفق",
+  "agent.subagents.status.stopped": "متوقف شد",
+  "agent.subagents.unnamed": "زیرعامل"
 }
