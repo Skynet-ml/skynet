@@ -43,7 +43,6 @@ import {
   streamGeneralistAgent,
   stopCliSubagent,
   submitUserInput,
-  type GeneralistAgentRequest,
   type ReconnectProgress,
 } from "../lib/stream";
 import {
@@ -72,7 +71,6 @@ import type {
   ChatTurn,
   ContextUsage,
   GoalUpdate,
-  InteractionMode,
   PendingApprovalPayload,
   ProviderNotice,
   ToolEndPayload,
@@ -134,9 +132,6 @@ export interface GeneralistAgentState {
   /** Ultrafast tier for the next turns on an OpenRouter model that has it. */
   ultrafastMode: boolean;
   setUltrafastMode: (on: boolean) => void;
-  /** Plan mode for the next turns on a local CLI model with `plan_mode`. */
-  interactionMode: InteractionMode;
-  setInteractionMode: (mode: InteractionMode) => void;
   /** Answer the local CLI's question request `requestId`. */
   answerInput: (requestId: string, answers: Record<string, string[]>) => Promise<boolean>;
   /** Send a chat turn; ``hidden`` sends it without a user bubble (a kickoff the app started).
@@ -272,8 +267,6 @@ interface SessionView {
   promptSuggestions: string[];
   goal: GoalUpdate | null;
   compacting: ChatCompacting | null;
-  /** Plan mode for the chat's next turns; T3 keeps it per thread. */
-  interactionMode: InteractionMode;
 }
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
@@ -371,18 +364,6 @@ function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
 }
 
-/**
- * The plan-mode field of a turn, sent only to a local CLI that declares
- * `plan_mode`; another model would refuse it. An edit or a retry needs no
- * field: the server rewinds the CLI from the turn's stored session index.
- */
-export function cliTurnOptions(
-  sent: string | null,
-  mode: InteractionMode,
-): Pick<GeneralistAgentRequest, "interaction_mode"> {
-  return mode === "plan" && hostCliCapabilities(sent)?.has("plan_mode") ? { interaction_mode: "plan" } : {};
-}
-
 function blankSession(key: string): SessionView {
   return {
     key,
@@ -402,7 +383,6 @@ function blankSession(key: string): SessionView {
     promptSuggestions: [],
     goal: null,
     compacting: null,
-    interactionMode: "default",
   };
 }
 
@@ -575,17 +555,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       commit((draft) => {
         const cur = draft.get(key);
         if (cur) draft.set(key, { ...cur, ...patch });
-      });
-    },
-    [commit],
-  );
-
-  const setInteractionMode = React.useCallback(
-    (next: InteractionMode) => {
-      // A chat the user has not sent in yet has no session; the toggle starts it.
-      const key = activeKeyRef.current;
-      commit((draft) => {
-        draft.set(key, { ...(draft.get(key) ?? blankSession(key)), interactionMode: next });
       });
     },
     [commit],
@@ -929,9 +898,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       };
       rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
       void localAgentModel(modelRef.current, hosted).then((sentModel) => {
-        // The mode this turn runs in; a later toggle changes only the next turn.
-        const mode = sessionsRef.current.get(key)?.interactionMode ?? "default";
-        const turnOptions = cliTurnOptions(sentModel, mode);
         return streamGeneralistAgent(
           {
             user_message: run.message,
@@ -949,7 +915,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               undefined,
             fast_mode: turnFastMode(fastRef.current, sentModel) || undefined,
             ultrafast_mode: sentFastMode(ultrafastRef.current, sentModel) || undefined,
-            ...turnOptions,
             steer_key: steerKey,
             compaction_summary: run.compactionSummary,
             chat_allowed_tools: [...rt.chatAllowedTools],
@@ -1041,13 +1006,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onPlan: (text) => {
               if (ended()) return;
-              // A plan-mode turn's plan is a proposal the user can run.
-              const proposed = turnOptions.interaction_mode === "plan";
-              patchLast((last) => ({
-                ...last,
-                plan: text,
-                ...(proposed ? { proposedPlan: true } : {}),
-              }));
+              patchLast((last) => ({ ...last, plan: text }));
             },
             onUserInputRequest: (ev) => {
               if (ended()) return;
@@ -1886,9 +1845,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (isBusy(session) || session.status === "error") continue;
         if (session.conversationId === null && session.messages.length > 0) continue;
         if (steerQueues.get(key)?.hasPending()) continue;
-        // T3 keeps a thread's plan mode and goal; a reload of a saved chat would lose them. The CLI
-        // sends a goal again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
-        if (session.conversationId !== null && session.interactionMode === "plan") continue;
+        // T3 keeps a thread's goal; a reload of a saved chat would lose it. The CLI sends a goal
+        // again only when it changes. A chat with no id can never open again, and a cleared goal shows nothing.
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
@@ -2146,8 +2104,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     setFastMode,
     ultrafastMode,
     setUltrafastMode,
-    interactionMode: active.interactionMode,
-    setInteractionMode,
     answerInput,
     send,
     midTurn,

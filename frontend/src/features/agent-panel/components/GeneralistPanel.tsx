@@ -201,7 +201,6 @@ import {
   hasCliTurnParts,
   GoalLine,
   NoticeRow,
-  PlanModeToggle,
   RunPlanButton,
 } from "./CliTurnParts";
 import { UserInputCard } from "./UserInputCard";
@@ -1484,9 +1483,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [renderCall, noticesBefore],
   );
 
-  // A plan-mode turn's plan gets T3 Code's action: the next turn, in the default mode, carries it out.
+  // A saved proposed plan gets T3 Code's action: the next turn carries it out.
   const lastMessage = agent.messages[agent.messages.length - 1];
-  const agentSetInteractionMode = agent.setInteractionMode;
   const renderAfterContent = React.useCallback(
     (message: AgentMessage) => {
       const edits = inSetup ? renderEditedFiles(message) : null;
@@ -1500,10 +1498,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               {message === lastMessage && (
                 <RunPlanButton
                   disabled={activeBusy}
-                  onRun={() => {
-                    agentSetInteractionMode("default");
-                    agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`);
-                  }}
+                  onRun={() => agentSend(`${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${plan}`)}
                 />
               )}
             </ProposedPlanCard>
@@ -1511,7 +1506,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         </>
       );
     },
-    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSetInteractionMode, agentSend],
+    [inSetup, renderEditedFiles, lastMessage, activeBusy, agentSend],
   );
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage) =>
@@ -1520,7 +1515,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ) : null,
     [lastMessage, activeBusy],
   );
-  const planModeShown = cliCaps?.has("plan_mode") === true;
   const rollbackBlocked = rollbackRefused(cliCaps);
 
   // Every call is a step in the turn's activity group except the ones the
@@ -2145,12 +2139,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           <>
             {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
             <ChatModeControl mode={trustMode} onChange={setTrustMode} />
-            {planModeShown && (
-              <PlanModeToggle
-                on={agent.interactionMode === "plan"}
-                onChange={(on) => agent.setInteractionMode(on ? "plan" : "default")}
-              />
-            )}
             {setupChat && modelMenuNode}
             {/* As in Claude, the environment is picked before the first message and then hides. */}
             {!setupChat && agent.messages.length === 0 && (

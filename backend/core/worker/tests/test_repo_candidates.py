@@ -297,8 +297,8 @@ def test_created_repository_keeps_only_the_top_scoring_versions(
 def test_created_repository_on_the_mac_pushes_with_the_macs_own_git(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a saved method in local mode, candidate branches use the Mac's git and no Skynet token (SKY-1259)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    """With the detected method in local mode, candidate branches use the Mac's git and no Skynet token (SKY-1259)."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repo_staging, "github_token", lambda engine, username: pytest.fail("used a Skynet token"))
@@ -339,7 +339,7 @@ def test_a_failed_mac_candidate_push_names_the_method_and_the_advice(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A failed candidate push with the Mac's own git names the method and how to fix the sign-in (SKY-1259)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(repo_staging.settings, "local_mode", True)
     monkeypatch.setattr(repo_staging.settings, "local_state_dir", str(tmp_path))
 

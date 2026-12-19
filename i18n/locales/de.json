@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "Melde dich erneut beim MCP-Server {name} an, um seine Tools zu sehen.",
     "mcp_connection.issuer_missing": "Der OAuth-Server hat in der Anmeldeantwort keinen Aussteller genannt.",
     "mcp_connection.tools_unavailable": "Der MCP-Server {name} hat seine Tool-Liste nicht gesendet. Versuche es erneut.",
+    "mcp_connection.mac_uses_hosted": "Die Mac-App fügt Remote-MCP-Server in Ihrem verknüpften {term.appName}-Konto hinzu. Melden Sie sich zum Synchronisieren an und verbinden Sie den Server dann neu.",
     "artifacts.not_found": "Dieses Artefakt existiert nicht oder gehört nicht Ihnen.",
     "artifacts.content_too_large": "Der Inhalt des Artefakts überschreitet das Limit von 1 MB.",
     "artifacts.text_unstorable": "Der Text enthält ein Zeichen, das nicht gespeichert werden kann.",

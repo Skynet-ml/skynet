@@ -550,6 +550,7 @@ export function SidebarChats({
             sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
             onReorder={view.sort === "manual" ? reorder : undefined}
             emptyTitle={unreadOnly ? msg("sidebar.chats.no_unreads") : undefined}
+            emptyIcon={ChatsCircle}
             // The sidebar row shows only the title and the menu; the workspace view groups by workspace.
             hideWorkspace
             onPick={pick}

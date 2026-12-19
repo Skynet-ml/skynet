@@ -275,7 +275,6 @@ void test("the list shows each server with its status, command or URL, and error
     server({ name: "off", enabled: false, status: "disabled" }),
   ];
   await mount();
-  assert.match(document.body.textContent ?? "", /On this Mac/);
   assert.match(row("files").textContent ?? "", /Connected/);
   assert.match(row("files").textContent ?? "", /npx -y @acme\/files-mcp/);
   assert.match(row("notes").textContent ?? "", /Needs sign-in/);

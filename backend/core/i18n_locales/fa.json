@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "برای دیدن ابزارهای سرور MCP {name} دوباره به آن وارد شوید.",
     "mcp_connection.issuer_missing": "سرور OAuth صادرکننده‌ی خود را در پاسخ ورود اعلام نکرد.",
     "mcp_connection.tools_unavailable": "سرور MCP {name} فهرست ابزارهایش را نفرستاد. دوباره امتحان کنید.",
+    "mcp_connection.mac_uses_hosted": "برنامهٔ Mac سرورهای MCP راه‌دور را در حساب پیوندشدهٔ {term.appName} شما اضافه می‌کند. برای همگام‌سازی وارد شوید و سپس سرور را دوباره وصل کنید.",
     "artifacts.not_found": "این خروجی وجود ندارد یا متعلق به شما نیست.",
     "artifacts.content_too_large": "محتوای خروجی از سقف ۱ مگابایت بیشتر است.",
     "artifacts.text_unstorable": "متن نویسه‌ای دارد که نمی‌توان آن را ذخیره کرد.",

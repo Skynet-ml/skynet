@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "Reconnectez-vous au serveur MCP {name} pour voir ses outils.",
     "mcp_connection.issuer_missing": "Le serveur OAuth n'a pas indiqué son émetteur dans la réponse de connexion.",
     "mcp_connection.tools_unavailable": "Le serveur MCP {name} n'a pas envoyé sa liste d'outils. Réessayez.",
+    "mcp_connection.mac_uses_hosted": "L'app Mac ajoute les serveurs MCP distants sur votre compte {term.appName} associé. Connectez-vous pour synchroniser, puis reconnectez le serveur.",
     "artifacts.not_found": "Cet artefact n’existe pas ou ne vous appartient pas.",
     "artifacts.content_too_large": "Le contenu de l’artefact dépasse la limite de 1 Mo.",
     "artifacts.text_unstorable": "Le texte contient un caractère qui ne peut pas être enregistré.",
