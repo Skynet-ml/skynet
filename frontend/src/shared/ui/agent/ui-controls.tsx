@@ -1,0 +1,477 @@
+"use client";
+
+import * as React from "react";
+
+import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
+import { useCopyToClipboard } from "@/shared/ui/copy-button";
+import { Button } from "@/shared/ui/primitives/button";
+import { Input } from "@/shared/ui/primitives/input";
+import { Textarea } from "@/shared/ui/primitives/textarea";
+
+import { uiText, type UiElement } from "./ui-block";
+import { flag, num, str, withDefaults, type UiValue } from "./ui-registry";
+
+/**
+ * What a ui block's button may do. Only a chat that provides it draws ui blocks.
+ *
+ * `busy` is true while a reply streams: a send then would stop that reply.
+ */
+export interface UiActions {
+  send: (text: string) => void;
+  busy: boolean;
+}
+
+export const UiActionsContext = React.createContext<UiActions | null>(null);
+
+/** The block's fence is still open: a button may hold half its message. */
+export const OpenContext = React.createContext(false);
+
+/** One field of a form: its shown label, its element, and a reader for the value it shows. */
+interface FormField {
+  label: string;
+  element: React.RefObject<HTMLElement | null>;
+  read: () => string;
+}
+
+/** Each mounted field of the form around a control. */
+type FormFields = Map<string, React.RefObject<FormField>>;
+
+const FormFieldsContext = React.createContext<FormFields | null>(null);
+// The form's closing tag has not streamed in yet, so more fields may come.
+const FormOpenContext = React.createContext(false);
+
+/**
+ * Hold the fields of one ui form for its submit buttons.
+ *
+ * Args:
+ *   node: The form element; its `closed` flag tells whether more fields may stream in.
+ *   children: The form's drawn content.
+ */
+export function UiFormScope({ node, children }: { node: UiElement; children: React.ReactNode }) {
+  const [own] = React.useState<FormFields>(() => new Map());
+  // A form inside a form joins the outer one, so the outer buttons send every field shown.
+  const outer = React.useContext(FormFieldsContext);
+  const outerOpen = React.useContext(FormOpenContext);
+  return (
+    <FormFieldsContext.Provider value={outer ?? own}>
+      <FormOpenContext.Provider value={outerOpen || !node.closed}>
+        {children}
+      </FormOpenContext.Provider>
+    </FormFieldsContext.Provider>
+  );
+}
+
+/**
+ * Add this control to the form around it, while it is mounted.
+ *
+ * `read` takes the value from what the control shows, not from React state: the browser
+ * cleans a value by its input type, and the form must send only what the user can see.
+ */
+function useFormField(
+  label: string,
+  element: React.RefObject<HTMLElement | null>,
+  read: () => string,
+) {
+  const fields = React.useContext(FormFieldsContext);
+  const id = React.useId();
+  const latest = React.useRef<FormField>({ label, element, read });
+  React.useEffect(() => {
+    latest.current = { label, element, read };
+  });
+  React.useEffect(() => {
+    if (!fields) return;
+    fields.set(id, latest);
+    return () => void fields.delete(id);
+  }, [fields, id]);
+}
+
+/**
+ * The message a form button sends: its label, then one "Label: value" line per field.
+ *
+ * Fields go in page order. A value's own line breaks become indented lines, so typed text
+ * cannot add a line that looks like another field.
+ */
+function formMessage(label: string, fields: FormFields): string {
+  const shown = [...fields.values()].map((field) => field.current);
+  shown.sort((a, b) => {
+    const [x, y] = [a.element.current, b.element.current];
+    // A field with no node yet goes last, so the order stays the same for every pair.
+    if (!x || !y) return x ? -1 : y ? 1 : 0;
+    return x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+  });
+  const lines = shown.map(
+    ({ label: name, read }) => `${name}: ${read().replace(LINE_BREAK, "\n  ")}`,
+  );
+  return [label, ...lines].join("\n");
+}
+
+const LINE_BREAK = /\r\n|[\r\n\u2028\u2029\u0085]/g;
+
+// A label draws on one line, so a line break in it could start a fake field line in the message.
+const oneLine = (text: string) => text.replace(LINE_BREAK, " ");
+
+/** The label a field shows: one line, or none when it holds only spaces. */
+function shownLabel(props: Record<string, UiValue>): string | undefined {
+  return oneLine(str(props.label) ?? "").trim() || undefined;
+}
+
+/** The name a form message gives a field: its shown label, else a generic word. */
+function fieldLabel(props: Record<string, UiValue>): string {
+  return shownLabel(props) ?? msg("shared.agent.ui_field");
+}
+
+// A field narrower than this could hide its value, which its form still sends.
+const FIELD_MIN_WIDTH = "min-w-32";
+
+interface UiOption {
+  label: string;
+  value: string;
+}
+
+// A model that loops could write a very long list; past this the rest drops.
+const MAX_OPTIONS = 100;
+
+/**
+ * The options of a choice control: strings, numbers, or `{label, value}` objects.
+ * Only the first option with a value counts, so the label a form sends is the one shown.
+ * An option with a blank label drops: the user could not see what it sends. An empty value
+ * drops too: the select's empty placeholder has it.
+ */
+export function options(value: UiValue | undefined): UiOption[] {
+  if (!Array.isArray(value)) return [];
+  const out: UiOption[] = [];
+  const seen = new Set<string>();
+  for (const item of value.slice(0, MAX_OPTIONS)) {
+    let option: UiOption | undefined;
+    if (typeof item === "string" || typeof item === "number")
+      option = { label: String(item), value: String(item) };
+    else if (item && typeof item === "object" && !Array.isArray(item)) {
+      const label = str(item.label) ?? str(item.value);
+      if (label !== undefined) option = { label, value: str(item.value) ?? label };
+    }
+    if (option && option.value && oneLine(option.label).trim() && !seen.has(option.value)) {
+      seen.add(option.value);
+      out.push({ ...option, label: oneLine(option.label) });
+    }
+  }
+  return out;
+}
+
+/** A labeled field: the label above, the control below. */
+function Field({ id, label, children }: { id: string; label?: string; children: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {label && (
+        <label htmlFor={id} dir="auto" className="text-sm font-medium">
+          {label}
+        </label>
+      )}
+      {children}
+    </div>
+  );
+}
+
+const BUTTON_VARIANT = {
+  solid: "default",
+  soft: "secondary",
+  outline: "outline",
+  ghost: "ghost",
+  danger: "destructive",
+} as const;
+
+// A long label wraps, so the whole text that the button sends or copies stays in view.
+const BUTTON_CLASS = "h-auto min-h-8 py-1.5 max-w-full whitespace-normal break-words text-start";
+
+/**
+ * A button. It sends or copies only what it shows, so model text cannot hide a different
+ * payload. Inside a form, it sends its label and each field's label and value.
+ * A button that the source never closed may hold half its label, also after the reply stops.
+ */
+export function UiButton({ node }: { node: UiElement }) {
+  const actions = React.useContext(UiActionsContext);
+  const fields = React.useContext(FormFieldsContext);
+  const formOpen = React.useContext(FormOpenContext);
+  const props = withDefaults("button", node.props);
+  // A label prop is whole once its tag is read, so only a content label waits for the close.
+  const open = React.useContext(OpenContext) || (!node.closed && str(props.label) === undefined);
+  const { copied, copy } = useCopyToClipboard();
+  const label = oneLine(str(props.label) ?? uiText(node)).trim();
+  const name = str(props.variant) ?? "";
+  const variant = Object.hasOwn(BUTTON_VARIANT, name)
+    ? BUTTON_VARIANT[name as keyof typeof BUTTON_VARIANT]
+    : "outline";
+  if (props.copy !== undefined && props.copy !== false && props.copy !== "false") {
+    return (
+      <Button
+        type="button"
+        variant={variant}
+        size="sm"
+        dir="auto"
+        className={BUTTON_CLASS}
+        disabled={open || !label}
+        onClick={() => void copy(label)}
+      >
+        {copied ? msg("shared.agent.copied") : label}
+      </Button>
+    );
+  }
+  const send = () => actions?.send(fields ? formMessage(label, fields) : label);
+  return (
+    <Button
+      type="button"
+      variant={variant}
+      size="sm"
+      dir="auto"
+      className={BUTTON_CLASS}
+      disabled={open || (fields !== null && formOpen) || !actions || actions.busy || !label}
+      onClick={send}
+    >
+      {label}
+    </Button>
+  );
+}
+
+/** A one-line or multi-line text field. */
+export function UiTextField({ node }: { node: UiElement }) {
+  const id = React.useId();
+  const props = withDefaults(node.tag, node.props);
+  const [value, setValue] = React.useState(() => {
+    const start = str(props.defaultValue) ?? "";
+    // A field shows little, so runs of spaces or blank lines cannot push model text out of view.
+    return node.tag === "textarea"
+      ? start.replace(/^\s*\n/, "").replace(/\n\s*\n/g, "\n")
+      : oneLine(start).replace(/\s+/g, " ");
+  });
+  const ref = React.useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  // Enough rows for the default, so no text it sends starts out of view. A line takes a row
+  // for about each 40 characters, the width of a narrow field.
+  const lines = React.useState(() =>
+    value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 40)), 0),
+  )[0];
+  useFormField(fieldLabel(props), ref, () => ref.current?.value ?? "");
+  const common = {
+    id,
+    ref,
+    dir: "auto",
+    name: str(props.name),
+    placeholder: str(props.placeholder),
+    "aria-label": shownLabel(props) ? undefined : fieldLabel(props),
+    value,
+  };
+  if (node.tag === "textarea")
+    return (
+      <Field id={id} label={shownLabel(props)}>
+        <Textarea
+          {...common}
+          rows={Math.max(1, Math.min(12, Math.max(num(props.rows, 3), lines)))}
+          className={cn("resize-y", FIELD_MIN_WIDTH)}
+          onChange={(e) => setValue(e.target.value)}
+        />
+      </Field>
+    );
+  const type = node.tag === "date-picker" ? "date" : str(props.type);
+  return (
+    <Field id={id} label={shownLabel(props)}>
+      <Input
+        {...common}
+        type={
+          type && ["text", "number", "email", "url", "tel", "date"].includes(type) ? type : "text"
+        }
+        className={FIELD_MIN_WIDTH}
+        min={node.tag === "date-picker" ? str(props.min) : undefined}
+        max={node.tag === "date-picker" ? str(props.max) : undefined}
+        onChange={(e) => setValue(e.target.value)}
+      />
+    </Field>
+  );
+}
+
+/** A checkbox with its label beside it. */
+export function UiCheckbox({ node }: { node: UiElement }) {
+  const id = React.useId();
+  const props = withDefaults("checkbox", node.props);
+  const [checked, setChecked] = React.useState(flag(props.defaultValue));
+  const label = oneLine(str(props.label) ?? uiText(node));
+  const ref = React.useRef<HTMLInputElement>(null);
+  useFormField(label.trim() || fieldLabel(props), ref, () =>
+    msg(ref.current?.checked ? "shared.agent.ui_yes" : "shared.agent.ui_no"),
+  );
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        ref={ref}
+        id={id}
+        type="checkbox"
+        name={str(props.name)}
+        aria-label={label.trim() ? undefined : fieldLabel(props)}
+        checked={checked}
+        onChange={(e) => setChecked(e.target.checked)}
+        className="size-4 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      />
+      <label htmlFor={id} dir="auto" className="text-sm">
+        {label}
+      </label>
+    </div>
+  );
+}
+
+// The longest choice a closed select surely shows in full at its smallest width, in UTF-16
+// units: five wide letters still fit.
+const MAX_SELECT_LABEL = 5;
+
+/** One choice of a list: radio buttons, a native select, or a segmented control. */
+export function UiChoice({ node }: { node: UiElement }) {
+  const id = React.useId();
+  const props = withDefaults(node.tag, node.props);
+  const choices = options(props.options);
+  // A default that matches no option shows the empty placeholder, as the form then sends.
+  const [value, setValue] = React.useState(() => {
+    const start = str(props.defaultValue);
+    return choices.some((choice) => choice.value === start) ? start! : "";
+  });
+  const shown = choices.find((choice) => choice.value === value)?.label ?? "";
+  const ref = React.useRef<HTMLElement>(null);
+  useFormField(fieldLabel(props), ref, () => shown);
+  const label = shownLabel(props);
+  if (node.tag === "select")
+    return (
+      <Field id={id} label={label}>
+        <select
+          ref={ref as React.RefObject<HTMLSelectElement | null>}
+          id={id}
+          dir="auto"
+          name={str(props.name)}
+          aria-label={label ? undefined : fieldLabel(props)}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          className="h-9 w-full min-w-32 rounded-xl border border-input/90 bg-background/75 px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          {/* No placeholder text: in a closed select it would look like a chosen value. */}
+          <option value="" disabled />
+          {choices.map((choice, i) => (
+            <option key={i} value={choice.value}>
+              {choice.label}
+            </option>
+          ))}
+        </select>
+        {/* A closed select cuts a long choice short, but the form sends all of it. */}
+        {shown.length > MAX_SELECT_LABEL && (
+          <span aria-hidden dir="auto" className="text-xs break-words text-muted-foreground">
+            {shown}
+          </span>
+        )}
+      </Field>
+    );
+  if (node.tag === "segmented-control")
+    return (
+      <div className="flex min-w-0 flex-col gap-1.5">
+        {label && (
+          <span id={id} dir="auto" className="text-sm font-medium">
+            {label}
+          </span>
+        )}
+        <div
+          ref={ref as React.RefObject<HTMLDivElement | null>}
+          role="group"
+          aria-labelledby={label ? id : undefined}
+          aria-label={label ? undefined : fieldLabel(props)}
+          className="inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
+        >
+          {choices.map((choice, i) => (
+            <button
+              key={i}
+              type="button"
+              aria-pressed={choice.value === value}
+              dir="auto"
+              onClick={() => setValue(choice.value)}
+              className={cn(
+                "rounded-md px-3 py-1 text-sm transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                choice.value === value
+                  ? "bg-background font-medium shadow-sm"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {choice.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  return (
+    <fieldset
+      ref={ref as React.RefObject<HTMLFieldSetElement | null>}
+      aria-label={label ? undefined : fieldLabel(props)}
+      className="flex min-w-0 flex-col gap-1.5"
+    >
+      {label && (
+        <legend dir="auto" className="mb-1.5 text-sm font-medium">
+          {label}
+        </legend>
+      )}
+      {choices.map((choice, i) => (
+        <label key={i} dir="auto" className="flex items-center gap-2 text-sm">
+          <input
+            type="radio"
+            name={`${id}-radio`}
+            value={choice.value}
+            checked={choice.value === value}
+            onChange={() => setValue(choice.value)}
+            className="size-4 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+          />
+          {choice.label}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The count of digits after the decimal point in `value`, also when it prints as "1e-7". */
+function decimals(value: number): number {
+  const [digits = "", exponent = "0"] = String(value).split("e");
+  return Math.max(0, (digits.split(".")[1] ?? "").length - Number(exponent));
+}
+
+/** A range slider that shows its value. */
+export function UiSlider({ node }: { node: UiElement }) {
+  const id = React.useId();
+  const props = withDefaults("slider", node.props);
+  const min = num(props.min, 0);
+  const max = Math.max(min, num(props.max, 100));
+  const step = num(props.step, 1) > 0 ? num(props.step, 1) : 1;
+  // The browser moves a value onto the nearest step, so the shown number must move with it.
+  const [value, setValue] = React.useState(() => {
+    // toFixed takes up to 100 places; fewer would move the start off the step grid.
+    const places = Math.min(100, Math.max(decimals(step), decimals(min)));
+    const start = Math.min(max, Math.max(min, num(props.defaultValue, min)));
+    // Round before the compare: 0 + 7 * 0.1 is 0.7000000000000001, which is above a max of 0.7.
+    const at = (steps: number) => Number((min + steps * step).toFixed(places));
+    let steps = Math.round((start - min) / step);
+    if (at(steps) > max) steps -= 1;
+    return Math.min(max, Math.max(min, at(steps)));
+  });
+  const ref = React.useRef<HTMLInputElement>(null);
+  useFormField(fieldLabel(props), ref, () => ref.current?.value ?? String(value));
+  return (
+    <Field id={id} label={shownLabel(props)}>
+      <div className="flex items-center gap-3">
+        <input
+          ref={ref}
+          id={id}
+          type="range"
+          name={str(props.name)}
+          aria-label={shownLabel(props) ? undefined : fieldLabel(props)}
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(e) => setValue(Number(e.target.value))}
+          className="min-w-0 flex-1 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        />
+        <output htmlFor={id} className="min-w-8 text-end text-sm tabular-nums">
+          {value}
+        </output>
+      </div>
+    </Field>
+  );
+}

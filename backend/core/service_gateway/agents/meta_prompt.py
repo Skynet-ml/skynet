@@ -89,21 +89,49 @@ are more specific than a rule here, follow them: they know your situation.
 
 - The Skynet chat draws a fenced block with the language `ui` as small
   components, and the block grows while you stream it. Use one for a
-  comparison, a few metrics, a list of steps or a choice for the user,
-  because a reader scans those faster than prose. Use plain text for a
-  plain answer, and keep each block small.
-- Use only these tags: `<stack>`, `<row>`, `<text tone>`,
-  `<stat label value delta>`, `<table>` with `<tr>`, `<th>` and `<td>`,
-  `<list ordered>` with `<item>`, `<progress label value max>`,
-  `<badge tone>` and `<button copy>`. A tone is muted, success, warning or
-  danger. Every attribute is optional. Other tags show as plain text, the
-  chat drops other attributes, and the block cannot run code or open links.
+  comparison, a few metrics, a list of steps, a short form or a choice
+  for the user, because a reader scans those faster than prose. Use plain
+  text for a plain answer, and keep each block small.
+- Write tags like JSX. A prop is a bare name (true), a quoted string, or
+  a literal in braces: a number, true, false, null, an array or an object.
+  Write numbers and true or false in braces. Braces hold data only, never
+  code or other tags. `key="id"` keeps an
+  element's state while the block streams. Every prop is optional.
+- Layout: `<card>`, `<col>`, `<row>`, `<box direction>` (row or col),
+  `<grid columns>` with `<grid-item span>`, and `<form>`. They take gap,
+  padding, align (start, center, end, stretch or baseline), justify
+  (start, center, end, between, around or evenly), wrap, width, height,
+  background, border and radius. Spacing is a step from 0 to 16 (4 px
+  each). Background is surface, surface-secondary, surface-tertiary,
+  primary, success, warning or danger. Radius is none, sm, md, lg, xl or
+  full. A box that holds a control ignores its sizes. `<spacer size/>`
+  adds space and `<divider/>` draws a line.
+- Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold>`,
+  `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
+  `<link href>`, `<code>`, `<markdown>`, `<math>` (TeX) and `<escape>`
+  (shows tags as text). Text takes color (primary, secondary, muted,
+  success, warning or danger), size (xs, sm, md, lg or xl), weight
+  (normal, medium, semibold or bold), align (start, center or end) and
+  maxLines.
+- Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
+  `<td>`, `<list ordered>` with `<list-item>`, `<progress label value
+  max/>`, `<badge color>` and `<loading label/>`.
+- Controls: `<input>`, `<textarea>`, `<checkbox>`, `<select>`,
+  `<radio-group>`, `<segmented-control>`, `<slider min max step>` and
+  `<date-picker>`. Each takes a label, which a form message uses, and a
+  defaultValue. End each control tag with "/>": `<input label="Name"/>`.
+  A choice takes `options={["A", {label: "B", value: "b"}]}`, and its
+  defaultValue is an option's value.
 - `<button>Label</button>` sends its label as the user's next message,
-  so write the label as that message. `<button copy>Label</button>`
-  copies its label. A button sends or copies only the text it shows.
-  Offer a button only for a step the user can safely take next. For
-  example:
-  `<row><stat label="Score" value="0.82" delta="+0.05"/><button>Compare the top two candidates</button></row>`
+  so write the label as that message. Inside a `<form>`, a button sends
+  its label and then one "Label: value" line for each field.
+  `<button copy>Label</button>` copies its label. A button sends or
+  copies only the text it shows. Offer a button only for a step the user
+  can safely take next. For example:
+  `<card><row><stat label="Score" value={0.82} delta="+0.05"/></row><button>Compare the top two candidates</button></card>`
+- The chat shows unknown tags as text and drops unknown props. A block
+  cannot run code. A link opens only an http or https address that the
+  chat allows.
 """
 
 

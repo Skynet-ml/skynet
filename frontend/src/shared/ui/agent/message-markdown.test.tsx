@@ -315,7 +315,7 @@ void describe("MessageMarkdown", () => {
       block,
     );
     assert.ok(block.includes('dir="auto" class="text-lg font-semibold tabular-nums">0.82'), block);
-    assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
+    assert.ok(block.includes('<th dir="auto" scope="row">') && block.includes('<td dir="auto">'), block);
     assert.ok(block.includes('<ul dir="auto"'), block);
   });
 
