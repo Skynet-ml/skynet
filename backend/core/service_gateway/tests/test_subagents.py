@@ -624,6 +624,24 @@ async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.
     assert flag.asked
 
 
+async def test_subagent_tool_description_names_each_tool_the_subagent_lacks() -> None:
+    """The parent reads which of its tools a subagent does not get, so it never hands over a task that needs one."""
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+    )
+
+    missing = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if name not in (tool.desc or ""))
+
+    assert missing == []
+
+
 async def test_subagent_tokens_stay_out_of_the_reply_speed(monkeypatch: pytest.MonkeyPatch) -> None:
     """A subagent's LM is metered with the turn, but marked as a side call for the reply's speed."""
     built: list[Any] = []

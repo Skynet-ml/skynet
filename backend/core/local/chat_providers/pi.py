@@ -114,8 +114,8 @@ _CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
 # Pi's thinking levels above `off`, lowest first (pi-ai `getSupportedThinkingLevels`).
 _PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _SUBAGENT_DESCRIPTION = (
-    "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools "
-    "and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
+    "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
+    "except the subagent tools, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
     "the task. Pick a model and effort from the lists, or leave them out for your own. At most "
     f"{MAX_SUBAGENTS_PER_TURN} subagents run in one turn."
 )
