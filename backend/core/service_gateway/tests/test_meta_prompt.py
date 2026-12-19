@@ -102,16 +102,46 @@ def test_meta_prompt_offers_no_next_message_suggestions() -> None:
     assert "`<button copy>Label</button>` copies its label" in META_PROMPT
 
 
+def _flat(text: str) -> str:
+    """Join a wrapped prompt into one line, so a test does not depend on where lines break.
+
+    Args:
+        text: The prompt text.
+
+    Returns:
+        The text with each run of whitespace as one space.
+    """
+    return " ".join(text.split())
+
+
 def test_meta_prompt_names_the_props_each_text_tag_reads() -> None:
     """Each text tag gets only the text props that the chat's registry accepts for it."""
-    assert "`<title>`, `<text>` and `<caption>` also take maxLines." in META_PROMPT
-    assert "`<title>` also takes italic, strong and tabularNums." in META_PROMPT
-    assert "The other text tags take only the props shown." in META_PROMPT
-    assert "weight\n  (light, normal, medium, semibold or bold)" in META_PROMPT
-    assert "Text takes color" not in META_PROMPT
-    assert "maxLines and truncate" not in META_PROMPT
+    prompt = _flat(META_PROMPT)
+    assert "`<title>`, `<text>` and `<caption>` also take maxLines." in prompt
+    assert "`<title>` also takes italic, strong and tabularNums." in prompt
+    assert "The other text tags take only the props shown." in prompt
+    assert "Text takes color" not in prompt
+    assert "maxLines and truncate" not in prompt
+
+
+def test_meta_prompt_lists_every_text_value_the_chat_draws() -> None:
+    """The text value lists match COLOR, SIZE and WEIGHT in the chat's ui-style.ts."""
+    prompt = _flat(META_PROMPT)
+    assert "color (primary, secondary, tertiary, muted, success, warning or danger)" in prompt
+    assert "size (3xs, 2xs, xs, sm, md, lg, xl, 2xl or 3xl)" in prompt
+    assert "weight (light, normal, medium, semibold or bold)" in prompt
+
+
+def test_meta_prompt_lists_every_box_value_the_chat_draws() -> None:
+    """The background and radius lists match BACKGROUND and RADIUS in the chat's ui-style.ts."""
+    prompt = _flat(META_PROMPT)
+    assert (
+        "Background is surface, surface-secondary, surface-tertiary, transparent, primary,"
+        " success, warning or danger." in prompt
+    )
+    assert "Radius is none, xs, sm, md, lg, xl, 2xl, 3xl, 4xl or full." in prompt
 
 
 def test_meta_prompt_names_the_divider_line_colors() -> None:
     """A divider reads line colors, not the text colors, so the prompt lists them apart."""
-    assert "A divider takes color (subtle, strong,\n  primary or danger)." in META_PROMPT
+    assert "A divider takes color (subtle, strong, primary or danger)." in _flat(META_PROMPT)

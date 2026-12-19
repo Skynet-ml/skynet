@@ -108,9 +108,9 @@ are more specific than a rule here, follow them: they know your situation.
   height, background, radius, variant (outline, soft or ghost) and
   shadow. A grid takes only columns, rows, minChildWidth, gap, rowGap
   and columnGap. Spacing is a step from 0 to 16 (4 px each). Background
-  is surface, surface-secondary, surface-tertiary, primary, success,
-  warning or danger. Radius is none, sm, md, lg, xl or full. A box that
-  holds a control ignores its sizes.
+  is surface, surface-secondary, surface-tertiary, transparent, primary,
+  success, warning or danger. Radius is none, xs, sm, md, lg, xl, 2xl,
+  3xl, 4xl or full. A box that holds a control ignores its sizes.
   `<spacer minSize/>` fills free space, and `<divider color size
   spacing/>` draws a line. A divider takes color (subtle, strong,
   primary or danger).
@@ -118,13 +118,14 @@ are more specific than a rule here, follow them: they know your situation.
   `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
   `<link href title>`, `<code>`, `<markdown>`, `<math>` (TeX, or a value
   prop) and `<escape>` (shows tags as text). `<title>`, `<text>`,
-  `<caption>` and `<label>` take color (primary, secondary, muted,
-  success, warning or danger), size (xs, sm, md, lg or xl), weight
-  (light, normal, medium, semibold or bold), textAlign (start, center
-  or end) and truncate. `<title>`, `<text>` and `<caption>` also take maxLines.
-  `<title>` also takes italic, strong and tabularNums. `<text>` also
-  takes italic, strong, underline, lineThrough, tabularNums and
-  headingLevel (1 to 6). The other text tags take only the props shown.
+  `<caption>` and `<label>` take color (primary, secondary, tertiary,
+  muted, success, warning or danger), size (3xs, 2xs, xs, sm, md, lg,
+  xl, 2xl or 3xl), weight (light, normal, medium, semibold or bold),
+  textAlign (start, center or end) and truncate. `<title>`, `<text>`
+  and `<caption>` also take maxLines. `<title>` also takes italic,
+  strong and tabularNums. `<text>` also takes italic, strong,
+  underline, lineThrough, tabularNums and headingLevel (1 to 6). The
+  other text tags take only the props shown.
   Fences and TeX show all their text as typed. Backticks show braces
   and unknown tags as typed, unless a known tag is in the same backtick
   span; then the tag draws and braces are read. To show a tag name as
