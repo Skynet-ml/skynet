@@ -11,14 +11,12 @@ import {
   CodeBuddy,
   Cohere,
   Crusoe,
-  Cursor,
   DeepInfra,
   DeepSeek,
   Devin,
   Fireworks,
   Friendli,
   Gemini,
-  GeminiCLI,
   GithubCopilot,
   Goose,
   IconAvatar,
@@ -183,15 +181,7 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
 
 // The Mac's own agent CLIs (SKY-1293) that have no company slug, and the ACP
 // registry agents, which reach here as `acp:<registry id>`.
-const HOST_AGENTS = new Set([
-  "antigravity",
-  "kiro",
-  "copilot",
-  "opencode",
-  "pi",
-  "muse",
-  "fx",
-]);
+const HOST_AGENTS = new Set(["antigravity", "kiro", "copilot", "opencode", "pi", "muse", "fx"]);
 
 /** The local agent id a slug names (`acp:` removed), or null for a model lab. */
 function agentId(slug: string): string | null {
@@ -203,23 +193,13 @@ function agentId(slug: string): string | null {
 function renderAgent(slug: string, size: number): React.ReactNode {
   switch (agentId(slug)) {
     case "antigravity":
-    case "antigravity-acp":
       return <Antigravity.Avatar size={size} {...THEME_BACKGROUND} />;
     case "opencode":
-    case "opencode-v2":
       return <OpenCode.Avatar size={size} {...THEME_TILE} />;
-    case "gemini":
-      return <GeminiCLI.Avatar size={size} {...THEME_BACKGROUND} />;
     case "kiro":
       return <Kiro.Avatar size={size} />;
     case "copilot":
-    case "github-copilot-cli":
       return <GithubCopilot.Avatar size={size} {...THEME_TILE} />;
-    // Claude Code and Codex show their company's mark, as their own CLIs do.
-    case "claude-acp":
-      return <Anthropic.Avatar size={size} {...THEME_TILE} />;
-    case "codex-acp":
-      return <OpenAI.Avatar size={size} {...THEME_TILE} />;
     case "amp-acp":
       return <Amp.Avatar size={size} {...THEME_BACKGROUND} />;
     case "cline":
@@ -228,8 +208,6 @@ function renderAgent(slug: string, size: number): React.ReactNode {
       return <CodeBuddy.Avatar size={size} />;
     case "cortex-code":
       return <Snowflake.Avatar size={size} />;
-    case "cursor":
-      return <Cursor.Avatar size={size} {...THEME_TILE} />;
     case "deepagents":
       return <LangChain.Avatar size={size} {...THEME_BACKGROUND} />;
     case "devin":
@@ -259,7 +237,6 @@ function renderAgent(slug: string, size: number): React.ReactNode {
     case "fx":
       return <Fx.Avatar size={size} />;
     case "pi":
-    case "pi-acp":
       return <Pi.Avatar size={size} />;
     case "muse":
     case "muse-code":

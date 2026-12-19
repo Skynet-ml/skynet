@@ -358,9 +358,10 @@ export function ComposerModelMenu({
   // A source with no suggested rows shows only All, never an empty Suggested tab.
   const hasTabs = sourceFeatured.length > 0 && sourceAvailable.length > sourceFeatured.length;
   const view = query || !hasTabs ? "all" : tab;
+  // With no tabs, the longer list shows, so a menu whose suggested list holds every model keeps its order.
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
-    : view === "all"
+    : view === "all" && (hasTabs || sourceAvailable.length > sourceFeatured.length)
       ? sourceAvailable
       : sourceFeatured;
   const sections = modelSections(visibleModels);
