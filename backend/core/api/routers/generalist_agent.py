@@ -95,6 +95,12 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.subagents import (
+    SubagentCatalog,
+    SubagentPickError,
+    SubagentRouting,
+    build_catalog,
+)
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
@@ -103,7 +109,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..model_catalog import ReasoningEffort, catalog_snapshot
+from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..suggest_model import hosted_suggest_model
@@ -2031,6 +2037,21 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
+def _subagent_catalog(model_config: ModelConfig) -> SubagentCatalog:
+    """Build the subagent catalogue of a chat turn.
+
+    Args:
+        model_config: The parent turn's model config.
+
+    Returns:
+        The catalogue of the chat's composer menu: the BYOK catalogue in the
+        Mac app, the hosted catalogue on the server.
+    """
+    entries = get_byok_catalog_cached().models if settings.local_mode else get_catalog_cached().models
+    effort = model_config.extra.get("reasoning_effort")
+    return build_catalog(entries, model_config.name, effort if isinstance(effort, str) else None)
+
+
 def _context_window(model_name: str) -> int:
     """Read a model's context window from the model catalog.
 
@@ -2554,6 +2575,36 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
         return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
+    async def _subagent_config(username: str, parent: ModelConfig, model: str, effort: str | None) -> ModelConfig:
+        """Route a subagent's checked pick the way the parent turn is routed.
+
+        Args:
+            username: The caller.
+            parent: The parent turn's model config.
+            model: The subagent's model, from the chat's catalogue.
+            effort: The subagent's effort, or ``None`` for the model's default.
+
+        Returns:
+            The subagent's model config, at the standard speed tier.
+
+        Raises:
+            SubagentPickError: When the model runs on a host CLI, when the
+                route refuses it, or when it bills under another source than
+                the parent: the turn meters all its calls under one source.
+        """
+        if is_host_cli_model(model):
+            # A host CLI runs outside the Pi bridge and its metering.
+            raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
+        try:
+            config = await _turn_model_config(username, model, effort, False)
+        except DomainError as error:
+            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
+        if metering_token_source(config) != metering_token_source(parent):
+            raise SubagentPickError(
+                f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
+            )
+        return config
+
     async def _save_compaction_safely(
         conversation_id: str,
         anchor_id: int | None,
@@ -2780,6 +2831,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
+            subagents = (
+                None
+                if cli_turn
+                else SubagentRouting(
+                    catalog=await asyncio.to_thread(_subagent_catalog, model_config),
+                    route=partial(_subagent_config, current_user.username, model_config),
+                )
+            )
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (
@@ -2989,6 +3048,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     else None
                 ),
                 cli_settings=cli_settings,
+                subagents=subagents,
             ):
                 yield event
 

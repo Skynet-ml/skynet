@@ -154,6 +154,7 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
+from .subagents import SubagentRouting, subagent_tool, tag_parent
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -5523,6 +5524,8 @@ async def _drive_generalist_agent(
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_model: str | None = None,
     cli_settings: CliTurnSettings | None = None,
+    subagents: SubagentRouting | None = None,
+    subagent_lm: Callable[[ModelConfig], Any] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5569,6 +5572,9 @@ async def _drive_generalist_agent(
         cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
             user's own coding CLI instead of Pi, and ``lm`` is unused.
         cli_settings: The composer's options and files for a host CLI turn, or ``None``.
+        subagents: The chat's subagent catalogue and model routing; ``None``
+            leaves the ``subagent`` tool out.
+        subagent_lm: Builds a subagent's metered LM from its routed config.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -5883,6 +5889,18 @@ async def _drive_generalist_agent(
                     approval_owner=approval_owner,
                 )
             )
+        if subagents is not None and subagent_lm is not None and screen is None and not cli_model:
+            dspy_tools.append(
+                subagent_tool(
+                    routing=subagents,
+                    tools=dspy_tools,
+                    build_lm=subagent_lm,
+                    emit=emit,
+                    outer_loop=outer_loop,
+                    binary=settings.pi_binary,
+                    exclude=frozenset({SHARE_PLAN_TOOL}),
+                )
+            )
         dspy_tools.append(plan_tool(emit))
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
@@ -6167,6 +6185,7 @@ async def run_generalist_agent(
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_settings: CliTurnSettings | None = None,
+    subagents: SubagentRouting | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6238,6 +6257,8 @@ async def run_generalist_agent(
             ``set_environment``, or ``None``.
         cli_settings: The composer's options and files for a host CLI turn;
             other turns ignore it.
+        subagents: The chat's subagent catalogue and model routing, or
+            ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -6264,8 +6285,23 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = partial(_emit_to_queue_threadsafe, loop, out_queue)
+    emit: Callable[[dict], None] = tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue))
     reply_language = _reply_language(locale)
+
+    def subagent_lm(config: ModelConfig) -> Any:
+        """Build a subagent's LM and meter it with the turn.
+
+        Args:
+            config: The subagent's routed model config.
+
+        Returns:
+            The LM.
+        """
+        child = build_turn_lm(config)
+        if usage_sink is not None:
+            usage_sink.append(child)
+        return child
+
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
     reviewer = (
@@ -6298,6 +6334,8 @@ async def run_generalist_agent(
             change_environment=change_environment,
             cli_model=cli_model,
             cli_settings=cli_settings,
+            subagents=subagents,
+            subagent_lm=subagent_lm,
         )
     )
     try:
