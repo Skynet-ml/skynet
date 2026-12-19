@@ -81,9 +81,7 @@ export function EditedFilesCard({
   );
   const header = (
     <>
-      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground">
-        <PlusMinus className="size-4.5" aria-hidden />
-      </span>
+      <PlusMinus className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="block truncate text-sm font-medium text-foreground">
           {single
