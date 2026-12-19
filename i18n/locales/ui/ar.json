@@ -932,6 +932,7 @@
   "agent.error.capacity": "النموذج مشغول الآن.",
   "agent.error.insufficient_funds": "رصيدك منخفض جدًا، أضف رصيدًا للمتابعة.",
   "agent.error.provider_quota": "نفد الرصيد في حساب مزوّد النموذج أو بلغ حد الإنفاق. تحقق من الحساب لدى مزوّد النموذج.",
+  "agent.error.model_tools_unsupported": "رفض مضيف النموذج طلب استدعاء الأدوات. إذا كان هذا النموذج لا يدعم استدعاء الأدوات، فاختر نموذجًا آخر. رسالة المضيف:",
   "agent.parallel.busy_indicator": "محادثة قيد التشغيل في الخلفية",
   "agent.parallel.queued": "في قائمة الانتظار…",
   "app.shell.search.button_aria": "البحث في كل شيء",

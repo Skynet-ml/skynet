@@ -932,6 +932,7 @@
   "agent.error.capacity": "Il modello è occupato al momento.",
   "agent.error.insufficient_funds": "Il tuo saldo è troppo basso, aggiungi fondi per continuare.",
   "agent.error.provider_quota": "L'account del fornitore del modello ha esaurito i crediti o ha raggiunto il limite di spesa. Controlla l'account presso il fornitore del modello.",
+  "agent.error.model_tools_unsupported": "L'host del modello ha rifiutato la richiesta di chiamata agli strumenti. Se questo modello non supporta le chiamate agli strumenti, scegli un altro modello. Messaggio dell'host:",
   "agent.parallel.busy_indicator": "Chat in esecuzione in background",
   "agent.parallel.queued": "In coda…",
   "app.shell.search.button_aria": "Cerca ovunque",

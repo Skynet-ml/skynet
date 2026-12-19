@@ -932,6 +932,7 @@
   "agent.error.capacity": "模型当前繁忙。",
   "agent.error.insufficient_funds": "你的余额不足，请充值后继续。",
   "agent.error.provider_quota": "模型提供商账户的额度已用完或已达到消费上限。请在模型提供商处检查账户。",
+  "agent.error.model_tools_unsupported": "模型的主机拒绝了工具调用请求。如果此模型不支持工具调用，请选择其他模型。主机消息：",
   "agent.parallel.busy_indicator": "对话正在后台运行",
   "agent.parallel.queued": "排队中…",
   "app.shell.search.button_aria": "全站搜索",

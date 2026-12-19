@@ -1279,7 +1279,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                         ? msg("agent.error.provider_quota")
                         : code === CAPACITY_ERROR_CODE
                         ? msg("agent.error.capacity")
-                        : message),
+                        : code === "model_tools_unsupported"
+                          ? // The host's own words name the real cause.
+                            `${msg("agent.error.model_tools_unsupported")} ${message}`
+                          : message),
                 errorCode: code ?? null,
                 capacityFailures:
                   code === CAPACITY_ERROR_CODE && !ranTools

@@ -166,6 +166,7 @@
   "agent.error.capacity": "המודל עמוס כרגע.",
   "agent.error.insufficient_funds": "היתרה שלכם נמוכה מדי, הוסיפו כסף כדי להמשיך.",
   "agent.error.provider_quota": "בחשבון אצל ספק המודל נגמר הקרדיט או שהוא הגיע למגבלת ההוצאה. בדקו את החשבון אצל ספק המודל.",
+  "agent.error.model_tools_unsupported": "ספק המודל דחה את בקשת הקריאה לכלים. אם המודל לא תומך בקריאה לכלים, בחרו מודל אחר. הודעת הספק:",
   "agent.model_menu.auto": "אוטומטי",
   "agent.model_menu.effort_default": "ברירת מחדל",
   "agent.model_menu.effort_default_hint": "רמת ברירת המחדל של המודל",

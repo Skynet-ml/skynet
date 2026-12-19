@@ -932,6 +932,7 @@
   "agent.error.capacity": "O modelo está ocupado no momento.",
   "agent.error.insufficient_funds": "O seu saldo é demasiado baixo, adicione fundos para continuar.",
   "agent.error.provider_quota": "A conta do fornecedor do modelo ficou sem créditos ou atingiu o limite de gastos. Verifique a conta junto do fornecedor do modelo.",
+  "agent.error.model_tools_unsupported": "O host do modelo recusou o pedido de chamada de ferramentas. Se este modelo não suportar chamadas de ferramentas, escolha outro modelo. Mensagem do host:",
   "agent.parallel.busy_indicator": "Conversa em segundo plano",
   "agent.parallel.queued": "Em fila…",
   "app.shell.search.button_aria": "Pesquisar tudo",

@@ -932,6 +932,7 @@
   "agent.error.capacity": "Model şu anda meşgul.",
   "agent.error.insufficient_funds": "Bakiyeniz çok düşük, devam etmek için bakiye ekleyin.",
   "agent.error.provider_quota": "Model sağlayıcı hesabının kredisi bitti veya harcama sınırına ulaştı. Hesabı model sağlayıcınızda kontrol edin.",
+  "agent.error.model_tools_unsupported": "Modelin sağlayıcısı araç çağrısı isteğini reddetti. Bu model araç çağrılarını desteklemiyorsa başka bir model seçin. Sağlayıcı mesajı:",
   "agent.parallel.busy_indicator": "Sohbet arka planda çalışıyor",
   "agent.parallel.queued": "Sırada…",
   "app.shell.search.button_aria": "Tümünü ara",

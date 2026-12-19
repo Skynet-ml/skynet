@@ -9,6 +9,7 @@ stops when every result in a step ends the run. The real-Pi check lives in
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import re
 import threading
@@ -27,7 +28,7 @@ from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Us
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents import pi_react
 from core.service_gateway.agents.agent_program import AgentProgram
-from core.service_gateway.agents.code import AgentStoppedError
+from core.service_gateway.agents.code import AgentStoppedError, _require_answer
 from core.service_gateway.agents.generalist import (
     ApprovalRegistry,
     WizardState,
@@ -1495,11 +1496,11 @@ class _RefusesToolsLM(_ScriptedLM):
         raise litellm.BadRequestError("tools is not supported for this model", model="byok", llm_provider="openai")
 
 
-async def test_host_that_refuses_tools_raises_a_clear_error() -> None:
-    """A host without tool support ends the turn with an error that tells the user to choose another model."""
+async def test_host_that_refuses_tools_raises_its_own_message() -> None:
+    """A host without tool support ends the turn with a tools error that keeps the host's words."""
     handlers, _ = _handlers(_RefusesToolsLM([]))
 
-    with pytest.raises(ModelToolsUnsupportedError, match="does not support tool calls"):
+    with pytest.raises(ModelToolsUnsupportedError, match="tools is not supported for this model"):
         async for _ in handlers.complete({"messages": [], "tools": []}):
             pass
 
@@ -1512,6 +1513,11 @@ async def test_host_that_refuses_tools_raises_a_clear_error() -> None:
         ("No endpoints found that support tool use", True),
         ("tool_choice is unavailable for this endpoint", True),
         ("Unknown parameter: 'tools'", True),
+        ('"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set', True),
+        ("Function calling is not enabled for this model", True),
+        ("Unrecognized request argument supplied: tools", True),
+        ("Unrecognized request argument supplied: parallel_tool_calls", True),
+        ("tools.0.function.parameters: invalid JSON schema", True),
         ("messages with role 'tool' must be a response to a preceding message with 'tool_calls'", False),
         ("Invalid tool_call_id: c1", False),
         ("temperature out of range", False),
@@ -1584,6 +1590,36 @@ async def test_empty_reply_before_the_limit_gets_a_forced_submit(monkeypatch: py
     assert handlers.reply == "forced"
     assert len(lm.requests) == 3
     assert lm.requests[2]["tool_choice"] == "auto"
+
+
+async def test_thinking_only_reply_before_the_limit_gets_a_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An inline ``<think>`` block is thinking, not a reply, so the turn still gets a forced submit (SKY-1330)."""
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), "<think>I am done.</think>", ("submit", {_REPLY: "forced"})])
+
+    handlers = await _program_turn(lm, monkeypatch)
+
+    assert handlers.reply == "forced"
+    assert len(lm.requests) == 3
+
+
+async def test_forced_submit_without_submit_leaves_no_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A forced submit that still calls nothing leaves no reply, so the turn fails with AgentStoppedError."""
+    lm = _ScriptedLM([("_lookup", {"name": "a"}), "", ""])
+
+    handlers = await _program_turn(lm, monkeypatch)
+
+    assert handlers.reply is None
+    assert not handlers._translator.text_reply.strip()
+    with pytest.raises(AgentStoppedError):
+        _require_answer(None, handlers._translator.text_reply)
+
+
+def test_tool_calling_lm_copy_does_not_recurse() -> None:
+    """A copy reads attributes before ``_lm`` exists, which must fail cleanly, not recurse."""
+    wrapped = copy.copy(pi_react._ToolCallingLM(_ScriptedLM([])))
+
+    assert wrapped.supports_function_calling is True
+    assert wrapped.model == "scripted"
 
 
 async def test_text_reply_before_the_limit_gets_no_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:

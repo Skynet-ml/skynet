@@ -118,3 +118,21 @@ async def test_native_route_streams_each_thinking_field_piece_by_piece(deltas: l
     relayed = await _deltas(_DeltaNativeLM(deltas))
 
     assert _thinking(relayed) == ["I ne", "ed a."]
+
+
+async def test_native_route_moves_inline_think_into_thinking() -> None:
+    """Pi has no ``<think>`` handling, so a leading inline block reaches it as thinking, not as the reply (SKY-1330)."""
+    relayed = await _deltas(
+        _DeltaNativeLM([Delta(content="<thi"), Delta(content="nk>I need a.</th"), Delta(content="ink>Answer")])
+    )
+
+    assert "".join(_thinking(relayed)) == "I need a."
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
+
+
+async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
+    """A reply with no ``<think>`` block reaches Pi as it came."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(content="Plain "), Delta(content="answer")]))
+
+    assert [delta.get("content") for delta in relayed] == ["Plain ", "answer"]
+    assert _thinking(relayed) == []

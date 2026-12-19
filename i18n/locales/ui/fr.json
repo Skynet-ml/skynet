@@ -932,6 +932,7 @@
   "agent.error.capacity": "Le modèle est occupé pour le moment.",
   "agent.error.insufficient_funds": "Votre solde est trop bas, ajoutez des fonds pour continuer.",
   "agent.error.provider_quota": "Le compte du fournisseur du modèle n'a plus de crédits ou a atteint sa limite de dépenses. Vérifiez le compte auprès de votre fournisseur de modèle.",
+  "agent.error.model_tools_unsupported": "L'hôte du modèle a refusé la requête d'appel d'outils. Si ce modèle ne prend pas en charge les appels d'outils, choisissez un autre modèle. Message de l'hôte :",
   "agent.parallel.busy_indicator": "Chat en cours en arrière-plan",
   "agent.parallel.queued": "En file d'attente…",
   "app.shell.search.button_aria": "Tout rechercher",

@@ -932,6 +932,7 @@
   "agent.error.capacity": "مدل در حال حاضر مشغول است.",
   "agent.error.insufficient_funds": "موجودی شما خیلی کم است، برای ادامه موجودی اضافه کنید.",
   "agent.error.provider_quota": "اعتبار حساب ارائه‌دهنده مدل تمام شده یا به سقف هزینه رسیده است. حساب را نزد ارائه‌دهنده مدل بررسی کنید.",
+  "agent.error.model_tools_unsupported": "میزبان مدل درخواست فراخوانی ابزار را رد کرد. اگر این مدل از فراخوانی ابزار پشتیبانی نمی‌کند، مدل دیگری انتخاب کنید. پیام میزبان:",
   "agent.parallel.busy_indicator": "گفتگو در پس‌زمینه در حال اجرا است",
   "agent.parallel.queued": "در صف…",
   "app.shell.search.button_aria": "جستجوی همه‌چیز",

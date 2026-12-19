@@ -396,6 +396,30 @@ def test_manual_compact_counts_tokens_as_the_context_meter_does(
     )
 
 
+def test_threshold_compaction_counts_tokens_as_the_context_meter_does(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The automatic run reports the kept turns after old tool results clear, as the next turn sends them."""
+    chat = _long_chat(16) + _tool_chat(12)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    full_history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "go on", "chat_history": chat, "wizard_state": {}, "trust_mode": "ask"},
+        headers=_auth(),
+    )
+
+    entry = dict(_events(resp.text))["compaction"]
+    assert entry["reason"] == "threshold"
+    kept = full_history[entry["summarized_turns"] :]
+    assert any(turn.get("tool_calls") for turn in chat[entry["summarized_turns"] :])
+    assert entry["tokens_after"] == compaction.context_tokens(
+        compaction.clear_tool_results(kept, "go on", _SUMMARY, 40_000), "go on", _SUMMARY
+    )
+    assert entry["tokens_after"] < entry["tokens_before"]
+
+
 def test_manual_compact_refuses_a_chat_with_nothing_to_summarize(compaction_env: dict[str, Any]) -> None:
     """One exchange has nothing older to fold, so no model call runs."""
     resp = compaction_env["client"].post(

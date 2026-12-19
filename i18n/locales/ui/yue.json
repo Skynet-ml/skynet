@@ -964,6 +964,7 @@
   "agent.error.capacity": "模型而家好繁忙。",
   "agent.error.insufficient_funds": "你嘅餘額太少，請充值再繼續。",
   "agent.error.provider_quota": "模型供應商帳戶嘅額度用晒，或者已經到咗消費上限。請去模型供應商度檢查帳戶。",
+  "agent.error.model_tools_unsupported": "模型嘅主機拒絕咗工具調用請求。如果呢個模型唔支援工具調用，請揀第二個模型。主機訊息：",
   "agent.model_menu.auto": "自動",
   "agent.model_menu.effort_default": "預設",
   "agent.model_menu.effort_default_hint": "模型嘅預設級別",

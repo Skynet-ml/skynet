@@ -55,7 +55,7 @@ from dspy.utils.exceptions import format_error_for_lm
 
 from ...billing.model_dispatch import mark_lm_prompt_cache
 from .agent_program import SUBMIT_TOOL, AgentProgram, AppendOnlyChatAdapter
-from .code import _extract_reasoning_token
+from .code import ModelToolsUnsupportedError, _extract_reasoning_token
 from .pi_bridge import (
     ARGS_PATCH_INTERVAL,
     STREAMED_CONTENT_TOOLS,
@@ -309,30 +309,129 @@ def _delta_chunk(delta: dict[str, Any], finish_reason: str | None = None) -> str
     )
 
 
-def _visible_thinking(chunk: Any) -> str:
+# Longest first: "<think>" is not a prefix of "<thinking>", but both share "<think".
+_THINK_TAGS = (("<thinking>", "</thinking>"), ("<think>", "</think>"))
+
+
+class _InlineThinking:
+    """Split a reply's leading ``<think>`` block from its content while it streams.
+
+    Some hosts (Fireworks and OpenRouter MiniMax, many OpenAI-compatible
+    BYOK endpoints) send the thinking inline in the content. LiteLLM strips
+    it only from a whole reply, so a streamed reply keeps it in the content.
+    Text that may be the start of a tag waits for the next chunk.
+    """
+
+    def __init__(self) -> None:
+        """Start before the reply's first character."""
+        self._state = "start"
+        self._pending = ""
+        self._close = ""
+
+    def feed(self, text: str) -> tuple[str, str]:
+        """Take one content piece and split it.
+
+        Args:
+            text: The next content piece.
+
+        Returns:
+            The thinking and the content that can go out now.
+        """
+        if self._state == "done":
+            return "", text
+        self._pending += text
+        if self._state == "start":
+            head = self._pending.lstrip()
+            tag = next(((open_, close) for open_, close in _THINK_TAGS if head.startswith(open_)), None)
+            if tag is None:
+                if any(open_.startswith(head) for open_, _ in _THINK_TAGS):
+                    return "", ""
+                self._state, content, self._pending = "done", self._pending, ""
+                return "", content
+            self._state, self._close, self._pending = "inside", tag[1], head[len(tag[0]) :]
+        end = self._pending.find(self._close)
+        if end >= 0:
+            thinking, content = self._pending[:end], self._pending[end + len(self._close) :].lstrip()
+            self._state, self._pending = "done", ""
+            return thinking, content
+        # Hold back a tail that may be the start of the closing tag.
+        keep = next(
+            (size for size in range(len(self._close) - 1, 0, -1) if self._pending.endswith(self._close[:size])), 0
+        )
+        thinking = self._pending[: len(self._pending) - keep]
+        self._pending = self._pending[len(thinking) :]
+        return thinking, ""
+
+    def flush(self) -> tuple[str, str]:
+        """Release the held text when the reply ends.
+
+        Returns:
+            The thinking and the content still held.
+        """
+        held, self._pending = self._pending, ""
+        if self._state == "inside":
+            return held, ""
+        return "", held
+
+
+def _split_inline_thinking(text: str) -> tuple[str, str]:
+    """Split a whole reply into its leading inline ``<think>`` block and its content.
+
+    A cache hit streams nothing, so its whole reply goes through the same
+    split as the live deltas. A reply cut off inside the block has no content.
+
+    Args:
+        text: The assembled reply.
+
+    Returns:
+        The thinking and the reply's content.
+    """
+    inline = _InlineThinking()
+    thinking, content = inline.feed(text)
+    more, rest = inline.flush()
+    return thinking + more, content + rest
+
+
+def _visible_thinking(chunk: Any, inline: _InlineThinking) -> str:
     """Serialize one native stream chunk so that Pi shows its thinking as it arrives.
 
     Pi shows only ``reasoning_content``, ``reasoning`` and
     ``reasoning_text`` as thinking. It keeps ``reasoning_details`` (MiniMax
     ``reasoning_split``, OpenRouter) as replay data only, so their text gets
-    a copy in ``reasoning_content``. Inline ``<think>`` stays in the content:
-    Pi already streams it, and the history keeps it for the next call.
+    a copy in ``reasoning_content``. Pi has no ``<think>`` handling, so a
+    leading inline block moves from the content to ``reasoning_content``.
+    Without that, the user sees the thinking as the reply, and a reply of
+    thinking only does not count as silent (SKY-1330).
 
     Args:
         chunk: A LiteLLM ``ModelResponseStream``.
+        inline: The reply's inline thinking splitter.
 
     Returns:
         The chunk as OpenAI JSON.
     """
     chunk_json = _chunk_json(chunk)
     choices = getattr(chunk, "choices", None) or []
-    if not choices or getattr(choices[0].delta, "reasoning_content", None):
+    if not choices:
         return chunk_json
-    thinking = _extract_reasoning_token(chunk)
-    if not thinking:
+    raw = getattr(choices[0].delta, "content", None) or ""
+    inline_thinking, content = inline.feed(raw)
+    if getattr(choices[0], "finish_reason", None):
+        held_thinking, held_content = inline.flush()
+        inline_thinking, content = inline_thinking + held_thinking, content + held_content
+    native = getattr(choices[0].delta, "reasoning_content", None) or ""
+    thinking = native or _extract_reasoning_token(chunk) or ""
+    thinking += inline_thinking
+    if thinking == native and content == raw:
         return chunk_json
     data = json.loads(chunk_json)
-    data["choices"][0].setdefault("delta", {})["reasoning_content"] = thinking
+    delta = data["choices"][0].setdefault("delta", {})
+    if content:
+        delta["content"] = content
+    else:
+        delta.pop("content", None)
+    if thinking:
+        delta["reasoning_content"] = thinking
     return json.dumps(data)
 
 
@@ -466,7 +565,7 @@ async def _tools_checked(stream: AsyncIterator[Any]) -> AsyncIterator[Any]:
             yield chunk
     except litellm.BadRequestError as error:
         if _tools_refused(error):
-            raise ModelToolsUnsupportedError(_TOOLS_UNSUPPORTED) from error
+            raise ModelToolsUnsupportedError(str(error)) from error
         raise
 
 
@@ -486,35 +585,33 @@ def stop_chunk() -> str:
     )
 
 
-class ModelToolsUnsupportedError(RuntimeError):
-    """The model's host refused the tool list that every Pi turn sends."""
-
-
-_TOOLS_UNSUPPORTED = "This model does not support tool calls, which the assistant needs. Choose another model."
-# Hosts word it as "tools is not supported", "does not support tools",
-# "tool use is unavailable", "unknown parameter: tools" and the like.
-_TOOLS_REFUSAL = re.compile(
-    r"\btool(?:s|_choice| use| calling| calls?)?\b[^.\n]{0,40}\b(?:not supported|unsupported|not available|unavailable|not allowed)"
-    r"|\b(?:support|supports)\b[^.\n]{0,20}\btool"
-    r"|\b(?:unknown|unrecognized|unexpected) (?:parameter|field|argument)s?\W+[^.\n]{0,10}\btool",
-    re.IGNORECASE,
-)
+# A host that cannot take tools says so in many ways: "tools is not
+# supported", "Function calling is not enabled", "Unrecognized request
+# argument supplied: tools", vLLM's "auto" tool choice needs
+# --enable-auto-tool-choice, or a rejected parallel_tool_calls. Every 400
+# that names tools or function calls counts. The chat shows the host's own
+# text after a hedged hint, so a 400 about something else on the tool list
+# still names its real cause.
+_TOOLS_MENTION = re.compile(r"tool|function.?call", re.IGNORECASE)
+# A broken tool message in the history names tools too, but any host
+# rejects it, so the hint would mislead.
+_TOOL_HISTORY_ERROR = re.compile(r"tool_call_id|role\W+tool\b|tool messages?\b", re.IGNORECASE)
 
 
 def _tools_refused(error: BaseException) -> bool:
-    """Tell whether an LM error is the host refusing the turn's tools.
+    """Tell whether an LM error is the host rejecting the turn's tool calls.
 
     Args:
         error: The error of one LM call.
 
     Returns:
-        True for a bad request that says tools are not supported, other than
-        a context overflow. A bad request about one tool message, such as a
-        broken history, keeps its own error.
+        True for a bad request that names tools or function calls, other
+        than a context overflow or a broken tool message in the history.
     """
     if not isinstance(error, litellm.BadRequestError) or isinstance(error, litellm.ContextWindowExceededError):
         return False
-    return bool(_TOOLS_REFUSAL.search(str(error)))
+    text = str(error)
+    return bool(_TOOLS_MENTION.search(text)) and not _TOOL_HISTORY_ERROR.search(text)
 
 
 class _ToolCallingLM:
@@ -544,7 +641,11 @@ class _ToolCallingLM:
         Returns:
             The wrapped LM's attribute.
         """
-        return getattr(self._lm, name)
+        # Read through __dict__: a copy or unpickle calls this before _lm is set.
+        lm = self.__dict__.get("_lm")
+        if lm is None:
+            raise AttributeError(name)
+        return getattr(lm, name)
 
 
 class ReactOnPi:
@@ -772,6 +873,7 @@ class ReactOnPi:
         streamed = False
         result: list[Any] = []
         stream = self._streamed_call(messages, self._call_kwargs(), result)
+        inline = _InlineThinking()
         async for chunk in _tools_checked(stream):
             streamed = True
             for choice in getattr(chunk, "choices", None) or []:
@@ -779,12 +881,19 @@ class ReactOnPi:
                     name = getattr(call_delta.function, "name", None) if call_delta.function else None
                     if name:
                         names[call_delta.index or 0] = name
-            chunk_json = _visible_thinking(chunk)
+            chunk_json = _visible_thinking(chunk, inline)
             async for piece in _paced(_submit_only(chunk_json, names) if self._forcing else chunk_json, names, budget):
                 yield piece
         (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
+            if isinstance(output, str):
+                output = {"text": output}
+            if isinstance(output, dict) and output.get("text"):
+                thinking, text = _split_inline_thinking(output["text"])
+                if thinking:
+                    joined = "\n".join(part for part in (output.get("reasoning_content"), thinking) if part)
+                    output = {**output, "text": text, "reasoning_content": joined}
             calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
             if self._forcing and isinstance(output, dict):
                 kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
@@ -824,7 +933,7 @@ class ReactOnPi:
             return
         except litellm.BadRequestError as error:
             if _tools_refused(error):
-                raise ModelToolsUnsupportedError(_TOOLS_UNSUPPORTED) from error
+                raise ModelToolsUnsupportedError(str(error)) from error
             raise
         output = outputs[0] if outputs else ""
         calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []

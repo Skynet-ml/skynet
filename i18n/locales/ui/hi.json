@@ -932,6 +932,7 @@
   "agent.error.capacity": "मॉडल अभी व्यस्त है।",
   "agent.error.insufficient_funds": "आपका बैलेंस बहुत कम है, जारी रखने के लिए पैसे जोड़ें।",
   "agent.error.provider_quota": "मॉडल प्रदाता खाते में क्रेडिट खत्म हो गया है या खर्च सीमा पूरी हो गई है। अपने मॉडल प्रदाता के पास खाता जांचें।",
+  "agent.error.model_tools_unsupported": "मॉडल के होस्ट ने टूल-कॉल अनुरोध अस्वीकार कर दिया। यदि यह मॉडल टूल कॉल का समर्थन नहीं करता, तो कोई दूसरा मॉडल चुनें। होस्ट का संदेश:",
   "agent.parallel.busy_indicator": "बैकग्राउंड में चैट चल रही है",
   "agent.parallel.queued": "कतार में है…",
   "app.shell.search.button_aria": "सब कुछ खोजें",

@@ -932,6 +932,7 @@
   "agent.error.capacity": "モデルは現在混み合っています。",
   "agent.error.insufficient_funds": "残高が不足しています。続けるには入金してください。",
   "agent.error.provider_quota": "モデルプロバイダーのアカウントのクレジットが不足しているか、利用上限に達しました。モデルプロバイダーでアカウントを確認してください。",
+  "agent.error.model_tools_unsupported": "モデルのホストがツール呼び出しのリクエストを拒否しました。このモデルがツール呼び出しに対応していない場合は、別のモデルを選んでください。ホストのメッセージ:",
   "agent.parallel.busy_indicator": "バックグラウンドでチャットを実行中",
   "agent.parallel.queued": "待機中…",
   "app.shell.search.button_aria": "全体を検索",

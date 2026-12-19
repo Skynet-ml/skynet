@@ -932,6 +932,7 @@
   "agent.error.capacity": "Das Modell ist gerade ausgelastet.",
   "agent.error.insufficient_funds": "Ihr Guthaben ist zu niedrig, laden Sie Guthaben auf.",
   "agent.error.provider_quota": "Das Konto beim Modellanbieter hat kein Guthaben mehr oder hat sein Ausgabenlimit erreicht. Prüfen Sie das Konto beim Modellanbieter.",
+  "agent.error.model_tools_unsupported": "Der Host des Modells hat die Anfrage mit Tool-Aufrufen abgelehnt. Wenn dieses Modell keine Tool-Aufrufe unterstützt, wählen Sie ein anderes Modell. Meldung des Hosts:",
   "agent.parallel.busy_indicator": "Chat läuft im Hintergrund",
   "agent.parallel.queued": "In Warteschlange…",
   "app.shell.search.button_aria": "Alles durchsuchen",
