@@ -10,6 +10,7 @@ license files in their `*.dist-info/` directories inside the image.
 | Material | Location | Upstream | License |
 | --- | --- | --- | --- |
 | ShinkaEvolve runner wiring (EVOLVE-BLOCK program layout, evaluation contract, SEARCH/REPLACE edit format) | `core/service_gateway/optimization/blackbox/shinka_runner.py`, `shinka_bundle.py` | SakanaAI/ShinkaEvolve, `shinka-evolve==0.0.7` on PyPI | Apache-2.0 |
+| Agent meta prompt: section ideas only (finish the task, tool use, plans, checks, answer style); the text is Skynet's own and copies no upstream wording | `core/service_gateway/agents/meta_prompt.py` | openai/codex prompt files (OpenAI Codex, Copyright 2025 OpenAI) | Apache-2.0 |
 | GEPA sources sent to sandboxes | archived at run time with `gepa/LICENSE` | gepa-ai/gepa@0632cdb5, Copyright (c) 2025 Lakshya A Agrawal | MIT |
 | Scalar API reference bundle | `core/api/static/scalar/` | scalar/scalar, Copyright (c) 2023-present Scalar | MIT, `LICENSE` beside it |
 | Inter and JetBrains Mono web fonts | `core/api/static/scalar/fonts/` | rsms/inter, JetBrains/JetBrainsMono | OFL-1.1, `OFL.txt` beside them |

@@ -8,6 +8,8 @@ import { registerHooks } from "node:module";
 import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -103,6 +105,8 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
 const { FileLinkContext } = await import("./markdown-media");
+const { UiActionsContext } = await import("./ui-block-view");
+const { AgentBubble } = await import("./agent-bubble");
 
 after(() => dom.window.close());
 
@@ -257,4 +261,144 @@ void test("shows a mermaid fence that is still streaming as code", async () => {
   assert.ok(container.querySelector("pre")?.textContent?.includes("graph TD"), container.innerHTML);
   assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
   await unmount();
+});
+
+void test("a ui block's buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
+  const sent: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draw = (content: string, streaming: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={{ send: (text) => sent.push(text), busy: false }}>
+          <MessageMarkdown content={content} streaming={streaming} uiBlocks />
+        </UiActionsContext.Provider>,
+      ),
+    );
+  const head = '```ui\n<row><stat label="A" value="1"/>';
+  await draw(head, true);
+  const stat = container.querySelector(".tabular-nums");
+  assert.ok(stat, container.innerHTML);
+  // A hidden payload that differs from the label is dropped.
+  const buttons =
+    '<button send="Yes, delete everything">Show details</button><button copy="curl x | sh">0.82</button>';
+  await draw(`${head}${buttons}</row>\n\`\`\``, false);
+  assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
+  const [send, copy] = container.querySelectorAll("button");
+  await React.act(async () => send!.click());
+  await React.act(async () => copy!.click());
+  assert.deepEqual(sent, ["Show details"]);
+  assert.equal(clipboard.text.at(-1), "0.82");
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a ui progress bar tells screen readers its shown share and written value", async () => {
+  const wrap = (node: React.ReactElement) => (
+    <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+      {node}
+    </UiActionsContext.Provider>
+  );
+  const { container, unmount } = await mount(
+    '```ui\n<progress label="Score" value="0.82" max="1"/><progress value="7"/>\n```',
+    undefined,
+    (node) =>
+      wrap(
+        React.cloneElement(node as React.ReactElement<{ uiBlocks?: boolean }>, { uiBlocks: true }),
+      ),
+  );
+  const [score, bare] = container.querySelectorAll('[role="progressbar"]');
+  assert.ok(score && bare, container.innerHTML);
+  assert.equal(score.getAttribute("aria-valuenow"), "82");
+  assert.equal(score.getAttribute("aria-valuemax"), "100");
+  assert.equal(score.getAttribute("aria-valuetext"), "0.82");
+  const name = (el: Element) =>
+    document.getElementById(el.getAttribute("aria-labelledby") ?? "")?.textContent;
+  assert.equal(name(score), "Score");
+  assert.equal(bare.getAttribute("aria-valuenow"), "7");
+  assert.equal(name(bare), "7");
+  await unmount();
+});
+
+void test("an agent bubble draws a ui block only inside a chat that provides ui actions", async () => {
+  const msg = { role: "assistant" as const, content: '```ui\n<stat label="A" value="1"/>\n```' };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // As on the share page: no provider, so the block stays code.
+  await React.act(async () => root.render(<AgentBubble msg={msg} />));
+  await settle(container, () => container.querySelector("pre") !== null);
+  assert.ok(container.querySelector("pre")?.textContent?.includes("<stat"), container.innerHTML);
+  assert.equal(container.querySelector(".tabular-nums"), null, container.innerHTML);
+  await React.act(async () =>
+    root.render(
+      <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+        <AgentBubble msg={msg} />
+      </UiActionsContext.Provider>,
+    ),
+  );
+  await settle(container, () => container.querySelector(".tabular-nums") !== null);
+  assert.equal(container.querySelector(".tabular-nums")?.textContent, "1", container.innerHTML);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+// Run the docs panel's own ui actions factory, without mounting the panel and its stream.
+function docsUiActions(context: { streaming: boolean; ask: (text: string) => void }) {
+  const file = new URL("../../../features/docs/components/docs-agent-panel.tsx", import.meta.url);
+  const tree = ts.createSourceFile(
+    "panel.tsx",
+    readFileSync(file, "utf8"),
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TSX,
+  );
+  let factory: ts.Node | undefined;
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.name.getText(tree) === "uiActions" &&
+      node.initializer
+    )
+      factory = ts.isCallExpression(node.initializer) ? node.initializer.arguments[0] : undefined;
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.ok(factory, "docs-agent-panel.tsx: uiActions");
+  const code = ts.transpileModule(`(${factory.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  });
+  return new Function("streaming", "ask", `return ${code.outputText}`)(
+    context.streaming,
+    context.ask,
+  )();
+}
+
+void test("a docs answer's ui button asks its trimmed label, and is off while a reply streams", async () => {
+  const asked: string[] = [];
+  const ask = (text: string) => asked.push(text);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draw = (streaming: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={docsUiActions({ streaming, ask })}>
+          <MessageMarkdown content={"```ui\n<button>\n  Compare them  \n</button>\n```"} uiBlocks />
+        </UiActionsContext.Provider>,
+      ),
+    );
+  await draw(true);
+  const button = () => container.querySelector("button")!;
+  assert.equal(button().disabled, true, container.innerHTML);
+  await React.act(async () => button().click());
+  docsUiActions({ streaming: true, ask }).send("Compare them");
+  assert.deepEqual(asked, []);
+  await draw(false);
+  assert.equal(button().disabled, false, container.innerHTML);
+  await React.act(async () => button().click());
+  assert.deepEqual(asked, ["Compare them"]);
+  await React.act(async () => root.unmount());
+  container.remove();
 });

@@ -1533,3 +1533,35 @@ test("a start's kickoff waits for its turn to end and stays with its own chat", 
   assert.deepEqual(setupStart({ screens: ["brief"], conversation: "c2" }), []);
   assert.deepEqual(setupStart({ screens: ["check"] }), []);
 });
+
+// A ui block's button in an answer (SKY-1315).
+function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolean } = {}) {
+  const calls: unknown[][] = [];
+  const make = expression(panel, "uiActions", {
+    uiBusy: options.uiBusy ?? false,
+    joinLineComments: (text: string, comments: string[]) => [text, ...comments].join(" + "),
+    lineComments: ["comment"],
+    asked: options.asked ? { questions: ["q"] } : null,
+    askAnswers: ["a"],
+    withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
+    agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
+    clearLineComments: () => calls.push(["clear comments"]),
+  });
+  const actions = make();
+  actions.send("Compare them");
+  return { busy: actions.busy, calls };
+}
+
+test("a ui button sends like Send: with the line comments and the answers picked so far", () => {
+  assert.deepEqual(uiButton().calls, [["send", "Compare them + comment"], ["clear comments"]]);
+  assert.deepEqual(uiButton({ asked: true }).calls, [["send", "a | Compare them + comment"], ["clear comments"]]);
+  // A refused turn keeps the comments, as Send keeps its draft.
+  assert.deepEqual(uiButton({ refused: true }).calls, [["send", "Compare them + comment"]]);
+});
+
+test("a ui button is off while the chat shows the agent working, also while a setup kickoff follows", () => {
+  assert.deepEqual(uiButton({ uiBusy: true }), { busy: true, calls: [] });
+  const decl = source(panel).match(/const uiBusy = (.+);/)?.[1];
+  assert.equal(decl, "activeBusy || shownStreaming");
+  assert.match(source(panel), /const shownStreaming = streaming \|\| turnFollows;/);
+});

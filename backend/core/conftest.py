@@ -21,6 +21,7 @@ import pytest
 from core.api import interview_model
 from core.billing import mcp_oauth_client, openrouter_prices
 from core.config import app_env
+from core.local import cli_token_pricing
 
 _DURATION_FILE = Path(__file__).with_name("test_durations.json")
 # xdist reports reach the controller, so only it may write the shared artifacts.
@@ -173,6 +174,8 @@ def _offline_openrouter_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     openrouter_prices.reset()
     monkeypatch.setattr(openrouter_prices, "fetch_enabled", False)
+    cli_token_pricing.reset()
+    monkeypatch.setattr(cli_token_pricing, "fetch_enabled", False)
 
 
 @pytest.fixture(autouse=True)
