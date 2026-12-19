@@ -142,8 +142,10 @@ export function TurnActivity({
   // maps that row to the segments it holds, so the open state, kept by turn
   // and segment, follows the row the reader opened. As in Codex, a turn lays
   // out the same while it runs and after it ends, so nothing moves at the end.
-  const layOut = (rows: Row[], list: Step[]) => {
+  // Only the row that just finished stays apart while it folds shut.
+  const layOut = (rows: Row[], list: Step[], turn: number) => {
     const laidOut = interleaveThinking(rows, shown(list));
+    const apart = (segment: Row) => `${turn}:${segment.order}` === settling;
     const joined = new Map<number, number[]>();
     let group: number[] | null = null;
     for (const piece of laidOut) {
@@ -151,36 +153,57 @@ export function TurnActivity({
         group = null;
         continue;
       }
-      if (!group) {
+      const alone = apart(piece.segment);
+      if (!group || alone) {
         group = [];
         joined.set(piece.segment.order, group);
       }
       group.push(piece.segment.order);
+      if (alone) group = null;
     }
     const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
     return {
-      pieces: joinExploration(mergeAdjacentThinking(laidOut), explore),
+      pieces: joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
       joined,
     };
   };
   // The segments that streamed live in this turn, by turn index.
   const [wasLive, setWasLive] = React.useState<ReadonlySet<string>>(() => new Set());
   const lastKey = `${earlier.length}:${thinking.length - 1}`;
-  // A message_reset empties a live segment; its row stays and folds shut.
+  // When Pi restarts a thinking block, appendReasoning's ``replace`` empties
+  // the live segment; its row stays and folds shut.
   const liveRow = liveThinking(thinking, wasLive.has(lastKey));
   if (liveRow && !wasLive.has(lastKey)) setWasLive(new Set(wasLive).add(lastKey));
+  // The row that just stopped being live keeps its own node until its close
+  // motion ends. Joined at once, it would vanish with no fold, or drop a row
+  // the reader opened into a closed group.
+  const liveKey = liveRow ? lastKey : null;
+  const [lastLive, setLastLive] = React.useState<string | null>(null);
+  const [settling, setSettling] = React.useState<string | null>(null);
+  if (liveKey !== lastLive) {
+    setLastLive(liveKey);
+    if (lastLive !== null) setSettling(lastLive);
+  }
+  React.useEffect(() => {
+    if (settling === null) return;
+    const id = setTimeout(() => setSettling(null), ROW_CLOSE_MS);
+    return () => clearTimeout(id);
+  }, [settling]);
   const thinkingRows = finishedThinking(thinking);
-  const current = layOut(thinkingRows, steps);
+  const current = layOut(thinkingRows, steps, earlier.length);
   // The live row goes last, where the stretch ends: it keeps its node (and
   // its fold motion) when it finishes and the next tool lands after it.
   const pieces = liveRow
     ? [...current.pieces, { kind: "thinking" as const, segment: liveRow }]
     : current.pieces;
-  const earlierLaidOut = earlier.map((t) => layOut(finishedThinking(t.thinking), t.steps));
+  const earlierLaidOut = earlier.map((t, i) => layOut(finishedThinking(t.thinking), t.steps, i));
   // The reader's open or closed choice per row, by turn and segment. A steer
   // moves this turn into ``earlier`` under the same index, so an opened row
   // stays open there and the new turn's rows start folded.
   const [openRows, setOpenRows] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  // The groups that took in a row the reader opened, by turn and first call.
+  // Such a group opens too, and stays open until the reader closes it.
+  const [openedGroups, setOpenedGroups] = React.useState<ReadonlySet<string>>(() => new Set());
   // Every call counts, also a dropped card, so the header does not leave
   // and come back when a running write ends with nothing to show. A thinking
   // row counts only once the turn ends: a live segment can reopen (ReActV2's
@@ -211,10 +234,17 @@ export function TurnActivity({
     const kinds = group.map(({ call }) => stepKind?.(call) ?? "tool");
     const explore = kinds.every(isExplore);
     const running = group.findLast(({ call }) => call.status === "running")?.call;
+    const groupKey = `${turn}:${group[0]?.call.id}`;
+    const opened =
+      openedGroups.has(groupKey) ||
+      inner.some((t) => choiceFor(rowKeys(t.segment, turn, joined)) === true);
+    if (opened && !openedGroups.has(groupKey)) setOpenedGroups(new Set(openedGroups).add(groupKey));
     return (
       <ActivityGroup
         key={`steps-${group[0]?.call.id}`}
-        autoOpen={false}
+        // With both set and no click yet, the group stands open.
+        autoOpen={opened}
+        stayOpen={opened}
         activeLabel={
           explore
             ? msg("shared.agent.exploring")
@@ -507,6 +537,10 @@ function exploredTitle(kinds: readonly ActivityKind[]): string {
     items: new Intl.ListFormat(getActiveIntlLocale(), { style: "short", type: "unit" }).format(parts),
   });
 }
+
+// Reveal's disclosure close (its OPEN_S): how long a finished row takes to
+// fold shut before it joins the row or group around it.
+const ROW_CLOSE_MS = 300;
 
 // Most wizard tools answer in tens of ms; swapping the "Thinking" line out
 // for each of them made it blink and the turn jump.

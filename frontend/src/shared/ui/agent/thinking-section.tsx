@@ -48,8 +48,9 @@ interface ThinkingSectionProps {
 // As in Codex, the row reads "Thinking" while the model reasons and only
 // "Thought for Ns" after. The summary stays off the row. While the model
 // thinks, the row stands open on one line, the newest heading of its
-// reasoning or else its newest line, and closes by itself when the stretch ends; after that the full text opens
-// only on request. A click by the reader wins over both (SKY-1338).
+// reasoning or else its newest line, and closes by itself when the stretch
+// ends; after that the full text opens only on request. A click by the
+// reader wins over both (SKY-1338).
 export function ThinkingSection({ thinking, compact = false, open: openProp, onOpenChange }: ThinkingSectionProps) {
   const { reasoning, startedAt, endedAt, streaming } = thinking;
   const isThinking = streaming && !endedAt && Boolean(startedAt);
@@ -279,26 +280,8 @@ export function rtlText(line: string): boolean {
  *   That heading or line as plain text; empty when no line has text.
  */
 export function liveLine(text: string): string {
-  let heading = "";
-  let fenced = false;
-  let inParagraph = false;
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (/^(```|~~~)/.test(line)) {
-      fenced = !fenced;
-      inParagraph = false;
-      continue;
-    }
-    if (fenced) continue;
-    if (!line) {
-      inParagraph = false;
-      continue;
-    }
-    const bold = !inParagraph && /^\*\*[^*]+\*\*$/.test(line);
-    if (/^#{1,6}\s/.test(line) || bold) heading = plainLine(line) || heading;
-    inParagraph = !/^#{1,6}\s/.test(line);
-  }
-  return heading || lastLine(text);
+  const { heading, last } = scanLines(text);
+  return heading || last;
 }
 
 /**
@@ -309,40 +292,75 @@ export function liveLine(text: string): string {
  *
  * Returns:
  *   That line, trimmed and without markdown markup (fences, headings, list
- *   and quote markers, "**" bold, code ticks); empty when there is none.
+ *   and quote markers, "**" bold, code ticks); inside an open code fence, the
+ *   raw line. Empty when there is none.
  */
 export function lastLine(text: string): string {
-  let end = text.length;
-  while (end > 0) {
-    const start = text.lastIndexOf("\n", end - 1) + 1;
-    const line = plainLine(text.slice(start, end));
-    if (line) return line;
-    end = start - 1;
-  }
-  return "";
+  return scanLines(text).last;
 }
 
 /**
- * One line of markdown as plain text.
+ * Walk the reasoning's lines once, tracking code fences and paragraphs.
+ *
+ * Args:
+ *   text: The reasoning so far.
+ *
+ * Returns:
+ *   The newest heading outside code fences and the newest line with text,
+ *   both as plain text; each empty when there is none.
+ */
+function scanLines(text: string): { heading: string; last: string } {
+  let heading = "";
+  let last = "";
+  let fenced = false;
+  let inParagraph = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (/^(```|~~~)/.test(line)) {
+      fenced = !fenced;
+      inParagraph = false;
+      continue;
+    }
+    if (fenced) {
+      // Code is not markdown: "- x" or "**kwargs" there are code, kept as is.
+      last = line || last;
+      continue;
+    }
+    if (!line) {
+      inParagraph = false;
+      continue;
+    }
+    const plain = plainLine(line);
+    last = plain || last;
+    const atx = /^#{1,6}\s/.test(line);
+    if (atx || (!inParagraph && BOLD_LINE.test(line))) heading = plain || heading;
+    inParagraph = !atx;
+  }
+  return { heading, last };
+}
+
+// A line that is only bold, as a model writes a heading: "**Reading files**".
+const BOLD_LINE = /^\*\*[^*]+\*\*$/;
+
+/**
+ * One line of markdown, outside a code fence, as plain text.
  *
  * Args:
  *   line: The raw line.
  *
  * Returns:
- *   The line without its markup, trimmed; empty for a code fence, a rule
- *   ("---") or a lone marker ("-", "**").
+ *   The line without its markup, trimmed; empty for a rule ("---") or a lone
+ *   marker ("-", "**"). A heading keeps a leading number, so "## 1. Setup"
+ *   and "**1. Setup**" both read "1. Setup".
  */
 function plainLine(line: string): string {
   const text = line.trim();
-  if (/^(```|~~~)/.test(text)) return "";
-  const plain = text
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^>\s*/, "")
-    // A marker with no text yet ("2." as it streams) leaves nothing; "2.5" keeps its digits.
-    .replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, "")
-    // Not "__": it is also part of names such as __init__.py.
-    .replace(/\*\*|`/g, "")
-    .trim();
+  const heading = /^#{1,6}\s/.test(text) || BOLD_LINE.test(text);
+  let plain = text.replace(/^#{1,6}\s+/, "").replace(/^>\s*/, "");
+  // A marker with no text yet ("2." as it streams) leaves nothing; "2.5" keeps its digits.
+  if (!heading) plain = plain.replace(/^(?:[-*+]|\d+[.)])(?:\s+|$)/, "");
+  // Not "__": it is also part of names such as __init__.py.
+  plain = plain.replace(/\*\*|`/g, "").trim();
   return /^[-*_+=#>\s]*$/.test(plain) ? "" : plain;
 }
 
@@ -354,12 +372,15 @@ function plainLine(line: string): string {
  *
  * Returns:
  *   The line itself when short; otherwise "…" and its newest characters,
- *   never half of a surrogate pair.
+ *   never half of a surrogate pair, a lone combining mark or a lone ZWJ.
  */
 export function liveTail(line: string): string {
   if (line.length <= LIVE_TAIL_CHARS) return line;
   let tail = line.slice(-LIVE_TAIL_CHARS);
   if (/^[\uDC00-\uDFFF]/.test(tail)) tail = tail.slice(1);
+  // A cut can start inside a cluster: a Hebrew point or a joined emoji's
+  // ZWJ would then show on its own.
+  tail = tail.replace(/^[\p{M}\u200D]+/u, "");
   return `…${tail.trimStart()}`;
 }
 

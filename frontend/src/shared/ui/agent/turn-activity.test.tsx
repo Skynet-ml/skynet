@@ -24,6 +24,10 @@ Object.assign(globalThis, {
   Node: dom.window.Node,
   // The row's "Thinking" label pops out for "Thought for" and measures itself.
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  // Motion picks its frame clock when it loads; without this, an animation
+  // that skipAnimations does not end would never end.
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 after(() => dom.window.close());
@@ -36,7 +40,7 @@ Object.assign(dom.window, {
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 // Animations finish at once, so a panel that would collapse reads as height 0 at once.
-const { MotionGlobalConfig } = await import("motion/react");
+const { MotionGlobalConfig, initPrefersReducedMotion, prefersReducedMotion } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
 const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
 const { growTransition, ThinkingSection, lastLine, liveLine, liveTail, rtlText } = await import("./thinking-section");
@@ -1121,6 +1125,28 @@ void it("shows the newest heading as the live line, as Codex does", () => {
   assert.equal(liveLine(""), "");
 });
 
+void it("keeps a line inside an open code fence as it is", () => {
+  assert.equal(lastLine("```py\n- item = 1"), "- item = 1");
+  assert.equal(lastLine("```py\ndef f(**kwargs):"), "def f(**kwargs):");
+  assert.equal(lastLine("```\ncode\n```\n- done"), "done", "after the fence closes, markdown again");
+});
+
+void it("shows a numbered heading the same way, ATX or bold", () => {
+  assert.equal(lastLine("## 1. Setup"), "1. Setup");
+  assert.equal(lastLine("**1. Setup**"), "1. Setup");
+  assert.equal(liveLine("Intro.\n\n**1. Setup**\nRun it."), liveLine("Intro.\n\n## 1. Setup\nRun it."));
+  assert.equal(lastLine("1. Setup"), "Setup", "a list item still loses its marker");
+});
+
+void it("never starts a cut live line with a lone combining mark or ZWJ", () => {
+  // A Hebrew letter with a point (qamats), from code points; the cut lands on a point.
+  const pointed = `${String.fromCharCode(0x5e9, 0x5b8).repeat(100)}.`;
+  const tail = liveTail(pointed);
+  assert.equal(tail.charAt(1), String.fromCharCode(0x5e9), "the tail starts at a letter");
+  const joined = liveTail(`${"a\u200D".repeat(100)}.`);
+  assert.equal(joined.charAt(1), "a", "the tail does not start with a ZWJ");
+});
+
 void it("cuts a long live line between characters, never inside a surrogate pair", () => {
   const tail = liveTail(`${"😀".repeat(100)}a`);
   assert.ok(tail.startsWith("…"), tail);
@@ -1222,7 +1248,7 @@ void it("keeps dunder names in the live line", () => {
   assert.equal(lastLine("Run __main__ now, **then** `test`"), "Run __main__ now, then test");
 });
 
-void it("keeps the live row and folds it shut when a reset empties its segment", async () => {
+void it("keeps the live row and folds it shut when Pi restarts its thinking block and empties it", async () => {
   const { host, render, unmount } = liveTurn();
   try {
     await render({ thinking: [live("Plan it.")] });
@@ -1265,6 +1291,9 @@ void it("announces Thinking once to a screen reader while the live row shows", a
   }
 });
 
+/** Waits out a finished row's close motion, after which it joins its neighbors. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 350)));
+
 /** The exploration groups ("Exploring" while live, "Explored" after). */
 function exploreGroups(host: HTMLElement): Element[] {
   return [...host.querySelectorAll("button[aria-expanded]")].filter((b) => /xplor/.test(b.textContent ?? ""));
@@ -1280,13 +1309,18 @@ void it("keeps a finished row between two reads inside one run while the turn ru
     const readA = { call: call("read-a"), isRetry: false, index: 0 };
     await render({ thinking: [live("Now read B.", 1)], steps: [readA], stepKind: kind });
     assert.equal(liveRows(host).length, 1, host.innerHTML);
+    const row = liveRows(host)[0];
     const readB = { call: call("read-b", "running"), isRetry: false, index: 1 };
     await render({
       thinking: [segment("Now read B.", 1, { streaming: true })],
       steps: [readA, readB],
       stepKind: kind,
     });
+    assert.ok(thoughtRows(host)[0] === row, "the row keeps its node while it folds shut");
+    assert.equal(row!.getAttribute("aria-expanded"), "false");
+    await settle();
     assert.equal(exploreGroups(host).length, 1, `one run while the turn runs: ${host.innerHTML}`);
+    assert.equal(exploreGroups(host)[0]!.getAttribute("aria-expanded"), "false", "a row nobody opened joins a closed group");
     await render({
       thinking: [segment("Now read B.", 1)],
       steps: [readA, { ...readB, call: call("read-b") }],
@@ -1319,6 +1353,9 @@ void it("joins a finished row to the row before it while the turn runs, as after
       steps: [ask, edit],
       renderStep,
     });
+    assert.equal(thoughtRows(host).length, 2, "apart while it folds shut");
+    assert.ok(thoughtRows(host)[1] === row, "the row keeps its node while it folds shut");
+    await settle();
     const rows = thoughtRows(host);
     assert.equal(rows.length, 1, `the rows join while the turn runs: ${host.innerHTML}`);
     assert.equal(rows[0]!.getAttribute("aria-expanded"), "true", "the reader's open choice holds");
@@ -1394,5 +1431,98 @@ void it("opens a standalone row while it streams and closes it when it ends", as
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+void it("opens the exploration group that takes in a row the reader opened", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const kind = (c: Call) => (c.id.startsWith("read") ? "read" : "edit");
+    const readA = { call: call("read-a"), isRetry: false, index: 0 };
+    await render({ thinking: [live("Now read B.", 1)], steps: [readA], stepKind: kind });
+    const row = liveRows(host)[0] as HTMLButtonElement;
+    await act(async () => row.click());
+    await act(async () => row.click());
+    const readB = { call: call("read-b", "running"), isRetry: false, index: 1 };
+    await render({
+      thinking: [segment("Now read B.", 1, { streaming: true })],
+      steps: [readA, readB],
+      stepKind: kind,
+    });
+    await settle();
+    const groups = exploreGroups(host);
+    assert.equal(groups.length, 1, host.innerHTML);
+    assert.equal(groups[0]!.getAttribute("aria-expanded"), "true", "the group opens for the open row");
+    assert.equal(thoughtRows(host)[0]?.getAttribute("aria-expanded"), "true", "the row stays open inside it");
+    await act(async () => (thoughtRows(host)[0] as HTMLButtonElement).click());
+    assert.equal(exploreGroups(host)[0]!.getAttribute("aria-expanded"), "true", "closing the row leaves the group open");
+  } finally {
+    await unmount();
+  }
+});
+
+// A reply taken back reopens the segment (reopenThinking): the same row goes
+// live again and stands open.
+void it("reopens a finished row as the same live, open row when its reply is taken back", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    // A step before it gives the turn its header, so the closed row stays in view.
+    const steps = [{ call: call("edit-a"), isRetry: false, index: 0 }];
+    await render({ thinking: [live("Plan it.", 1)], steps });
+    const row = liveRows(host)[0];
+    assert.ok(row, host.innerHTML);
+    await render({ thinking: [segment("Plan it.", 1, { streaming: true })], steps });
+    assert.ok(thoughtRows(host)[0] === row, "it closes as a Thought row");
+    assert.equal(row!.getAttribute("aria-expanded"), "false");
+    await render({ thinking: [live("Plan it.\nMore.", 1)], steps });
+    assert.ok(liveRows(host)[0] === row, "the same row, by the same key");
+    assert.equal(row!.getAttribute("aria-expanded"), "true", "it stands open again");
+    assert.equal(host.querySelector("[data-live-reasoning]")?.textContent, "More.");
+  } finally {
+    await unmount();
+  }
+});
+
+// Headerless, the root hides itself once no row button is left, so the
+// answer's gap does not double; with the thinking line, it shows.
+void it("hides a headerless turn's root unless a row button is in it", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const root = () => host.firstElementChild!;
+    const hiding = ["hidden", "flex-col", "has-[button]:flex"];
+    await render({ thinking: [live("One.")] });
+    for (const c of hiding) assert.ok(root().classList.contains(c), `with a live row, ${c}: ${root().className}`);
+    await render({ thinking: [segment("One.", 0, { streaming: true }), live("", 0)] });
+    assert.ok(!root().classList.contains("hidden"), `the thinking line shows: ${root().className}`);
+    assert.ok(root().classList.contains("flex"), root().className);
+    await render({ thinking: [segment("One.", 0, { streaming: true })], answering: true });
+    for (const c of hiding) assert.ok(root().classList.contains(c), `with no live row, ${c}: ${root().className}`);
+  } finally {
+    await unmount();
+  }
+});
+
+// The other tests skip motion, so a panel shuts at once. Here the motion runs,
+// so the closed panel must stay in the DOM for its exit before it unmounts.
+void it("runs the Reveal exit when the live row closes by itself", async () => {
+  const { host, render, unmount } = liveTurn();
+  // The jsdom stub asks for reduced motion, which makes the exit instant.
+  initPrefersReducedMotion();
+  const reduced = prefersReducedMotion.current;
+  prefersReducedMotion.current = false;
+  MotionGlobalConfig.skipAnimations = false;
+  try {
+    await render({ thinking: [live("Check it.")] });
+    const edit = { call: call("edit-a", "running"), isRetry: false, index: 0 };
+    await render({ thinking: [segment("Check it.", 0, { streaming: true })], steps: [edit] });
+    assert.equal(thoughtRows(host)[0]?.getAttribute("aria-expanded"), "false", host.innerHTML);
+    assert.ok(host.querySelector("[data-live-reasoning]"), "the line stays while the exit runs");
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
+    // assert.ok, not assert.equal: a failed equal on DOM nodes builds a diff that never ends.
+    assert.ok(host.querySelector("[data-live-reasoning]") === null, "the exit ends and the panel unmounts");
+  } finally {
+    MotionGlobalConfig.skipAnimations = true;
+    prefersReducedMotion.current = reduced;
+    await unmount();
   }
 });

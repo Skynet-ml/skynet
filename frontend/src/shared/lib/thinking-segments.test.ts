@@ -309,3 +309,21 @@ test("a finished row of a live turn joins the row before it and an exploration r
     { kind: "steps", steps: ["read-a", "read-b"], thinking: [{ before: 1, segment: second }] },
   ]);
 });
+
+// SKY-1338: a row that just finished keeps its own node while it folds shut.
+test("a row kept apart joins neither the row before it nor an exploration run", () => {
+  const first = { reasoning: "First.", startedAt: 1000, endedAt: 2000 };
+  const second = { reasoning: "Second.", startedAt: 3000, endedAt: 4000 };
+  const apart = (s: typeof first) => s === second;
+  const rows = [
+    { kind: "thinking" as const, segment: first },
+    { kind: "thinking" as const, segment: second },
+  ];
+  assert.deepEqual(mergeAdjacentThinking<typeof first, never>(rows, apart), rows);
+  const pieces = [
+    { kind: "steps" as const, steps: ["read-a"] },
+    { kind: "thinking" as const, segment: second },
+    { kind: "steps" as const, steps: ["read-b"] },
+  ];
+  assert.deepEqual(joinExploration(pieces, () => true, apart), pieces);
+});
