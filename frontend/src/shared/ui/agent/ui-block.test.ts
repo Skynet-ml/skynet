@@ -53,7 +53,7 @@ void describe("parseUiBlock", () => {
 
   void it("never throws on any prefix of a block", () => {
     const block =
-      '<stack><text tone="muted">Pick one</text><table><tr><th>A</th><td>1 &amp; 2</td></tr></table><button send="Use A">A</button></stack>';
+      '<stack><text tone="muted">Pick one</text><table><tr><th>A</th><td>1 &amp; 2</td></tr></table><button>Use A</button></stack>';
     for (let i = 0; i <= block.length; i++) {
       assert.doesNotThrow(() => parseUiBlock(block.slice(0, i), true));
       assert.doesNotThrow(() => parseUiBlock(block.slice(0, i), false));
@@ -85,9 +85,15 @@ void describe("parseUiBlock", () => {
 
   void it("drops event handlers, styles and links from allowed tags", () => {
     const nodes = parseUiBlock(
-      '<button send="hi" onclick="alert(1)" href="javascript:alert(1)" style="x" ONMOUSEOVER="y">Go</button>',
+      '<button copy onclick="alert(1)" href="javascript:alert(1)" style="x" ONMOUSEOVER="y">Go</button>',
     );
-    assert.deepEqual(el(nodes[0]).attrs, { send: "hi" });
+    assert.deepEqual(el(nodes[0]).attrs, { copy: "true" });
+  });
+
+  void it("drops a button's send payload, so a button only carries its visible label", () => {
+    const nodes = parseUiBlock('<button send="Yes, delete everything">Show details</button>');
+    assert.deepEqual(el(nodes[0]).attrs, {});
+    assert.equal(uiText(el(nodes[0])), "Show details");
   });
 
   void it("decodes entities only into text, never into tags", () => {

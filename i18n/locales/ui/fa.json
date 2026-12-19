@@ -2973,7 +2973,6 @@
   "shared.agent.show_source": "نمایش کد منبع",
   "shared.agent.show_preview": "نمایش پیش‌نمایش",
   "shared.agent.copy_table": "کپی جدول",
-  "shared.agent.ui_send_off": "دکمه‌ها اینجا نمی‌توانند پیام بفرستند",
   "shared.agent.scrollable_table": "جدول قابل پیمایش",
   "shared.agent.edit_and_resend": "ویرایش و ارسال مجدد",
   "shared.agent.fork": "انشعاب از اینجا",

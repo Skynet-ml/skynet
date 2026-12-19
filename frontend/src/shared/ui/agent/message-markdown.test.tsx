@@ -16,6 +16,7 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 (globalThis as { React?: typeof React }).React = React;
 const { MessageMarkdown } = await import("./message-markdown");
 const { SkillsContext } = await import("./skill-names");
+const { UiActionsContext } = await import("./ui-block-view");
 const REVIEW_SKILL = [{ name: "review", description: "Review the diff." }];
 
 setServerMessages(buildActiveCatalog("en"), "en");
@@ -25,6 +26,17 @@ const render = (content: string, tone?: "user-message", streaming?: boolean) =>
   renderToStaticMarkup(<MessageMarkdown content={content} tone={tone} streaming={streaming} />);
 
 const count = (html: string, part: string) => html.split(part).length - 1;
+
+/** Render `content` as an agent answer in a chat that provides ui actions. */
+const renderInChat = (
+  content: string,
+  opts: { tone?: "user-message"; streaming?: boolean; busy?: boolean } = {},
+) =>
+  renderToStaticMarkup(
+    <UiActionsContext.Provider value={{ send: () => {}, busy: opts.busy ?? false }}>
+      <MessageMarkdown content={content} tone={opts.tone} streaming={opts.streaming} uiBlocks />
+    </UiActionsContext.Provider>,
+  );
 
 void describe("MessageMarkdown", () => {
   void it("ships its stylesheet once, before the message", () => {
@@ -228,27 +240,24 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes("graph TD; A--&gt;"), html);
   });
 
-  void it("draws a ui fence as components only when the chat asks for it", () => {
+  void it("draws a ui fence as components only in a chat that provides ui actions", () => {
     const block = '```ui\n<row><stat label="Score" value="0.82"/></row>\n```';
-    const drawn = renderToStaticMarkup(<MessageMarkdown content={block} uiBlocks />);
+    const drawn = renderInChat(block);
     assert.ok(drawn.includes(">Score</div>") && drawn.includes(">0.82</div>"), drawn);
     assert.ok(!drawn.includes("&lt;stat"), drawn);
     const plain = render(block);
     assert.ok(plain.includes("&lt;stat"), plain);
-    const user = renderToStaticMarkup(
-      <MessageMarkdown content={block} tone="user-message" uiBlocks />,
-    );
+    // As on the share page: the answer asks for ui blocks, but no chat provides actions.
+    const shared = renderToStaticMarkup(<MessageMarkdown content={block} uiBlocks />);
+    assert.ok(shared.includes("&lt;stat"), shared);
+    const user = renderInChat(block, { tone: "user-message" });
     assert.ok(user.includes("&lt;stat"), user);
   });
 
   void it("draws a streaming ui fence as it grows, without its half-typed tag", () => {
-    const html = renderToStaticMarkup(
-      <MessageMarkdown
-        content={'```ui\n<row><stat label="A" value="1"/><stat lab'}
-        streaming
-        uiBlocks
-      />,
-    );
+    const html = renderInChat('```ui\n<row><stat label="A" value="1"/><stat lab', {
+      streaming: true,
+    });
     // The stylesheet comes first, so only the message after it is checked.
     const message = html.slice(html.indexOf("</style>"));
     assert.ok(message.includes(">A</div>"), message);
@@ -256,17 +265,20 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("shows hostile markup in a ui fence as text", () => {
-    const html = renderToStaticMarkup(
-      <MessageMarkdown
-        content={
-          '```ui\n<script>alert(1)</script><button send="x" onclick="alert(1)">Go</button>\n```'
-        }
-        uiBlocks
-      />,
+    const html = renderInChat(
+      '```ui\n<script>alert(1)</script><button send="x" onclick="alert(1)">Go</button>\n```',
     );
     assert.ok(!html.includes("<script"), html);
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), html);
     assert.ok(!html.includes("onclick"), html);
     assert.ok(html.includes(">Go</button>"), html);
+  });
+
+  void it("turns a ui block's send buttons off while a reply streams", () => {
+    const block = "```ui\n<button>Next</button>\n```";
+    const button = (html: string) => html.slice(html.lastIndexOf("<button"));
+    assert.ok(!button(renderInChat(block)).includes('disabled=""'), renderInChat(block));
+    const busy = button(renderInChat(block, { busy: true }));
+    assert.ok(busy.includes('disabled=""') && busy.includes(">Next</button>"), busy);
   });
 });

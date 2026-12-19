@@ -2973,7 +2973,6 @@
   "shared.agent.show_source": "إظهار المصدر",
   "shared.agent.show_preview": "إظهار المعاينة",
   "shared.agent.copy_table": "نسخ الجدول",
-  "shared.agent.ui_send_off": "لا يمكن للأزرار إرسال رسائل هنا",
   "shared.agent.scrollable_table": "جدول قابل للتمرير",
   "shared.agent.edit_and_resend": "تعديل وإعادة الإرسال",
   "shared.agent.fork": "التفرّع من هنا",

@@ -11,12 +11,17 @@ import { ProgressBar } from "@/shared/ui/progress-bar";
 
 import { parseUiBlock, uiText, type UiElement, type UiNode } from "./ui-block";
 
-/** What a ui block's button may do: send a chat message. Without it, send buttons are off. */
+/**
+ * What a ui block's button may do. Only a chat that provides it draws ui blocks.
+ *
+ * `busy` is true while a reply streams: a send then would stop that reply.
+ */
 export interface UiActions {
-  send?: (text: string) => void;
+  send: (text: string) => void;
+  busy: boolean;
 }
 
-export const UiActionsContext = React.createContext<UiActions>({});
+export const UiActionsContext = React.createContext<UiActions | null>(null);
 
 // A button in a block that still streams may hold half its message.
 const OpenContext = React.createContext(false);
@@ -43,37 +48,34 @@ function Nodes({ nodes, only }: { nodes: readonly UiNode[]; only?: readonly stri
   );
 }
 
+// A button sends or copies only its visible label, so model text cannot hide a different payload.
 function UiButton({ node }: { node: UiElement }) {
-  const { send } = React.useContext(UiActionsContext);
+  const actions = React.useContext(UiActionsContext);
   const open = React.useContext(OpenContext);
   const { copied, copy } = useCopyToClipboard();
   const label = uiText(node);
-  const copyText = node.attrs.copy;
-  if (copyText !== undefined) {
-    const text = copyText === "true" ? label : copyText;
+  if (node.attrs.copy !== undefined) {
     return (
       <Button
         type="button"
         variant="outline"
         size="sm"
-        disabled={open}
-        onClick={() => void copy(text)}
+        disabled={open || !label}
+        onClick={() => void copy(label)}
       >
-        {copied ? msg("shared.agent.copied") : label || msg("shared.agent.copy")}
+        {copied ? msg("shared.agent.copied") : label}
       </Button>
     );
   }
-  const message = node.attrs.send && node.attrs.send !== "true" ? node.attrs.send : label;
   return (
     <Button
       type="button"
       variant="outline"
       size="sm"
-      disabled={open || !send || !message}
-      title={send ? undefined : msg("shared.agent.ui_send_off")}
-      onClick={() => send?.(message)}
+      disabled={open || !actions || actions.busy || !label}
+      onClick={() => actions?.send(label)}
     >
-      {label || message}
+      {label}
     </Button>
   );
 }

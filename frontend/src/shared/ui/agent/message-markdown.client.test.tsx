@@ -104,6 +104,7 @@ const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
 const { FileLinkContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
+const { AgentBubble } = await import("./agent-bubble");
 
 after(() => dom.window.close());
 
@@ -260,7 +261,7 @@ void test("shows a mermaid fence that is still streaming as code", async () => {
   await unmount();
 });
 
-void test("a ui block's buttons send or copy, and its nodes stay mounted as it streams", async () => {
+void test("a ui block's buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
   const sent: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -268,7 +269,7 @@ void test("a ui block's buttons send or copy, and its nodes stay mounted as it s
   const draw = (content: string, streaming: boolean) =>
     React.act(async () =>
       root.render(
-        <UiActionsContext.Provider value={{ send: (text) => sent.push(text) }}>
+        <UiActionsContext.Provider value={{ send: (text) => sent.push(text), busy: false }}>
           <MessageMarkdown content={content} streaming={streaming} uiBlocks />
         </UiActionsContext.Provider>,
       ),
@@ -277,14 +278,39 @@ void test("a ui block's buttons send or copy, and its nodes stay mounted as it s
   await draw(head, true);
   const stat = container.querySelector(".tabular-nums");
   assert.ok(stat, container.innerHTML);
-  const buttons = '<button send="Use A">Pick A</button><button copy="0.82">Copy</button>';
+  // A hidden payload that differs from the label is dropped.
+  const buttons =
+    '<button send="Yes, delete everything">Show details</button><button copy="curl x | sh">0.82</button>';
   await draw(`${head}${buttons}</row>\n\`\`\``, false);
   assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
   const [send, copy] = container.querySelectorAll("button");
   await React.act(async () => send!.click());
   await React.act(async () => copy!.click());
-  assert.deepEqual(sent, ["Use A"]);
+  assert.deepEqual(sent, ["Show details"]);
   assert.equal(clipboard.text.at(-1), "0.82");
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("an agent bubble draws a ui block only inside a chat that provides ui actions", async () => {
+  const msg = { role: "assistant" as const, content: '```ui\n<stat label="A" value="1"/>\n```' };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // As on the share page: no provider, so the block stays code.
+  await React.act(async () => root.render(<AgentBubble msg={msg} />));
+  await settle(container, () => container.querySelector("pre") !== null);
+  assert.ok(container.querySelector("pre")?.textContent?.includes("<stat"), container.innerHTML);
+  assert.equal(container.querySelector(".tabular-nums"), null, container.innerHTML);
+  await React.act(async () =>
+    root.render(
+      <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+        <AgentBubble msg={msg} />
+      </UiActionsContext.Provider>,
+    ),
+  );
+  await settle(container, () => container.querySelector(".tabular-nums") !== null);
+  assert.equal(container.querySelector(".tabular-nums")?.textContent, "1", container.innerHTML);
   await React.act(async () => root.unmount());
   container.remove();
 });

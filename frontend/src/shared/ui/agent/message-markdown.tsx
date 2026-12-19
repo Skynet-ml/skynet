@@ -51,7 +51,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
-import { UiBlock } from "./ui-block-view";
+import { UiActionsContext, UiBlock } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
@@ -63,7 +63,7 @@ interface MarkdownContextValue {
   userTone: boolean;
   /** While a reply streams into an unclosed fence: where that fence's code block ends at the least. */
   openFenceEnd: number | null;
-  /** A ```ui fence draws as components; only agent chat answers set it. */
+  /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
   uiBlocks: boolean;
 }
 
@@ -825,7 +825,7 @@ export interface MessageMarkdownProps {
   streaming?: boolean;
   /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
   headingLevelOffset?: number;
-  /** Draw ```ui fences as components, for the agent's chat answers. */
+  /** Draw ```ui fences as components, for the agent's answers. Only a chat that provides UiActionsContext opts in. */
   uiBlocks?: boolean;
 }
 
@@ -867,9 +867,10 @@ export function MessageMarkdown({
   }, [content, streaming, userTone]);
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
+  const uiChat = React.useContext(UiActionsContext) !== null;
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && !userTone }),
-    [source, userTone, openFenceEnd, uiBlocks],
+    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
+    [source, userTone, openFenceEnd, uiBlocks, uiChat],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);

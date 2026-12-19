@@ -22,7 +22,7 @@ export const UI_TAGS = {
   item: [],
   progress: ["label", "value", "max"],
   badge: ["tone"],
-  button: ["send", "copy"],
+  button: ["copy"],
 } as const satisfies Record<string, readonly string[]>;
 
 export type UiTag = keyof typeof UI_TAGS;
@@ -141,7 +141,7 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
   return root.children;
 }
 
-/** The plain text inside `node`, as a button with no `send` sends and copies it. */
+/** The plain text inside `node`: what a button shows, and what it sends or copies. */
 export function uiText(node: UiNode): string {
   return node.kind === "text" ? node.text : node.children.map(uiText).join("").trim();
 }

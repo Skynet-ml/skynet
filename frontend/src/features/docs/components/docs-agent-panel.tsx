@@ -344,12 +344,13 @@ export function DocsAgentPanel({
     saveHistory([]);
   };
 
-  // A button in an answer's ui block asks its text as the next question.
+  // A button in an answer's ui block asks its label as the next question; it is off while a reply streams.
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
         if (!streaming) void ask(text);
       },
+      busy: streaming,
     }),
     [streaming, ask],
   );

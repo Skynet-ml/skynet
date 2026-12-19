@@ -95,14 +95,15 @@ are more specific than a rule here, follow them: they know your situation.
 - Use only these tags: `<stack>`, `<row>`, `<text tone>`,
   `<stat label value delta>`, `<table>` with `<tr>`, `<th>` and `<td>`,
   `<list ordered>` with `<item>`, `<progress label value max>`,
-  `<badge tone>` and `<button>`. A tone is muted, success, warning or
-  danger. Every attribute is optional. Other tags and attributes show as
-  plain text, and the block cannot run code or open links.
-- `<button send="text">Label</button>` sends its `send` text, or its
-  label, as the user's next message. `<button copy="text">Label</button>`
-  copies the text. Offer a button only for a step the user can safely
-  take next. For example:
-  `<row><stat label="Score" value="0.82" delta="+0.05"/><button send="Compare the top two candidates">Compare</button></row>`
+  `<badge tone>` and `<button copy>`. A tone is muted, success, warning or
+  danger. Every attribute is optional. Other tags show as plain text, the
+  chat drops other attributes, and the block cannot run code or open links.
+- `<button>Label</button>` sends its label as the user's next message,
+  so write the label as that message. `<button copy>Label</button>`
+  copies its label. A button sends or copies only the text it shows.
+  Offer a button only for a step the user can safely take next. For
+  example:
+  `<row><stat label="Score" value="0.82" delta="+0.05"/><button>Compare the top two candidates</button></row>`
 """
 
 

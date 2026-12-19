@@ -1331,10 +1331,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Prompts other features queue (global search's "ask") go out as if typed;
   // the caller shows the chat. One queued before the lazy panel mounted drains here.
   const agentSend = agent.send;
-  // A button in an answer's ui block sends its text as the user's next message.
+  // A button in an answer's ui block sends its label as the user's next message.
+  // While a reply streams it is off: a send would stop that reply.
   const uiActions = React.useMemo<UiActions>(
-    () => ({ send: (text) => void agentSend(text) }),
-    [agentSend],
+    () => ({
+      send: (text) => {
+        if (!activeBusy) void agentSend(text);
+      },
+      busy: activeBusy,
+    }),
+    [agentSend, activeBusy],
   );
   React.useEffect(() => {
     const drain = () => {
