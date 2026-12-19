@@ -654,7 +654,7 @@ def test_archive_reports_a_failed_clone(store: FakeJobStore) -> None:
     assert response.json()["code"] == "optimization.repo_archive_failed"
 
 
-def test_archive_on_the_mac_uses_the_saved_git_method(
+def test_archive_on_the_mac_uses_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """With the detected method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
@@ -693,7 +693,7 @@ def test_archive_on_the_mac_uses_the_saved_git_method(
     assert (options["remote"], options["git_env"]) == (remote, environment)
 
 
-def test_tree_and_file_on_the_mac_read_with_the_saved_git_method(
+def test_tree_and_file_on_the_mac_read_with_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """With the detected method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""

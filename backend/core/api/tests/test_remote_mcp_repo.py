@@ -1981,7 +1981,7 @@ def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
     """The Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
 
     Args:
-        tmp_path: An empty local state folder, so no method is saved.
+        tmp_path: An empty local state folder.
         monkeypatch: Pytest fixture.
     """
     _refuse_every_tree_read(monkeypatch, "GitHub")

@@ -265,6 +265,7 @@ test("side arrows step the setup in the reading direction, unless a control owns
     ctrlKey: false,
     metaKey: false,
     shiftKey: false,
+    defaultPrevented: false,
     target: { closest: () => (owned ? {} : null) } as unknown as EventTarget,
     ...extra,
   });
@@ -276,4 +277,19 @@ test("side arrows step the setup in the reading direction, unless a control owns
   assert.equal(arrowStep(press("ArrowRight", { metaKey: true }), false), 0);
   assert.equal(arrowStep(press("ArrowRight", {}, true), false), 0);
   assert.equal(arrowStep({ ...press("ArrowRight"), target: null }, false), 1);
+});
+
+test("an arrow key that a control already took does not move the setup", () => {
+  const press = {
+    key: "ArrowRight",
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    target: null,
+  };
+  // A terminal or editor calls preventDefault when it handles the key itself.
+  assert.equal(arrowStep({ ...press, defaultPrevented: true }, false), 0);
+  assert.equal(arrowStep({ ...press, defaultPrevented: true }, true), 0);
+  assert.equal(arrowStep({ ...press, defaultPrevented: false }, false), 1);
 });
