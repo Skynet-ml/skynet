@@ -697,6 +697,10 @@ def _single_call_kwargs(model: str) -> dict[str, Any]:
     Returns:
         The extra completion arguments.
     """
+    # LiteLLM prints its "Provider List" banner to stdout for a model with no
+    # known provider, so such a model skips the probe and gets no field.
+    if model.split("/", 1)[0] not in litellm.provider_list and model not in litellm.model_cost:
+        return {}
     supported = litellm.get_supported_openai_params(model=model) or []
     return {"parallel_tool_calls": False} if "parallel_tool_calls" in supported else {}
 

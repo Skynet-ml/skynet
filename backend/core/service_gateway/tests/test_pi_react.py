@@ -1498,6 +1498,23 @@ async def test_route_without_parallel_tool_calls_does_not_get_the_field(model: s
     assert "parallel_tool_calls" not in lm.requests[0]
 
 
+async def test_model_with_no_provider_prefix_prints_no_litellm_banner(capsys: pytest.CaptureFixture[str]) -> None:
+    """A custom BYOK model id with no provider prefix builds the relay without LiteLLM's stdout banner (SKY-1330).
+
+    Args:
+        capsys: Captures what the relay prints.
+    """
+    lm = _UnknownModelLM([("_lookup", {"name": "a"})])
+    lm.model = "glm-4.5-flash"
+    handlers, _ = _handlers(lm)
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "_lookup"
+    assert "parallel_tool_calls" not in lm.requests[0]
+    assert "Provider List" not in capsys.readouterr().out
+
+
 class _RefusesToolsLM(_ScriptedLM):
     """An LM whose host answers 400 to a request with tools."""
 
