@@ -1,0 +1,27 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!--
+      The response headers in headers.json are the real policy. These tags
+      repeat the parts that a meta tag can carry, for a server that does not
+      send the headers. frame-ancestors, sandbox and Permissions-Policy work
+      only as headers.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="frame-src 'self' https: data: blob:; object-src 'none'; base-uri 'none'"
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: transparent;
+      }
+    </style>
+    <script type="module" src="./host.mjs"></script>
+  </head>
+  <body></body>
+</html>

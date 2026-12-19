@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * Draws a ```visualize fence in a sandboxed frame, as ChatGPT draws its
- * inline charts. The message renderer loads this module only when a reply
- * holds a closed visualize fence, so the chart library stays out of every
- * other chat.
+ * Draws a ```visualize fence on the conversation's sandbox domain, as
+ * ChatGPT draws its inline charts. The message renderer loads this module
+ * only when a reply holds a closed visualize fence, so the chart library
+ * stays out of every other chat.
  */
 
 import * as React from "react";
@@ -16,9 +16,19 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { UiActionsContext } from "./ui-block-view";
 import {
+  CHART_CSP,
+  USERCONTENT_BRIDGE,
+  USERCONTENT_CONNECT,
+  hasUsercontentWebview,
+  isUsercontentHello,
+  readUsercontentMessage,
+  usercontentUrl,
+  type RunUserCode,
+} from "./usercontent";
+import {
   quotableError,
-  readVisualizationMessage,
-  visualizationDocument,
+  visualizationDownload,
+  visualizationStyle,
   type VisualizationTheme,
 } from "./visualization-frame";
 import { VISUALIZATION_RUNTIME } from "./visualization-runtime";
@@ -26,11 +36,21 @@ import { VISUALIZATION_RUNTIME } from "./visualization-runtime";
 // The frame's room before it reports its own height.
 const LOADING_HEIGHT = 240;
 
-function newToken(): string {
+// A sandbox page that does not answer in this time is down or blocked.
+const HANDSHAKE_MS = 15_000;
+
+// The desktop app's chart partition. The main process accepts a webview only
+// with this partition and a sandbox URL.
+const USERCONTENT_PARTITION = "persist:skynet-usercontent";
+
+function newId(): string {
   return typeof crypto !== "undefined" && "randomUUID" in crypto
     ? crypto.randomUUID()
     : String(Math.random()).slice(2);
 }
+
+// A chat with no id yet (a draft) still gets a domain of its own.
+const PAGE_CONVERSATION = newId();
 
 /** Call `onChange` when the app switches between light and dark. */
 function subscribeTheme(onChange: () => void) {
@@ -63,9 +83,15 @@ function readTheme(dark: boolean): VisualizationTheme {
   };
 }
 
+type FrameState =
+  | { kind: "loading" }
+  | { kind: "ready"; height: number }
+  | { kind: "error"; message: string };
+
 /** One frame that runs the fragment, with its loading and error states. */
 function VisualizationFrame({ code, className }: { code: string; className?: string }) {
   const actions = React.useContext(UiActionsContext);
+  const conversation = actions?.conversationId || PAGE_CONVERSATION;
   const dark = React.useSyncExternalStore(subscribeTheme, readDark, () => false);
   // The server and hydration have no theme to read, so the frame loads only in the browser.
   const client = React.useSyncExternalStore(
@@ -73,47 +99,96 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     () => true,
     () => false,
   );
-  // A new token for each document (a reload, a theme change), so a message
-  // from an earlier document does not count.
-  const [token, setToken] = React.useState(newToken);
+  const webview = client && hasUsercontentWebview(window);
+  const [url, setUrl] = React.useState<{ conversation: string; url: string } | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    void usercontentUrl(conversation).then((u) => {
+      if (live) setUrl({ conversation, url: u });
+    });
+    return () => {
+      live = false;
+    };
+  }, [conversation]);
+  const src = url?.conversation === conversation ? url.url : null;
+  // A new run id (and a new frame) for each run: a reload or a theme change.
+  const [run, setRun] = React.useState(newId);
   const [built, setBuilt] = React.useState({ code, dark });
   if (built.code !== code || built.dark !== dark) {
     setBuilt({ code, dark });
-    setToken(newToken());
+    setRun(newId());
   }
-  const [state, setState] = React.useState<
-    { kind: "loading" } | { kind: "ready"; height: number } | { kind: "error"; message: string }
-  >({ kind: "loading" });
-  const height = React.useRef(0);
-  const frame = React.useRef<HTMLIFrameElement>(null);
-  // The token of the document that posted "ready". Loads before that are its
-  // own (and Firefox's about:blank); a load after it is a navigation.
-  const readyToken = React.useRef<string | null>(null);
-  const doc = React.useMemo(
-    () =>
-      client ? visualizationDocument(code, VISUALIZATION_RUNTIME, readTheme(dark), token) : null,
-    [client, code, dark, token],
-  );
+  const [state, setState] = React.useState<FrameState>({ kind: "loading" });
+  const [blocked, setBlocked] = React.useState<string[]>([]);
+  const frame = React.useRef<HTMLElement>(null);
+
   React.useEffect(() => {
+    if (!src) return;
+    const origin = new URL(src).origin;
     // A theme change keeps the last height, so the chart does not jump to the loading box.
     setState((s) => (s.kind === "ready" ? s : { kind: "loading" }));
-    const onMessage = (event: MessageEvent) => {
-      const m = readVisualizationMessage(event, frame.current?.contentWindow, token);
+    setBlocked([]);
+    let height = 0;
+    let ready = false;
+    const channel = new MessageChannel();
+    channel.port1.onmessage = (event) => {
+      const m = readUsercontentMessage(event.data, run);
       if (!m) return;
-      if (m.kind === "error") return setState({ kind: "error", message: m.message });
-      if (m.kind === "height") height.current = m.height;
-      if (m.kind === "ready") readyToken.current = token;
-      setState((s) => (s.kind === "error" ? s : { kind: "ready", height: height.current }));
+      if (m.type === "error") return setState({ kind: "error", message: m.message });
+      if (m.type === "violation")
+        return setBlocked((list) =>
+          list.includes(m.origin) ? list : [...list, m.origin].slice(-3),
+        );
+      if (m.type === "height") height = m.height;
+      if (m.type === "ready") ready = true;
+      setState((s) => (s.kind === "error" ? s : { kind: "ready", height }));
+    };
+    const call: RunUserCode = {
+      type: "runUserCode",
+      id: run,
+      code,
+      libraries: VISUALIZATION_RUNTIME,
+      style: visualizationStyle(readTheme(dark)),
+      csp: CHART_CSP,
+    };
+    let sent = false;
+    const send = (handOver: (port: MessagePort) => void) => {
+      if (sent) return;
+      sent = true;
+      handOver(channel.port2);
+      channel.port1.postMessage(call);
+    };
+    // The web app: the host page says hello from its own origin.
+    const onMessage = (event: MessageEvent) => {
+      const target = (frame.current as HTMLIFrameElement | null)?.contentWindow;
+      if (!target || !isUsercontentHello(event, target, origin)) return;
+      send((port) => target.postMessage({ type: USERCONTENT_CONNECT }, origin, [port]));
+    };
+    // The desktop app: the webview is a separate page, so the preload carries
+    // the port to the main process, which hands it to that webview.
+    const element = frame.current as (HTMLElement & { getWebContentsId?: () => number }) | null;
+    const onDomReady = () => {
+      const guestId = element?.getWebContentsId?.();
+      if (typeof guestId !== "number") return;
+      send((port) =>
+        window.postMessage({ type: USERCONTENT_BRIDGE, guestId, origin }, window.location.origin, [
+          port,
+        ]),
+      );
     };
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [doc, token]);
-
-  // The navigation guard should cancel every navigation. If one gets through,
-  // remove the frame, so the page it went to does not stay in the chat.
-  const onLoad = () => {
-    if (readyToken.current === token) setState({ kind: "error", message: "" });
-  };
+    element?.addEventListener("dom-ready", onDomReady);
+    const timer = window.setTimeout(() => {
+      if (!ready) setState((s) => (s.kind === "error" ? s : { kind: "error", message: "" }));
+    }, HANDSHAKE_MS);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      element?.removeEventListener("dom-ready", onDomReady);
+      window.clearTimeout(timer);
+      channel.port1.close();
+    };
+    // code and dark change the run id, so the run id stands for them here.
+  }, [src, run, webview]);
 
   if (state.kind === "error") {
     // The fragment writes the error text, so it goes in only as one short quoted line.
@@ -130,7 +205,14 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
           {msg("shared.agent.visualization_error")}
         </div>
         <div className="flex gap-2">
-          <Button variant="outline" size="sm" onClick={() => setToken(newToken())}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setState({ kind: "loading" });
+              setRun(newId());
+            }}
+          >
             <ArrowClockwise className="size-3.5" aria-hidden="true" />
             {msg("shared.agent.visualization_reload")}
           </Button>
@@ -147,6 +229,18 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
     );
   }
   const ready = state.kind === "ready";
+  const frameProps = {
+    ref: frame,
+    src,
+    title: msg("shared.agent.visualization"),
+    className: ready
+      ? "block w-full border-0"
+      : "invisible absolute inset-x-0 top-0 w-full border-0",
+    style: {
+      height: ready ? state.height : LOADING_HEIGHT,
+      colorScheme: dark ? "dark" : "light",
+    },
+  };
   return (
     <div className={className} style={ready ? undefined : { height: LOADING_HEIGHT }}>
       {!ready && (
@@ -154,22 +248,34 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
           {msg("shared.agent.visualization_loading")}
         </div>
       )}
-      {doc !== null && (
-        <iframe
-          ref={frame}
-          // No allow-same-origin: the fragment runs in an opaque origin, away from the app.
-          sandbox="allow-scripts"
-          srcDoc={doc}
-          onLoad={onLoad}
-          title={msg("shared.agent.visualization")}
-          className={
-            ready ? "block w-full border-0" : "invisible absolute inset-x-0 top-0 w-full border-0"
-          }
-          style={{
-            height: ready ? state.height : LOADING_HEIGHT,
-            colorScheme: dark ? "dark" : "light",
-          }}
-        />
+      {src !== null &&
+        (webview ? (
+          // The main process forces the webview's sandbox and preferences.
+          React.createElement("webview", {
+            ...frameProps,
+            key: run,
+            partition: USERCONTENT_PARTITION,
+          })
+        ) : (
+          <iframe
+            key={run}
+            {...frameProps}
+            ref={frame as React.RefObject<HTMLIFrameElement | null>}
+            src={src}
+            // The host page needs its own origin to frame the chart. The chart
+            // itself runs in an inner frame with an opaque origin.
+            sandbox="allow-scripts allow-same-origin"
+            referrerPolicy="no-referrer"
+          />
+        ))}
+      {blocked.length > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground">
+          {blocked.map((origin) => (
+            <span key={origin} className="me-2 inline-block">
+              {msg("shared.agent.visualization_blocked", { origin })}
+            </span>
+          ))}
+        </p>
       )}
     </div>
   );
@@ -182,7 +288,7 @@ function VisualizationFrame({ code, className }: { code: string; className?: str
  *   code: The fragment.
  */
 function download(code: string) {
-  const page = visualizationDocument(code, VISUALIZATION_RUNTIME, readTheme(readDark()), null);
+  const page = visualizationDownload(code, VISUALIZATION_RUNTIME, readTheme(readDark()));
   const url = URL.createObjectURL(new Blob([page], { type: "text/html" }));
   const a = document.createElement("a");
   a.href = url;

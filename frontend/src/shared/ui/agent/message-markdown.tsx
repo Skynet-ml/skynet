@@ -56,7 +56,7 @@ import { useSkillHover } from "./skill-hover-card";
 import { UiActionsContext, UiBlock } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
-import { canGuardNavigation, isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
+import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
 const MarkdownMermaid = React.lazy(() => import("./markdown-mermaid"));
@@ -723,11 +723,6 @@ function VisualizationNote({ text }: { text: string }) {
   );
 }
 
-const noSubscribe = () => () => {};
-const readGuard = () => canGuardNavigation(window);
-// The server cannot know the browser; the client decides at hydration.
-const serverGuard = () => true;
-
 /**
  * Load the visualization frame only near the viewport, as code blocks
  * highlight. A fragment that loops forever still freezes a browser that runs
@@ -748,7 +743,6 @@ function LiveVisualization({ code }: { code: string }) {
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
   const { userTone, openFenceEnd, uiBlocks, visualizations } = React.useContext(MarkdownContext);
-  const guarded = React.useSyncExternalStore(noSubscribe, readGuard, serverGuard);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -773,10 +767,8 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
   // As in ChatGPT, a half-streamed visualization shows a note, not its code, and draws once its fence closes.
-  // Without a navigation guard the frame could leak chat data, so the fence shows as code.
   if (
     visualizations &&
-    guarded &&
     language.toLowerCase() === VISUALIZE_LANG &&
     (open || isVisualizationFragment(code))
   )

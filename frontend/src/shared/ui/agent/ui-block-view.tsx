@@ -15,10 +15,12 @@ import { parseUiBlock, uiText, type UiElement, type UiNode } from "./ui-block";
  * What a ui block's button may do. Only a chat that provides it draws ui blocks.
  *
  * `busy` is true while a reply streams: a send then would stop that reply.
+ * `conversationId` names the chat's own sandbox domain for its charts.
  */
 export interface UiActions {
   send: (text: string) => void;
   busy: boolean;
+  conversationId?: string | null;
 }
 
 export const UiActionsContext = React.createContext<UiActions | null>(null);

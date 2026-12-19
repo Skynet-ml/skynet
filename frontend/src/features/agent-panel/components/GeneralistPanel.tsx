@@ -1344,8 +1344,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (agentSend(message)) clearLineComments?.();
       },
       busy: uiBusy,
+      conversationId: shownChatId,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers],
+    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId],
   );
   React.useEffect(() => {
     const drain = () => {

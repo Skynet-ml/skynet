@@ -85,6 +85,14 @@ function appBuilds() {
     },
     {
       ...common,
+      entryPoints: [path.join(desktopDir, "src/preload/usercontent.ts")],
+      outfile: path.join(outDir, "preload/usercontent.js"),
+      platform: "node",
+      format: "cjs",
+      external: ["electron"],
+    },
+    {
+      ...common,
       entryPoints: [path.join(desktopDir, "src/renderer/onboarding.ts")],
       outfile: path.join(outDir, "renderer/onboarding.js"),
       platform: "browser",
@@ -177,7 +185,12 @@ function stageFrontend() {
   const frontendDir = path.join(repoRoot, "frontend");
   const standalone = path.join(frontendDir, ".next/standalone");
   if (!fs.existsSync(path.join(standalone, "server.js")) || process.env.SKYNET_DESKTOP_REBUILD_FRONTEND === "1") {
-    const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1" };
+    const env = {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      // Charts load from the sandbox domain, not from the local stack.
+      NEXT_PUBLIC_USERCONTENT_BASE: process.env.NEXT_PUBLIC_USERCONTENT_BASE || "https://skynetusercontent.com",
+    };
     if (!fs.existsSync(path.join(frontendDir, "node_modules"))) run("npm", ["ci", "--no-audit", "--no-fund"], { cwd: frontendDir, env });
     run("node", ["scripts/generate-third-party-licenses.mjs"], { cwd: frontendDir, env });
     run("npm", ["run", "build"], { cwd: frontendDir, env });
