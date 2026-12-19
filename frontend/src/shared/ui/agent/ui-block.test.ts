@@ -23,9 +23,9 @@ void describe("parseUiBlock", () => {
 
   void it("parses a long whitespace run in linear time", () => {
     const started = Date.now();
-    const nodes = parseUiBlock(`<text>${"\n ".repeat(100_000)}x</text>`);
+    const nodes = parseUiBlock(`<text>a${"\n ".repeat(100_000)}b</text>`);
     assert.ok(Date.now() - started < 1000);
-    assert.deepEqual(el(nodes[0]).children, [{ kind: "text", text: "x" }]);
+    assert.deepEqual(el(nodes[0]).children, [{ kind: "text", text: `a${"\n".repeat(100_000)}b` }]);
   });
 
   void it("reads a complete block into a tree", () => {
