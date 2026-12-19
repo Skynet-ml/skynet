@@ -1074,6 +1074,9 @@ export function McpConnectionsList({
 
   // A retired dataset row keeps its name, but its preset stays in the directory to connect it again.
   const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
+  // On the Mac a retired local row stays after its preset connects on the
+  // hosted account (SKY-1321): hide it once a live row has its name.
+  const shown = connections.filter((c) => !retiredDataset(c) || !names.has(c.name));
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
   const linksShown = links.connectors.length > 0 || !links.loading;
@@ -1164,7 +1167,7 @@ export function McpConnectionsList({
         </div>
       ) : connections.length === 0 && linkedOnly.length === 0 ? null : (
         <ul className="flex flex-col gap-2.5">
-          {connections.map((connection) => {
+          {shown.map((connection) => {
             const provider = datasetProvider(connection);
             const dataset = provider ? providerMeta(provider) : null;
             return (

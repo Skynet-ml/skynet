@@ -1130,6 +1130,33 @@ void test("a retired dataset row shows not connected and keeps its preset in the
   assert.equal(opened.at(-1)!.tab.location.href, "https://www.kaggle.com/oauth/authorize?x=1");
 });
 
+// SKY-1321: on the Mac the preset connects on the hosted account, so the old
+// local row stays; it must not show next to the live row.
+void test("mac: a retired local dataset row hides once its preset connects on hosted", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "",
+      status: "connected",
+    }),
+  ];
+  connections = [
+    connection({
+      id: "55555555-5555-4555-8555-555555555555",
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "https://www.kaggle.com/mcp",
+      status: "connected",
+    }),
+  ];
+  await mount();
+  assert.ok(!document.querySelector('[data-mcp-connection="44444444-4444-4444-8444-444444444444"]'));
+  assert.ok(row("55555555-5555-4555-8555-555555555555"));
+});
+
 // Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys.
 void test("mac: Langfuse opens its key form and nothing else", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
