@@ -15,7 +15,6 @@ from core.service_gateway.agents.generalist import (
     chat_instructions,
     screen_signature,
 )
-from core.service_gateway.agents.intake_interview import IntakeInterviewTurnSig
 from core.service_gateway.agents.meta_prompt import META_PROMPT
 
 
@@ -32,11 +31,11 @@ def _assert_starts_with_meta(prompt: str) -> None:
 
 @pytest.mark.parametrize(
     "prompt",
-    [GeneralistSig.instructions, IntakeInterviewTurnSig.instructions, DOCS_AGENT_SYSTEM_PROMPT],
-    ids=["chat", "intake", "docs"],
+    [GeneralistSig.instructions, DOCS_AGENT_SYSTEM_PROMPT],
+    ids=["chat", "docs"],
 )
 def test_static_agent_prompts_start_with_meta_prompt(prompt: str) -> None:
-    """The chat, intake and docs agents start from the meta prompt."""
+    """The chat and docs agents start from the meta prompt."""
     _assert_starts_with_meta(prompt)
 
 

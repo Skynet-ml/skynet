@@ -8,8 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine
@@ -26,12 +25,9 @@ from ...storage.models import AgentEnginePreferenceModel, Base, UserModel
 from .. import agent_engine, model_fast_mode, model_router
 from .. import auth as auth_mod
 from ..account_data_service import delete_account, export_account
-from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..model_catalog import CatalogModel
-from ..routers import code_agent as code_agent_mod
 from ..routers import generalist_agent as agent_mod
-from ..routers.code_agent import create_code_agent_router
 from ..routers.generalist_agent import create_generalist_agent_router
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
@@ -214,60 +210,6 @@ def test_hosted_chat_turn_maps_retired_effort_and_applies_supported_fast_mode(
     if priority:
         tag = "anthropic/ultrafast" if ultrafast else "anthropic/fast"
         assert model_config.extra["extra_body"]["provider"]["only"] == [tag]
-
-
-# Each route, its routing function and its module, with a minimal valid body.
-_AGENT_ROUTES = [
-    ("/account/intake-interview", code_agent_mod, "route_interview_model", {"phase": "billing"}),
-]
-
-
-@pytest.mark.usefixtures("local")
-@pytest.mark.parametrize(
-    ("path", "module", "router_fn", "body"),
-    _AGENT_ROUTES,
-    ids=["intake_interview"],
-)
-def test_agent_route_with_no_model_routes_the_empty_pick(
-    path: str, module: Any, router_fn: str, body: dict[str, Any], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Send the empty pick to the model router on each agent route.
-
-    The balance gates and the session load are stubbed, and the model router
-    records its input and stops the turn, so no agent runs and nothing is
-    charged. The test fails if a route fills the pick from a CLI engine.
-
-    Args:
-        path: The agent route.
-        module: The router module whose routing call is recorded.
-        router_fn: The routing function the route calls.
-        body: A valid request body with no model.
-        monkeypatch: Stubs the gates and records the routed model.
-    """
-    engine = _engine()
-    routed: list[str | None] = []
-
-    def record(model: str | None) -> str:
-        """Record the routed model and stop the turn before any agent runs."""
-        routed.append(model)
-        raise DomainError("test.routed", status=418)
-
-    monkeypatch.setattr(module, router_fn, record)
-    monkeypatch.setattr(code_agent_mod, "gate_intake_turn", lambda *_args: (None, False))
-    monkeypatch.setattr(code_agent_mod, "_intake_catalog", lambda: ([], []))
-    store = SimpleNamespace(engine=engine)
-    app = FastAPI()
-
-    @app.exception_handler(DomainError)
-    async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
-        """Render a domain error with its i18n code."""
-        return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
-
-    app.include_router(create_code_agent_router(job_store=store))
-    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(username=_USER, role="user", groups=())
-    response = TestClient(app).post(path, json=body)
-    assert (response.status_code, response.json()) == (418, {"code": "test.routed"})
-    assert routed == [None]
 
 
 def _subscription_request(*, proposer: bool = True, task: bool = False, provider: str | None = None) -> Any:

@@ -8,7 +8,7 @@ handles the same model quirk inside ReAct loops by resampling; an interview
 turn has already streamed its reply tokens to the user, so a resample costs
 the whole turn again — re-parsing the finished response with the chat adapter
 recovers it for free. Resampling stays as the fallback for genuinely broken
-responses (see the retry loop in ``code_interview``).
+responses.
 """
 
 from __future__ import annotations

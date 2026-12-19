@@ -17001,20 +17001,6 @@
         "lineCount": 1
       }
     ],
-    "core/service_gateway/agents/code_interview.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 39,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-iterable",
-        "startColumn": 39,
-        "endColumn": 56,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/agents/generalist.py": [
       {
         "rule": "redundant-cast",

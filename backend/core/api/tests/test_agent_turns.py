@@ -284,44 +284,34 @@ async def test_turn_is_metered_exactly_once_across_reconnects(monkeypatch: pytes
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _MALLORY = AuthenticatedUser(username="mallory", role="user", groups=())
-_INTAKE_BODY = {"phase": "billing"}
 
 
-def _app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    """Mount the code-agent router on a fresh registry with a three-event intake turn."""
+async def _three_events() -> AsyncIterator[dict[str, Any]]:
+    """Yield a short turn stream ending in ``done``."""
+    yield {"event": "message_patch", "data": {"chunk": "hi"}}
+    yield {"event": "done", "data": {"message": "hi"}}
 
-    async def fake_stream(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Yield a short interview stream ending in ``done``."""
-        yield {"event": "message_patch", "data": {"chunk": "hi"}}
-        yield {"event": "done", "data": {"message": "hi"}}
 
-    monkeypatch.setattr(code_agent_router, "intake_turn_stream", fake_stream)
-    monkeypatch.setattr(code_agent_router, "gate_intake_turn", lambda *_args: (None, False))
-    monkeypatch.setattr(code_agent_router, "_intake_catalog", lambda: ([], []))
-    monkeypatch.setattr(code_agent_router, "route_interview_model", lambda model: model or "m")
-    app = FastAPI()
-    app.include_router(create_code_agent_router())
-    app.dependency_overrides[get_authenticated_user] = lambda: _ALICE
+def test_router_resumes_by_query_or_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET resumes after ?after= or Last-Event-ID; a foreign caller gets 404."""
+    registry = AgentTurnRegistry()
+    app = _app_with_registry(monkeypatch, registry)
 
     @app.exception_handler(DomainError)
     async def _domain_error_handler(_request, exc: DomainError) -> JSONResponse:
         """Mirror the app-level envelope so tests can assert on ``code``."""
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code})
 
-    return app
-
-
-def test_router_streams_ids_and_resumes_by_query_or_header(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The POST frames a turn with ids; GET resumes after ?after= or Last-Event-ID."""
-    app = _app(monkeypatch)
     with TestClient(app) as client:
-        resp = client.post("/account/intake-interview", json=_INTAKE_BODY)
-        assert resp.status_code == 200
-        text = resp.text
-        assert text.startswith("id: 1\nevent: turn_started\n")
-        assert "id: 3\nevent: done\n" in text
-        assert "event: turn_end" in text
-        turn_id = text.split('"turn_id": "', 1)[1].split('"', 1)[0]
+        portal = client.portal
+        assert portal is not None
+        turn_id = portal.call(partial(registry.start, _three_events(), owner="alice"))
+
+        full = client.get(f"/optimizations/agent-turns/{turn_id}/stream")
+        assert full.status_code == 200
+        assert full.text.startswith("id: 1\nevent: turn_started\n")
+        assert "id: 3\nevent: done\n" in full.text
+        assert "event: turn_end" in full.text
 
         by_query = client.get(f"/optimizations/agent-turns/{turn_id}/stream", params={"after": 2})
         assert by_query.status_code == 200
