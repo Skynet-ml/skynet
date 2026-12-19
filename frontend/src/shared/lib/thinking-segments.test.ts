@@ -287,3 +287,24 @@ test("joinExploration leaves leading and trailing thinking rows and cards alone"
   ];
   assert.deepEqual(joinExploration(pieces, () => true), pieces);
 });
+
+// SKY-1338: a row that just streamed live keeps its own node until the turn ends.
+test("a row kept apart joins neither the row before it nor an exploration burst", () => {
+  const first = { reasoning: "First.", startedAt: 1000, endedAt: 2000 };
+  const second = { reasoning: "Second.", startedAt: 3000, endedAt: 4000 };
+  const rows = [
+    { kind: "thinking" as const, segment: first },
+    { kind: "thinking" as const, segment: second },
+  ];
+  assert.deepEqual(mergeAdjacentThinking<typeof first, never>(rows, (s) => s === second), rows);
+  assert.deepEqual(mergeAdjacentThinking<typeof first, never>(rows, (s) => s === first), rows);
+  const pieces = [
+    { kind: "steps" as const, steps: ["read-a"] },
+    { kind: "thinking" as const, segment: "t1" },
+    { kind: "steps" as const, steps: ["read-b"] },
+  ];
+  assert.deepEqual(
+    joinExploration(pieces, () => true, (s) => s === "t1"),
+    pieces,
+  );
+});

@@ -26,6 +26,13 @@ const loadMarkdown = () =>
 // momentum scrolling and fractional positions don't break follow mode.
 const STICKY_BOTTOM_SLACK_PX = 48;
 
+// The live line shows at most this many of the newest characters. A long
+// paragraph streams with no line break; the tail keeps new tokens in view.
+const LIVE_TAIL_CHARS = 160;
+
+// Reveal's disclosure timing, so a height change reads as the same motion.
+const GROW = { duration: 0.3, ease: [0.19, 1, 0.22, 1] as const };
+
 interface ThinkingSectionProps {
   thinking: AgentThinking;
   /** A plain step row inside a turn's activity, which owns the padding. */
@@ -146,31 +153,69 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
         )}
       </button>
       <Reveal open={open && Boolean(reasoning)}>
-        {isThinking ? (
-          // One line, never the whole text: the reasoning is still moving.
-          <p
-            data-live-reasoning
-            dir="auto"
-            className="mb-1.5 truncate ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80"
-          >
-            {lastLine(reasoning)}
-          </p>
-        ) : (
-          <div
-            ref={scrollRef}
-            onScroll={handleScroll}
-            dir="auto"
-            className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
-          >
-            {Markdown ? (
-              <Markdown content={reasoning} />
-            ) : (
-              <span className="whitespace-pre-wrap">{reasoning}</span>
-            )}
-          </div>
-        )}
+        <Grow>
+          {isThinking ? (
+            // One line, never the whole text: the reasoning is still moving.
+            // The line keeps to its end edge and spills over its start edge,
+            // so the newest tokens stay in view in either direction.
+            <p
+              data-live-reasoning
+              dir="auto"
+              className="mb-1.5 flex justify-end overflow-hidden whitespace-nowrap ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80"
+            >
+              <span className="shrink-0">{liveTail(lastLine(reasoning))}</span>
+            </p>
+          ) : (
+            <div
+              ref={scrollRef}
+              onScroll={handleScroll}
+              dir="auto"
+              className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
+            >
+              {Markdown ? (
+                <Markdown content={reasoning} />
+              ) : (
+                <span className="whitespace-pre-wrap">{reasoning}</span>
+              )}
+            </div>
+          )}
+        </Grow>
       </Reveal>
     </div>
+  );
+}
+
+/**
+ * Ease the content's height when it changes under an open row, as when the
+ * live line gives way to the full reasoning. Reveal moves only on open and
+ * close, so without this the row would jump.
+ *
+ * Args:
+ *   children: The content, which may change height.
+ *
+ * Returns:
+ *   The content in a box that follows its height with Reveal's motion.
+ */
+function Grow({ children }: { children: React.ReactNode }) {
+  const inner = React.useRef<HTMLDivElement>(null);
+  const [height, setHeight] = React.useState<number | "auto">("auto");
+  const reduce = useReducedMotion();
+  React.useLayoutEffect(() => {
+    const el = inner.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => setHeight(el.offsetHeight));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <motion.div
+      initial={false}
+      animate={{ height }}
+      transition={reduce ? { duration: 0 } : GROW}
+      className="overflow-hidden"
+    >
+      <div ref={inner}>{children}</div>
+    </motion.div>
   );
 }
 
@@ -181,17 +226,51 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
  *   text: The reasoning so far.
  *
  * Returns:
- *   That line, trimmed and without bold markers; empty when there is none.
+ *   That line, trimmed and without markdown markup (fences, headings, list
+ *   and quote markers, bold, code ticks); empty when there is none.
  */
 export function lastLine(text: string): string {
   let end = text.length;
   while (end > 0) {
     const start = text.lastIndexOf("\n", end - 1) + 1;
-    const line = text.slice(start, end).trim();
-    if (line) return line.replace(/\*\*/g, "");
+    const line = plainLine(text.slice(start, end));
+    if (line) return line;
     end = start - 1;
   }
   return "";
+}
+
+/**
+ * One line of markdown as plain text.
+ *
+ * Args:
+ *   line: The raw line.
+ *
+ * Returns:
+ *   The line without its markup, trimmed; empty for a code fence.
+ */
+function plainLine(line: string): string {
+  const text = line.trim();
+  if (/^(```|~~~)/.test(text)) return "";
+  return text
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^>\s*/, "")
+    .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
+    .replace(/\*\*|__|`/g, "")
+    .trim();
+}
+
+/**
+ * The end of a long line, with an ellipsis where it was cut.
+ *
+ * Args:
+ *   line: The live line.
+ *
+ * Returns:
+ *   The line itself when short; otherwise "…" and its newest characters.
+ */
+export function liveTail(line: string): string {
+  return line.length > LIVE_TAIL_CHARS ? `…${line.slice(-LIVE_TAIL_CHARS).trimStart()}` : line;
 }
 
 /** A duration as Codex writes it: "42s", "1m 5s", "1h 2m 3s", in the active locale. Never under 1s. */

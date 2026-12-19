@@ -140,8 +140,9 @@ export function TurnActivity({
   // A card can drop out after it rendered (a write that ended with nothing to
   // show) and join the rows around it into the first one's row. ``joined``
   // maps that row to the segments it holds, so the open state, kept by turn
-  // and segment, follows the row the reader opened.
-  const layOut = (rows: Row[], list: Step[]) => {
+  // and segment, follows the row the reader opened. A row ``apart`` joins
+  // nothing.
+  const layOut = (rows: Row[], list: Step[], apart: (row: Row) => boolean = () => false) => {
     const laidOut = interleaveThinking(rows, shown(list));
     const joined = new Map<number, number[]>();
     let group: number[] | null = null;
@@ -150,20 +151,32 @@ export function TurnActivity({
         group = null;
         continue;
       }
-      if (!group) {
+      const alone = apart(piece.segment);
+      if (!group || alone) {
         group = [];
         joined.set(piece.segment.order, group);
       }
       group.push(piece.segment.order);
+      if (alone) group = null;
     }
     const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
-    return { pieces: joinExploration(mergeAdjacentThinking(laidOut), explore), joined };
+    return {
+      pieces: joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
+      joined,
+    };
   };
+  const liveRow = liveThinking(thinking);
+  // The segments that streamed live in this turn, by turn index. Until the
+  // turn ends, such a row stays a row of its own: joined into a burst or into
+  // the row before it, it would lose its node and vanish with no fold.
+  const [wasLive, setWasLive] = React.useState<ReadonlySet<string>>(() => new Set());
+  const liveKey = liveRow && `${earlier.length}:${liveRow.order}`;
+  if (liveKey && !wasLive.has(liveKey)) setWasLive(new Set(wasLive).add(liveKey));
+  const apart = (row: Row) => isLive && wasLive.has(`${earlier.length}:${row.order}`);
   const thinkingRows = finishedThinking(thinking);
-  const current = layOut(thinkingRows, steps);
+  const current = layOut(thinkingRows, steps, apart);
   // The live row goes last, where the stretch ends: it keeps its node (and
   // its fold motion) when it finishes and the next tool lands after it.
-  const liveRow = liveThinking(thinking);
   const pieces = liveRow
     ? [...current.pieces, { kind: "thinking" as const, segment: liveRow }]
     : current.pieces;
@@ -224,11 +237,18 @@ export function TurnActivity({
     );
   };
 
-  const renderRow = (segment: Row, turn: number, joined: Laid["joined"]) => {
-    const rows = (joined.get(segment.order) ?? [segment.order]).map((o) => `${turn}:${o}`);
+  const rowKeys = (segment: Row, turn: number, joined: Laid["joined"]) =>
+    (joined.get(segment.order) ?? [segment.order]).map((o) => `${turn}:${o}`);
+  // The reader's choice for a row. Undefined leaves the row to its own
+  // default: open while live.
+  const choiceFor = (rows: string[]) => {
     const choices = rows.map((r) => openRows.get(r));
-    // Undefined leaves the row to its own default: open while live.
-    const open = choices.includes(true) ? true : choices.includes(false) ? false : undefined;
+    return choices.includes(true) ? true : choices.includes(false) ? false : undefined;
+  };
+
+  const renderRow = (segment: Row, turn: number, joined: Laid["joined"]) => {
+    const rows = rowKeys(segment, turn, joined);
+    const open = choiceFor(rows);
     return (
       <ThinkingSection
         key={`thinking-${segment.order}`}
@@ -296,8 +316,11 @@ export function TurnActivity({
       fold(
         `thinking-${piece.segment.order}`,
         renderPiece(piece, turn, joined),
-        // With no header, only the live row shows; once it ends it folds away.
-        headerless ? piece.segment === liveRow : historyOpen,
+        // With no header, only the live row shows; once it ends it folds
+        // away, unless the reader opened it.
+        headerless
+          ? piece.segment === liveRow || choiceFor(rowKeys(piece.segment, turn, joined)) === true
+          : historyOpen,
       )
     ) : piece.kind === "card" ? (
       renderPiece(piece, turn, joined)
@@ -329,13 +352,21 @@ export function TurnActivity({
     </React.Fragment>
   ));
 
-  const thinkingLine = showThinking && (
+  const thinkingLine = showThinking ? (
     <ThinkingLine label={latestHeading(thinking) ?? msg("shared.agent.thinking")} />
+  ) : (
+    // The live row's own text changes per token, so a screen reader hears
+    // "Thinking" from here, once.
+    liveRow && (
+      <p role="status" className="sr-only">
+        {msg("shared.agent.thinking")}
+      </p>
+    )
   );
 
-  // A row that just ended stays mounted while the answer streams, so it can
-  // fold away instead of vanishing.
-  if (headerless && !liveRow && !(answering && pieces.length)) return thinkingLine || null;
+  // A row that just ended stays mounted, so it can fold away instead of
+  // vanishing.
+  if (headerless && !pieces.length) return thinkingLine || null;
 
   // Between a wizard screen's turns the panel keeps the block live after the
   // turn ended (its measured duration is in). The time holds still there: if it
@@ -364,7 +395,9 @@ export function TurnActivity({
   return (
     // Headerless, the turn holds only thinking rows. Once the last one has
     // folded away it takes no space, so the answer's gap does not double.
-    <div className={headerless ? "hidden flex-col has-[button]:flex" : "flex flex-col"}>
+    <div
+      className={headerless && !showThinking ? "hidden flex-col has-[button]:flex" : "flex flex-col"}
+    >
       {!headerless && (
         <Header
           label={label}
