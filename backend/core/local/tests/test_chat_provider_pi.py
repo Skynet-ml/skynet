@@ -9,6 +9,7 @@ import stat
 import sys
 import textwrap
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -48,9 +49,13 @@ _FAKE = textwrap.dedent(
     log = open(os.environ["FAKE_PI_LOG"], "a")
     scenario = os.environ.get("FAKE_PI_SCENARIO", "text")
     argv = sys.argv[1:]
+    # A subagent's Pi is launched with --exclude-tools, and plays its own scenario.
+    if "--exclude-tools" in argv:
+        scenario = os.environ.get("FAKE_PI_CHILD_SCENARIO", "text")
     extension = argv[argv.index("--extension") + 1] if "--extension" in argv else None
     prompt_file = argv[argv.index("--append-system-prompt") + 1] if "--append-system-prompt" in argv else None
     log.write(json.dumps({
+        "pid": os.getpid(),
         "argv": argv,
         "env": {key: os.environ.get(key) for key in (
             "SKYNET_MCP_URL", "SKYNET_MCP_BEARER_TOKEN", "SKYNET_MCP_NAME", "SKYNET_PI_RUNTIME_MODE",
@@ -288,6 +293,27 @@ _FAKE = textwrap.dedent(
             send({"type": "extension_error", "extensionPath": "/ext/notify.js", "error": "x" * 2100})
         elif scenario == "interrupt":
             delta("text_delta", "working")
+        elif scenario == "answer":
+            tool("start", "c1", "bash", args={"command": "ls"})
+            tool("end", "c1", "bash", result={"content": [{"type": "text", "text": "a.txt"}]})
+            delta("text_delta", "found ")
+            delta("text_delta", "it")
+            end()
+        elif scenario == "delegate":
+            calls = json.loads(os.environ.get("FAKE_PI_SUBAGENTS", '[{"task": "look"}]'))
+            for index, args in enumerate(calls):
+                call_id = "s%d" % index
+                tool("start", call_id, "skynet_subagent", args=args)
+                send({"type": "extension_ui_request", "id": "sd%d" % index, "method": "input",
+                      "title": "skynet-subagent:" + call_id, "placeholder": ""})
+                answer = read()
+                while answer["type"] != "extension_ui_response":
+                    handle(answer)
+                    answer = read()
+                result = json.loads(answer["value"]) if "value" in answer else {"report": "", "isError": True}
+                tool("end", call_id, "skynet_subagent", result={"content": [{"type": "text", "text": result["report"]}]},
+                     isError=result["isError"])
+            end()
         elif scenario == "error":
             end("error", "rate limited")
         elif scenario == "crash":
@@ -304,7 +330,7 @@ _FAKE = textwrap.dedent(
         global SESSION, running
         kind = message.get("type")
         if kind == "prompt":
-            if message["message"].startswith("/skynet-service-tier"):
+            if message["message"].startswith(("/skynet-service-tier", "/skynet-subagents")):
                 ok(message, {"disposition": "handled"})
                 return
             if running:
@@ -336,7 +362,8 @@ _FAKE = textwrap.dedent(
             ok(message, {"provider": message["provider"], "id": message["modelId"]})
         elif kind == "get_available_models":
             ok(message, {"models": [
-                {"provider": "anthropic", "id": "claude-x", "name": "Claude X"},
+                {"provider": "anthropic", "id": "claude-x", "name": "Claude X", "reasoning": True,
+                 "thinkingLevelMap": {"minimal": None, "xhigh": "xhigh"}},
                 {"provider": "openai", "id": "gpt-y"},
                 {"provider": "anthropic", "id": "claude-x", "name": "Claude X"}]})
 
@@ -384,8 +411,8 @@ def _config(tmp_path: Path, scenario: str, mode: ChatMode = ChatMode.SUPERVISED,
     )
 
 
-def _log(tmp_path: Path) -> list[dict[str, Any]]:
-    """Read what the fake received.
+def _raw_log(tmp_path: Path) -> list[dict[str, Any]]:
+    """Read everything the fake received.
 
     Args:
         tmp_path: The test's folder.
@@ -394,6 +421,32 @@ def _log(tmp_path: Path) -> list[dict[str, Any]]:
         The logged lines.
     """
     return [json.loads(line) for line in (tmp_path / "log.jsonl").read_text().splitlines()]
+
+
+def _is_offer(message: dict[str, Any]) -> bool:
+    """Return whether a command is part of the subagent tool's offer before each turn.
+
+    Args:
+        message: A logged line.
+
+    Returns:
+        Whether it is ``get_available_models`` or the ``/skynet-subagents`` command.
+    """
+    if message.get("type") == "get_available_models":
+        return True
+    return message.get("type") == "prompt" and message["message"].startswith(f"/{pi.SUBAGENT_COMMAND} ")
+
+
+def _log(tmp_path: Path) -> list[dict[str, Any]]:
+    """Read what the fake received, without the subagent offer that the subagent tests check.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The logged lines.
+    """
+    return [message for message in _raw_log(tmp_path) if not _is_offer(message)]
 
 
 def _commands(tmp_path: Path, kind: str) -> list[dict[str, Any]]:
@@ -495,6 +548,11 @@ def test_extension_bridges_mcp_and_gates_tools() -> None:
         pi.TOKEN_ENV,
         pi.MODE_ENV,
         pi.EXTENSION_PATH_ENV,
+        "if (toolName === SUBAGENT_TOOL && isOwnTool(toolName)) return;",
+        "pi.registerCommand(SUBAGENT_COMMAND, {",
+        "ctx.ui.input(SUBAGENT_DIALOG + toolCallId",
+        f'const SUBAGENT_TOOL = "{pi.SUBAGENT_TOOL}";',
+        f'const SUBAGENT_COMMAND = "{pi.SUBAGENT_COMMAND}";',
     ):
         assert needle in source
 
@@ -1322,3 +1380,275 @@ async def test_a_stop_during_the_fork_sends_no_prompt(tmp_path: Path, fake_pi: P
         await session.close()
     assert events == [TurnCompleted("/s/old.jsonl", "interrupted")]
     assert _commands(tmp_path, "prompt") == []
+
+
+def _delegate(tmp_path: Path, child: str, calls: list[dict[str, Any]], **extra: Any) -> SessionConfig:
+    """Build a config where the parent's Pi calls ``skynet_subagent`` and each subagent plays a scenario.
+
+    Args:
+        tmp_path: The test's folder.
+        child: The subagents' scenario.
+        calls: The arguments of each ``skynet_subagent`` call.
+        **extra: Other ``SessionConfig`` fields.
+
+    Returns:
+        The config.
+    """
+    config = _config(tmp_path, "delegate", **extra)
+    env = {**config.env, "FAKE_PI_CHILD_SCENARIO": child, "FAKE_PI_SUBAGENTS": json.dumps(calls)}
+    return replace(config, env=env)
+
+
+def _starts(tmp_path: Path) -> list[dict[str, Any]]:
+    """Return the launch line of each Pi process, the parent's first.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The launch lines.
+    """
+    return [m for m in _raw_log(tmp_path) if "argv" in m]
+
+
+def _offered_catalog() -> pi.SubagentCatalog:
+    """Build the catalogue that the fake's model list gives with the default model.
+
+    Returns:
+        The catalogue, through the shared remote code.
+    """
+    rows = [
+        {
+            "provider": "anthropic",
+            "id": "claude-x",
+            "name": "Claude X",
+            "reasoning": True,
+            "thinkingLevelMap": {"minimal": None, "xhigh": "xhigh"},
+        },
+        {"provider": "openai", "id": "gpt-y"},
+    ]
+    return pi.build_catalog(pi.catalog_models(rows), "default", None)
+
+
+@pytest.mark.parametrize("mode", list(ChatMode))
+async def test_subagent_inherits_the_parent_mode_and_gate(tmp_path: Path, fake_pi: Path, mode: ChatMode) -> None:
+    """A subagent's Pi gets the parent's mode, MCP gate and extension, with no session and no subagent tools.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        mode: The parent chat's mode.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, _delegate(tmp_path, "answer", [{"task": "look"}], mode=mode))
+    finally:
+        await session.close()
+    parent, child = _starts(tmp_path)
+    # Each Pi writes the same extension into its own temporary folder.
+    own_path = pi.EXTENSION_PATH_ENV
+    assert {**child["env"], own_path: None} == {**parent["env"], own_path: None}
+    assert child["env"][pi.MODE_ENV] == parent["env"][pi.MODE_ENV]
+    assert child["extension"] == parent["extension"] == pi.EXTENSION_SOURCE
+    argv = child["argv"]
+    assert argv[argv.index("--exclude-tools") + 1] == "subagent,skynet_subagent"
+    assert "--no-session" in argv
+    assert "--session" not in argv
+    assert "--exclude-tools" not in parent["argv"]
+    finished = [e for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert [(e.output, e.is_error) for e in finished] == [("found it", False)]
+
+
+async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: Path) -> None:
+    """A subagent's tools and text show inside the ``skynet_subagent`` row, with ids that cannot clash.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, _delegate(tmp_path, "answer", [{"task": "look"}]))
+    finally:
+        await session.close()
+    started = [e for e in events if isinstance(e, ToolStarted)]
+    assert [(e.call_id, e.kind, e.parent_call_id) for e in started] == [
+        ("s0", "subagent", None),
+        ("s0/c1", "command", "s0"),
+    ]
+    assert any(isinstance(e, ToolFinished) and e.call_id == "s0/c1" for e in events)
+    nested = [e.text for e in events if isinstance(e, TextDelta) and e.parent_call_id == "s0"]
+    assert "".join(nested) == "found it"
+
+
+async def test_subagent_approval_goes_through_the_parent(tmp_path: Path, fake_pi: Path) -> None:
+    """A subagent's tool call asks through its gate; the parent shows the ask and routes the answer back.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, _delegate(tmp_path, "approval", [{"task": "rm"}]), ApprovalDecision.ACCEPT)
+    finally:
+        await session.close()
+    asks = [e.request_id for e in events if isinstance(e, ApprovalRequested)]
+    assert asks == ["s0/d1", "s0/d2"]
+    answers = [m for m in _raw_log(tmp_path) if m.get("type") == "extension_ui_response" and m["id"] in ("d1", "d2")]
+    assert [(m["id"], m.get("confirmed")) for m in answers] == [("d1", True), ("d2", True)]
+
+
+async def test_subagent_session_approval_is_shared(tmp_path: Path, fake_pi: Path) -> None:
+    """An approval for the session in a subagent also covers the parent and the other subagents.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(
+            session,
+            _delegate(tmp_path, "approval", [{"task": "a"}, {"task": "b"}]),
+            ApprovalDecision.ACCEPT_FOR_SESSION,
+        )
+    finally:
+        await session.close()
+    assert [e.request_id for e in events if isinstance(e, ApprovalRequested)] == ["s0/d1"]
+
+
+async def test_subagent_refuses_a_pick_outside_the_catalogue(tmp_path: Path, fake_pi: Path) -> None:
+    """A model or effort outside this Mac's catalogue is refused with remote's words, and no Pi starts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    calls = [
+        {"task": "a", "model": "nope/model-z"},
+        {"task": "b", "model": "openai/gpt-y", "effort": "high"},
+        {"task": "c", "model": "anthropic/claude-x", "effort": "minimal"},
+        {"task": ""},
+    ]
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, _delegate(tmp_path, "answer", calls))
+    finally:
+        await session.close()
+    assert len(_starts(tmp_path)) == 1
+    catalog = _offered_catalog()
+    expected = []
+    for call in calls[:3]:
+        with pytest.raises(pi.SubagentPickError) as refused:
+            pi.resolve_pick(catalog, call.get("model"), call.get("effort"))
+        expected.append((str(refused.value), True))
+    expected.append(("Give the subagent its task.", True))
+    finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished)]
+    assert finished == expected
+    assert "is not in this chat's model catalogue" in finished[0][0]
+
+
+async def test_subagent_runs_the_picked_model_and_effort(tmp_path: Path, fake_pi: Path) -> None:
+    """A pick from the catalogue starts the subagent on that model and effort.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        await _run(
+            session, _delegate(tmp_path, "answer", [{"task": "a", "model": "anthropic/claude-x", "effort": "xhigh"}])
+        )
+    finally:
+        await session.close()
+    assert [(m["provider"], m["modelId"]) for m in _commands(tmp_path, "set_model")] == [("anthropic", "claude-x")]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["xhigh"]
+
+
+async def test_subagent_offer_matches_the_remote_schema(tmp_path: Path, fake_pi: Path) -> None:
+    """The tool's schema is the remote chat's schema for this Mac's models; subagents get no offer.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        await _run(session, _delegate(tmp_path, "answer", [{"task": "a"}]))
+    finally:
+        await session.close()
+    offers = [m["message"] for m in _raw_log(tmp_path) if _is_offer(m) and m["type"] == "prompt"]
+    assert len(offers) == 1
+    offer = json.loads(offers[0].removeprefix(f"/{pi.SUBAGENT_COMMAND} "))
+    catalog = _offered_catalog()
+    assert offer["parameters"]["properties"] == pi.tool_parameters(catalog)
+    assert offer["parameters"]["required"] == ["task"]
+    assert catalog.efforts == {
+        "anthropic/claude-x": ("low", "medium", "high", "xhigh"),
+        "openai/gpt-y": (),
+        "default": (),
+    }
+
+
+async def test_subagents_stop_at_the_turn_limit(tmp_path: Path, fake_pi: Path) -> None:
+    """A turn runs at most eight subagents, as in the remote chat.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    calls = [{"task": f"t{index}"} for index in range(pi.MAX_SUBAGENTS_PER_TURN + 1)]
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, _delegate(tmp_path, "answer", calls))
+    finally:
+        await session.close()
+    assert len(_starts(tmp_path)) == 1 + pi.MAX_SUBAGENTS_PER_TURN
+    last = [e for e in events if isinstance(e, ToolFinished) and e.call_id == f"s{pi.MAX_SUBAGENTS_PER_TURN}"]
+    assert [(e.output, e.is_error) for e in last] == [("This turn already ran 8 subagents, the limit.", True)]
+
+
+def _wait_dead(pid: int) -> None:
+    """Fail unless a process ends within five seconds.
+
+    Args:
+        pid: The process.
+    """
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    pytest.fail(f"process {pid} outlived its parent turn")
+
+
+@pytest.mark.parametrize("stop", ["interrupt", "close"])
+async def test_stopping_the_parent_kills_the_subagents(tmp_path: Path, fake_pi: Path, stop: str) -> None:
+    """A Stop or a close of the parent leaves no subagent Pi and no process it started.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        stop: How the parent stops.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    try:
+        async for event in session.run_turn(_delegate(tmp_path, "hang", [{"task": "a"}]), "hi"):
+            events.append(event)
+            if event == TextDelta("started", parent_call_id="s0"):
+                if stop == "close":
+                    break
+                await session.interrupt()
+    finally:
+        await session.close()
+    child_pid = _starts(tmp_path)[1]["pid"]
+    grandchild = next(m["child"] for m in _raw_log(tmp_path) if "child" in m)
+    _wait_dead(child_pid)
+    _wait_dead(grandchild)
+    if stop == "interrupt":
+        assert events[-1] == TurnCompleted("/sessions/new.jsonl", "interrupted")
