@@ -114,15 +114,31 @@ void test("the ring shows the report's percent, and a click opens the popover wi
     "the popover has an accessible name",
   );
   assert.equal(popover.querySelector("[data-testid=context-percent]")?.textContent, "42%");
-  assert.equal(popover.querySelector("[data-testid=context-total]")?.textContent, "84.4K / 200K tokens");
-  const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) => r.getAttribute("data-row"));
-  assert.deepEqual(rows, ["messages", "builtin_tools", "system_prompt", "autocompact_buffer", "free_space"]);
+  assert.equal(
+    popover.querySelector("[data-testid=context-total]")?.textContent,
+    "84.4K / 200K tokens",
+  );
+  const rows = [...popover.querySelectorAll("[data-testid=context-row]")].map((r) =>
+    r.getAttribute("data-row"),
+  );
+  assert.deepEqual(rows, [
+    "messages",
+    "builtin_tools",
+    "system_prompt",
+    "autocompact_buffer",
+    "free_space",
+  ]);
   await cleanup();
 });
 
 void test("an unknown window shows tokens with no percent", async () => {
-  const { container, cleanup } = await mount(report({ contextWindow: null, autoCompactThreshold: null }));
-  assert.equal(container.querySelector("button")?.getAttribute("aria-label"), "Context usage: 84,400 tokens");
+  const { container, cleanup } = await mount(
+    report({ contextWindow: null, autoCompactThreshold: null }),
+  );
+  assert.equal(
+    container.querySelector("button")?.getAttribute("aria-label"),
+    "Context usage: 84,400 tokens",
+  );
   await cleanup();
 });
 
@@ -149,7 +165,11 @@ void test("the popover closes when the report goes away, and does not reopen whe
   assert.equal(document.querySelector("[data-testid=context-popover]"), null);
   await show(report({ usedTokens: 90_000 }));
   assert.ok(container.querySelector("button"), "the ring is back");
-  assert.equal(document.querySelector("[data-testid=context-popover]"), null, "the popover stays closed");
+  assert.equal(
+    document.querySelector("[data-testid=context-popover]"),
+    null,
+    "the popover stays closed",
+  );
   await React.act(async () => root.unmount());
   container.remove();
 });

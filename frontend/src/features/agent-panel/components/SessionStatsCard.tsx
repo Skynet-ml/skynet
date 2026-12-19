@@ -24,7 +24,11 @@ export function useSessionCard(chatKey: number) {
 }
 
 /** The context row's value: the route's own report, the same numbers as the context ring. */
-function contextValue(stats: SessionStats, count: Intl.NumberFormat, percent: Intl.NumberFormat): string {
+function contextValue(
+  stats: SessionStats,
+  count: Intl.NumberFormat,
+  percent: Intl.NumberFormat,
+): string {
   if (stats.contextTokens == null) return msg("agent.session.context_unknown");
   if (stats.contextWindow == null)
     return formatMsg("agent.session.context_tokens", { tokens: count.format(stats.contextTokens) });

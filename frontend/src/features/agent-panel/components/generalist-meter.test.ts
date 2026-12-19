@@ -71,7 +71,12 @@ assert.match(slotCond, /^![A-Za-z_]\w*$/, "the slot hides the menu under a negat
 const setupFlag = slotCond.slice(1);
 
 const usage = { usedTokens: 1_200, contextWindow: 200_000 };
-const contextCompact = { onCompact: () => {}, blocked: null, compacting: false, lastCompactedAt: null };
+const contextCompact = {
+  onCompact: () => {},
+  blocked: null,
+  compacting: false,
+  lastCompactedAt: null,
+};
 const meterProps: unknown[] = [];
 
 // The panel's `modelMenu` slot, run without mounting the panel around it.

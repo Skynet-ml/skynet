@@ -39,7 +39,12 @@ export function ChatContextUsage({
       <PopoverTrigger asChild>
         <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" className="w-auto p-0" aria-label={msg("shared.agent.context_label")}>
+      <PopoverContent
+        side="top"
+        align="end"
+        className="w-auto p-0"
+        aria-label={msg("shared.agent.context_label")}
+      >
         <ChatContextPopover
           panel={panel}
           breakdown={usage}

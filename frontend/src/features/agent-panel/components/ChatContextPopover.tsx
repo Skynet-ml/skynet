@@ -73,12 +73,20 @@ function formats() {
     sig2: new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 2 }),
     percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
     // A row's share of the window: one decimal ("0.4%").
-    rowPercent: new Intl.NumberFormat(locale, { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+    rowPercent: new Intl.NumberFormat(locale, {
+      style: "percent",
+      minimumFractionDigits: 1,
+      maximumFractionDigits: 1,
+    }),
     // A bar segment's share: two significant digits.
     sig2Percent: new Intl.NumberFormat(locale, { style: "percent", maximumSignificantDigits: 2 }),
     count: new Intl.NumberFormat(locale),
     usd: (n: number) =>
-      n.toLocaleString(locale, { style: "currency", currency: "USD", maximumFractionDigits: n < 1 ? 4 : 2 }),
+      n.toLocaleString(locale, {
+        style: "currency",
+        currency: "USD",
+        maximumFractionDigits: n < 1 ? 4 : 2,
+      }),
   };
 }
 
@@ -87,14 +95,24 @@ function formats() {
  * isolated, so the words keep the page's direction in Hebrew.
  */
 function withIsolatedValues(key: MessageKey, values: Record<string, string>): React.ReactNode[] {
-  const marks = Object.fromEntries(Object.keys(values).map((name) => [name, `\u0000${name}\u0000`]));
+  const marks = Object.fromEntries(
+    Object.keys(values).map((name) => [name, `\u0000${name}\u0000`]),
+  );
   return formatMsg(key, marks)
     .split("\u0000")
-    .map((part, i) => (i % 2 === 1 && Object.hasOwn(values, part) ? <bdi key={i}>{values[part]}</bdi> : part));
+    .map((part, i) =>
+      i % 2 === 1 && Object.hasOwn(values, part) ? <bdi key={i}>{values[part]}</bdi> : part,
+    );
 }
 
 /** The stacked bar: one segment per row, 1px seams, a tooltip on each segment. */
-function ContextBar({ rows, f }: { rows: readonly ContextPanelRow[]; f: ReturnType<typeof formats> }) {
+function ContextBar({
+  rows,
+  f,
+}: {
+  rows: readonly ContextPanelRow[];
+  f: ReturnType<typeof formats>;
+}) {
   const segments = barSegments(rows);
   const total = segments.reduce((sum, s) => sum + s.tokens, 0);
   if (!total) return null;
@@ -107,7 +125,11 @@ function ContextBar({ rows, f }: { rows: readonly ContextPanelRow[]; f: ReturnTy
         const tip =
           s.percent == null
             ? formatMsg("agent.context.segment_tokens", { label, amount })
-            : formatMsg("agent.context.segment", { label, amount, share: f.sig2Percent.format(s.percent / 100) });
+            : formatMsg("agent.context.segment", {
+                label,
+                amount,
+                share: f.sig2Percent.format(s.percent / 100),
+              });
         return (
           <TooltipButton key={s.id} tooltip={tip} side="top">
             <span
@@ -141,13 +163,15 @@ export function ChatContextPopover({
   const f = formats();
   const used = f.compact.format(panel.used);
   const lines = breakdownLines(breakdown).map((l) => {
-    if (l.line === "input") return formatMsg("shared.agent.context_input", { tokens: f.count.format(l.tokens) });
+    if (l.line === "input")
+      return formatMsg("shared.agent.context_input", { tokens: f.count.format(l.tokens) });
     if (l.line === "input_cached")
       return formatMsg("shared.agent.context_input_cached", {
         tokens: f.count.format(l.tokens),
         cached: f.count.format(l.cached),
       });
-    if (l.line === "output") return formatMsg("shared.agent.context_output", { tokens: f.count.format(l.tokens) });
+    if (l.line === "output")
+      return formatMsg("shared.agent.context_output", { tokens: f.count.format(l.tokens) });
     return formatMsg("shared.agent.context_cost", { cost: f.usd(l.usd) });
   });
   const showCompact = compact && panel.percent != null && panel.percent >= COMPACT_FROM;
@@ -170,7 +194,10 @@ export function ChatContextPopover({
         <span data-testid="context-total" className="text-muted-foreground tabular-nums">
           {panel.window == null
             ? withIsolatedValues("agent.context.used_only", { used })
-            : withIsolatedValues("agent.context.used_of", { used, window: f.compact.format(panel.window) })}
+            : withIsolatedValues("agent.context.used_of", {
+                used,
+                window: f.compact.format(panel.window),
+              })}
         </span>
         {panel.over > 0 && (
           <span data-testid="context-over" className="text-destructive tabular-nums">
@@ -183,9 +210,20 @@ export function ChatContextPopover({
 
       <ul className="flex flex-col gap-1">
         {panel.rows.map((row) => (
-          <li key={row.id} data-testid="context-row" data-row={row.id} className="flex items-center gap-2">
-            <span aria-hidden className="size-2 shrink-0 rounded-[2px]" style={{ background: toneColor(row.tone) }} />
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{contextRowLabel(row.id)}</span>
+          <li
+            key={row.id}
+            data-testid="context-row"
+            data-row={row.id}
+            className="flex items-center gap-2"
+          >
+            <span
+              aria-hidden
+              className="size-2 shrink-0 rounded-[2px]"
+              style={{ background: toneColor(row.tone) }}
+            />
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {contextRowLabel(row.id)}
+            </span>
             <span className="tabular-nums">
               <bdi>{f.compact.format(row.tokens)}</bdi>
             </span>
@@ -200,11 +238,11 @@ export function ChatContextPopover({
 
       {panel.autoCompact && (
         <p data-testid="context-autocompact" className="text-muted-foreground">
-          {panel.autoCompact.soon ? (
-            msg("agent.context.compacts_soon")
-          ) : (
-            withIsolatedValues("agent.context.until_compact", { tokens: f.sig2.format(panel.autoCompact.tokens) })
-          )}
+          {panel.autoCompact.soon
+            ? msg("agent.context.compacts_soon")
+            : withIsolatedValues("agent.context.until_compact", {
+                tokens: f.sig2.format(panel.autoCompact.tokens),
+              })}
         </p>
       )}
 
@@ -219,7 +257,12 @@ export function ChatContextPopover({
       )}
 
       {(showCompact || compact?.lastCompactedAt) && (
-        <div className={cn("flex flex-col gap-1.5", lines.length === 0 && "border-t border-border/60 pt-2")}>
+        <div
+          className={cn(
+            "flex flex-col gap-1.5",
+            lines.length === 0 && "border-t border-border/60 pt-2",
+          )}
+        >
           {showCompact && (
             <Button
               size="sm"
@@ -238,7 +281,9 @@ export function ChatContextPopover({
           )}
           {compact?.lastCompactedAt && (
             <p data-testid="context-compacted" className="text-xs text-muted-foreground">
-              {formatMsg("agent.context.compacted", { time: formatRelativeTime(compact.lastCompactedAt) })}
+              {formatMsg("agent.context.compacted", {
+                time: formatRelativeTime(compact.lastCompactedAt),
+              })}
             </p>
           )}
         </div>

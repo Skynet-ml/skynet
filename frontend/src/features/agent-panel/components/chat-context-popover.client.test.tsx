@@ -110,7 +110,9 @@ void test("thresholds: warning from 75%, critical from 90%, and the overflow ove
 
 void test("auto-compact line: soon within 30,000 of the threshold, else the distance", () => {
   assert.deepEqual(contextPanel(report())!.autoCompact, { soon: false, tokens: 117_000 });
-  assert.deepEqual(contextPanel(report({ usedTokens: 137_000, rows: [] }))!.autoCompact, { soon: true });
+  assert.deepEqual(contextPanel(report({ usedTokens: 137_000, rows: [] }))!.autoCompact, {
+    soon: true,
+  });
   assert.deepEqual(contextPanel(report({ usedTokens: 136_999, rows: [] }))!.autoCompact, {
     soon: false,
     tokens: 30_001,
@@ -123,9 +125,14 @@ void test("auto-compact line: soon within 30,000 of the threshold, else the dist
 });
 
 void test("the bar folds rows past six segments into one Other segment", () => {
-  const rows = ["system_prompt", "builtin_tools", "connector_tools", "connector_instructions", "skills", "memory_files"].map(
-    (id, i) => ({ id, tokens: 1_000 * (i + 1) }),
-  );
+  const rows = [
+    "system_prompt",
+    "builtin_tools",
+    "connector_tools",
+    "connector_instructions",
+    "skills",
+    "memory_files",
+  ].map((id, i) => ({ id, tokens: 1_000 * (i + 1) }));
   const panel = contextPanel(report({ usedTokens: 40_000, rows }))!;
   assert.equal(panel.rows.length, 9);
   const segments = barSegments(panel.rows);
@@ -136,7 +143,11 @@ void test("the bar folds rows past six segments into one Other segment", () => {
   );
   assert.equal(segments[3]!.tokens, 1_000 + 2_000 + 3_000 + 4_000);
   assert.equal(segments[3]!.tone, "other");
-  assert.notEqual(toneColor(segments[3]!.tone), toneColor(segments[4]!.tone), "Other and the buffer differ");
+  assert.notEqual(
+    toneColor(segments[3]!.tone),
+    toneColor(segments[4]!.tone),
+    "Other and the buffer differ",
+  );
   assert.equal(barSegments(contextPanel(report())!.rows).length, 5);
 });
 
@@ -149,7 +160,11 @@ void test("an unknown row id still renders, with its id as words", () => {
 
 void test("stream-events reads the context_usage contract, and drops bad rows", () => {
   let got: unknown = null;
-  const handlers = { onDone: () => {}, onError: () => {}, onContextUsage: (u: unknown) => (got = u) };
+  const handlers = {
+    onDone: () => {},
+    onError: () => {},
+    onContextUsage: (u: unknown) => (got = u),
+  };
   dispatchGeneralistEvent(
     handlers as unknown as GeneralistAgentHandlers,
     "context_usage",
@@ -159,7 +174,12 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
       context_window: 200_000,
       auto_compact_threshold: 167_000,
       buffer_tokens: 33_000,
-      rows: [{ id: "messages", tokens: 40_000 }, { id: "", tokens: 1 }, { id: "skills", tokens: "x" }, null],
+      rows: [
+        { id: "messages", tokens: 40_000 },
+        { id: "", tokens: 1 },
+        { id: "skills", tokens: "x" },
+        null,
+      ],
       input_tokens: 49_000,
       cached_tokens: 40_000,
       output_tokens: 1_000,
@@ -226,7 +246,10 @@ const controls = (over = {}) => ({
 });
 
 void test("the popover shows the header, the auto-compact line and no compact button under 50%", async () => {
-  const { q, cleanup } = await renderPopover({ panel: contextPanel(report())!, compact: controls() });
+  const { q, cleanup } = await renderPopover({
+    panel: contextPanel(report())!,
+    compact: controls(),
+  });
   assert.equal(q("context-percent")?.textContent, "25%");
   assert.equal(q("context-total")?.textContent, "50K / 200K tokens");
   assert.equal(q("context-autocompact")?.textContent, "120K until auto-compact");
@@ -289,7 +312,9 @@ void test("over the window: the overflow line; after a compaction: when it ran",
 });
 
 void test("total-only and unknown window: one row, tokens only, no percent", async () => {
-  const panel = contextPanel(report({ rows: [], contextWindow: null, autoCompactThreshold: null }))!;
+  const panel = contextPanel(
+    report({ rows: [], contextWindow: null, autoCompactThreshold: null }),
+  )!;
   const { q, cleanup } = await renderPopover({ panel });
   assert.equal(q("context-percent"), null);
   assert.equal(q("context-total")?.textContent, "50K tokens");
@@ -300,7 +325,8 @@ void test("total-only and unknown window: one row, tokens only, no percent", asy
 void test("only the numbers sit in a <bdi>, so the words keep the page's direction", async () => {
   const panel = contextPanel(report({ usedTokens: 210_000, rows: [] }))!;
   const { q, cleanup } = await renderPopover({ panel });
-  const bdis = (id: string) => [...(q(id)?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent);
+  const bdis = (id: string) =>
+    [...(q(id)?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent);
   assert.deepEqual(bdis("context-total"), ["210K", "200K"]);
   assert.deepEqual(bdis("context-over"), ["10K"]);
   await cleanup();
