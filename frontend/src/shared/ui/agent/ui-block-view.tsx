@@ -626,12 +626,58 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
   return null;
 }
 
-/** True when `node` holds a field that a form sends: a control that is not a button. */
-function holdsField(node: UiElement): boolean {
+// Elements that draw no child element: a control, inline text, raw text, or a prop value.
+const NO_CHILD_ELEMENTS = new Set([
+  ...CONTROLS,
+  "badge",
+  "code",
+  "escape",
+  "markdown",
+  "math",
+  "progress",
+  "loading",
+  "spacer",
+  "divider",
+]);
+
+/** True when `node` is a field that draws, so a form sends it. */
+function isField(node: UiElement): boolean {
+  if (!CONTROLS.has(node.tag) || node.tag === "button") return false;
+  // A choice with no options draws nothing (see UiNodeView).
+  if (["radio-group", "select", "segmented-control"].includes(node.tag))
+    return options(withDefaults(node.tag, node.props).options).length > 0;
+  return true;
+}
+
+/**
+ * True when `node` draws a field that a form sends, in a place where it draws.
+ *
+ * It follows UiNodeView: a table draws only its rows, a row in a table only its cells, a list
+ * only its items, and a stat with a value or a control draws no child element.
+ *
+ * Args:
+ *   node: The element to check.
+ *   inPlace: The element is in its table or list, so a row draws only its cells.
+ *
+ * Returns:
+ *   Whether a field draws inside it.
+ */
+function holdsField(node: UiElement, inPlace = false): boolean {
+  if (NO_CHILD_ELEMENTS.has(node.tag)) return false;
+  if (node.tag === "stat" && str(node.props.value) !== undefined) return false;
+  const only =
+    node.tag === "table"
+      ? ["tr"]
+      : node.tag === "list"
+        ? ["list-item"]
+        : node.tag === "tr" && inPlace
+          ? ["th", "td"]
+          : undefined;
   return node.children.some(
     (child) =>
       child.kind === "element" &&
-      ((CONTROLS.has(child.tag) && child.tag !== "button") || holdsField(child)),
+      (only === undefined || only.includes(child.tag)) &&
+      (isField(child) || holdsField(child, only !== undefined)),
   );
 }
 
@@ -647,21 +693,33 @@ function holdsField(node: UiElement): boolean {
  * Args:
  *   nodes: The nodes to filter.
  *   inForm: The nodes are in a form that has a field.
+ *   inGrid: The nodes are the cells of a grid.
  *
  * Returns:
  *   The nodes that stay.
  */
-function withoutLooseButtons(nodes: UiNode[], inForm: boolean): UiNode[] {
+function withoutLooseButtons(nodes: UiNode[], inForm: boolean, inGrid = false): UiNode[] {
   return nodes.flatMap((node): UiNode[] => {
     if (node.kind === "text") return [node];
     if (node.tag === "button" && !inForm && !isCopyButton(node.props)) return [];
     const children = withoutLooseButtons(
       node.children,
       node.tag === "form" ? holdsField(node) : inForm,
+      node.tag === "grid",
     );
-    // A cell or item keeps its place; any other box that held only dropped buttons goes too.
-    if (children.length === 0 && node.children.length > 0 && !KEEPS_PLACE.has(node.tag)) return [];
-    return [{ ...node, children }];
+    const kept = { ...node, children };
+    // A cell, an item or a grid cell keeps its place, and an element that shows its props
+    // stays; any other box that held only dropped buttons goes too.
+    if (
+      children.length === 0 &&
+      node.children.length > 0 &&
+      !KEEPS_PLACE.has(node.tag) &&
+      !inGrid &&
+      node.tag !== "grid-item" &&
+      !showsSomething(kept)
+    )
+      return [];
+    return [kept];
   });
 }
 

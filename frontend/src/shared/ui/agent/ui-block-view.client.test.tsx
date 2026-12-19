@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
+import type { UiElement, UiTag } from "./ui-block";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -33,6 +34,7 @@ dom.window.__APP_MESSAGES__ = buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
+const { UiButton, UiFormScope, UiTextField } = await import("./ui-controls");
 
 after(() => dom.window.close());
 
@@ -115,6 +117,38 @@ void test("a form button stays off until the form closes, and while the chat is 
   await view.update('<form><input label="a"/><button>Go</button></form>', false, true);
   assert.equal(buttonByText(view.container, "Go").disabled, true);
   await view.unmount();
+});
+
+void test("a form button stays off while no field of its form is mounted", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const element = (tag: UiTag, props: Record<string, string> = {}, text = ""): UiElement => ({
+    kind: "element",
+    tag,
+    props,
+    children: text ? [{ kind: "text", text }] : [],
+    closed: true,
+  });
+  const draw = (field: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+          <UiFormScope node={element("form")}>
+            {field && <UiTextField node={element("input", { label: "a" })} />}
+            <UiButton node={element("button", {}, "Do X")} />
+          </UiFormScope>
+        </UiActionsContext.Provider>,
+      ),
+    );
+  await draw(false);
+  assert.equal(buttonByText(container, "Do X").disabled, true);
+  await draw(true);
+  assert.equal(buttonByText(container, "Do X").disabled, false);
+  await draw(false);
+  assert.equal(buttonByText(container, "Do X").disabled, true);
+  await React.act(async () => root.unmount());
+  container.remove();
 });
 
 void test("a field keeps what the user typed while the block streams on", async () => {

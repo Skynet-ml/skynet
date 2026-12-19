@@ -733,6 +733,24 @@ void describe("parseUiSource prop and text forms", () => {
     assert.equal(uiText(el(parseUiBlock('<text>a {"half', true)[0])), "a");
   });
 
+  void it("holds back an open quote up to a whole drawn tag only", () => {
+    for (const tail of ["<b", "<z>c", "<z>c</z>", "1 < 2"])
+      assert.equal(uiText(el(parseUiBlock(`<text>a {"x ${tail}`, true)[0])), "a", tail);
+    const nodes = parseUiBlock('<text>a {"x </text><text>B</text>', true);
+    assert.deepEqual(
+      nodes.map((node) => el(node).tag),
+      ["text", "text"],
+    );
+  });
+
+  void it("scans a run of open comments before one comment end in linear time", () => {
+    const source = `<text>${"{/*".repeat(80_000)}*/<b>x</b>}</text>`;
+    const start = performance.now();
+    const nodes = parseUiBlock(source);
+    assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`);
+    assert.equal(el(el(nodes[0]).children[1]).tag, "bold");
+  });
+
   void it("keeps tags in code spans, fences and math as text", () => {
     const nodes = parseUiBlock(
       "<text>Use `<y>x</y>` and ``a`<z>`` or \\(x<y>z\\) and \\[{1}\\]</text>\n```\n<button>Hi</button>\n```\n<text>{1}</text>",

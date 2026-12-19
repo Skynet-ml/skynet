@@ -680,6 +680,52 @@ class NextMatch {
 }
 
 /**
+ * Finds the next whole open or close tag of a drawn element, and reuses the last answer
+ * while it still holds, so each tag scans at most once while the parse moves forward.
+ */
+class NextDrawnTag {
+  private from = Infinity;
+  private at = -1;
+
+  private readonly source: string;
+  private readonly pattern = new RegExp(KNOWN_TAG.source, "g");
+
+  /**
+   * Args:
+   *   source: The block's text.
+   */
+  constructor(source: string) {
+    this.source = source;
+  }
+
+  /**
+   * The offset of the next whole tag of a drawn element at or after `from`, or -1.
+   *
+   * Args:
+   *   from: Where the search starts.
+   *
+   * Returns:
+   *   The offset, or -1 when the text has no more, or the next one is not complete yet.
+   */
+  find(from: number): number {
+    if (this.from <= from && (this.at < 0 || this.at >= from)) return this.at;
+    this.from = from;
+    this.at = -1;
+    this.pattern.lastIndex = from;
+    for (let m = this.pattern.exec(this.source); m; m = this.pattern.exec(this.source)) {
+      if (m[1] !== undefined && canonicalTag(m[1]) === null) continue;
+      const scan = scanTag(this.source, m.index);
+      if (scan.kind === "partial") break;
+      if (scan.kind === "tag") {
+        this.at = m.index;
+        break;
+      }
+    }
+    return this.at;
+  }
+}
+
+/**
  * The end of a `{...}` expression in text that opens at `start`.
  *
  * Only a string literal or a comment can hold a "}" that does not close it. Any other content
@@ -692,6 +738,7 @@ class NextMatch {
  *   tags: Finds the next "<" that can start a tag.
  *   braces: Finds the next "}".
  *   closes: Finds the next "</".
+ *   commentEnds: Finds the next comment end.
  *   enclosing: The innermost open element, or null at the top level.
  *
  * Returns:
@@ -703,6 +750,7 @@ function expressionEnd(
   tags: NextMatch,
   braces: NextMatch,
   closes: NextMatch,
+  commentEnds: NextMatch,
   enclosing: UiTag | null,
 ): number {
   let i = start + 1;
@@ -714,7 +762,8 @@ function expressionEnd(
     if (close < 0) return -1;
     literalEnd = close + 1;
   } else if (source.startsWith("/*", i)) {
-    const close = source.indexOf("*/", i + 2);
+    // A shared search: a run of "{/*" before one "*/" must not scan to it from each "{".
+    const close = commentEnds.find(i + 2);
     if (close < 0) return -1;
     literalEnd = close + 2;
   }
@@ -839,6 +888,8 @@ export function parseUiSource(
   const skips = new TextSkipper(source);
   const tagStarts = new NextMatch(source, TAG_START);
   const braces = new NextMatch(source, /\}/g);
+  const commentEnds = new NextMatch(source, /\*\//g);
+  const drawnTags = new NextDrawnTag(source);
   // The first "{" in text that found no close: each later "{" is text without a search.
   let noExpression = Infinity;
   let i = 0;
@@ -852,7 +903,9 @@ export function parseUiSource(
     text += source.slice(i, lt);
     if (source.charAt(lt) === "{") {
       const close =
-        lt < noExpression ? expressionEnd(source, lt, tagStarts, braces, closes, enclosing) : -1;
+        lt < noExpression
+          ? expressionEnd(source, lt, tagStarts, braces, closes, commentEnds, enclosing)
+          : -1;
       if (close === NOT_EXPRESSION) {
         text += "{";
         i = lt + 1;
@@ -860,8 +913,9 @@ export function parseUiSource(
       }
       if (close < 0) {
         // A quote or comment that does not close yet holds back the rest while the block
-        // streams, but only up to a tag: after that it is a plain "{".
-        if (streaming && tagStarts.find(lt + 1) < 0) break;
+        // streams, but only up to a whole tag of a drawn element: after that it is a plain
+        // "{". A half-typed tag or an unknown tag may still be quote text, so it does not count.
+        if (streaming && drawnTags.find(lt + 1) < 0) break;
         // Nothing after this point closes an expression of this kind; a later "{" is text too.
         noExpression = Math.min(noExpression, lt);
         text += "{";

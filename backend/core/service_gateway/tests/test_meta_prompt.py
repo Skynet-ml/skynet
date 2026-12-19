@@ -76,6 +76,21 @@ def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
     assert "align (start, center or end)" not in META_PROMPT
 
 
+def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:
+    """Each layout tag gets only the props that the chat's renderer reads for it."""
+    assert "They\n  take gap, rowGap, columnGap" not in META_PROMPT
+    assert "A box also takes rowGap and columnGap, a row takes rowGap, and a col\n  takes columnGap." in META_PROMPT
+    assert "A card takes only gap, padding, justify, width,\n  height, background, radius, variant" in META_PROMPT
+    assert "A grid takes only columns, rows, minChildWidth, gap, rowGap\n  and columnGap." in META_PROMPT
+
+
+def test_meta_prompt_says_known_tags_draw_in_backticks() -> None:
+    """A known tag in backticks draws, so the prompt sends tag names as text to code or escape."""
+    assert "Text in backticks, fences or TeX shows as typed" not in META_PROMPT
+    assert "a known tag in them still draws" in META_PROMPT
+    assert "`<code><button></code>`" in META_PROMPT
+
+
 def test_meta_prompt_offers_no_next_message_suggestions() -> None:
     """The composer's Tab suggestion is the only next-message suggestion in the chat."""
     assert "sends its label as the user's next message" not in META_PROMPT

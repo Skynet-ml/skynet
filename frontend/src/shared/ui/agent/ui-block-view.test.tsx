@@ -449,6 +449,39 @@ void describe("UiBlock controls", () => {
     );
   });
 
+  void it("drops a form whose only field never draws", () => {
+    for (const source of [
+      "<form><select label=a /><button>Do X</button></form>",
+      "<form><button><input label=a />Do X</button></form>",
+      "<form><table><input label=a /></table><button>Do X</button></form>",
+      "<form><table><tr><input label=a /></tr></table><button>Do X</button></form>",
+      "<form><list><input label=a /></list><button>Do X</button></form>",
+      "<form><badge><input label=a /></badge><button>Do X</button></form>",
+    ])
+      assert.doesNotMatch(render(source), /Do X/, source);
+    for (const source of [
+      "<form><table><tr><td><input label=a /></td></tr></table><button>Do X</button></form>",
+      "<form><tr><input label=a /></tr><button>Do X</button></form>",
+      "<form><list><list-item><input label=a /></list-item></list><button>Do X</button></form>",
+      '<form><select label=a options={["x"]} /><button>Do X</button></form>',
+    ])
+      assert.match(render(source), />Do X<\/button>/, source);
+  });
+
+  void it("keeps an element that shows its props when its only buttons drop", () => {
+    const stat = render('<stat label="Score"><button>Next</button></stat>');
+    assert.match(stat, /Score/);
+    assert.doesNotMatch(stat, /Next/);
+    const grid = render(
+      "<grid><grid-item span={2}><button>Next</button></grid-item><grid-item>b</grid-item></grid>",
+    );
+    assert.match(grid, /grid-column:span 2 \/ span 2/);
+    assert.match(
+      render("<grid><box><button>Next</button></box><box>b</box></grid>"),
+      /<div[^>]*><\/div>/,
+    );
+  });
+
   void it("reads copy as a flag, so only copy or copy={true} makes a copy button", () => {
     for (const value of ["={0}", "={null}", '=""', '="0"', '="no"', "={false}"])
       assert.equal(render(`<button copy${value}>abc</button>`), "", value);

@@ -99,15 +99,18 @@ are more specific than a rule here, follow them: they know your situation.
   `{"x"}` shows x and `{/* note */}` shows nothing. `key="id"` keeps an
   element's state while the block streams. Every prop is optional.
 - Layout: `<card>`, `<col>`, `<row>`, `<box direction>` (row or col),
-  `<grid columns>` with `<grid-item span rowSpan>`, and `<form>`. They
-  take gap, rowGap, columnGap, padding, align (start, center, end,
-  stretch or baseline), justify (start, center, end, between, around or
-  evenly), wrap, width, height, background, border, radius and clip.
-  Spacing is a step from 0 to 16 (4 px each). Background is surface,
-  surface-secondary, surface-tertiary, primary, success, warning or
-  danger. Radius is none, sm, md, lg, xl or full. A card takes variant
-  (outline, soft or ghost) and shadow. A grid takes rows and
-  minChildWidth. A box that holds a control ignores its sizes.
+  `<grid columns>` with `<grid-item span rowSpan>`, and `<form>`. A col,
+  row, box, grid-item or form takes gap, padding, align (start, center,
+  end, stretch or baseline), justify (start, center, end, between, around
+  or evenly), wrap, width, height, background, border, radius and clip.
+  A box also takes rowGap and columnGap, a row takes rowGap, and a col
+  takes columnGap. A card takes only gap, padding, justify, width,
+  height, background, radius, variant (outline, soft or ghost) and
+  shadow. A grid takes only columns, rows, minChildWidth, gap, rowGap
+  and columnGap. Spacing is a step from 0 to 16 (4 px each). Background
+  is surface, surface-secondary, surface-tertiary, primary, success,
+  warning or danger. Radius is none, sm, md, lg, xl or full. A box that
+  holds a control ignores its sizes.
   `<spacer minSize/>` fills free space, and `<divider color size
   spacing/>` draws a line.
 - Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold weight>`,
@@ -118,7 +121,10 @@ are more specific than a rule here, follow them: they know your situation.
   xl), weight (normal, medium, semibold or bold), textAlign (start,
   center or end), maxLines and truncate. `<text>` also takes italic,
   strong, underline, lineThrough, tabularNums and headingLevel (1 to 6).
-  Text in backticks, fences or TeX shows as typed.
+  Fences and TeX show all their text as typed. Backticks show braces
+  and unknown tags as typed, but a known tag in them still draws. To
+  show a tag name as text, write it in `<code>` or `<escape>`:
+  `<code><button></code>`.
 - Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
   `<td>`, `<list ordered start marker gap>` with `<list-item label
   description>`, `<progress label value max/>`, `<badge color>` and
