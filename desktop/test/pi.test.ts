@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { pruneForeignPrebuilds } from "../scripts/prune-prebuilds.mjs";
+import { foreignBinaries, pruneForeignPrebuilds } from "../scripts/prune-prebuilds.mjs";
 import { installPiLauncher, piEnv } from "../src/main/pi";
 
 let dir: string;
@@ -118,5 +118,24 @@ describe("pruneForeignPrebuilds", () => {
     prebuilds("tui", ["darwin-arm64"]);
     prebuilds("linux-only", ["linux-x64", "win32-x64", "darwin-x64"]);
     expect(() => pruneForeignPrebuilds(path.join(dir, "node_modules"))).toThrow(/linux-only.*no arm64 Mac build/);
+  });
+});
+
+describe("foreignBinaries", () => {
+  /** Write a file that starts with these bytes. */
+  function binary(name: string, bytes: number[]): void {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), Buffer.from([...bytes, ...Array(64).fill(0)]));
+  }
+
+  it("flags every ELF and non-arm64 Mach-O file and passes arm64 Mach-O and WebAssembly", () => {
+    binary("a/arm64.node", [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]);
+    binary("a/x64.node", [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01]);
+    binary("b/linux.node", [0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+    binary("b/crypto.so", [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    // A universal file with an x86_64 slice and an arm64 slice.
+    binary("c/universal.node", [0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2, 0x01, 0, 0, 0x07, ...Array(16).fill(0), 0x01, 0, 0, 0x0c]);
+    fs.writeFileSync(path.join(dir, "c", "notes.txt"), "plain text");
+    expect(foreignBinaries(dir).sort()).toEqual([path.join("a", "x64.node"), path.join("b", "linux.node")]);
   });
 });

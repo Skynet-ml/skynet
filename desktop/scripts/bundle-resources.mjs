@@ -15,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
-import { pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
+import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(desktopDir, "..");
@@ -263,6 +263,8 @@ function stagePi() {
   const installed = JSON.parse(fs.readFileSync(path.join(dest, "node_modules/@earendil-works/pi-coding-agent/package.json"), "utf8")).version;
   if (installed !== pinned) throw new Error(`Pi ${installed} is installed, but desktop/pi/package.json pins ${pinned}`);
   pruneForeignPrebuilds(path.join(dest, "node_modules"));
+  const foreign = foreignBinaries(dest);
+  if (foreign.length) throw new Error(`stage/pi has native binaries that are not darwin arm64: ${foreign.join(", ")}`);
   console.log(`staged pi ${installed}`);
 }
 

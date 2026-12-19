@@ -1326,7 +1326,8 @@ async def test_a_stop_during_the_fork_sends_no_prompt(tmp_path: Path, fake_pi: P
     assert _commands(tmp_path, "prompt") == []
 
 
-_REAL_PI = os.environ.get("PI_BINARY")
+# Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.
+_REAL_PI = str(Path(os.environ["PI_BINARY"]).resolve()) if os.environ.get("PI_BINARY") else None
 
 
 class _ScriptedModel(BaseHTTPRequestHandler):
@@ -1375,28 +1376,28 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     _ScriptedModel.requests = []
     server = ThreadingHTTPServer(("127.0.0.1", 0), _ScriptedModel)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    home = tmp_path / "home"
-    agent_dir = home / ".pi" / "agent"
-    agent_dir.mkdir(parents=True)
-    provider = {
-        "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
-        "api": "openai-completions",
-        "models": [{"id": "scripted"}],
-    }
-    (agent_dir / "models.json").write_text(json.dumps({"providers": {"scripted": provider}}))
-    # The key sits where Pi's /login stores the user's sign-in, not in models.json.
-    (agent_dir / "auth.json").write_text(json.dumps({"scripted": {"type": "api_key", "key": "sk-from-auth-json"}}))
-    work = tmp_path / "work"
-    work.mkdir()
-    config = SessionConfig(
-        model="scripted/scripted",
-        cwd=work,
-        mode=ChatMode.SUPERVISED,
-        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-123"),
-        env={"HOME": str(home), "PI_OFFLINE": "1"},
-    )
-    session = pi.PiChatSession(str(_REAL_PI))
+    session = pi.PiChatSession(_REAL_PI)
     try:
+        home = tmp_path / "home"
+        agent_dir = home / ".pi" / "agent"
+        agent_dir.mkdir(parents=True)
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+            "api": "openai-completions",
+            "models": [{"id": "scripted"}],
+        }
+        (agent_dir / "models.json").write_text(json.dumps({"providers": {"scripted": provider}}))
+        # The key sits where Pi's /login stores the user's sign-in, not in models.json.
+        (agent_dir / "auth.json").write_text(json.dumps({"scripted": {"type": "api_key", "key": "sk-from-auth-json"}}))
+        work = tmp_path / "work"
+        work.mkdir()
+        config = SessionConfig(
+            model="scripted/scripted",
+            cwd=work,
+            mode=ChatMode.SUPERVISED,
+            mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-123"),
+            env={"HOME": str(home), "PI_OFFLINE": "1"},
+        )
         events = await asyncio.wait_for(_run(session, config), 60)
     finally:
         await session.close()
