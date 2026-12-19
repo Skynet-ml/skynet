@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -11,6 +12,7 @@ import dspy
 import pytest
 
 from core.api import model_router
+from core.api.errors import DomainError
 from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
 from core.api.routers import generalist_agent as router_module
 from core.config import settings
@@ -117,8 +119,6 @@ def test_resolve_pick_refuses_and_never_replaces(model: str | None, effort: str 
 @pytest.mark.parametrize(
     ("entries", "parent", "parent_effort"),
     [
-        # The composer sends ``none`` for thinking off; no ladder lists it.
-        (_ENTRIES, "openrouter/a/parent", "none"),
         # The composer still sends an effort for a model with no effort control.
         (_ENTRIES, "openrouter/c/flat", "medium"),
         # In the Mac app the parent's effort is on the hosted ladder, the subagent's on the BYOK one.
@@ -132,6 +132,35 @@ def test_no_picked_effort_inherits_only_an_allowed_parent_effort(
     catalog = build_catalog(entries, parent, parent_effort)
     assert resolve_pick(catalog, None, None) == (parent, None)
     assert resolve_pick(catalog, parent, None) == (parent, None)
+
+
+@pytest.mark.parametrize(
+    ("catalog", "off"),
+    [
+        # A remote chat sends ``none`` for thinking off.
+        (build_catalog(_ENTRIES, "openrouter/a/parent", "none"), "none"),
+        # A Mac app Pi chat sends ``off``.
+        (pi.build_catalog(_ENTRIES, "openrouter/a/parent", "off"), "off"),
+    ],
+)
+def test_thinking_off_carries_to_a_subagent_on_the_parents_model(catalog: Any, off: str) -> None:
+    """A parent with thinking off gives a subagent on its own model thinking off, in both chats."""
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", off)
+    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", off)
+    # The route checks the resolved pick again.
+    assert resolve_pick(catalog, "openrouter/a/parent", off) == ("openrouter/a/parent", off)
+    assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
+    assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
+    with pytest.raises(SubagentPickError):
+        resolve_pick(catalog, "openrouter/b/wide", off)
+
+
+def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
+    """Thinking off is not an effort the schema offers, also for a parent the catalogue does not list."""
+    catalog = build_catalog(_ENTRIES, "custom/own-model", "none")
+    assert catalog.efforts["custom/own-model"] == ()
+    assert "none" not in tool_parameters(catalog)["effort"]["anyOf"][0]["enum"]
+    assert resolve_pick(catalog, None, None) == ("custom/own-model", "none")
 
 
 @pytest.mark.parametrize(
@@ -170,7 +199,10 @@ async def test_a_plain_subagent_call_runs_on_the_parent_route(
     )
 
     assert await asyncio.to_thread(tool, task="x") == "ok"
-    expected = {"reasoning_effort": "medium"} if (parent, parent_effort) == ("openrouter/a/parent", "medium") else {}
+    expected = {
+        ("openrouter/a/parent", "medium"): {"reasoning_effort": "medium"},
+        ("openrouter/a/parent", "none"): {"reasoning_effort": "none"},
+    }.get((parent, parent_effort), {})
     assert [(config.name, config.extra) for config in routed] == [(parent, expected)]
 
 
@@ -691,3 +723,189 @@ def test_local_pi_and_remote_allow_and_refuse_the_same_picks(
                 except SubagentPickError as error:
                     outcomes.append(str(error))
             assert outcomes[0] == outcomes[1], (model, effort)
+
+
+async def test_a_stop_during_a_slow_route_returns_promptly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Stop while the pick is routed cancels the route and returns at once, with no row and no used slot."""
+    monkeypatch.setattr(subagents, "turn_stopped", lambda: True)
+    cancelled = asyncio.Event()
+
+    async def slow_route(model: str, effort: str | None) -> ModelConfig:
+        """Route slower than any test waits.
+
+        Args:
+            model: The checked model.
+            effort: The checked effort.
+
+        Returns:
+            Never.
+        """
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ModelConfig(name=model)
+
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=slow_route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="stopped before the subagent started"):
+        await asyncio.to_thread(tool, task="x")
+
+    assert time.monotonic() - started < 5
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert (turn.events, turn.usage_sink) == ([], [])
+
+
+async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The nested program's instructions carry the parent's environment notes, read when the subagent runs."""
+    programs: list[AgentProgram] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Record the nested program and report."""
+        programs.append(program)
+        return {"report": "ok"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    turn = _Turn()
+    notes: list[str] = []
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        environment=notes,
+    )
+    # The parent fills its notes after the tool is built.
+    notes.extend(["HOST SHELL: run commands in /work.", "SKILLS: deploy, review."])
+
+    assert await asyncio.to_thread(tool, task="x") == "ok"
+
+    instructions = programs[0].signature.instructions
+    assert instructions.startswith(subagents._SubagentSig.instructions)
+    assert "HOST SHELL: run commands in /work." in instructions
+    assert "SKILLS: deploy, review." in instructions
+
+
+def test_a_subagents_tools_do_not_split_the_parents_reasoning() -> None:
+    """A subagent's tool rows neither count as parent tools nor close the parent's open reasoning row."""
+    trail = generalist.ThinkingTrail(clock=lambda: 1.0)
+    assert trail.observe({"event": "reasoning_patch", "data": {"chunk": "thinking about it"}}) is None
+    assert trail.observe({"event": "tool_start", "data": {"id": "inner", "tool": "lookup", "parent_id": "sub"}}) is None
+    assert trail.observe({"event": "tool_end", "data": {"id": "inner", "tool": "lookup", "status": "ok"}}) is None
+    assert trail.open_row() == (0, "thinking about it")
+    assert trail.observe({"event": "tool_start", "data": {"id": "own", "tool": "lookup"}}) == (0, "thinking about it")
+    assert trail.observe({"event": "reasoning_patch", "data": {"chunk": "next"}}) is None
+    assert trail.open_row() == (1, "next")
+
+
+class _TurnConfig:
+    """A stub of the parent turn's route: records each pick, and refuses or bills as told."""
+
+    def __init__(self, result: ModelConfig | Exception) -> None:
+        """Hold the route's answer.
+
+        Args:
+            result: The config to return, or the error to raise.
+        """
+        self.result = result
+        self.calls: list[tuple[str | None, str | None, bool]] = []
+
+    async def __call__(self, model: str | None, effort: str | None, fast_mode: bool) -> ModelConfig:
+        """Route one pick.
+
+        Args:
+            model: The pick.
+            effort: The effort.
+            fast_mode: The fast-mode switch.
+
+        Returns:
+            The held config.
+
+        Raises:
+            Exception: The held error.
+        """
+        self.calls.append((model, effort, fast_mode))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+_PARENT = ModelConfig(name="openrouter/a/parent", extra={"reasoning_effort": "medium"})
+
+
+async def test_subagent_config_refuses_a_host_cli_model() -> None:
+    """A host CLI model runs outside the Pi bridge and its metering, so it is refused before any route."""
+    route = _TurnConfig(ModelConfig(name="x"))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="runs on a coding CLI"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "codex-cli/gpt-5", None)
+    assert route.calls == []
+
+
+async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None:
+    """A route's DomainError reaches the model as a pick error it can fix."""
+    route = _TurnConfig(DomainError("models.unknown_model", status=422))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="This chat cannot run model 'openrouter/b/wide'"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+    assert route.calls == [("openrouter/b/wide", None, False)]
+
+
+async def test_subagent_config_refuses_another_billing_source() -> None:
+    """A model that bills under another source than the parent is refused: the turn meters under one source."""
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="bills another way"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+
+
+async def test_subagent_config_routes_another_model_at_the_standard_tier() -> None:
+    """Another model routes with no effort and fast mode off, then gets its checked effort."""
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", extra={"reasoning_effort": "low"}))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    config = await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "max")
+    assert route.calls == [("openrouter/b/wide", None, False)]
+    assert config.extra == {"reasoning_effort": "max"}
+
+
+@pytest.mark.parametrize(
+    ("parent_effort", "effort", "expected"),
+    [("high", "high", "high"), ("high", None, "high"), ("none", "none", "none")],
+)
+async def test_subagent_config_reuses_the_parents_config_for_its_model(
+    parent_effort: str, effort: str | None, expected: str
+) -> None:
+    """The parent's model is not routed again: an off-catalogue or custom-endpoint name may not route.
+
+    The subagent gets the parent's standard-tier config, so fast mode is off,
+    with its own checked effort.
+    """
+    route = _TurnConfig(DomainError("models.unknown_model", status=422))
+    body = {"provider": {"order": ["fast"]}}
+    standard = ModelConfig(
+        name="custom/stripped",
+        base_url="https://endpoint.example/v1",
+        token_source=TOKEN_SOURCE_BYOK,
+        extra={"reasoning_effort": parent_effort, "temperature": 0.2},
+    )
+    parent = standard.model_copy(update={"extra": {**standard.extra, "extra_body": body}})
+    catalog = build_catalog([], parent.name, parent_effort)
+
+    config = await router_module._subagent_config(route, parent, standard, catalog, parent.name, effort)
+
+    assert route.calls == []
+    assert config.base_url == standard.base_url
+    assert config.token_source == TOKEN_SOURCE_BYOK
+    assert config.extra == {"temperature": 0.2, "reasoning_effort": expected}

@@ -8,8 +8,10 @@ import os
 import stat
 import sys
 import textwrap
+import threading
 import time
 from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
 
@@ -1792,6 +1794,26 @@ async def test_a_plain_subagent_on_a_model_with_no_effort_control_runs(tmp_path:
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["medium"]
 
 
+async def test_a_plain_subagent_keeps_the_parents_thinking_off(tmp_path: Path, fake_pi: Path) -> None:
+    """``subagent(task)`` on the parent's model keeps thinking off when the parent runs with it off.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _delegate(
+        tmp_path, "answer", [{"task": "a"}], model="anthropic/claude-x", options=TurnOptions(effort="off")
+    )
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert [is_error for _, is_error in finished] == [False]
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["off", "off"]
+
+
 class _FakeChild:
     """A subagent session that asks once for approval and once for input, then ends its turn."""
 
@@ -1941,3 +1963,114 @@ async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Pa
     tiers = [m["message"] for m in _commands(tmp_path, "prompt") if m["message"].startswith("/skynet-service-tier")]
     assert tiers == [f"/{pi.SERVICE_TIER_COMMAND} fast"]
     assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["high", "high"]
+
+
+# Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.
+_REAL_PI = str(Path(os.environ["PI_BINARY"]).resolve()) if os.environ.get("PI_BINARY") else None
+
+
+class _ScriptedModel(BaseHTTPRequestHandler):
+    """Answer each OpenAI chat-completions request with one streamed ``done`` reply.
+
+    The real Pi talks to this server instead of a model provider, so the test calls no model.
+    """
+
+    requests: list[dict[str, Any]] = []
+
+    def do_POST(self) -> None:
+        """Record the request and stream a fixed reply."""
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).requests.append({"path": self.path, "body": body})
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "done"}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for chunk in chunks:
+            base = {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "scripted"}
+            self.wfile.write(f"data: {json.dumps(base | chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output quiet.
+
+        Args:
+            format: Unused.
+            *args: Unused.
+        """
+
+
+@pytest.mark.skipif(not _REAL_PI, reason="needs the pinned pi binary (set PI_BINARY)")
+async def test_real_pi_takes_the_subagent_offer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real Pi lists the extension's ``skynet-subagents`` command, and the next prompt offers the tool.
+
+    A scratch HOME stands in for the user's home, and a local scripted server stands in for
+    the model, so the test reads no real ``~/.pi`` and calls no model.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    _ScriptedModel.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ScriptedModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    session = pi.PiChatSession(_REAL_PI)
+    answers: list[tuple[dict[str, Any], Any]] = []
+    request = session._request
+
+    async def spy(command: dict[str, Any], *args: Any) -> Any:
+        """Record each RPC command and Pi's answer.
+
+        Args:
+            command: The RPC command.
+            *args: The timeout, when given.
+
+        Returns:
+            Pi's answer.
+        """
+        answer = await request(command, *args)
+        answers.append((command, answer))
+        return answer
+
+    monkeypatch.setattr(session, "_request", spy)
+    try:
+        home = tmp_path / "home"
+        agent_dir = home / ".pi" / "agent"
+        agent_dir.mkdir(parents=True)
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+            "api": "openai-completions",
+            "apiKey": "sk-scripted",
+            "models": [{"id": "scripted"}],
+        }
+        (agent_dir / "models.json").write_text(json.dumps({"providers": {"scripted": provider}}))
+        work = tmp_path / "work"
+        work.mkdir()
+        config = SessionConfig(
+            model="scripted/scripted",
+            cwd=work,
+            mode=ChatMode.SUPERVISED,
+            mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-123"),
+            env={"HOME": str(home), "PI_OFFLINE": "1"},
+        )
+        events = await asyncio.wait_for(_run(session, config), 60)
+    finally:
+        await session.close()
+        server.shutdown()
+        server.server_close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert (events[-1].stop_reason, events[-1].error) == ("end_turn", None)
+    listed = next(answer for command, answer in answers if command["type"] == "get_commands")
+    assert {"name": pi.SUBAGENT_COMMAND, "source": "extension"}.items() <= next(
+        command for command in listed["commands"] if command.get("name") == pi.SUBAGENT_COMMAND
+    ).items()
+    assert session._catalog is not None
+    assert "scripted/scripted" in session._catalog.efforts
+    # The offer is handled by the extension, so the model sees only the user's prompt, once.
+    assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
+    tools = {tool["function"]["name"]: tool["function"] for tool in _ScriptedModel.requests[0]["body"]["tools"]}
+    assert pi.SUBAGENT_TOOL in tools
+    assert tools[pi.SUBAGENT_TOOL]["parameters"]["required"] == ["task"]
+    assert "scripted/scripted" in str(tools[pi.SUBAGENT_TOOL]["parameters"]["properties"]["model"])

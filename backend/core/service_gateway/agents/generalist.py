@@ -5189,6 +5189,7 @@ class ThinkingTrail:
         self._tools = 0
         self._replying = False
         self._since: int | None = None
+        self._nested: set[Any] = set()
 
     def _now(self) -> int:
         """Return the clock in ms."""
@@ -5205,6 +5206,11 @@ class ThinkingTrail:
         """
         name = ev.get("event")
         data = ev.get("data") or {}
+        if name in ("tool_start", "tool_end") and (data.get("parent_id") or data.get("id") in self._nested):
+            # A subagent's tool shows inside the subagent's row: it is no step of the parent's reasoning.
+            if name == "tool_start":
+                self._nested.add(data.get("id"))
+            return None
         if name == "reasoning_patch":
             chunk = data.get("chunk")
             replace = data.get("replace")
@@ -5778,6 +5784,8 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        # A subagent gets no folder request tool, so it gets the files prompt without the request.
+        subagent_notes: list[str] = [files_prompt] if files_prompt else []
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -5802,6 +5810,7 @@ async def _drive_generalist_agent(
             manage_tools.append(delete_artifacts_tool(ArtifactStore(feedback_target.engine), feedback_target.username))
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
+            subagent_notes.append(SECRET_MANAGE_PROMPT)
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -5914,6 +5923,7 @@ async def _drive_generalist_agent(
                     outer_loop=outer_loop,
                     binary=settings.pi_binary,
                     exclude=SUBAGENT_EXCLUDED_TOOLS,
+                    environment=subagent_notes,
                 )
             )
         dspy_tools.append(plan_tool(emit))
@@ -5949,12 +5959,15 @@ async def _drive_generalist_agent(
             if host_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
+            subagent_notes.append(environment)
         if listing_text := skills_prompt(skills):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
+            subagent_notes.append(listing_text)
         if picked_text := mentions_prompt(mentioned_skills(user_message, found_skills), session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
+            subagent_notes.append(SCRATCH_PROMPT)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,

@@ -38,6 +38,9 @@ SUBAGENT_TOOL = "subagent"
 MAX_SUBAGENTS_PER_TURN = 8
 SUBAGENT_MAX_ITERS = 12
 _STOP_POLL_SECONDS = 0.5
+# Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
+# effort ladder lists it, yet a subagent on the parent's model keeps it.
+_THINKING_OFF = frozenset({"none", "off"})
 
 # The subagent call that a nested tool runs under. The turn's emitter reads
 # it, so the nested tool's row shows inside the subagent's row.
@@ -118,11 +121,11 @@ def build_catalog(
     Returns:
         The catalogue. The parent's own model is always in it, also when the
         catalogue does not list it (a server default or a custom endpoint):
-        then it accepts only the parent's effort.
+        then it accepts only the parent's effort, or none with thinking off.
     """
     efforts = {entry.value: model_efforts(entry) for entry in entries}
     if parent_model not in efforts:
-        efforts[parent_model] = (parent_effort,) if parent_effort else ()
+        efforts[parent_model] = (parent_effort,) if parent_effort and parent_effort not in _THINKING_OFF else ()
     return SubagentCatalog(
         efforts=efforts,
         parent_model=parent_model,
@@ -180,7 +183,8 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
         The model and effort to run. With no model, both are the parent's
         unless an effort is picked. With no effort, the effort is ``None``
         (the model's catalogue default), except on the parent's model, which
-        keeps the parent's effort when the model accepts it.
+        keeps the parent's effort when the model accepts it, and keeps
+        thinking off when the parent runs with thinking off.
 
     Raises:
         SubagentPickError: When the model is not in the catalogue, or the
@@ -198,6 +202,10 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
             f"Model {picked!r} is not in this chat's model catalogue. Pick one of the listed models."
         )
     allowed = catalog.efforts[picked]
+    thinking_off = picked == catalog.parent_model and catalog.parent_effort in _THINKING_OFF
+    # The route checks the resolved pick again, so the parent's thinking off passes as an effort too.
+    if thinking_off and effort in (None, "", catalog.parent_effort):
+        return picked, catalog.parent_effort
     if not effort:
         # The composer sends an effort also for a model with no effort control, and
         # ``none`` for thinking off: neither is a level the subagent can be asked to run.
@@ -235,6 +243,31 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
         emit(event)
 
     return tagged
+
+
+def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message: str) -> Any:
+    """Wait for work on the turn's loop, and cancel it when the turn stops.
+
+    A stopped turn cannot cancel the tool's thread, so the thread polls the
+    stop and cancels the work itself.
+
+    Args:
+        future: The work, sent to the turn's loop.
+        stopped_message: The error text when the turn stops first.
+
+    Returns:
+        The work's value.
+
+    Raises:
+        RuntimeError: When the turn stops before the work ends.
+    """
+    while True:
+        done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
+        if done:
+            return future.result()
+        if turn_stopped():
+            future.cancel()
+            raise RuntimeError(stopped_message)
 
 
 class _SubagentSig(dspy.Signature):
@@ -289,6 +322,7 @@ def subagent_tool(
     outer_loop: asyncio.AbstractEventLoop,
     binary: str,
     exclude: frozenset[str] = frozenset(),
+    environment: list[str] | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -302,6 +336,9 @@ def subagent_tool(
         outer_loop: The loop the turn runs on.
         binary: The ``pi`` executable.
         exclude: More parent tools the subagent does not get.
+        environment: The parent's instructions about its environment (host
+            shell, scratch folder, files, skills). It is read at call time,
+            so the parent can fill it after this tool is built.
 
     Returns:
         The tool.
@@ -323,7 +360,11 @@ def subagent_tool(
         """
         lm = build_lm(config)
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
-        program = AgentProgram(_SubagentSig, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
+        notes = [note for note in environment or () if note]
+        signature = (
+            _SubagentSig.with_instructions("\n\n".join([_SubagentSig.instructions, *notes])) if notes else _SubagentSig
+        )
+        program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
         outputs = await run_react_program_on_pi(program, {"task": task}, lm, input_field="task", binary=binary)
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
 
@@ -341,12 +382,15 @@ def subagent_tool(
         Raises:
             SubagentPickError: When the catalogue or the parent's route refuses
                 the pick, or the turn already started its last subagent.
-            RuntimeError: When the turn stops while the subagent runs.
+            RuntimeError: When the turn stops while the subagent is routed or runs.
         """
         picked, picked_effort = resolve_pick(routing.catalog, model, effort)
         # Route before the count and the row: a refused pick is the model's
         # mistake to fix, not a used subagent or a failed call on screen.
-        config = asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop).result()
+        config = _wait_unless_stopped(
+            asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop),
+            "The agent turn stopped before the subagent started",
+        )
         call_id = uuid.uuid4().hex[:12]
         with count_lock:
             if len(started) >= MAX_SUBAGENTS_PER_TURN:
@@ -367,15 +411,7 @@ def subagent_tool(
         )
         future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
         try:
-            # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
-            while True:
-                done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
-                if done:
-                    report = future.result()
-                    break
-                if turn_stopped():
-                    future.cancel()
-                    raise RuntimeError("The agent turn stopped before the subagent finished")
+            report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished")
         except BaseException as error:
             emit(
                 {

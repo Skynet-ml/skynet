@@ -2130,6 +2130,57 @@ def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: 
     return config.model_copy(update={"extra": {**config.extra, "reasoning_effort": checked}})
 
 
+async def _subagent_config(
+    turn_config: Callable[[str | None, str | None, bool], Awaitable[ModelConfig]],
+    parent: ModelConfig,
+    parent_standard: ModelConfig,
+    catalog: SubagentCatalog,
+    model: str,
+    effort: str | None,
+) -> ModelConfig:
+    """Route a subagent's checked pick the way the parent turn is routed.
+
+    Args:
+        turn_config: Routes a model pick, an effort and the fast-mode switch
+            for the caller, as the parent turn's route does.
+        parent: The parent turn's model config, at its speed tier.
+        parent_standard: The parent turn's model config at the standard tier.
+        catalog: The chat's subagent catalogue; it checks the effort.
+        model: The subagent's model, from the chat's catalogue.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The subagent's model config, at the standard speed tier.
+
+    Raises:
+        SubagentPickError: When the model runs on a host CLI, when the
+            route refuses it, when the catalogue refuses the effort, or
+            when it bills under another source than the parent: the turn
+            meters all its calls under one source.
+    """
+    if is_host_cli_model(model):
+        # A host CLI runs outside the Pi bridge and its metering.
+        raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
+    if model == parent.name:
+        # The parent's name is a routed id: a server default or a custom endpoint's
+        # stripped name may not route again, and the parent already runs on it.
+        routed = parent_standard.model_copy(
+            update={"extra": {key: value for key, value in parent_standard.extra.items() if key != "reasoning_effort"}}
+        )
+    else:
+        try:
+            # No effort here: the parent's route snaps it onto the hosted ladder.
+            routed = await turn_config(model, None, False)
+        except DomainError as error:
+            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
+    config = _with_subagent_effort(routed, catalog, model, effort)
+    if metering_token_source(config) != metering_token_source(parent):
+        raise SubagentPickError(
+            f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
+        )
+    return config
+
+
 def _context_window(model_name: str) -> int:
     """Read a model's context window from the model catalog.
 
@@ -2634,14 +2685,41 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         Raises:
             DomainError: When a host CLI pick comes outside the Mac app.
         """
+        _, config = await _turn_model_configs(username, model, reasoning_effort, fast_mode, ultrafast_mode)
+        return config
+
+    async def _turn_model_configs(
+        username: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        fast_mode: bool,
+        ultrafast_mode: bool = False,
+    ) -> tuple[ModelConfig, ModelConfig]:
+        """Resolve a chat turn's model config at the standard tier and at the picked speed tier.
+
+        Args:
+            username: The caller.
+            model: The composer's model pick, or ``None``.
+            reasoning_effort: The composer's effort pick, or ``None``.
+            fast_mode: The composer's fast-mode switch.
+            ultrafast_mode: The composer's Ultrafast choice.
+
+        Returns:
+            The routed config with effort at the standard tier, and the same
+            config with the picked speed tier applied.
+
+        Raises:
+            DomainError: When a host CLI pick comes outside the Mac app.
+        """
         if is_host_cli_model(model):
             # The user's own CLI runs the turn (SKY-1286); only the Mac app has one.
             if not settings.local_mode:
                 raise DomainError("models.unknown_model", status=422)
             # The CLI checks the effort itself; the hosted catalog does not list its models.
-            return ModelConfig(
+            cli_config = ModelConfig(
                 name=str(model).strip(), extra={"reasoning_effort": reasoning_effort} if reasoning_effort else {}
             )
+            return cli_config, cli_config
         picked = await asyncio.to_thread(engine_agent_model, job_store, username, model)
         # A cold model catalog builds on the calling thread, so the catalog
         # reads below run off the event loop (SKY-603).
@@ -2651,43 +2729,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
-        return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
-
-    async def _subagent_config(
-        username: str, parent: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None
-    ) -> ModelConfig:
-        """Route a subagent's checked pick the way the parent turn is routed.
-
-        Args:
-            username: The caller.
-            parent: The parent turn's model config.
-            catalog: The chat's subagent catalogue; it checks the effort.
-            model: The subagent's model, from the chat's catalogue.
-            effort: The subagent's effort, or ``None`` for the model's default.
-
-        Returns:
-            The subagent's model config, at the standard speed tier.
-
-        Raises:
-            SubagentPickError: When the model runs on a host CLI, when the
-                route refuses it, when the catalogue refuses the effort, or
-                when it bills under another source than the parent: the turn
-                meters all its calls under one source.
-        """
-        if is_host_cli_model(model):
-            # A host CLI runs outside the Pi bridge and its metering.
-            raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
-        try:
-            # No effort here: the parent's route snaps it onto the hosted ladder.
-            routed = await _turn_model_config(username, model, None, False)
-        except DomainError as error:
-            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
-        config = _with_subagent_effort(routed, catalog, model, effort)
-        if metering_token_source(config) != metering_token_source(parent):
-            raise SubagentPickError(
-                f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
-            )
-        return config
+        return model_config, await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
     async def _save_compaction_safely(
         conversation_id: str,
@@ -2911,7 +2953,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             guest = owner != current_user.username
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
-            model_config = await _turn_model_config(
+            standard_config, model_config = await _turn_model_configs(
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
@@ -2928,7 +2970,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 if subagent_catalog is None
                 else SubagentRouting(
                     catalog=subagent_catalog,
-                    route=partial(_subagent_config, current_user.username, model_config, subagent_catalog),
+                    route=partial(
+                        _subagent_config,
+                        partial(_turn_model_config, current_user.username),
+                        model_config,
+                        standard_config,
+                        subagent_catalog,
+                    ),
                 )
             )
             if req.media_ids and engine is None:
