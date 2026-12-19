@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "URL base personalizada (opcional)",
   "settings.keys.cancel": "Cancelar",
   "settings.keys.description": "Guarda tus propias claves de proveedor para ejecutar en tu cuenta en lugar de con tu saldo de {term.appName}.",
-  "settings.keys.description_local": "Guarda tu clave de OpenRouter para usar sus modelos en esta app. Aquí no se usan claves de otros proveedores.",
+  "settings.keys.description_local": "Guarda tu clave de OpenRouter o un endpoint personalizado compatible con OpenAI para usar sus modelos en esta app.",
   "settings.keys.disabled": "Desactivada",
   "settings.keys.enable_toggle": "Usar esta clave",
   "settings.keys.invalid": "No válida",

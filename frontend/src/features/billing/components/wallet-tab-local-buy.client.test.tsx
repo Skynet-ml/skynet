@@ -33,6 +33,7 @@ Object.assign(globalThis, {
   MutationObserver: dom.window.MutationObserver,
   NodeFilter: dom.window.NodeFilter,
   DocumentFragment: dom.window.DocumentFragment,
+  customElements: dom.window.customElements,
   localStorage: dom.window.localStorage,
   sessionStorage: dom.window.sessionStorage,
   location: dom.window.location,
@@ -99,6 +100,18 @@ let hostedCents = 1000;
 let hostedWalletStatus = 200;
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
+const savedKey = {
+  id: "key-1",
+  provider: "openai",
+  label: null,
+  last4: "0001",
+  api_base: "https://gateway.example/v1",
+  status: "verified",
+  added_at: "2026-01-01T00:00:00Z",
+  disabled: false,
+  sort_order: 0,
+};
+const keyRouting = { id: "key-1", mode: "prefer", is_fallback: false, allowed_models: null };
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const wallet = (cents: number) => ({ balance_cents: cents, usage: [] });
@@ -138,6 +151,14 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return checkoutStatus === 200
         ? json({ client_secret: "cs_local", publishable_key: "pk_test_local" })
         : json({ code: checkoutCode, detail: "no form" }, checkoutStatus);
+    case "/billing/byok/keys":
+      return json({ keys: [savedKey] });
+    case "/account/byok-routing":
+      return json({ byok_only: method === "PUT", keys: [keyRouting] });
+    case "/billing/byok/keys/key-1/routing":
+      return json({ ...keyRouting, allowed_models: ["openai/ok"] });
+    case "/billing/byok/models":
+      return json({ providers: [], models: [] });
     default:
       return json({ detail: "not found" }, 404);
   }
@@ -151,6 +172,9 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
 const { BalanceProvider } = await import("../providers/balance-provider");
 const { WalletTab } = await import("./WalletTab");
+const { ByokKeysProvider } = await import("../providers/byok-provider");
+const { ByokKeysSection } = await import("./ByokKeysSection");
+const { cachedByokCatalog, getByokModelCatalog } = await import("@/shared/lib/model-catalog");
 
 after(() => dom.window.close());
 
@@ -367,6 +391,62 @@ void test("a form that Stripe refuses closes with an error and does not poll the
   } finally {
     stripeRefuses = false;
     await view.cleanup();
+  }
+});
+
+void test("a saved key routing change drops the picker's cached key catalog", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <SessionProvider
+        session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
+        refetchOnWindowFocus={false}
+      >
+        <LocaleProvider initialLocale="en">
+          <TooltipProvider>
+            <ByokKeysProvider>
+              <ByokKeysSection />
+            </ByokKeysProvider>
+          </TooltipProvider>
+        </LocaleProvider>
+      </SessionProvider>,
+    ),
+  );
+  try {
+    const label = () =>
+      [...container.querySelectorAll("label")].find(
+        (l) => l.textContent === msg("settings.keys.allowed_models"),
+      );
+    await waitFor(() => label() !== undefined, "the allowed models field");
+    const input = document.getElementById(label()!.htmlFor) as HTMLInputElement;
+    await getByokModelCatalog();
+    assert.notEqual(cachedByokCatalog(), null);
+    const setValue = Object.getOwnPropertyDescriptor(
+      dom.window.HTMLInputElement.prototype,
+      "value",
+    )!.set!;
+    await React.act(async () => {
+      setValue.call(input, "openai/ok");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    await React.act(async () => {
+      input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await waitFor(() => count("/billing/byok/keys/key-1/routing", "PATCH") === 1, "the save");
+    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the key change");
+
+    await getByokModelCatalog();
+    assert.notEqual(cachedByokCatalog(), null);
+    const byokOnly = container.querySelector<HTMLButtonElement>(
+      `[role="switch"][aria-label="${msg("settings.keys.byok_only")}"]`,
+    );
+    await React.act(async () => byokOnly!.click());
+    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the switch");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
   }
 });
 

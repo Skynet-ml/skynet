@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "Eigene Basis-URL (optional)",
   "settings.keys.cancel": "Abbrechen",
   "settings.keys.description": "Speichere deine eigenen Anbieter-Schlüssel, um über dein Konto statt mit deinem {term.appName}-Guthaben auszuführen.",
-  "settings.keys.description_local": "Speichere deinen OpenRouter-Schlüssel, um seine Modelle in dieser App zu nutzen. Schlüssel anderer Anbieter werden hier nicht verwendet.",
+  "settings.keys.description_local": "Speichere deinen OpenRouter-Schlüssel oder einen eigenen OpenAI-kompatiblen Endpunkt, um seine Modelle in dieser App zu nutzen.",
   "settings.keys.disabled": "Aus",
   "settings.keys.enable_toggle": "Diesen Schlüssel verwenden",
   "settings.keys.invalid": "Ungültig",

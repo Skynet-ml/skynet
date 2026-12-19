@@ -113,6 +113,215 @@ def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVaul
     assert "private-secret" not in catalog.model_dump_json()
 
 
+def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app lists a custom endpoint's models next to the effort-rule rows; a non-thinker gets no ladder.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "silk", "private-secret", label="Silk", api_base="https://inference.example/v1")
+    _save_verified(vault, "openai", "sk-openai")
+    discovered = DiscoverModelsResponse(models=["silk-large"], base_url="https://inference.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    custom = [model for model in catalog.models if model.byok_provider == "silk"]
+    assert [(m.value, m.reasoning_efforts, m.supports_thinking) for m in custom] == [
+        ("silk::openai/silk-large", [], False)
+    ]
+    assert {m.value for m in catalog.models} - {"silk::openai/silk-large"} == {
+        m.value for m in _static_catalog().models if m.provider == "openai"
+    }
+    [provider] = [p for p in catalog.providers if p.slug == "silk"]
+    assert (provider.label, provider.default_base_url, provider.data_center) == (
+        "Silk",
+        "https://inference.example/v1",
+        None,
+    )
+    assert "private-secret" not in catalog.model_dump_json()
+
+
+def test_mac_app_custom_endpoint_model_shows_a_slider_only_when_declared(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a model whose endpoint declares reasoning gets a ladder; a familiar name is not evidence.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode and sets the platform snapshot.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    twin = CatalogModel(
+        value="openrouter/z-ai/glm-5.3",
+        label="GLM 5.3",
+        provider="openrouter",
+        available=True,
+        supports_thinking=True,
+        reasoning_efforts=["low", "high"],
+        default_reasoning_effort="high",
+    )
+    monkeypatch.setattr("core.api.model_catalog._cached_response", ModelCatalogResponse(providers=[], models=[twin]))
+    _save_verified(vault, "openai", "private-secret", api_base="https://inference.example/v1")
+    discovered = DiscoverModelsResponse(
+        models=["glm-5.3", "declared-thinker"],
+        base_url="https://inference.example/v1",
+        reasoning_models=["declared-thinker"],
+    )
+    with (
+        patch(
+            "core.api.routers.billing.get_byok_catalog_cached",
+            return_value=ModelCatalogResponse(providers=[], models=[]),
+        ),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    rows = {m.value: (m.supports_thinking, m.reasoning_efforts) for m in catalog.models}
+    assert rows == {
+        "openai::openai/glm-5.3": (False, []),
+        "openai::openai/declared-thinker": (True, ["low", "medium", "high"]),
+    }
+
+
+@pytest.mark.parametrize("groq_base", ["https://b.example/v1", "https://api.groq.com/openai/v1"])
+@pytest.mark.parametrize("groq_first", [False, True])
+def test_mac_app_catalog_lists_only_endpoints_a_run_can_use(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch, groq_base: str, groq_first: bool
+) -> None:
+    """Only the OpenAI slot runs a custom URL, so a URL in another slot adds no Mac model.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+        groq_base: The URL saved with the Groq key: a foreign one or Groq's own.
+        groq_first: Whether the Groq key is saved first.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    keys = [("openai", "https://a.example/v1"), ("groq", groq_base)]
+    for provider, base in reversed(keys) if groq_first else keys:
+        _save_verified(vault, provider, f"sk-{provider}", api_base=base)
+    served = {"https://a.example/v1": ["a-model"], groq_base: ["b-model"]}
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch(
+            "core.api.routers.billing.discover_models_at_endpoint",
+            side_effect=lambda base, *_, **__: DiscoverModelsResponse(models=served[base], base_url=base),
+        ),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert [(m.value, m.byok_provider) for m in catalog.models] == [("openai::openai/a-model", "openai")]
+    assert [p.slug for p in catalog.providers] == ["openai"]
+
+
+def test_mac_app_catalog_adds_nothing_while_a_custom_endpoint_is_down(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed listing shows no registry models as the endpoint's own, and is not cached.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
+    discovered = DiscoverModelsResponse(models=["silk"], base_url="https://gateway.example/v1")
+    down = DiscoverModelsResponse(models=[], base_url="https://gateway.example/v1", error="timeout")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", side_effect=[down, discovered]),
+    ):
+        outage = _byok_catalog_for_user(vault, ALICE)
+        recovered = _byok_catalog_for_user(vault, ALICE)
+
+    assert (outage.models, outage.providers) == ([], [])
+    assert [model.value for model in recovered.models] == ["openai::openai/silk"]
+
+
+def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom key's allowed models narrow the endpoint's listing.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
+        vault.add_key(ALICE, "openai", "sk-gw", api_base="https://gateway.example/v1", allowed_models=["openai/ok"])
+    discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert [model.value for model in catalog.models] == ["openai::openai/ok"]
+
+
+def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An id that a direct OpenAI key and two endpoints list shows once for each key, each row named by its key.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-openai")
+    _save_verified(vault, "silk", "sk-silk", api_base="https://silk.example/v1")
+    _save_verified(vault, "custom", "sk-custom", api_base="https://custom.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch(
+            "core.api.routers.billing.discover_models_at_endpoint",
+            side_effect=lambda base, *_, **__: DiscoverModelsResponse(models=["gpt-4o"], base_url=base),
+        ),
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert sorted((m.value, m.byok_provider) for m in catalog.models) == [
+        ("custom::openai/gpt-4o", "custom"),
+        ("openai/gpt-4.1", "openai"),
+        ("openai/gpt-4o", "openai"),
+        ("silk::openai/gpt-4o", "silk"),
+    ]
+
+
+def test_mac_app_catalog_follows_a_change_of_the_allowed_models(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A routing save that changes a key's allowed models shows at once, not after the cache time.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
+    [view] = vault.run_keys(ALICE, verified_only=True)
+    discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        before = _byok_catalog_for_user(vault, ALICE)
+        vault.update_key(ALICE, view.id, allowed_models=["openai/ok"])
+        after = _byok_catalog_for_user(vault, ALICE)
+
+    assert [model.value for model in before.models] == ["openai::openai/ok", "openai::openai/no"]
+    assert [model.value for model in after.models] == ["openai::openai/ok"]
+
+
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:

@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
-from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
+from ...billing.byok_vault import ProviderKeyView, ResolvedConnection, serves_model
 from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
@@ -51,9 +51,12 @@ from ..model_catalog import (
     probe_byok_provider_models,
     with_effort_controls,
 )
+from ..model_router import custom_endpoint_model_value, keyed_custom_pick, serves_custom_endpoint
 from .models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
+
+_GENERIC_EFFORTS = ("low", "medium", "high")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -132,44 +135,61 @@ def _live_model_index(view: ProviderKeyView, resolved: ResolvedConnection | None
         if discovered.error:
             logger.warning("BYOK model discovery for %s failed: %s", view.provider, discovered.error)
             return None
-        return {model_id: {} for model_id in discovered.models}
+        reasoning = set(discovered.reasoning_models)
+        return {model_id: {"supports_reasoning": model_id in reasoning} for model_id in discovered.models}
     prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
     return probe_byok_provider_models(prefix, resolved.secret)
 
 
-def _custom_endpoint_models(view: ProviderKeyView, model_ids: list[str]) -> list[CatalogModel]:
+def _custom_endpoint_models(view: ProviderKeyView, listing: dict[str, dict]) -> list[CatalogModel]:
     """Shape discovered custom-endpoint ids as catalog entries.
 
     Args:
         view: The custom connection the ids were discovered through.
-        model_ids: Raw ids the endpoint listed.
+        listing: Raw ids the endpoint listed, each with its declared flags.
 
     Returns:
         One ``openai/``- or ``openrouter/``-prefixed entry per non-empty id.
     """
     models: list[CatalogModel] = []
     seen: set[str] = set()
-    for model_id in model_ids:
-        bare = model_id.strip().strip("/")
-        if not bare:
-            continue
-        if view.provider == "openrouter":
-            value = f"openrouter/{bare.removeprefix('openrouter/')}"
-        else:
-            value = f"openai/{bare.removeprefix('openai/')}"
-        if value in seen:
+    for model_id, meta in listing.items():
+        value = custom_endpoint_model_value(view.provider, model_id)
+        if value is None or value in seen:
             continue
         seen.add(value)
         models.append(
             CatalogModel(
                 value=value,
-                label=bare,
+                label=model_id.strip().strip("/"),
                 provider=view.provider,
                 byok_provider=view.provider,
                 available=True,
+                supports_thinking=bool(meta.get("supports_reasoning")),
+                reasoning_efforts=[],
             )
         )
     return models
+
+
+def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]:
+    """Give a custom-endpoint model an effort ladder only when its endpoint declares thinking.
+
+    Like T3 Code, the slider needs a declaration, never a guess from the
+    model's name. The generic ladder must be explicit: every custom-endpoint
+    id contains ``openai/``, so the client would otherwise guess OpenAI's.
+
+    Args:
+        models: The custom endpoint's catalog rows; ``supports_thinking`` is
+            what the endpoint listing declared.
+
+    Returns:
+        The rows with their thinking controls.
+    """
+    return [
+        m.model_copy(update={"reasoning_efforts": list(_GENERIC_EFFORTS) if m.supports_thinking else []})
+        for m in models
+    ]
 
 
 def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
@@ -181,7 +201,10 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     the user's key. Providers without a verified key contribute nothing, so an
     OpenRouter-served model can never appear under a direct-provider key (or
     vice versa). When a provider exposes no listing (Anthropic, Gemini, Cohere)
-    or the probe fails, the static registry list stands in.
+    or the probe fails, the static registry list stands in. Only models with
+    an effort control are listed, except a custom endpoint's models in the
+    Mac app, which runs them on the saved key. There, a custom endpoint that
+    gives no listing adds no models, and the next read asks it again.
 
     Args:
         vault: Encrypted provider-connection vault.
@@ -193,7 +216,9 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     # One key per provider: the key the run path uses, so the catalog shows the
     # models that key can run and never repeats a provider (SKY-958).
     verified = vault.run_keys(username, verified_only=True)
-    signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
+    signature = tuple(
+        (view.id, view.provider, view.api_base, view.added_at, tuple(view.allowed_models or ())) for view in verified
+    )
     now = time.monotonic()
     with _byok_user_catalog_lock:
         hit = _byok_user_catalog_cache.get(username)
@@ -222,11 +247,24 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
 
     providers: list[CatalogProvider] = []
     models: list[CatalogModel] = []
+    custom_providers: list[CatalogProvider] = []
+    custom_models: list[CatalogModel] = []
+    listing_missing = False
     for (view, _resolved), listing in zip(jobs, listings, strict=True):
         prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
         static = static_by_prefix.get(prefix, [])
+        if settings.local_mode and view.api_base and listing is None:
+            # The Mac app would offer the registry's models as the endpoint's own.
+            listing_missing = True
+            continue
         if view.api_base and listing is not None:
-            provider_models = _custom_endpoint_models(view, list(listing))
+            provider_models = [
+                model
+                for model in _custom_endpoint_models(view, listing)
+                if serves_model(view.allowed_models, model.value)
+            ]
+            if serves_custom_endpoint(view):
+                custom_models.extend(provider_models)
         elif listing is not None:
             provider_models = narrow_models_to_served(prefix, static, listing, byok_provider=view.provider)
         else:
@@ -243,6 +281,8 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
                     has_env_key=True,
                 )
             )
+            if listing is not None and serves_custom_endpoint(view):
+                custom_providers.append(providers[-1])
         elif prefix in static_providers:
             providers.append(static_providers[prefix].model_copy(update={"has_env_key": True}))
         else:
@@ -250,8 +290,30 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
         models.extend(provider_models)
 
     response = with_effort_controls(ModelCatalogResponse(providers=providers, models=models))
-    with _byok_user_catalog_lock:
-        _byok_user_catalog_cache[username] = (signature, now, response)
+    if settings.local_mode and custom_models:
+        # The Mac app runs a custom endpoint's models on its saved key. An
+        # endpoint lists no effort ladder, so the effort rule must not drop them.
+        # Each row's id names its key, so two keys that list one model give two
+        # rows, and each row runs on its own key.
+        own_rows = {(model.byok_provider, model.value) for model in custom_models}
+        slugs = {provider.slug for provider in response.providers}
+        response = response.model_copy(
+            update={
+                "models": [
+                    *(m for m in response.models if (m.byok_provider, m.value) not in own_rows),
+                    *_custom_endpoint_reasoning(
+                        [
+                            m.model_copy(update={"value": keyed_custom_pick(m.byok_provider or m.provider, m.value)})
+                            for m in custom_models
+                        ]
+                    ),
+                ],
+                "providers": [*response.providers, *(p for p in custom_providers if p.slug not in slugs)],
+            }
+        )
+    if not listing_missing:
+        with _byok_user_catalog_lock:
+            _byok_user_catalog_cache[username] = (signature, now, response)
     return response
 
 

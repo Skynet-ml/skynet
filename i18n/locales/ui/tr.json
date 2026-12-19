@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "Özel temel URL (isteğe bağlı)",
   "settings.keys.cancel": "İptal",
   "settings.keys.description": "{term.appName} bakiyeniz yerine kendi hesabınızda çalıştırmak için kendi sağlayıcı anahtarlarınızı kaydedin.",
-  "settings.keys.description_local": "Modellerini bu uygulamada çalıştırmak için OpenRouter anahtarınızı kaydedin. Diğer sağlayıcıların anahtarları burada kullanılmaz.",
+  "settings.keys.description_local": "Modellerini bu uygulamada çalıştırmak için OpenRouter anahtarınızı veya OpenAI uyumlu özel bir uç noktayı kaydedin.",
   "settings.keys.disabled": "Kapalı",
   "settings.keys.enable_toggle": "Bu anahtarı kullan",
   "settings.keys.invalid": "Geçersiz",

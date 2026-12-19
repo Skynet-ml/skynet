@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "Власний базовий URL (необов’язково)",
   "settings.keys.cancel": "Скасувати",
   "settings.keys.description": "Збережіть власні ключі постачальників, щоб запускати у своєму обліковому записі замість балансу {term.appName}.",
-  "settings.keys.description_local": "Збережіть ключ OpenRouter, щоб запускати його моделі в цьому застосунку. Ключі інших провайдерів тут не використовуються.",
+  "settings.keys.description_local": "Збережіть ключ OpenRouter або власну кінцеву точку, сумісну з OpenAI, щоб запускати її моделі в цьому застосунку.",
   "settings.keys.disabled": "Вимкнено",
   "settings.keys.enable_toggle": "Використовувати цей ключ",
   "settings.keys.invalid": "Недійсний",

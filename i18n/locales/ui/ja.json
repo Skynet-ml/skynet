@@ -2823,7 +2823,7 @@
   "settings.keys.base_url_placeholder": "カスタムベースURL（任意）",
   "settings.keys.cancel": "キャンセル",
   "settings.keys.description": "自分のプロバイダーキーを保存すると、{term.appName}残高の代わりに自分のアカウントで実行できます。",
-  "settings.keys.description_local": "OpenRouter のキーを保存すると、このアプリでそのモデルを実行できます。他のプロバイダーのキーはここでは使われません。",
+  "settings.keys.description_local": "OpenRouter のキー、または OpenAI 互換のカスタムエンドポイントを保存すると、このアプリでそのモデルを実行できます。",
   "settings.keys.disabled": "オフ",
   "settings.keys.enable_toggle": "このキーを使用",
   "settings.keys.invalid": "無効",

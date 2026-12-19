@@ -28,6 +28,7 @@ import {
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg, formatMsg } from "@/shared/lib/messages";
+import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
@@ -158,12 +159,16 @@ function useByokRoutingState(): ByokRoutingValue {
   }, [keyIds]);
   const setByokOnly = React.useCallback(async (on: boolean) => {
     setRouting(await updateByokOnly(on));
+    // The switch can change which key a provider's runs use, so the picker's models can change.
+    invalidateByokModelCatalog();
   }, []);
   const changeKey = React.useCallback(async (id: string, changes: ByokKeyRoutingChanges) => {
     const next = await updateByokKeyRouting(id, changes);
     setRouting(
       (prev) => prev && { ...prev, keys: prev.keys.map((key) => (key.id === id ? next : key)) },
     );
+    // The key's allowed models and fallback flag change which models the picker can offer.
+    invalidateByokModelCatalog();
   }, []);
   return { routing, setByokOnly, changeKey };
 }
@@ -795,7 +800,7 @@ export function ByokKeysSection() {
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
         <p className="text-xs text-muted-foreground">
-          {/* The local backend runs models only on a saved OpenRouter key and bills no Skynet balance for them. */}
+          {/* The local backend runs models on the saved own keys, custom endpoints included, and bills no Skynet balance for them. */}
           {msg(isLocalMode() ? "settings.keys.description_local" : "settings.keys.description")}
         </p>
 

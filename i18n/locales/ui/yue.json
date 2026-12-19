@@ -2482,7 +2482,7 @@
   "settings.keys.added": "新增於 {date}",
   "settings.keys.cancel": "取消",
   "settings.keys.description": "儲存你自訂嘅提供者金鑰，使用自己嘅帳戶執行，而唔使扣你嘅 {term.appName} 結餘。",
-  "settings.keys.description_local": "儲存你嘅 OpenRouter 金鑰，就可以喺呢個 app 用佢嘅模型。其他供應商嘅金鑰喺度唔會用到。",
+  "settings.keys.description_local": "儲存你嘅 OpenRouter 金鑰，或者一個兼容 OpenAI 嘅自訂端點，就可以喺呢個 app 用佢嘅模型。",
   "settings.keys.disabled": "已關閉",
   "settings.keys.enable_toggle": "用呢條金鑰",
   "settings.keys.invalid": "無效",
