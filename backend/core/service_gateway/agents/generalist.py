@@ -103,7 +103,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
-from .compaction import compact_reserve, compact_threshold, context_rows, split_system_and_tools
+from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
@@ -5573,6 +5573,50 @@ def _content_chars(content: Any) -> int:
     return 0
 
 
+def _message_chars(message: Mapping[str, Any]) -> int:
+    """Count the text characters of one chat message as the model reads it.
+
+    A replayed submit sends its arguments as a tool call, and a reasoning
+    model's earlier steps send their reasoning; both fill the prompt as much
+    as the content does.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The characters of the content text, the reasoning, and each tool
+        call's name and arguments; image parts count as none.
+    """
+    chars = _content_chars(message.get("content"))
+    reasoning = message.get("reasoning_content")
+    chars += len(reasoning) if isinstance(reasoning, str) else 0
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") if isinstance(call, Mapping) else getattr(call, "function", None)
+        if function is None:
+            continue
+        name = function.get("name") if isinstance(function, Mapping) else getattr(function, "name", None)
+        arguments = function.get("arguments") if isinstance(function, Mapping) else getattr(function, "arguments", None)
+        chars += len(name) if isinstance(name, str) else 0
+        if arguments is not None:
+            chars += len(arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False))
+    return chars
+
+
+def _image_parts(message: Mapping[str, Any]) -> int:
+    """Count the image parts of one chat message.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The number of ``image_url`` parts in its content.
+    """
+    content = message.get("content")
+    if not isinstance(content, list):
+        return 0
+    return sum(1 for part in content if isinstance(part, Mapping) and part.get("type") == "image_url")
+
+
 def _tool_name(spec: Any) -> str:
     """Read the name of a tool schema as sent to the model.
 
@@ -5594,6 +5638,7 @@ def turn_context_usage(
     model: str,
     connector_names: Collection[str],
     skill_names: Collection[str],
+    named_skills: Collection[str] = (),
     skill_chars: int,
     window: int | None,
     max_output: int | None,
@@ -5614,6 +5659,8 @@ def turn_context_usage(
         model: The turn's model id.
         connector_names: The names of the account's connector tools.
         skill_names: The names of the listed skills.
+        named_skills: The names of the skills the user message names; their
+            full text joins the system prompt for this turn only.
         skill_chars: The characters of the skill listing and the picked skills
             in the system prompt.
         window: The model's context window, or ``None`` when unknown.
@@ -5626,8 +5673,9 @@ def turn_context_usage(
     if not measured:
         return None
     first, last = measured[0], measured[-1]
+    messages = [message for message in first.get("messages") or [] if isinstance(message, Mapping)]
     tools = [spec for spec in first.get("tools") or [] if isinstance(spec, dict)]
-    key = json.dumps([sorted(_tool_name(spec) for spec in tools), sorted(skill_names), model])
+    key = json.dumps([sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model])
     fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
     stored_parts = previous.get("parts") if previous else None
     stored_total = previous.get("system_and_tools") if previous else None
@@ -5639,9 +5687,8 @@ def turn_context_usage(
     ):
         system_and_tools, parts = stored_total, stored_parts
     else:
-        messages = [message for message in first.get("messages") or [] if isinstance(message, dict)]
-        system_chars = sum(_content_chars(m.get("content")) for m in messages if m.get("role") == "system")
-        message_chars = sum(_content_chars(m.get("content")) for m in messages if m.get("role") != "system")
+        system_chars = sum(_message_chars(m) for m in messages if m.get("role") == "system")
+        message_chars = sum(_message_chars(m) for m in messages if m.get("role") != "system")
         tool_chars = {"builtin_tools": 0, "connector_tools": 0}
         for spec in tools:
             part = "connector_tools" if _tool_name(spec) in connector_names else "builtin_tools"
@@ -5661,7 +5708,7 @@ def turn_context_usage(
         "used_tokens": total,
         "context_window": window,
         "auto_compact_threshold": threshold,
-        "buffer_tokens": compact_reserve(max_output) if threshold is not None else None,
+        "buffer_tokens": window - threshold if window and threshold is not None else None,
         "rows": context_rows(total, system_and_tools, parts),
         "input_tokens": sum(_usage_field(call["usage"], "prompt_tokens") for call in measured),
         "cached_input_tokens": sum(
@@ -5682,6 +5729,12 @@ def turn_context_usage(
         "model": model,
         "total": total,
         "output": _usage_field(last["usage"], "completion_tokens"),
+        # The next turn replays this turn without its images (SKY-1334).
+        "turn_start": max(
+            0,
+            _usage_field(first["usage"], "prompt_tokens")
+            - IMAGE_TOKENS * sum(_image_parts(m) for m in messages if m.get("role") != "system"),
+        ),
     }
     return data, state
 
@@ -6112,7 +6165,8 @@ async def _drive_generalist_agent(
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
         if listing_text := skills_prompt(skills):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
-        if picked_text := mentions_prompt(mentioned_skills(user_message, found_skills), session_key or ""):
+        picked = mentioned_skills(user_message, found_skills)
+        if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
@@ -6201,6 +6255,7 @@ async def _drive_generalist_agent(
                         model=str(getattr(lm, "model", "")),
                         connector_names={tool.name for tool in account_connectors.tools if tool.name},
                         skill_names=[skill.name for skill in skills],
+                        named_skills=[skill.name for skill in picked],
                         skill_chars=len(listing_text or "") + len(picked_text or ""),
                         window=context_window,
                         max_output=max_output_tokens,

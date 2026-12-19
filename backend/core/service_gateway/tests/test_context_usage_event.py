@@ -27,7 +27,8 @@ from core.local.chat_providers.base import (
 )
 from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
 
-_PARTS = [*compaction.CONTEXT_PARTS, compaction.MESSAGES_ROW]
+# The Skynet route has no connector instructions or memory files, so it sends no rows for them.
+_PARTS = ["system_prompt", "builtin_tools", "connector_tools", "skills", compaction.MESSAGES_ROW]
 
 
 def _call(
@@ -130,14 +131,12 @@ def test_the_first_turn_prices_the_messages_by_the_call_ratio() -> None:
         10_000, 40_000, 8_000, {"system_prompt": 20_000, "builtin_tools": 12_000}
     )
     assert system_and_tools == 10_000 - 2_000
-    assert parts == {
-        "system_prompt": 5_000,
-        "builtin_tools": 3_000,
-        "connector_tools": 0,
-        "connector_instructions": 0,
-        "skills": 0,
-        "memory_files": 0,
-    }
+    assert parts == {"system_prompt": 5_000, "builtin_tools": 3_000}
+    assert compaction.context_rows(9_000, system_and_tools, parts) == [
+        {"id": "system_prompt", "tokens": 5_000},
+        {"id": "builtin_tools", "tokens": 3_000},
+        {"id": "messages", "tokens": 1_000},
+    ]
 
 
 def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
@@ -154,10 +153,9 @@ def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
     assert state["system_and_tools"] == 5_000 - round(2_000 * ratio)
     rows = _rows(data)
     assert list(rows) == _PARTS
-    assert sum(rows[part] for part in compaction.CONTEXT_PARTS) == state["system_and_tools"]
+    assert sum(rows[part] for part in _PARTS[:-1]) == state["system_and_tools"]
     assert rows["messages"] == 7_000 - state["system_and_tools"]
     assert all(rows[part] > 0 for part in ("skills", "builtin_tools", "connector_tools"))
-    assert rows["connector_instructions"] == rows["memory_files"] == 0
     assert data["used_tokens"] == 7_000
     assert data["context_window"] == 200_000
     assert data["auto_compact_threshold"] == 200_000 - 21_192
@@ -232,6 +230,69 @@ def test_a_tool_skill_or_model_change_measures_the_split_again(change: dict[str,
     report = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)], previous=stale, **change)
     assert report is not None
     assert report[1]["system_and_tools"] != 1
+
+
+def test_the_first_call_counts_a_replayed_tool_call_and_reasoning_as_messages() -> None:
+    """A replayed submit's arguments and the reasoning are message characters, not system characters."""
+    arguments = json.dumps({"spec": "a" * 7_990})
+    call = _call(5_000, system="s" * 2_000, chat="u" * 1_000)
+    call["messages"].append(
+        {
+            "role": "assistant",
+            "content": None,
+            "reasoning_content": "r" * 1_000,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "submit", "arguments": arguments}}],
+        }
+    )
+    message_chars = 1_000 + 1_000 + len("submit") + len(arguments)
+    _, state = _usage([call], skill_chars=0)
+    ratio = 5_000 / (2_000 + message_chars)
+    assert state["system_and_tools"] == 5_000 - round(message_chars * ratio)
+    assert generalist._message_chars({"role": "user", "content": [{"type": "image_url", "image_url": {}}]}) == 0
+
+
+def test_the_turn_start_drops_the_images_the_replay_does_not_send() -> None:
+    """The stored turn start is the first call's input less a low guess for each image."""
+    call = _call(9_000, system="s" * 2_000)
+    call["messages"][1]["content"] = [
+        {"type": "text", "text": "look"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BB"}},
+    ]
+    later = _call(30_000, system="s" * 2_000, output=500)
+    _, state = _usage([call, later])
+    assert state["turn_start"] == 9_000 - 2 * compaction.IMAGE_TOKENS
+    assert (state["total"], state["output"]) == (30_000, 500)
+
+
+def test_a_named_skill_measures_the_split_again_and_its_absence_does_too() -> None:
+    """A skill the message names joins the prompt for one turn, so both that turn and the next measure again."""
+    tools = [_tool("search_docs", 1_000)]
+    _, plain = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)])
+    named = _usage(
+        [_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)],
+        previous={**plain, "system_and_tools": 1},
+        named_skills=["review"],
+    )
+    assert named is not None
+    assert named[1]["system_and_tools"] != 1
+    assert named[1]["fingerprint"] != plain["fingerprint"]
+    after = _usage(
+        [_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)],
+        previous={**named[1], "system_and_tools": 1},
+    )
+    assert after is not None
+    assert after[1]["system_and_tools"] != 1
+    assert after[1]["fingerprint"] == plain["fingerprint"]
+
+
+def test_a_small_window_reports_a_threshold_at_half_the_window() -> None:
+    """A 16k window inside the reserve still gets a threshold, and the buffer is the rest of the window."""
+    report = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)], window=16_000)
+    assert report is not None
+    data, _ = report
+    assert data["auto_compact_threshold"] == 8_000
+    assert data["buffer_tokens"] == 8_000
 
 
 def test_a_turn_with_no_usage_sends_no_event() -> None:
@@ -587,6 +648,37 @@ async def test_a_failed_cli_turn_sends_the_last_known_total(tmp_path: Path) -> N
     events = await _stream(tmp_path, [UsageUpdated(3_000, context_window=200_000), TextDelta(text="part")])
     usage = [event["data"]["used_tokens"] for event in events if event["event"] == "context_usage"]
     assert usage == [3_000]
+
+
+async def test_an_error_inside_a_cli_turn_still_sends_the_last_known_total(tmp_path: Path) -> None:
+    """An exception that ends the turn's loop still sends the CLI's last report, once.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    seen: list[bool] = []
+
+    def on_event() -> None:
+        """Fail on the second provider event.
+
+        Raises:
+            RuntimeError: On the second event.
+        """
+        seen.append(True)
+        if len(seen) == 2:
+            raise RuntimeError("boom")
+
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider([UsageUpdated(5_000, context_window=200_000), TextDelta(text="part")])
+    with pytest.raises(RuntimeError):
+        await cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never, on_event=on_event)
+    assert [event["data"]["used_tokens"] for event in out if event["event"] == "context_usage"] == [5_000]
 
 
 async def test_a_stopped_cli_turn_sends_the_last_known_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

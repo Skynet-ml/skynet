@@ -392,32 +392,74 @@ def test_manual_compact_uses_instructions_and_reports_cost(compaction_env: dict[
 def test_manual_compact_counts_tokens_as_the_context_meter_does(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``/compact`` reports the prompt after old tool results clear, so its numbers match the chat's meter."""
+    """``/compact`` counts the fixed system and tool estimate and the output limit, as the automatic check does."""
     chat = _tool_chat(12) + _long_chat(4)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
     history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": 4_096}
 
     resp = compaction_env["client"].post(
         "/optimizations/generalist-agent/compact", json={"chat_history": chat}, headers=_auth()
     )
 
     entry = dict(_events(resp.text))["compaction"]
-    cleared = compaction.clear_tool_results(history, "", None, 40_000)
-    assert entry["tokens_before"] == compaction.context_tokens(cleared, "", None)
-    assert entry["tokens_before"] < compaction.context_tokens(history, "", None)
+    overhead = limits["overhead"]
+    cleared = compaction.clear_tool_results(history, "", None, 40_000, **limits)
+    assert entry["tokens_before"] == compaction.context_tokens(cleared, "", None, overhead)
+    assert entry["tokens_before"] < compaction.context_tokens(history, "", None, overhead)
     kept = history[entry["summarized_turns"] :]
     assert entry["tokens_after"] == compaction.context_tokens(
-        compaction.clear_tool_results(kept, "", _SUMMARY, 40_000), "", _SUMMARY
+        compaction.clear_tool_results(kept, "", _SUMMARY, 40_000, **limits), "", _SUMMARY, overhead
     )
     assert entry["context_window"] == 40_000
+
+
+def test_manual_compact_counts_the_stored_system_and_tool_measure(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``/compact`` on a measured chat counts the stored system and tool measure, not the fixed estimate."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+
+    async def measured_stream(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Report a 5k system and tool measure and finish the turn.
+
+        Args:
+            **_kwargs: Unused.
+
+        Yields:
+            ``context_state`` and ``done``.
+        """
+        yield {"event": "context_state", "data": {"system_and_tools": 5_000, "total": 9_000, "output": 10}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", measured_stream)
+    client = compaction_env["client"]
+    first = _events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text)
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    chat = _tool_chat(12) + _long_chat(4)
+    history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = client.post(
+        "/optimizations/generalist-agent/compact",
+        json={"chat_history": chat, "conversation_id": cid},
+        headers=_auth(),
+    )
+
+    entry = dict(_events(resp.text))["compaction"]
+    cleared = compaction.clear_tool_results(history, "", None, 40_000, overhead=5_000, max_output=4_096)
+    assert entry["tokens_before"] == compaction.context_tokens(cleared, "", None, 5_000)
 
 
 def test_threshold_compaction_counts_tokens_as_the_context_meter_does(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The automatic run reports the kept turns after old tool results clear, as the next turn sends them."""
-    chat = _long_chat(16) + _tool_chat(12)
+    chat = _long_chat(8) + _tool_chat(14)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    # The output limit moves the clearing trigger, so the reported count must use it as the next turn does.
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
     full_history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
 
     resp = compaction_env["client"].post(
@@ -431,9 +473,9 @@ def test_threshold_compaction_counts_tokens_as_the_context_meter_does(
     kept = full_history[entry["summarized_turns"] :]
     assert any(turn.get("tool_calls") for turn in chat[entry["summarized_turns"] :])
     overhead = compaction.UNMEASURED_OVERHEAD_TOKENS
-    assert entry["tokens_after"] == compaction.context_tokens(
-        compaction.clear_tool_results(kept, "go on", _SUMMARY, 40_000, overhead=overhead), "go on", _SUMMARY, overhead
-    )
+    cleared = compaction.clear_tool_results(kept, "go on", _SUMMARY, 40_000, overhead=overhead, max_output=4_096)
+    assert entry["tokens_after"] == compaction.context_tokens(cleared, "go on", _SUMMARY, overhead)
+    assert cleared != compaction.clear_tool_results(kept, "go on", _SUMMARY, 40_000, overhead=overhead)
     assert entry["tokens_after"] < entry["tokens_before"]
 
 
@@ -830,13 +872,16 @@ def _first_user_id(engine: Engine, cid: str, content: str) -> int:
 def test_small_window_skips_a_summary_that_frees_almost_nothing(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On a 19k window with a 4,096 output limit two exchanges pass the threshold; the oldest turns go, no summary runs."""
-    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 19_000)
+    """On a 30k window two exchanges pass the half-window threshold; the oldest turns go, no summary runs."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 30_000)
     monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    overhead = compaction.UNMEASURED_OVERHEAD_TOKENS
     chat = _long_chat(2)
     assert compaction.should_compact(
-        compaction.context_tokens(agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat]), "go on", None),
-        19_000,
+        compaction.context_tokens(
+            agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat]), "go on", None, overhead
+        ),
+        30_000,
         4_096,
     )
 
@@ -847,15 +892,15 @@ def test_small_window_skips_a_summary_that_frees_almost_nothing(
     assert "compaction_start" not in [name for name, _ in _events(resp.text)]
     assert compaction_env["lm"].calls == []
     history = compaction_env["seen"]["history"]
-    assert len(history) < len(chat)
-    assert not compaction.should_compact(compaction.context_tokens(history, "go on", None), 19_000, 4_096)
+    assert 0 < len(history) < len(chat)
+    assert not compaction.should_compact(compaction.context_tokens(history, "go on", None, overhead), 30_000, 4_096)
 
 
-def test_window_inside_the_reserve_never_compacts(
+def test_window_inside_the_reserve_still_trims_at_half_the_window(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 19k window with no known output limit is inside the 33k reserve, so the whole chat goes with no compaction."""
-    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 19_000)
+    """A 30k window with no known output limit is inside the 33k reserve, so the chat trims at half the window."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 30_000)
     chat = _long_chat(2)
 
     resp = compaction_env["client"].post(
@@ -865,7 +910,61 @@ def test_window_inside_the_reserve_never_compacts(
     assert "compaction_start" not in [name for name, _ in _events(resp.text)]
     assert compaction_env["lm"].calls == []
     history = compaction_env["seen"]["history"]
-    assert [turn["content"] for turn in history] == [turn["content"] for turn in chat]
+    assert [turn["content"] for turn in history] == [turn["content"] for turn in chat[2:]]
+
+
+def test_a_cli_turn_trims_its_replay_to_the_window_the_cli_reported(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host CLI turn makes no summary call, but its replay drops the oldest turns to fit the CLI's window."""
+    monkeypatch.setattr(agent_mod, "is_host_cli_model", lambda _model: True)
+    # Only the Mac app runs a host CLI turn.
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+    reported: list[int] = []
+
+    async def cli_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the history, report the CLI's window, and finish the turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            ``context_usage`` and ``done``.
+        """
+        compaction_env["seen"]["history"] = kwargs["chat_history"]
+        if reported:
+            yield {"event": "context_usage", "data": {"used_tokens": 1_000, "context_window": reported[-1]}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", cli_stream)
+    client = compaction_env["client"]
+    chat = _long_chat(80)
+    full = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    assert compaction.should_compact(
+        compaction.context_tokens(full, "go on", None, compaction.UNMEASURED_OVERHEAD_TOKENS),
+        compaction.DEFAULT_CONTEXT_WINDOW,
+        None,
+    )
+
+    first = _events(
+        client.post("/optimizations/generalist-agent", json=_turn(chat, message="go on"), headers=_auth()).text
+    )
+    assert "compaction_start" not in [name for name, _ in first]
+    assert compaction_env["lm"].calls == []
+    default_kept = compaction_env["seen"]["history"]
+    limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": None}
+    assert default_kept == compaction.fit_history(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
+    assert 0 < len(default_kept) < len(full)
+
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    reported.append(60_000)
+    client.post("/optimizations/generalist-agent", json=_turn([], cid), headers=_auth())
+    client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
+
+    kept = compaction_env["seen"]["history"]
+    assert kept == compaction.fit_history(full, "go on", None, 60_000, **limits)
+    assert len(kept) < len(default_kept)
 
 
 def test_failed_summary_cost_is_saved_on_the_turn(
@@ -1154,6 +1253,7 @@ def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it
         "model": "m",
         "total": 45_000,
         "output": 100,
+        "turn_start": 45_000,
     }
     received: list[dict[str, Any] | None] = []
 

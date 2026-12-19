@@ -1872,6 +1872,11 @@ async def _wrap_with_persistence(
                 # The next turn reads the measured system and tool tokens from the reply's row (SKY-1334).
                 context_state = dict(data) if isinstance(data, dict) else None
                 continue
+            elif name == "context_usage" and context_state is None:
+                # A host CLI sends no context_state; its next replay is trimmed to the window it reported.
+                cli_window = data.get("context_window")
+                if isinstance(cli_window, int) and not isinstance(cli_window, bool) and cli_window > 0:
+                    context_state = {"cli_window": cli_window}
             elif name == "turn_metadata":
                 raw_allowed = data.get("allowed_tools")
                 if isinstance(raw_allowed, list):
@@ -2095,17 +2100,24 @@ def _summary_key(summary: str | None) -> str | None:
     return hashlib.sha256(summary.encode()).hexdigest()[:16] if summary else None
 
 
-def _last_context_state(job_store, conversation_id: str) -> dict[str, Any] | None:
+def _last_context_state(job_store, conversation_id: str, username: str | None = None) -> dict[str, Any] | None:
     """Read the context state that the chat's latest reply stored (SKY-1334).
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         conversation_id: The saved conversation.
+        username: The caller, for a route that has not checked the chat's
+            access yet; ``None`` when the route already checked it.
 
     Returns:
-        The latest assistant row's ``router_metadata["context"]``, or ``None``.
+        The latest assistant row's ``router_metadata["context"]``, or ``None``;
+        also ``None`` when ``username`` may not continue the chat.
     """
     with Session(job_store.engine) as session:
+        if username is not None:
+            owner = session.get(AgentConversationModel, conversation_id)
+            if owner is None or not may_continue(session, owner, username):
+                return None
         meta = session.scalars(
             select(AgentMessageModel.router_metadata)
             .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
@@ -2442,6 +2454,7 @@ async def _compaction_events(
     result: dict[str, Any],
     save: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     overhead: int = 0,
+    max_output: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run one compaction and stream its ``compaction_start`` and ``compaction`` events.
 
@@ -2469,6 +2482,8 @@ async def _compaction_events(
             stop after that event keeps the summary and its cost.
         overhead: The measured system prompt and tool tokens, which
             ``tokens_after`` adds as ``tokens_before`` does.
+        max_output: The model's output limit, or ``None`` when unknown; the
+            next turn clears tool results with it, so ``tokens_after`` does too.
 
     Yields:
         ``compaction_start``, then ``compaction`` with the entry, or
@@ -2528,7 +2543,9 @@ async def _compaction_events(
         "tokens_before": tokens_before,
         # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
         "tokens_after": compaction.context_tokens(
-            compaction.clear_tool_results(kept_history, user_message, summary, window, overhead=overhead),
+            compaction.clear_tool_results(
+                kept_history, user_message, summary, window, overhead=overhead, max_output=max_output
+            ),
             user_message,
             summary,
             overhead,
@@ -2995,13 +3012,24 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             summary = req.compaction_summary
             history = full_history
             context_state: dict[str, Any] | None = None
-            # A host CLI keeps its own context and compacts it itself (SKY-1334).
-            if not cli_turn:
-                last = (
-                    await asyncio.to_thread(_last_context_state, job_store, conversation_id)
-                    if conversation_id and job_store is not None
-                    else None
+            last = (
+                await asyncio.to_thread(_last_context_state, job_store, conversation_id)
+                if conversation_id and job_store is not None
+                else None
+            )
+            if cli_turn:
+                # A host CLI compacts its own context and makes no paid summary call here (SKY-1334). Its
+                # replay still drops the oldest turns to fit the window the CLI reported last.
+                reported = last.get("cli_window") if last else None
+                cli_window = (
+                    reported
+                    if isinstance(reported, int) and not isinstance(reported, bool)
+                    else window or compaction.DEFAULT_CONTEXT_WINDOW
                 )
+                limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": max_output}
+                history = compaction.clear_tool_results(full_history, req.user_message, summary, cli_window, **limits)
+                history = compaction.fit_history(history, req.user_message, summary, cli_window, **limits)
+            else:
                 measured = last.get("system_and_tools") if last else None
                 overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
                 # A new summary changes the messages, so the next call measures the context again.
@@ -3045,6 +3073,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                                 else None
                             ),
                             overhead=overhead,
+                            max_output=max_output,
                         ):
                             yield event
                     finally:
@@ -3247,6 +3276,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
         )
         window = await asyncio.to_thread(_context_window, model_config.name)
+        max_output = await asyncio.to_thread(_max_output_tokens, model_config.name)
         usage_sink: list = []
 
         async def _source() -> AsyncIterator[dict[str, Any]]:
@@ -3255,6 +3285,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             Yields:
                 The compaction events, then ``done``.
             """
+            last = (
+                await asyncio.to_thread(_last_context_state, job_store, req.conversation_id, current_user.username)
+                if req.conversation_id and job_store is not None
+                else None
+            )
+            measured = last.get("system_and_tools") if last else None
+            # The same overhead as the automatic check, so the notice matches the context meter (SKY-1334).
+            overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
             history = history_for_agent(req.chat_history)
             cut = compaction.manual_cut(history, compaction.keep_tokens(window or compaction.DEFAULT_CONTEXT_WINDOW))
             if cut == 0:
@@ -3270,9 +3308,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     instructions=req.instructions,
                     window=window,
                     tokens_before=compaction.context_tokens(
-                        compaction.clear_tool_results(history, "", req.compaction_summary, window),
+                        compaction.clear_tool_results(
+                            history, "", req.compaction_summary, window, overhead=overhead, max_output=max_output
+                        ),
                         "",
                         req.compaction_summary,
+                        overhead,
                     ),
                     kept_history=history[cut:],
                     user_message="",
@@ -3293,6 +3334,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         if req.conversation_id and job_store is not None
                         else None
                     ),
+                    overhead=overhead,
+                    max_output=max_output,
                 ):
                     yield event
             finally:

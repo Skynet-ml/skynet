@@ -1175,17 +1175,18 @@ async def _stream_turn(
                 if (payload := _event_payload(event)) is not None:
                     emit(payload)
         text.flush()
-        # A failed turn still filled the context, so the chat gets the CLI's last report.
-        if usage is not None:
-            emit(context_usage_payload(usage))
     except asyncio.CancelledError:
         text.flush()
-        # A stopped turn sends the last report the CLI gave, as the Pi path does.
+        # A stopped turn sends the last report the CLI gave, as the Pi path does, before the interrupt waits.
         if usage is not None:
             emit(context_usage_payload(usage))
+            usage = None
         await _interrupt(provider, pump)
         raise
     finally:
+        # A turn that ends or fails still filled the context, so the chat gets the CLI's last report.
+        if usage is not None:
+            emit(context_usage_payload(usage))
         pump.cancel()
         for task in list(helpers):
             task.cancel()

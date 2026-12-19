@@ -73,27 +73,36 @@ def test_an_unknown_window_has_no_threshold() -> None:
     assert compaction.fit_history(list(history), "hi", None, None) == list(history)
 
 
-def test_a_window_inside_the_reserve_has_no_threshold() -> None:
-    """A window no larger than the reserve never compacts, so its turns are never all dropped."""
-    history = [_turn("user", 40_000), _turn("assistant", 40_000)]
-    assert compaction.compact_threshold(33_000, None) is None
-    assert compaction.compact_threshold(19_000, None) is None
-    assert compaction.compact_threshold(21_192, 8_192) is None
-    assert compaction.compact_threshold(21_193, 8_192) == 1
-    assert not compaction.should_compact(10_000_000, 19_000)
-    assert compaction.fit_history(list(history), "hi", None, 19_000) == history
+def test_a_window_inside_the_reserve_compacts_at_half_the_window() -> None:
+    """A window no larger than twice the reserve compacts at half the window, so a 16k model still trims."""
+    assert compaction.compact_threshold(66_000, None) == 66_000 - 33_000
+    assert compaction.compact_threshold(33_000, None) == 16_500
+    assert compaction.compact_threshold(16_000, 8_192) == 8_000
+    assert compaction.compact_threshold(21_193, 8_192) == 10_596
+    history = []
+    for _ in range(6):
+        history += [_turn("user", 8_000), _turn("assistant", 8_000)]
+    assert compaction.should_compact(compaction.context_tokens(history, "hi", None), 16_000, 8_192)
+    fitted = compaction.fit_history(list(history), "hi", None, 16_000, max_output=8_192)
+    assert 0 < len(fitted) < len(history)
+    assert fitted[0]["role"] == "user"
+    assert not compaction.should_compact(compaction.context_tokens(fitted, "hi", None), 16_000, 8_192)
 
 
-def test_the_compared_total_is_the_last_usage_plus_the_padded_tail() -> None:
-    """With a stored measure the check uses its input and output plus 4/3 of the new message's estimate."""
+def test_the_compared_total_starts_at_the_turn_and_adds_the_replayed_reply() -> None:
+    """With a stored measure the check uses the turn's first input, the replayed reply and 4/3 of the new message."""
     history = [_turn("user", 400), _turn("assistant", 800)]
     sent = compaction.context_tokens(history[:-1], "", None)
-    last = {"total": 50_000, "output": 1_000, "messages_estimate": sent}
+    last = {"turn_start": 50_000, "total": 90_000, "output": 1_000, "messages_estimate": sent}
     tokens = compaction.compared_tokens(history, "x" * 300, None, overhead=9_000, last=last)
     assert compaction.tail_tokens("x" * 300) == 100
-    assert tokens == 50_000 + 1_000 + 100
-    # No measure, or a history that does not end with the measured reply: the plain estimate.
+    assert tokens == 50_000 + 200 + 100
+    # No measure, a measure with no turn start, or a history that does not end with the measured reply.
     assert compaction.compared_tokens(history, "hi", None, overhead=9_000, last=None) == compaction.context_tokens(
+        history, "hi", None, 9_000
+    )
+    old = {"total": 50_000, "output": 1_000, "messages_estimate": sent}
+    assert compaction.compared_tokens(history, "hi", None, overhead=9_000, last=old) == compaction.context_tokens(
         history, "hi", None, 9_000
     )
     assert compaction.compared_tokens(history[:1], "hi", None, last=last) == compaction.context_tokens(
@@ -101,13 +110,31 @@ def test_the_compared_total_is_the_last_usage_plus_the_padded_tail() -> None:
     )
 
 
+def test_a_large_artifact_turn_does_not_count_its_dropped_arguments() -> None:
+    """A turn that wrote a 40k-character artifact replays only a short trace, so the check counts that trace."""
+    history = [
+        _turn("user", 400),
+        {
+            "role": "assistant",
+            "content": "Done.",
+            "tools": [{"tool": "create_artifact", "status": "done", "result": "artifact a1"}],
+        },
+    ]
+    sent = compaction.context_tokens(history[:-1], "", None)
+    # The last call held the 40k-character arguments (10k tokens) and the turn wrote them as output.
+    last = {"turn_start": 15_000, "total": 25_100, "output": 10_200, "messages_estimate": sent}
+    tokens = compaction.compared_tokens(history, "next", None, last=last)
+    assert tokens == 15_000 + compaction.entry_tokens(history[-1]) + compaction.tail_tokens("next")
+    assert tokens < 25_100 + 10_200 - 20_000
+
+
 def test_the_compared_total_follows_messages_cleared_since_the_measure() -> None:
     """Older messages that got smaller since the last reply lower the measured total by the same estimate."""
     history = [_turn("user", 4_000), _turn("assistant", 800)]
     sent = compaction.context_tokens(history[:-1], "", None)
-    last = {"total": 50_000, "output": 0, "messages_estimate": sent}
+    last = {"turn_start": 50_000, "messages_estimate": sent}
     shorter = [_turn("user", 400), history[1]]
-    assert compaction.compared_tokens(shorter, "", None, last=last) == 50_000 - 900
+    assert compaction.compared_tokens(shorter, "", None, last=last) == 50_000 + 200 - 900
 
 
 def _results_chat(results: int, chars: int = 4000) -> list[dict[str, Any]]:

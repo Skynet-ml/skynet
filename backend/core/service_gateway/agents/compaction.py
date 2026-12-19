@@ -8,8 +8,8 @@ short placeholder (:func:`cleared_tool_result`). Second, only when the prompt
 still reaches :func:`compact_threshold` are the older turns summarized and
 replaced by that summary, so a long chat keeps working. The threshold follows
 Claude Code's rule: the window minus the reply room (the model's output limit,
-at most :data:`OUTPUT_RESERVE_CAP`) and a fixed :data:`COMPACT_BUFFER_TOKENS`.
-A model with no known window gets no threshold. The summary rules and prompt follow the
+at most :data:`OUTPUT_RESERVE_CAP`) and a fixed :data:`COMPACT_BUFFER_TOKENS`,
+but never below half the window. A model with no known window gets no threshold. The summary rules and prompt follow the
 Pi coding agent's compaction (docs/compaction.md of
 ``@earendil-works/pi-coding-agent``): keep about 20000 tokens of recent turns,
 cut only at a user turn, and fold the previous summary into the next one. A
@@ -21,7 +21,7 @@ far more tokens for each character than English, so a chars/4 count would let
 such a chat overflow the window before the compaction starts. The system
 prompt and the tool schemas are not estimated: the caller passes their
 measured size as ``overhead``, and the compaction check starts from the last
-reply's real usage when it has one (:func:`compared_tokens`).
+turn's real usage when it has one (:func:`compared_tokens`).
 
 The module also splits a turn's measured input into the context rows that the
 chat shows (:func:`split_system_and_tools`, :func:`context_rows`).
@@ -55,12 +55,17 @@ KEEP_TOOL_RESULTS = 3
 CLEAR_BATCH = 5
 KEEP_RECENT_TOKENS = 20000
 # Sizes a compaction that the user asks for when the catalog has no window for
-# the model. The automatic threshold never uses it: no window, no threshold.
+# the model, and trims a CLI replay before the CLI reports its window. The
+# automatic compaction never uses it: no window, no threshold.
 DEFAULT_CONTEXT_WINDOW = 128000
 # The system prompt and tool schemas of a chat with no measured split yet. The
 # router runs before the prompt and tools are built, so it cannot count them;
 # 0 would let an old chat near the limit skip a needed compaction.
 UNMEASURED_OVERHEAD_TOKENS = 12000
+# The tokens one image adds to a measured call. The replay sends only a note
+# for each image, so a turn's measure drops them. A low guess keeps more of the
+# measure, so the check never compacts late.
+IMAGE_TOKENS = 1_000
 TOOL_RESULT_MAX_CHARS = 2000
 _CHARS_PER_TOKEN = 4
 # Each non-ASCII character counts as this many ASCII characters: one token.
@@ -274,9 +279,12 @@ def compared_tokens(
 
     Claude Code compares the last reply's real usage (input, cache write,
     cache read and output) plus an estimate of the messages after that reply.
-    The history the client sends now can differ from the prompt of that reply:
-    tool results cleared since then, or a new summary. The estimated change of
-    the older messages corrects the measure for that.
+    The replay does not send that turn as the model saw it: tool arguments,
+    reasoning and images drop out. So the measure starts at the turn's first
+    call, which held the system prompt, the tools and the older messages, and
+    adds the replayed reply's estimate. The history the client sends now can
+    also differ from that call: tool results cleared since then, or a new
+    summary. The estimated change of the older messages corrects for that.
 
     Args:
         history: The history entries the agent gets now, oldest first; the
@@ -285,26 +293,21 @@ def compared_tokens(
         summary: The summary that stands in for older turns, if any.
         overhead: The system prompt and tool tokens for the estimate: measured, or
             :data:`UNMEASURED_OVERHEAD_TOKENS` before the first measure.
-        last: The chat's stored context state: ``total`` and ``output`` of the
-            last reply's final model call, and ``messages_estimate``, the
-            estimate of the messages that turn sent. ``None`` for no measure.
+        last: The chat's stored context state: ``turn_start``, the input
+            tokens of the last turn's first model call without its images, and
+            ``messages_estimate``, the estimate of the messages that turn
+            sent. ``None`` for no measure.
 
     Returns:
         The measured size plus the padded tail, or the plain estimate when
         there is no usable measure.
     """
     measure = last or {}
-    total, output, sent = measure.get("total"), measure.get("output"), measure.get("messages_estimate")
-    if (
-        not isinstance(total, int)
-        or not isinstance(output, int)
-        or not isinstance(sent, int)
-        or not history
-        or history[-1].get("role") != "assistant"
-    ):
+    start, sent = measure.get("turn_start"), measure.get("messages_estimate")
+    if not isinstance(start, int) or not isinstance(sent, int) or not history or history[-1].get("role") != "assistant":
         return context_tokens(history, user_message, summary, overhead)
     older = context_tokens(history[:-1], "", summary)
-    return max(0, total + output + tail_tokens(user_message) + older - sent)
+    return max(0, start + entry_tokens(history[-1]) + tail_tokens(user_message) + older - sent)
 
 
 def reserve_tokens(window: int) -> int:
@@ -356,14 +359,14 @@ def compact_threshold(window: int | None, max_output: int | None = None) -> int 
         max_output: The model's output limit, or ``None`` when unknown.
 
     Returns:
-        ``window - compact_reserve(max_output)``; ``None`` when the window is
-        unknown or no larger than the reserve, so nothing compacts.
+        ``window - compact_reserve(max_output)``, but at least half the
+        window; ``None`` when the window is unknown, so nothing compacts.
     """
     if not window or window <= 0:
         return None
-    threshold = window - compact_reserve(max_output)
-    # A window inside the reserve would compact every turn and drop every turn (SKY-1334).
-    return threshold if threshold > 0 else None
+    # A small window inside the reserve still compacts, at half the window,
+    # which leaves room for the kept turns and the reply (SKY-1334).
+    return max(window - compact_reserve(max_output), window // 2)
 
 
 def should_compact(tokens: int, window: int | None, max_output: int | None = None) -> bool:
@@ -729,16 +732,18 @@ def split_system_and_tools(
         input_tokens: The call's input tokens, cache reads and writes included.
         request_chars: The characters of the whole request: messages and tool schemas.
         message_chars: The characters of the chat messages in the request.
-        part_chars: The characters of each part in :data:`CONTEXT_PARTS`.
+        part_chars: The characters of each part that the route measures, keyed
+            by :data:`CONTEXT_PARTS` names.
 
     Returns:
-        The system and tool tokens, and the tokens of each part in
+        The system and tool tokens, and the tokens of each given part in
         :data:`CONTEXT_PARTS` order.
     """
     ratio = input_tokens / request_chars if request_chars > 0 else 0.0
     system_and_tools = max(0, input_tokens - round(message_chars * ratio))
-    shares = largest_remainder([part_chars.get(part, 0) for part in CONTEXT_PARTS], system_and_tools)
-    return system_and_tools, dict(zip(CONTEXT_PARTS, shares, strict=True))
+    names = [part for part in CONTEXT_PARTS if part in part_chars]
+    shares = largest_remainder([part_chars[part] for part in names], system_and_tools)
+    return system_and_tools, dict(zip(names, shares, strict=True))
 
 
 def context_rows(total: int, system_and_tools: int, parts: dict[str, int]) -> list[dict[str, Any]]:
@@ -747,11 +752,11 @@ def context_rows(total: int, system_and_tools: int, parts: dict[str, int]) -> li
     Args:
         total: The last model call's input tokens.
         system_and_tools: The stored system and tool tokens.
-        parts: The stored tokens of each part in :data:`CONTEXT_PARTS`.
+        parts: The stored tokens of each part that the route measures.
 
     Returns:
-        ``{id, tokens}`` rows in :data:`CONTEXT_PARTS` order, then
-        :data:`MESSAGES_ROW` with ``total - system_and_tools``.
+        ``{id, tokens}`` rows for the stored parts in :data:`CONTEXT_PARTS`
+        order, then :data:`MESSAGES_ROW` with ``total - system_and_tools``.
     """
-    rows = [{"id": part, "tokens": int(parts.get(part, 0))} for part in CONTEXT_PARTS]
+    rows = [{"id": part, "tokens": int(parts[part])} for part in CONTEXT_PARTS if part in parts]
     return [*rows, {"id": MESSAGES_ROW, "tokens": max(0, total - system_and_tools)}]
