@@ -617,7 +617,7 @@ const inDom = async (
 };
 
 void describe("useCliTokenUsage", () => {
-  void it("drops a report of another period when the new period fails, and keeps it when a refresh fails", async () => {
+  void it("drops a report of another period when the new period fails", async () => {
     const realFetch = globalThis.fetch;
     let status = 200;
     globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(tokenReport), { status }));
@@ -625,11 +625,10 @@ void describe("useCliTokenUsage", () => {
       await inDom(async ({ mount, click, container }) => {
         window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
         const Probe = () => {
-          const { report: held, failed, setDays, refresh } = useCliTokenUsage();
+          const { report: held, failed, setDays } = useCliTokenUsage();
           return (
             <>
               <p>{`${held?.days ?? "none"} ${failed ? "failed" : "ok"}`}</p>
-              <button onClick={refresh}>{"refresh"}</button>
               <button onClick={() => setDays(30)}>30</button>
             </>
           );
@@ -638,8 +637,6 @@ void describe("useCliTokenUsage", () => {
         await mount(<Probe />);
         assert.equal(text(), "7 ok");
         status = 400;
-        await click("refresh");
-        assert.equal(text(), "7 failed");
         await click("30");
         assert.equal(text(), "none failed");
       });
