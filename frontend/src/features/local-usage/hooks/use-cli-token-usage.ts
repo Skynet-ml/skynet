@@ -3,11 +3,14 @@
 import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { clampSpan } from "@/shared/ui/range-picker";
 import { parseTokenReport, type TokenReport } from "../lib/token-usage";
 
 /** The periods the page offers, in days; the backend accepts only these. */
 export const USAGE_PERIODS = [1, 7, 30, 90] as const;
 export type UsagePeriod = (typeof USAGE_PERIODS)[number];
+/** The longest from/to range in days, both days included: the backend's MAX_SPAN_DAYS. */
+export const MAX_SPAN_DAYS = 366;
 
 const PERIOD_KEY = "skynet.localUsagePeriod";
 const DEFAULT_PERIOD: UsagePeriod = 7;
@@ -58,6 +61,8 @@ export function useCliTokenUsage(): {
   const [loading, setLoading] = React.useState(enabled);
   const [failed, setFailed] = React.useState(false);
   const [ready, setReady] = React.useState(false);
+  // The query of the report on screen: a custom 7-day range and the 7-day period have the same `days`.
+  const heldQuery = React.useRef<string | null>(null);
 
   // The stored period is read after hydration, so the server render still matches.
   React.useLayoutEffect(() => {
@@ -73,7 +78,11 @@ export function useCliTokenUsage(): {
         : customFrom && customTo
           ? new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() })
           : null;
-    if (!query) return;
+    // A half-set range reads nothing; the cleanup of a read in flight left `loading` on.
+    if (!query) {
+      setLoading(false);
+      return;
+    }
     let current = true;
     setLoading(true);
     fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`, {
@@ -84,17 +93,18 @@ export function useCliTokenUsage(): {
         const next = parseTokenReport(await res.json());
         if (!next) throw new Error("local token usage shape");
         if (!current) return;
+        heldQuery.current = query.toString();
         setReport(next);
         setFailed(false);
       })
       .catch(() => {
         if (!current) return;
         setFailed(true);
-        // A report of another period must not stand under the picked one.
-        setReport((held) => {
-          if (days !== "custom") return held?.days === days ? held : null;
-          return held?.since_day === customFrom && held?.until_day === customTo ? held : null;
-        });
+        // A report of another period or range must not stand under the picked one.
+        if (heldQuery.current !== query.toString()) {
+          heldQuery.current = null;
+          setReport(null);
+        }
       })
       .finally(() => {
         if (current) setLoading(false);
@@ -114,9 +124,11 @@ export function useCliTokenUsage(): {
   }, []);
 
   const setCustom = React.useCallback((from: string | null, to: string | null) => {
+    // A longer range gets a 422 from the backend, so it loses days at its start.
+    const [first, last] = clampSpan(from, to, MAX_SPAN_DAYS);
     setDaysState("custom");
-    setCustomFrom(from);
-    setCustomTo(to);
+    setCustomFrom(first);
+    setCustomTo(last);
   }, []);
 
   return { report, loading, failed, days, customFrom, customTo, setDays, setCustom };

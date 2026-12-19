@@ -3933,7 +3933,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} sıfırlanır",
   "localUsage.used": "{percent} kullanıldı",
-  "localUsage.page.title": "Kullanım",
   "localUsage.period.1": "Son 24 saat",
   "localUsage.period.7": "7 gün",
   "localUsage.period.30": "30 gün",

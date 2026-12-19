@@ -3933,7 +3933,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "يُعاد الضبط {time}",
   "localUsage.used": "{percent} مستخدم",
-  "localUsage.page.title": "الاستخدام",
   "localUsage.period.1": "آخر 24 ساعة",
   "localUsage.period.7": "7 أيام",
   "localUsage.period.30": "30 يومًا",

@@ -3933,7 +3933,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} रीसेट होगा",
   "localUsage.used": "{percent} उपयोग हुआ",
-  "localUsage.page.title": "उपयोग",
   "localUsage.period.1": "पिछले 24 घंटे",
   "localUsage.period.7": "7 दिन",
   "localUsage.period.30": "30 दिन",

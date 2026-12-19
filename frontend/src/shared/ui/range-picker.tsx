@@ -36,6 +36,43 @@ function defaultPresets(): Array<RangePreset<PresetRange>> {
   }));
 }
 
+/** Move a YYYY-MM-DD day by a number of days. */
+function shiftDay(iso: string, days: number): string {
+  return new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * The picker bounds that keep a from/to range at most `maxDays` days long, both days included.
+ *
+ * Args:
+ *   from: The first day, or null.
+ *   to: The last day, or null.
+ *   today: Today; the last day never goes past it.
+ *   maxDays: The longest range in days.
+ *
+ * Returns:
+ *   The earliest first day (null with no last day) and the latest last day.
+ */
+export function spanBounds(
+  from: string | null,
+  to: string | null,
+  today: string,
+  maxDays: number,
+): { fromMin: string | null; toMax: string } {
+  const toMax = from ? shiftDay(from, maxDays - 1) : today;
+  return { fromMin: to ? shiftDay(to, 1 - maxDays) : null, toMax: toMax < today ? toMax : today };
+}
+
+/** Move the first day up so a from/to range is at most `maxDays` days long; the last day stays. */
+export function clampSpan(
+  from: string | null,
+  to: string | null,
+  maxDays: number,
+): [string | null, string | null] {
+  if (!from || !to || shiftDay(from, maxDays - 1) >= to) return [from, to];
+  return [shiftDay(to, 1 - maxDays), to];
+}
+
 /**
  * The date window filter (wallet usage, dashboard analytics, local CLI usage): the presets span the full width,
  * with a from/to pair under them. A picked day turns the window into a custom range.
@@ -45,6 +82,7 @@ export function RangePicker<P extends string = PresetRange>({
   customFrom,
   customTo,
   presets: presetsProp,
+  maxSpanDays,
   onPreset,
   onCustom,
 }: {
@@ -52,6 +90,8 @@ export function RangePicker<P extends string = PresetRange>({
   customFrom: string | null;
   customTo: string | null;
   presets?: ReadonlyArray<RangePreset<P>>;
+  /** The longest from/to range in days, both days included; absent sets no limit. */
+  maxSpanDays?: number;
   onPreset: (range: P) => void;
   onCustom: (from: string | null, to: string | null) => void;
 }) {
@@ -68,6 +108,7 @@ export function RangePicker<P extends string = PresetRange>({
         ? null
         : toISODate(new Date(now - days * 86_400_000));
   const to = range === "custom" ? customTo : todayIso;
+  const bounds = maxSpanDays ? spanBounds(from, to, todayIso, maxSpanDays) : null;
   return (
     <div className="flex w-full flex-col gap-2">
       <Segmented
@@ -82,6 +123,7 @@ export function RangePicker<P extends string = PresetRange>({
         <AppDatePicker
           value={from}
           onChange={(next) => onCustom(next, to)}
+          min={bounds?.fromMin}
           max={to ?? todayIso}
           ariaLabel={msg("usage.range.from")}
           placeholder={msg("usage.range.from")}
@@ -90,7 +132,7 @@ export function RangePicker<P extends string = PresetRange>({
           value={to}
           onChange={(next) => onCustom(from, next)}
           min={from}
-          max={todayIso}
+          max={bounds?.toMax ?? todayIso}
           ariaLabel={msg("usage.range.to")}
           placeholder={msg("usage.range.to")}
         />

@@ -164,22 +164,18 @@ export function enumerateDays(since: string, until: string): string[] {
   return days;
 }
 
-/** The start of each hour slot from ``since`` up to, not including, ``until``. */
-export function enumerateHourStarts(since: string, until: string): string[] {
+/** The start of each of the 24 hour slots from ``since``, the backend's past-day window. */
+export function enumerateHourStarts(since: string): string[] {
   const start = Date.parse(since);
-  const end = Date.parse(until);
-  if (Number.isNaN(start) || Number.isNaN(end)) return [];
-  const hours: string[] = [];
-  for (let cursor = start; cursor < end; cursor += HOUR_MS)
-    hours.push(new Date(cursor).toISOString());
-  return hours;
+  if (Number.isNaN(start)) return [];
+  return Array.from({ length: 24 }, (_, hour) => new Date(start + hour * HOUR_MS).toISOString());
 }
 
 /** The period points of a report with no values, so a quiet day still shows as zero. */
 function emptySeries(report: TokenReport): Map<string, PeriodPoint> {
   const keys =
-    report.resolution === "hour" && report.since && report.until
-      ? enumerateHourStarts(report.since, report.until)
+    report.resolution === "hour" && report.since
+      ? enumerateHourStarts(report.since)
       : enumerateDays(report.since_day, report.until_day);
   return new Map(keys.map((key) => [key, { key, cost: 0, tokens: 0 }]));
 }

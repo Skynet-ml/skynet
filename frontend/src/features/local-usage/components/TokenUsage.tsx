@@ -65,10 +65,12 @@ function Rolling({ value, format }: { value: number; format: (value: number) => 
     const start = performance.now();
     const origin = from.current;
     let frame = requestAnimationFrame(function step(now) {
-      const current = origin + (value - origin) * easeOut((now - start) / 700);
+      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
+      const t = (now - start) / 700;
+      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
       from.current = current;
       setShown(current);
-      if (current !== value) frame = requestAnimationFrame(step);
+      if (t < 1) frame = requestAnimationFrame(step);
     });
     return () => cancelAnimationFrame(frame);
   }, [value, reduce]);
@@ -522,8 +524,9 @@ export function TokenUsageBlocks({
   ];
   const tokenTotal = usage.cached + usage.uncached + usage.output;
   const fullPrice = usage.cost + usage.cacheSavings;
-  // Each token tile's meter is its share of all tokens; the savings meter is the share of the
-  // full, uncached price that the cache saved.
+  // Each token tile's meter is its share of cached input, uncached input and output tokens (cache
+  // writes are left out); the savings meter is the share of the full, uncached price that the
+  // cache saved.
   const totals: Array<{
     key: MessageKey;
     value: number;
@@ -564,9 +567,10 @@ export function TokenUsageBlocks({
   const speed = usage.costBySpeed;
   return (
     // The old period dims while the new one loads; then its figures roll to the new values.
+    // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
     <div
       className={cn(
-        "flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
+        "@container flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
         loading && "opacity-50",
       )}
       aria-busy={loading}

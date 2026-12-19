@@ -12,10 +12,11 @@ import { JSDOM } from "jsdom";
 
 import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import type { CliProvider } from "@/shared/lib/cli-providers";
-import { setClientLocale } from "@/shared/lib/runtime-locale";
+import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
+import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
 import { resetLogoutsForTests } from "../lib/logout-store";
 import { resetSetupsForTests } from "../hooks/use-local-cli-usage";
-import { providerUsage, type TokenReport } from "../lib/token-usage";
+import { enumerateHourStarts, providerUsage, type TokenReport } from "../lib/token-usage";
 import { useCliTokenUsage } from "../hooks/use-cli-token-usage";
 import type { TokenUsageState } from "./LocalCliUsagePanel";
 import {
@@ -181,6 +182,15 @@ void describe("LocalCliUsageView", () => {
 
   void it("shows no cost and token part without the token report", () => {
     assert.doesNotMatch(render({ report }), /data-usage-tokens/);
+  });
+
+  void it("renders no empty token box, which would add a gap, when no read runs or failed", () => {
+    const html = render({ report, tokens: tokens({ report: null }) });
+    assert.doesNotMatch(html, /data-usage-tokens/);
+    const panel = new JSDOM(html).window.document.getElementById("local-cli-usage-panel");
+    assert.ok(panel, "no usage box");
+    const empty = [...panel.children].filter((child) => child.childNodes.length === 0);
+    assert.equal(empty.length, 0, "an empty child adds a gap under the limits");
   });
 
   void it("says when the token report fails or the prices are offline", () => {
@@ -646,6 +656,80 @@ void describe("useCliTokenUsage", () => {
   });
 });
 
+void describe("useCliTokenUsage after a custom range", () => {
+  void it("drops a custom 7-day report when the 7-day period then fails", async () => {
+    const realFetch = globalThis.fetch;
+    let status = 200;
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(tokenReport), { status }));
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
+        const Probe = () => {
+          const { report: held, failed, setDays, setCustom } = useCliTokenUsage();
+          return (
+            <>
+              <p>{`${held?.days ?? "none"} ${failed ? "failed" : "ok"}`}</p>
+              <button onClick={() => setDays(30)}>30</button>
+              <button onClick={() => setCustom("2026-11-01", "2026-11-07")}>1-7</button>
+              <button onClick={() => setDays(7)}>7</button>
+            </>
+          );
+        };
+        const text = () => container.querySelector("p")?.textContent;
+        await mount(<Probe />);
+        await click("30");
+        await click("1-7");
+        assert.equal(text(), "7 ok");
+        status = 400;
+        await click("7");
+        assert.equal(text(), "none failed");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  void it("stops loading when the user clears one day while a read is in flight", async () => {
+    const realFetch = globalThis.fetch;
+    const answer = () => new Response(JSON.stringify(tokenReport), { status: 200 });
+    let release: (() => void) | null = null;
+    let hang = false;
+    globalThis.fetch = () =>
+      hang
+        ? new Promise<Response>((resolve) => {
+            release = () => resolve(answer());
+          })
+        : Promise.resolve(answer());
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
+        const Probe = () => {
+          const { loading, setDays, setCustom } = useCliTokenUsage();
+          return (
+            <>
+              <p>{loading ? "loading" : "idle"}</p>
+              <button onClick={() => setDays(30)}>30</button>
+              <button onClick={() => setCustom(null, "2026-11-07")}>-7</button>
+              <button onClick={() => release?.()}>+</button>
+            </>
+          );
+        };
+        const text = () => container.querySelector("p")?.textContent;
+        await mount(<Probe />);
+        assert.equal(text(), "idle");
+        hang = true;
+        await click("30");
+        assert.equal(text(), "loading");
+        await click("-7");
+        await click("+");
+        assert.equal(text(), "idle");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 void describe("providerUsage", () => {
   void it("gives the share of tokens with no price, not of records", () => {
     const priced = bucket("claude", "claude-opus", "2026-11-03", 1, 90);
@@ -1055,6 +1139,90 @@ void describe("LocalCliUsageView cost and tokens", () => {
       assert.ok(container.querySelector('[data-usage-tokens="claude"]'));
       assert.equal(container.querySelectorAll('[role="progressbar"]').length, 2);
     });
+  });
+});
+
+void describe("LocalCliUsageView review fixes", () => {
+  void it("falls back to the default CLI when the new period has no buckets of the picked one", async () => {
+    await inDom(async ({ show, click, container }) => {
+      await show({ tokens: tokens() });
+      await click("Pi");
+      assert.ok(container.querySelector('[data-usage-tokens="pi"]'));
+      const noPi = { ...tokenReport, buckets: tokenReport.buckets.filter((each) => each.provider !== "pi") };
+      await show({ tokens: tokens({ report: noPi }) });
+      assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
+    });
+  });
+
+  void it("points the switcher's aria-controls at a box that renders for a log-only CLI", async () => {
+    await inDom(async ({ show, click, container }) => {
+      await show({ tokens: tokens() });
+      await click("Pi");
+      const pi = [...container.querySelectorAll("[aria-controls]")].find(
+        (each) => each.getAttribute("aria-label") === "Pi",
+      );
+      const id = pi?.getAttribute("aria-controls");
+      assert.ok(id, "the Pi segment controls no region");
+      assert.ok(container.querySelector(`[id="${id}"]`)?.querySelector('[data-usage-tokens="pi"]'));
+    });
+  });
+
+  void it("orders log-only CLIs the same way in every period", () => {
+    const order = (providers: string[]) => {
+      const buckets = providers.map((provider) => bucket(provider, `${provider}-model`, "2026-11-03", 1, 10));
+      const html = render({ tokens: tokens({ report: { ...tokenReport, buckets } }) });
+      const panel = 'aria-controls="local-cli-usage-panel"';
+      return [...html.matchAll(/<button[^>]*>/g)]
+        .map(([tag]) => tag)
+        .filter((tag) => tag.includes(panel))
+        .map((tag) => /aria-label="([^"]*)"/.exec(tag)?.[1] ?? "");
+    };
+    const first = order(["zeta", "grok", "muse", "pi", "opencode"]);
+    assert.deepEqual(order(["opencode", "pi", "zeta", "muse", "grok"]), first);
+    assert.deepEqual(first.slice(-5).map((label) => label.toLowerCase()), ["pi", "opencode", "muse", "grok", "zeta"]);
+  });
+
+  void it("makes the token blocks a size container, so the @sm, @md and @2xl columns can match", () => {
+    const html = render({ tokens: tokens() });
+    assert.match(html, /class="@container /);
+    assert.match(html, /@md:grid-cols-2/);
+  });
+
+  void it("shows a 7-day period as today and the 6 days before it, as the backend counts it", () => {
+    const html = render({ tokens: tokens() });
+    const day = (back: number) => {
+      const date = new Date();
+      date.setDate(date.getDate() - back);
+      return new Intl.DateTimeFormat(getActiveIntlLocale(), { day: "2-digit", month: "2-digit", year: "numeric" })
+        .format(new Date(date.getFullYear(), date.getMonth(), date.getDate()));
+    };
+    assert.ok(html.includes(day(6)), "no first day 6 days back");
+    assert.ok(!html.includes(day(7)), "the first day is 7 days back");
+  });
+});
+
+void describe("enumerateHourStarts", () => {
+  void it("gives exactly the 24 hour slots from since", () => {
+    const hours = enumerateHourStarts("2026-03-09T12:00:30.000Z");
+    assert.equal(hours.length, 24);
+    assert.equal(hours[0], "2026-03-09T12:00:30.000Z");
+    assert.equal(hours[23], "2026-03-10T11:00:30.000Z");
+  });
+});
+
+void describe("range span limit", () => {
+  void it("bounds both pickers to 366 days, both days included, and never past today", () => {
+    assert.deepEqual(spanBounds("2025-01-01", "2025-06-01", "2026-12-19", 366), {
+      fromMin: "2024-06-01",
+      toMax: "2026-01-01",
+    });
+    assert.deepEqual(spanBounds("2026-06-01", null, "2026-12-19", 366), { fromMin: null, toMax: "2026-12-19" });
+  });
+
+  void it("moves the first day of a too long range up, and keeps a range that fits", () => {
+    assert.deepEqual(clampSpan("2024-01-01", "2026-01-01", 366), ["2025-01-01", "2026-01-01"]);
+    assert.deepEqual(clampSpan("2025-01-01", "2026-01-01", 366), ["2025-01-01", "2026-01-01"]);
+    assert.deepEqual(clampSpan(null, "2026-01-01", 366), [null, "2026-01-01"]);
   });
 });
 

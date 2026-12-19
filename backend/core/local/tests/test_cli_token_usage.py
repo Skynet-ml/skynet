@@ -404,6 +404,16 @@ def test_past_day_has_at_most_24_hours_at_any_second(tmp_path: Path) -> None:
     ]
 
 
+def test_a_reused_past_day_report_keeps_its_own_window(tmp_path: Path) -> None:
+    """A repeat hourly read in the same minute keeps the first ``since`` and ``until``, so it spans 24 hours."""
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    first = usage.read_token_usage(1, "UTC", state_dir="", now_ms=_NOW, env={}, home=tmp_path)
+    again = usage.read_token_usage(1, "UTC", state_dir="", now_ms=_NOW + 30_000, env={}, home=tmp_path)
+    window = ("2026-03-09T12:00:00.000Z", "2026-03-10T12:00:00.000Z")
+    assert (first["since"], first["until"]) == window
+    assert (again["since"], again["until"]) == window
+
+
 def test_out_of_range_numbers_do_not_stop_the_report(tmp_path: Path) -> None:
     """A huge token count reads as zero, and a time no calendar holds falls outside the window."""
     huge = _claude_line("huge", 3)
@@ -471,6 +481,49 @@ def test_a_locked_opencode_database_is_read_again_after_the_lock(tmp_path: Path)
         lock.close()
     [bucket] = _report(tmp_path)["buckets"]
     assert bucket["totals"]["output_tokens"] == 2
+
+
+def test_a_past_day_reuses_one_opencode_read_within_the_hour(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The database scan starts at the hour, so later minutes reuse it and still drop rows older than 24 hours."""
+    rows = []
+    for index, (hours, output) in enumerate([(1, 1), (23.9, 10), (24.5, 100), (30, 1000), (50, 10000)]):
+        created = int(_NOW - hours * 3600 * 1000)
+        data = {"role": "assistant", "modelID": "m", "time": {"created": created}, "tokens": {"output": output}}
+        rows.append((f"a{index}", "s1", created, data))
+    _opencode_db(tmp_path / ".local" / "share" / "opencode" / "opencode.db", rows)
+    reads: list[int] = []
+    read_db = usage._read_opencode_db
+
+    def spy(path: Path, since_ms: int) -> Any:
+        """Count the database reads.
+
+        Args:
+            path: The database file.
+            since_ms: The scan start.
+
+        Returns:
+            The real scan.
+        """
+        reads.append(since_ms)
+        return read_db(path, since_ms)
+
+    monkeypatch.setattr(usage, "_read_opencode_db", spy)
+
+    def past_day_output(minutes: int) -> int:
+        """Read the past day at a time ``minutes`` after ``_NOW``.
+
+        Args:
+            minutes: The offset.
+
+        Returns:
+            The output tokens of all buckets.
+        """
+        report = usage.read_token_usage(1, "UTC", state_dir="", now_ms=_NOW + minutes * 60_000, env={}, home=tmp_path)
+        return sum(bucket["totals"]["output_tokens"] for bucket in report["buckets"])
+
+    assert [past_day_output(minutes) for minutes in (0, 7, 31)] == [11, 1, 1]
+    assert len(reads) == 1
+    assert sum(bucket["totals"]["output_tokens"] for bucket in _report(tmp_path)["buckets"]) == 11111
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")

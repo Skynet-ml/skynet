@@ -565,7 +565,6 @@ export function CliTerminal({
       <section
         ref={terminalRef}
         onKeyDown={moveFocus}
-        data-cli-terminal
         aria-label={msg("localUsage.terminal.label")}
         data-cli={single}
         className="overflow-hidden rounded-xl border border-border bg-[color-mix(in_oklab,var(--muted)_55%,var(--background))]"

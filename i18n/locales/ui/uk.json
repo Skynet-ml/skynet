@@ -3933,7 +3933,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "Скидання: {time}",
   "localUsage.used": "Використано {percent}",
-  "localUsage.page.title": "Використання",
   "localUsage.period.1": "За 24 години",
   "localUsage.period.7": "7 днів",
   "localUsage.period.30": "30 днів",

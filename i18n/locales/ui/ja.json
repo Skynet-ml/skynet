@@ -3933,7 +3933,6 @@
   "localUsage.cliToggle": "CLI",
   "localUsage.resets": "{time} にリセット",
   "localUsage.used": "{percent} 使用済み",
-  "localUsage.page.title": "使用状況",
   "localUsage.period.1": "過去24時間",
   "localUsage.period.7": "7日間",
   "localUsage.period.30": "30日間",
