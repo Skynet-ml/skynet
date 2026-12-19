@@ -8,11 +8,12 @@ import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { Key } from "@/shared/ui/icons";
+import { Key, Wallet } from "@/shared/ui/icons";
+import { Switch } from "@/shared/ui/primitives/switch";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { SettingsHeading } = await import("./settings-row");
+const { SettingsHeading, SettingsRow } = await import("./settings-row");
 
 void describe("SettingsHeading", () => {
   // Not an <h3> (the global h3 rule would restyle it), so the role carries the level.
@@ -36,5 +37,18 @@ void describe("SettingsHeading", () => {
     assert.equal(heading[1], "Saved secrets");
     const beforeHeading = html.slice(0, heading.index);
     assert.match(beforeHeading, /<svg[^>]*aria-hidden="true"/);
+  });
+});
+
+void describe("SettingsRow", () => {
+  // SetupBillingSetting names its Switch by pointing aria-labelledby at the id inside the label.
+  void it("keeps the label id that a Switch's aria-labelledby points at", () => {
+    const html = renderToStaticMarkup(
+      <SettingsRow icon={Wallet} label={<span id="settings-setup-billing">{"Setup billing"}</span>}>
+        <Switch checked aria-labelledby="settings-setup-billing" />
+      </SettingsRow>,
+    );
+    assert.match(html, /<span id="settings-setup-billing">Setup billing<\/span>/);
+    assert.match(html, /<button [^>]*role="switch"[^>]*aria-labelledby="settings-setup-billing"/);
   });
 });
