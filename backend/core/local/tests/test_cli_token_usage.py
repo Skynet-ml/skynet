@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import sqlite3
-from datetime import UTC, datetime
+import threading
+import time
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -326,6 +329,22 @@ def test_past_day_uses_hourly_buckets_and_drops_older_records(tmp_path: Path) ->
     assert [b["hour_start"] for b in report["buckets"]] == ["2026-03-10T10:00:00.000Z"]
 
 
+def test_a_picked_span_gives_its_own_days(tmp_path: Path) -> None:
+    """A from/to span buckets by day, keeps only its own days and may be any length."""
+    _write_jsonl(
+        tmp_path / ".claude" / "projects" / "p.jsonl",
+        [_claude_line("m1", 5, at="2026-03-10T10:30:00Z"), _claude_line("m2", 7, at="2026-03-05T10:00:00Z")],
+    )
+    span = (date(2026, 3, 4), date(2026, 3, 6))
+    report = usage.read_token_usage(1, "UTC", state_dir="", span=span, now_ms=_NOW, env={}, home=tmp_path)
+    assert report["resolution"] == "day"
+    assert (report["days"], report["since_day"], report["until_day"]) == (3, "2026-03-04", "2026-03-06")
+    assert [b["day"] for b in report["buckets"]] == ["2026-03-05"]
+    for bad in ((date(2026, 3, 6), date(2026, 3, 4)), (date(2025, 1, 1), date(2026, 3, 1))):
+        with pytest.raises(ValueError):
+            usage.read_token_usage(7, "UTC", state_dir="", span=bad, now_ms=_NOW, env={}, home=tmp_path)
+
+
 def test_old_files_are_not_read(tmp_path: Path) -> None:
     """A transcript last changed before the window minus the slack is skipped."""
     path = tmp_path / ".claude" / "projects" / "old.jsonl"
@@ -466,3 +485,268 @@ def test_an_unreadable_transcript_is_read_again_after_a_permission_change(tmp_pa
         path.chmod(0o600)
     [bucket] = _report(tmp_path)["buckets"]
     assert bucket["totals"]["output_tokens"] == 5
+
+
+def _bump_mtime(path: Path, step: int) -> None:
+    """Give a file a new modification time inside the window, so its stamp changes.
+
+    Args:
+        path: The file.
+        step: Seconds to add to a fixed time near ``_NOW``.
+    """
+    at = _NOW / 1000 - 3600 + step
+    os.utime(path, (at, at))
+
+
+def _no_parse(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Count how many lines the JSONL reader parses from now on.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        A list that gets the line count of each parse call.
+    """
+    calls: list[int] = []
+    real = usage._parse_lines
+
+    def counting(lines: Any, *args: Any) -> list[usage.UsageRecord]:
+        """Record the line count and parse.
+
+        Args:
+            lines: The lines.
+            args: The other parse arguments.
+
+        Returns:
+            The records.
+        """
+        lines = list(lines)
+        calls.append(len(lines))
+        return real(lines, *args)
+
+    monkeypatch.setattr(usage, "_parse_lines", counting)
+    return calls
+
+
+def test_a_grown_transcript_reads_only_its_new_lines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An appended file resumes at the last whole line; an unfinished line counts once it ends."""
+    path = tmp_path / ".claude" / "projects" / "p.jsonl"
+    _write_jsonl(path, [_claude_line("m1", 5), _claude_line("m2", 7)])
+    _bump_mtime(path, 1)
+    assert _report(tmp_path)["buckets"][0]["totals"]["output_tokens"] == 12
+    calls = _no_parse(monkeypatch)
+    third = json.dumps(_claude_line("m3", 11)).encode()
+    with path.open("ab") as handle:
+        handle.write(third[:20])
+    _bump_mtime(path, 2)
+    assert _report(tmp_path)["buckets"][0]["totals"]["output_tokens"] == 12
+    with path.open("ab") as handle:
+        handle.write(third[20:] + b"\n")
+    _bump_mtime(path, 3)
+    assert _report(tmp_path)["buckets"][0]["totals"]["output_tokens"] == 23
+    assert sum(calls) == 2, "only the unfinished line, then the ended line, were parsed"
+
+
+def test_a_repeat_read_reuses_the_sum_until_a_file_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A period switch with no file change does not sum again; a new file does."""
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    real = usage.aggregate
+    sums: list[int] = []
+
+    def counting(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        """Count each sum.
+
+        Args:
+            *args: Passed on.
+            **kwargs: Passed on.
+
+        Returns:
+            The real report.
+        """
+        sums.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(usage, "aggregate", counting)
+    first = _report(tmp_path)
+    assert _report(tmp_path, days=30)["buckets"] == first["buckets"]
+    assert _report(tmp_path)["buckets"] == first["buckets"]
+    assert len(sums) == 2, "the second 7-day read reused its sum"
+    _write_jsonl(tmp_path / ".claude" / "projects" / "b.jsonl", [_claude_line("m2", 7)])
+    assert _report(tmp_path)["buckets"][0]["totals"]["output_tokens"] == 12
+    assert len(sums) == 3
+
+
+def test_a_rewritten_transcript_is_read_again_from_the_start(tmp_path: Path) -> None:
+    """A file whose old bytes changed, or that shrank, gives only its new content."""
+    path = tmp_path / ".claude" / "projects" / "p.jsonl"
+    _write_jsonl(path, [_claude_line("m1", 5), _claude_line("m2", 7)])
+    _bump_mtime(path, 1)
+    assert _report(tmp_path)["buckets"][0]["records"] == 2
+    _write_jsonl(path, [_claude_line("m9", 50), _claude_line("m8", 70), _claude_line("m7", 1)])
+    _bump_mtime(path, 2)
+    bucket = _report(tmp_path)["buckets"][0]
+    assert (bucket["records"], bucket["totals"]["output_tokens"]) == (3, 121)
+    _write_jsonl(path, [_claude_line("m6", 4)])
+    _bump_mtime(path, 3)
+    assert _report(tmp_path)["buckets"][0]["totals"]["output_tokens"] == 4
+
+
+def test_codex_read_in_parts_matches_one_read(tmp_path: Path) -> None:
+    """A Codex rollout read across appends bills the same as one full read."""
+    first, second = _counts(100, 60, 10, 4), _counts(50, 20, 5)
+    rollout = _codex_lines(
+        ("2026-03-10T09:01:00Z", first, first),
+        ("2026-03-10T09:01:01Z", first, first),
+        ("2026-03-10T09:02:00Z", second, _counts(150, 80, 15, 4)),
+    )
+    path = tmp_path / ".codex" / "sessions" / "rollout.jsonl"
+    _write_jsonl(path, rollout)
+    whole = _report(tmp_path)["buckets"]
+    usage.reset_cache()
+    _write_jsonl(path, rollout[:4])
+    _bump_mtime(path, 1)
+    _report(tmp_path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("".join(json.dumps(line) + "\n" for line in rollout[4:]))
+    _bump_mtime(path, 2)
+    assert _report(tmp_path)["buckets"] == whole
+
+
+def test_parsed_files_survive_a_restart_through_the_state_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A new process reads the saved cache, and rereads only a file that changed since."""
+    home, state = tmp_path / "home", tmp_path / "state"
+    state.mkdir()
+    project = home / ".claude" / "projects"
+    _write_jsonl(project / "a.jsonl", [_claude_line("m1", 5)])
+    _write_jsonl(project / "b.jsonl", [_claude_line("m2", 7)])
+
+    def read() -> dict[str, Any]:
+        """Read with the state folder.
+
+        Returns:
+            The report.
+        """
+        return usage.read_token_usage(7, "UTC", state_dir=str(state), now_ms=_NOW, env={}, home=home)
+
+    first = read()
+    assert usage._saver is not None
+    usage._saver.join()
+    assert (state / usage._DISK_CACHE).is_file()
+    usage.reset_cache()
+    calls = _no_parse(monkeypatch)
+    assert read()["buckets"] == first["buckets"]
+    assert calls == []
+    _write_jsonl(project / "b.jsonl", [_claude_line("m2", 9)])
+    assert read()["buckets"][0]["totals"]["output_tokens"] == 14
+    assert sum(calls) == 1
+
+
+def test_a_saved_cache_from_other_code_is_ignored(tmp_path: Path) -> None:
+    """A cache file with another version, or a broken one, gives a full read."""
+    home, state = tmp_path / "home", tmp_path / "state"
+    state.mkdir()
+    _write_jsonl(home / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    cache = state / usage._DISK_CACHE
+    for content in (b"not a pickle", pickle.dumps({"version": "old", "files": {"x": 1}})):
+        if usage._saver is not None:
+            usage._saver.join()
+        usage.reset_cache()
+        cache.write_bytes(content)
+        report = usage.read_token_usage(7, "UTC", state_dir=str(state), now_ms=_NOW, env={}, home=home)
+        assert report["buckets"][0]["totals"]["output_tokens"] == 5
+
+
+@pytest.fixture
+def mac_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """Point the default home at a temporary folder with one Claude transcript.
+
+    Args:
+        tmp_path: The pytest temporary folder.
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Returns:
+        The home folder and an existing state folder.
+    """
+    home, state = tmp_path / "home", tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME", "MUSE_HOME", "OPENCODE_DATA_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_SESSION_DIR", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    monkeypatch.setattr(pricing, "fetch_enabled", False)
+    _write_jsonl(home / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5), _claude_line("m2", 7)])
+    return home, state
+
+
+def _join_save() -> None:
+    """Wait for a background save, if one runs."""
+    if usage._saver is not None:
+        usage._saver.join()
+
+
+def test_warm_up_runs_only_in_local_mode_with_a_state_folder(mac_home: tuple[Path, Path]) -> None:
+    """A hosted backend, or one with no state folder, never starts the warm-up."""
+    _home, state = mac_home
+    assert usage.warm_up_once(local_mode=False, state_dir=str(state)) is None
+    assert usage.warm_up_once(local_mode=True, state_dir="") is None
+    assert not (state / usage._DISK_CACHE).exists()
+
+
+def test_warm_up_starts_once_and_not_with_a_saved_cache(mac_home: tuple[Path, Path]) -> None:
+    """The first call reads and saves the week; later calls, and a new process with a cache, do nothing."""
+    _home, state = mac_home
+    thread = usage.warm_up_once(local_mode=True, state_dir=str(state))
+    assert thread is not None
+    assert usage.warm_up_once(local_mode=True, state_dir=str(state)) is None
+    thread.join()
+    _join_save()
+    assert usage._disk_cache_valid(state / usage._DISK_CACHE)
+    usage.reset_cache()
+    assert usage.warm_up_once(local_mode=True, state_dir=str(state)) is None
+
+
+def test_a_request_during_warm_up_does_not_parse_again(
+    mac_home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A panel read that comes while the warm-up parses waits for it and reuses its files."""
+    _home, state = mac_home
+    parsing, release = threading.Event(), threading.Event()
+    parsed: list[int] = []
+    real = usage._parse_lines
+
+    def slow(lines: Any, *args: Any) -> list[usage.UsageRecord]:
+        """Count the lines, and hold the first parse until the test releases it.
+
+        Args:
+            lines: The lines.
+            args: The other parse arguments.
+
+        Returns:
+            The records.
+        """
+        lines = list(lines)
+        parsed.append(len(lines))
+        if not parsing.is_set():
+            parsing.set()
+            release.wait(5)
+        return real(lines, *args)
+
+    monkeypatch.setattr(usage, "_parse_lines", slow)
+    warm = usage.warm_up_once(local_mode=True, state_dir=str(state))
+    assert warm is not None
+    assert parsing.wait(5)
+    reports: list[dict[str, Any]] = []
+    panel = threading.Thread(target=lambda: reports.append(usage.read_token_usage(7, "UTC", state_dir=str(state))))
+    panel.start()
+    # Give the panel read time to reach the cache lock that the warm-up holds.
+    time.sleep(0.2)
+    release.set()
+    warm.join(5)
+    panel.join(5)
+    _join_save()
+    assert sum(parsed) == 2
+    assert len(reports) == 1
+    assert reports[0]["sources"][0]["scanned_files"] == 1

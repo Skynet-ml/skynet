@@ -142,39 +142,3 @@ export function hoverIndex(fraction: number, count: number): number | null {
   if (count === 0) return null;
   return Math.min(count - 1, Math.max(0, Math.round(fraction * (count - 1))));
 }
-
-export type Pace = "ahead" | "on" | "under";
-
-/** The length of each limit window, in minutes. */
-export const WINDOW_MINUTES = { "5h": 300, "7d": 10_080 } as const;
-
-/**
- * Where a limit window is: how much is left, how much of its time passed, and the pace.
- *
- * Args:
- *   usedPercent: The used share of the limit, 0 to 100.
- *   resetsAt: When the window resets, or null when the CLI does not say.
- *   windowMinutes: The window length, or null when it is not known.
- *   now: The current time in ms.
- *
- * Returns:
- *   ``remaining`` in whole percent. ``elapsed`` (0 to 1) and ``pace`` are null without a
- *   reset time or window length. The pace is ahead when the use is more than 5 points
- *   over an even spend, under when it is more than 5 points below it.
- */
-export function limitPace(
-  usedPercent: number,
-  resetsAt: string | null,
-  windowMinutes: number | null,
-  now: number,
-): { remaining: number; elapsed: number | null; pace: Pace | null } {
-  const used = Math.min(100, Math.max(0, usedPercent));
-  const remaining = Math.round(100 - used);
-  const reset = resetsAt === null ? Number.NaN : Date.parse(resetsAt);
-  if (windowMinutes === null || Number.isNaN(reset))
-    return { remaining, elapsed: null, pace: null };
-  const length = windowMinutes * 60_000;
-  const elapsed = Math.min(1, Math.max(0, (length - (reset - now)) / length));
-  const gap = used - elapsed * 100;
-  return { remaining, elapsed, pace: gap > 5 ? "ahead" : gap < -5 ? "under" : "on" };
-}

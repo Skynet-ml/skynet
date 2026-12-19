@@ -754,10 +754,8 @@ void describe("CliTerminal for one CLI", () => {
 void describe("CliTerminal in the Usage panel", () => {
   const progressbars = (container: HTMLElement) =>
     container.querySelectorAll('[role="progressbar"]').length;
-  const terminal = (scope: Element) =>
-    scope.querySelector('[aria-label="localUsage.terminal.label"]');
-  const section = (container: HTMLElement, cli: CliProvider) =>
-    container.querySelector(`[data-usage-cli="${cli}"]`)!;
+  const terminal = (container: HTMLElement) =>
+    container.querySelector('[aria-label="localUsage.terminal.label"]');
 
   void it("hides the usage while a CLI connects, and shows it once the CLI is done", async () => {
     await withSetup(
@@ -765,27 +763,32 @@ void describe("CliTerminal in the Usage panel", () => {
       { claude: "signed_in", antigravity: "signed_in" },
       async ({ backend, container, poll }) => {
         assert.ok(container.querySelector('[data-setup="cli-subscriptions"]'), "no tour anchor");
-        // Claude Code and Antigravity are signed in, so their sections show usage.
-        assert.equal(progressbars(container), 2);
-        assert.equal(terminal(section(container, "claude")), null);
-        // Codex is signed out: its section shows the terminal, and starts no sign-in on its own.
-        assert.ok(terminal(section(container, "codex")));
-        assert.deepEqual(backend.calls, []);
-        // A connect that starts elsewhere (the first-start question) shows in Codex's section.
+        // Claude Code is signed in, so its tab shows usage.
+        assert.equal(progressbars(container), 1);
+        assert.equal(terminal(container), null);
+        // A connect that starts elsewhere (the first-start question) brings Codex's tab to the front.
         const { act } = await import("react");
         await act(async () => {
           void setUpClis(["codex"]);
         });
         await act(async () => {});
-        assert.match(section(container, "codex").innerHTML, /ABCD-1234/);
-        assert.equal(progressbars(container), 2, "the other sections keep their usage");
+        assert.equal(
+          container
+            .querySelector('[role="radio"][aria-checked="true"]')
+            ?.getAttribute("aria-label")
+            ?.startsWith("subscription.cli.codex"),
+          true,
+        );
+        assert.ok(terminal(container), "the terminal shows while Codex connects");
+        assert.equal(progressbars(container), 0, "no usage shows while Codex connects");
+        assert.match(container.innerHTML, /ABCD-1234/);
         const before = backend.usageReads;
         backend.folders.codex = "signed_in";
         await poll();
         await act(async () => {});
         assert.ok(backend.usageReads > before, "no usage read after the sign-in");
         assert.equal(terminal(container), null);
-        assert.equal(progressbars(container), 3, "Codex's usage shows once it is done");
+        assert.equal(progressbars(container), 1, "Codex's usage shows once it is done");
       },
     );
   });
@@ -825,31 +828,30 @@ void describe("CliTerminal in the Usage panel", () => {
     });
   }
 
-  void it("does not queue a section's sign-in behind another section's sign-in, and a connect leaves that one", async () => {
+  void it("does not queue a tab's sign-in behind another tab's sign-in, and a connect leaves that one", async () => {
     await withSetup(
       <LocalCliUsagePanel />,
       { claude: "signed_in" },
-      async ({ backend, container, poll }) => {
+      async ({ backend, container, click, poll }) => {
         const { act } = await import("react");
-        const connect = async (cli: CliProvider) => {
-          const button = section(container, cli).querySelector<HTMLElement>(
-            '[aria-label="localUsage.terminal.connect"]',
+        const tab = (cli: CliProvider) =>
+          act(async () =>
+            container
+              .querySelector<HTMLElement>(`[role="radio"][aria-label^="subscription.cli.${cli}"]`)
+              ?.click(),
           );
-          assert.ok(button, `no connect button for ${cli}`);
-          await act(async () => button.click());
-          await act(async () => {});
-        };
-        await connect("codex");
+        await tab("codex");
         await poll();
         assert.deepEqual(backend.calls, ["login codex"]);
+        await tab("antigravity");
         for (let turn = 0; turn < 3; turn += 1) await poll();
         assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
         assert.deepEqual(
           backend.calls,
           ["login codex"],
-          "the Antigravity section does not start its own sign-in behind Codex's",
+          "the tab does not start its own sign-in behind Codex's",
         );
-        await connect("antigravity");
+        await click("localUsage.terminal.connect");
         for (let turn = 0; turn < 2; turn += 1) await poll();
         assert.deepEqual(backend.calls, ["login codex", "logout codex", "login antigravity"]);
         assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
@@ -862,13 +864,7 @@ void describe("CliTerminal in the Usage panel", () => {
     await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, poll }) => {
       for (let turn = 0; turn < 5 && backend.calls.length === 0; turn += 1) await poll();
       assert.ok(terminal(container));
-      // The period control is the page's only radio group: no CLI tabs.
-      assert.deepEqual(
-        [...container.querySelectorAll('[role="radiogroup"]')].map((item) =>
-          item.getAttribute("aria-label"),
-        ),
-        ["localUsage.period.label"],
-      );
+      assert.equal(container.querySelector('[role="radiogroup"]'), null);
       assert.equal(progressbars(container), 0);
       assert.deepEqual(backend.calls, ["login claude"]);
     });

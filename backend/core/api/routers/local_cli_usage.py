@@ -21,7 +21,8 @@ sign-in (SKY-1215).
 for the proposer's model picker. The CLI lists them in a helper VM; Claude
 Code has no list command, so its list is static (SKY-1190).
 
-``GET /local/cli-usage/tokens?days=1|7|30|90&tz=<IANA zone>`` reads the token
+``GET /local/cli-usage/tokens?days=1|7|30|90&tz=<IANA zone>`` (or ``since`` and
+``until`` days for a picked range) reads the token
 use and cost of every local CLI from the CLIs' own transcripts and databases
 on this machine (:func:`read_token_usage`). It reads no credentials, and it
 sends nothing but a fetch of LiteLLM's public price table.
@@ -29,6 +30,7 @@ sends nothing but a fetch of LiteLLM's public price table.
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
@@ -39,7 +41,7 @@ from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_cli_quotas, use_cli_reset
-from ...local.cli_token_usage import ALLOWED_DAYS, read_token_usage
+from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_token_usage
 from ...local.cli_usage import local_cli_usage
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
@@ -84,6 +86,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         user: AuthenticatedUserDep,
         days: Annotated[int, Query()] = 7,
         tz: Annotated[str, Query(max_length=64)] = "UTC",
+        since: Annotated[date | None, Query()] = None,
+        until: Annotated[date | None, Query()] = None,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.
 
@@ -91,17 +95,24 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
             days: The period: 1 gives hourly buckets of the past 24 hours.
             tz: The viewer's IANA time zone, for day boundaries.
+            since: The first day of a picked range; it needs ``until`` and overrides ``days``.
+            until: The last day of a picked range.
 
         Returns:
             The document from :func:`read_token_usage`.
 
         Raises:
-            HTTPException: 422 when ``days`` is not 1, 7, 30 or 90.
+            HTTPException: 422 when ``days`` is not 1, 7, 30 or 90, or the range is
+                half given, reversed or too long.
         """
         del user
-        if days not in ALLOWED_DAYS:
-            raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
-        return read_token_usage(days, tz, state_dir=settings.local_state_dir)
+        if since is None and until is None:
+            if days not in ALLOWED_DAYS:
+                raise HTTPException(status_code=422, detail="days must be 1, 7, 30 or 90")
+            return read_token_usage(days, tz, state_dir=settings.local_state_dir)
+        if since is None or until is None or not 0 <= (until - since).days < MAX_SPAN_DAYS:
+            raise HTTPException(status_code=422, detail=f"since and until must span 1 to {MAX_SPAN_DAYS} days")
+        return read_token_usage(days, tz, state_dir=settings.local_state_dir, span=(since, until))
 
     @router.post("/local/cli-usage/{cli}/reset", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_reset(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

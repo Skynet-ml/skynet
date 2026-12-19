@@ -19,35 +19,57 @@ library lacks, so they are skipped.
 
 Records merge into buckets by (day or hour, provider, model). A call that
 appears in more than one file counts once. Parsed files stay in memory, keyed
-by size and modification time, so a page refresh rereads only changed files.
+by size and modification time, so a page refresh rereads only changed files. A
+transcript that only grew is read from where the last read stopped. The parsed
+files are also saved in the local state folder, so a restart rereads only the
+files that changed while the app was closed. With no saved cache yet, the first
+signed-in request of a Mac app process starts :func:`warm_up_once`, which reads
+the usage panel's default week in the background.
 """
 
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
+import logging
 import math
 import os
+import pickle
 import re
 import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from . import cli_token_pricing as pricing
 
+logger = logging.getLogger(__name__)
+
 PROVIDERS: tuple[str, ...] = ("claude", "codex", "pi", "opencode", "muse", "grok")
 ALLOWED_DAYS: tuple[int, ...] = (1, 7, 30, 90)
+# A picked from/to range may span at most this many days, so one read stays bounded.
+MAX_SPAN_DAYS = 366
 _HOUR_MS = 3600 * 1000
 # A transcript can be written to for a day or more after its first record, so
 # a file older than the window start by less than this can still hold records.
 _MTIME_SLACK_MS = 36 * _HOUR_MS
 _FORK_COPY_MAX_GAP_MS = 1000
 _GROK_TICKS_PER_DOLLAR = 10_000_000_000
+_DISK_CACHE = "cli-token-usage-cache.pickle"
+# A parser change makes every saved record stale, so the saved cache is keyed by this module's source.
+_DISK_CACHE_VERSION = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+# Each save writes every parsed record (about 100 MB for a heavy user), so saves wait until
+# enough time passed or until a large read happened that a restart should not repeat.
+_SAVE_EVERY_MS = 5 * 60 * 1000
+_SAVE_AFTER_BYTES = 256 * 1024 * 1024
+# The bytes just before the resume offset must match, so a rewritten file is read again from the start.
+_TAIL_BYTES = 64
 _OPENCODE_DB = re.compile(r"^opencode(?:-[A-Za-z0-9_-]+)?\.db$")
 _OPENCODE_PREFIXES = {"opencode-go": "opencode_go"}
 _OPENCODE_GATEWAYS = frozenset({"opencode", "opencode-go"})
@@ -111,6 +133,18 @@ class _FileScan:
 
 
 @dataclass
+class _JsonlCursor:
+    """How far one JSONL transcript is parsed, so a grown file reads only its new lines."""
+
+    identity: tuple[int, int]
+    offset: int
+    tail: bytes
+    state: dict[str, Any]
+    seen: dict[str, int]
+    records: list[UsageRecord]
+
+
+@dataclass
 class _SourceScan:
     """What one provider's scan found."""
 
@@ -119,6 +153,7 @@ class _SourceScan:
     files: int = 0
     malformed: int = 0
     records: list[UsageRecord] = field(default_factory=list)
+    stamps: list[tuple[str, tuple[Any, ...]]] = field(default_factory=list)
 
 
 def _tokens(value: Any) -> int:
@@ -307,7 +342,7 @@ def _codex_usage(value: Any) -> dict[str, int] | None:
     return _valid_codex(usage)
 
 
-def _is_number(value: Any) -> bool:
+def _is_number(value: Any) -> TypeGuard[int | float]:
     """Tell whether ``value`` is a JSON number (not a boolean).
 
     Args:
@@ -1065,7 +1100,17 @@ def _read_opencode_db(path: Path, since_ms: int) -> _FileScan:
 
 
 _cache_lock = threading.Lock()
-_file_cache: dict[str, tuple[tuple[Any, ...], _FileScan]] = {}
+# Entries are never changed in place after they are stored, so a saver may pickle a shallow copy.
+_file_cache: dict[str, tuple[tuple[Any, ...], _FileScan, _JsonlCursor | None]] = {}
+_disk_loaded_from: str | None = None
+_disk_dirty_bytes = 0
+_disk_saved_at_ms = 0
+_saver: threading.Thread | None = None
+_warm_lock = threading.Lock()
+_warm_started = False
+# Summing a 90-day window reprices every record, which takes seconds; a period switch with no file change reuses it.
+_REPORTS_KEPT = 16
+_report_cache: dict[tuple[Any, ...], dict[str, Any]] = {}
 
 
 def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileScan]) -> _FileScan:
@@ -1079,6 +1124,7 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
     Returns:
         The scan.
     """
+    global _disk_dirty_bytes
     key = str(path)
     held = _file_cache.get(key)
     if held is not None and held[0] == stamp:
@@ -1086,51 +1132,225 @@ def _cached_scan(path: Path, stamp: tuple[Any, ...], read: Callable[[], _FileSca
     scan = read()
     # A permission change or a released lock leaves the stamp as it was, so a failed read is tried again.
     if not scan.failed:
-        _file_cache[key] = (stamp, scan)
+        _file_cache[key] = (stamp, scan, None)
+        _disk_dirty_bytes += 1
     return scan
 
 
 def reset_cache() -> None:
-    """Forget every parsed file."""
+    """Forget every parsed file, the saved cache's load and save marks, and the warm-up mark."""
+    global _disk_loaded_from, _disk_dirty_bytes, _disk_saved_at_ms, _warm_started
     with _cache_lock:
         _file_cache.clear()
+        _report_cache.clear()
+        _disk_loaded_from = None
+        _disk_dirty_bytes = 0
+        _disk_saved_at_ms = 0
+    with _warm_lock:
+        _warm_started = False
 
 
-def _read_jsonl(
-    path: Path,
+def _load_disk_cache(path: Path) -> None:
+    """Add the parsed files saved by an earlier run to the memory cache.
+
+    The file lives in the user's own local state folder, which only the app
+    writes, so unpickling it trusts no one the code does not already trust.
+
+    Args:
+        path: The saved cache file.
+    """
+    try:
+        with path.open("rb") as handle:
+            if handle.readline() != _cache_header():
+                return
+            files = pickle.load(handle)
+    # A missing or cut file only costs one full read.
+    except Exception:
+        return
+    if isinstance(files, dict):
+        for key, entry in files.items():
+            _file_cache.setdefault(key, entry)
+
+
+def _cache_header() -> bytes:
+    """Return the first line of a saved cache, so a version check never unpickles a large file.
+
+    Returns:
+        The header line.
+    """
+    return f"skynet-cli-token-usage {_DISK_CACHE_VERSION}\n".encode()
+
+
+def _disk_cache_valid(path: Path) -> bool:
+    """Tell whether a saved cache of this code version exists.
+
+    Args:
+        path: The cache file.
+
+    Returns:
+        ``True`` when the file starts with this version's header.
+    """
+    try:
+        with path.open("rb") as handle:
+            return handle.readline() == _cache_header()
+    except OSError:
+        return False
+
+
+def _save_disk_cache(path: Path, files: dict[str, tuple[tuple[Any, ...], _FileScan, _JsonlCursor | None]]) -> None:
+    """Write the parsed files to the local state folder, replacing the old copy whole.
+
+    Args:
+        path: The cache file.
+        files: A snapshot of the memory cache.
+    """
+    if not path.parent.is_dir():
+        return
+    temporary = path.with_name(f"{path.name}.tmp")
+    try:
+        with temporary.open("wb") as handle:
+            handle.write(_cache_header())
+            pickle.dump(files, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        temporary.replace(path)
+    except OSError:
+        logger.info("Could not save the CLI token usage cache")
+
+
+def _parse_lines(
+    lines: Iterable[bytes],
     markers: tuple[bytes, ...],
     parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
     state: dict[str, Any],
-) -> _FileScan:
-    """Parse the usage lines of one JSONL transcript.
+) -> list[UsageRecord]:
+    """Parse the usage lines among some JSONL lines.
 
     A byte marker check skips most lines before JSON parsing. Line content is
     never logged.
 
     Args:
-        path: The transcript.
+        lines: The raw lines.
         markers: A line must hold one of these to be parsed.
         parse: The provider's line parser.
-        state: The provider's per-file state.
+        state: The provider's per-file state; parsing updates it.
 
     Returns:
-        The records, plus the parser's malformed count.
+        The records.
     """
     records: list[UsageRecord] = []
+    for line in lines:
+        if not any(marker in line for marker in markers):
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict):
+            records.extend(parse(entry, state))
+    return records
+
+
+def _read_jsonl(
+    path: Path,
+    stat: os.stat_result,
+    markers: tuple[bytes, ...],
+    parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
+    fresh: Callable[[], dict[str, Any]],
+    keyed: bool,
+    cursor: _JsonlCursor | None,
+) -> tuple[_FileScan, _JsonlCursor | None]:
+    """Parse one JSONL transcript, from the cursor when the file only grew.
+
+    Only whole lines move the cursor. An unfinished last line still counts, but
+    it is read again once the CLI ends it.
+
+    Args:
+        path: The transcript.
+        stat: Its stat from the folder walk.
+        markers: A line must hold one of these to be parsed.
+        parse: The provider's line parser.
+        fresh: Returns the provider's initial per-file state.
+        keyed: Whether to give each record a cross-file dedupe key (Codex).
+        cursor: Where the last read stopped, or ``None``.
+
+    Returns:
+        The scan, and the new cursor (``None`` after a read error).
+    """
+    identity = (stat.st_dev, stat.st_ino)
     try:
         with path.open("rb") as handle:
+            if cursor is not None and cursor.identity == identity and stat.st_size >= cursor.offset:
+                handle.seek(cursor.offset - len(cursor.tail))
+                if handle.read(len(cursor.tail)) != cursor.tail:
+                    cursor = None
+            else:
+                cursor = None
+            if cursor is None:
+                cursor = _JsonlCursor(identity, 0, b"", fresh(), {}, [])
+            state = copy.deepcopy(cursor.state)
+            seen = dict(cursor.seen)
+            offset = cursor.offset
+            handle.seek(offset)
+            whole: list[bytes] = []
+            unfinished: list[bytes] = []
             for line in handle:
-                if not any(marker in line for marker in markers):
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(entry, dict):
-                    records.extend(parse(entry, state))
+                if line.endswith(b"\n"):
+                    whole.append(line)
+                    offset += len(line)
+                else:
+                    unfinished.append(line)
+                # Parse in slices, so a large file never sits in memory whole.
+                if len(whole) >= 1000:
+                    cursor = _advance(cursor, whole, markers, parse, state, seen, keyed, offset)
+                    whole = []
+            cursor = _advance(cursor, whole, markers, parse, state, seen, keyed, offset)
+            handle.seek(offset - min(offset, _TAIL_BYTES))
+            cursor = replace(cursor, tail=handle.read(min(offset, _TAIL_BYTES)))
     except OSError:
-        return _FileScan(records, 1, failed=True)
-    return _FileScan(records, int(state.get("malformed", 0)))
+        return _FileScan([], 1, failed=True), None
+    records = cursor.records
+    malformed_state = cursor.state
+    if unfinished:
+        malformed_state = copy.deepcopy(cursor.state)
+        extra = _parse_lines(unfinished, markers, parse, malformed_state)
+        records = records + (_codex_cross_file_keys(extra, dict(cursor.seen)) if keyed else extra)
+    return _FileScan(records, int(malformed_state.get("malformed", 0))), cursor
+
+
+def _advance(
+    cursor: _JsonlCursor,
+    lines: list[bytes],
+    markers: tuple[bytes, ...],
+    parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
+    state: dict[str, Any],
+    seen: dict[str, int],
+    keyed: bool,
+    offset: int,
+) -> _JsonlCursor:
+    """Parse whole lines and return a new cursor after them.
+
+    Args:
+        cursor: The cursor before these lines; it is left unchanged.
+        lines: Whole lines that follow the cursor.
+        markers: A line must hold one of these to be parsed.
+        parse: The provider's line parser.
+        state: The working per-file state; parsing updates it.
+        seen: The working Codex dedupe key counts; keying updates it.
+        keyed: Whether to give each record a cross-file dedupe key.
+        offset: The byte offset after ``lines``.
+
+    Returns:
+        The new cursor, with copies of ``state`` and ``seen``.
+    """
+    added = _parse_lines(lines, markers, parse, state)
+    if keyed:
+        added = _codex_cross_file_keys(added, seen)
+    return replace(
+        cursor,
+        offset=offset,
+        state=copy.deepcopy(state),
+        seen=dict(seen),
+        records=cursor.records + added if added else cursor.records,
+    )
 
 
 def _is_dir(path: Path) -> bool:
@@ -1238,16 +1458,16 @@ _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callab
 }
 
 
-def _codex_cross_file_keys(records: list[UsageRecord]) -> list[UsageRecord]:
+def _codex_cross_file_keys(records: list[UsageRecord], seen: dict[str, int]) -> list[UsageRecord]:
     """Key unkeyed Codex records so a rollout that moved folders counts once.
 
     Args:
-        records: One file's records.
+        records: One file's records, in file order.
+        seen: The file's key counts so far; keying updates it.
 
     Returns:
         The records, each with a dedupe key.
     """
-    seen: dict[str, int] = {}
     keyed = []
     for record in records:
         if record.dedupe_key is not None:
@@ -1266,6 +1486,41 @@ def _codex_cross_file_keys(records: list[UsageRecord]) -> list[UsageRecord]:
         seen[base] = count + 1
         keyed.append(replace(record, dedupe_key=f"{base}#{count}"))
     return keyed
+
+
+def _jsonl_scan(
+    provider: str,
+    path: Path,
+    stat: os.stat_result,
+    markers: tuple[bytes, ...],
+    parse: Callable[[dict[str, Any], dict[str, Any]], list[UsageRecord]],
+) -> _FileScan:
+    """Return a transcript's records from the cache, reading only what changed.
+
+    Args:
+        provider: The provider id.
+        path: The transcript.
+        stat: Its stat from the folder walk.
+        markers: A line must hold one of these to be parsed.
+        parse: The provider's line parser.
+
+    Returns:
+        The scan.
+    """
+    global _disk_dirty_bytes
+    key = str(path)
+    stamp = (stat.st_size, stat.st_mtime_ns)
+    held = _file_cache.get(key)
+    if held is not None and held[0] == stamp:
+        return held[1]
+    codex = provider == "codex"
+    fresh = _codex_initial_state if codex else dict
+    scan, cursor = _read_jsonl(path, stat, markers, parse, fresh, codex, held[2] if held else None)
+    if scan.failed:
+        return scan
+    _file_cache[key] = (stamp, scan, cursor)
+    _disk_dirty_bytes += max(1, stat.st_size - (held[0][0] if held else 0))
+    return scan
 
 
 def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, since_ms: int) -> _SourceScan:
@@ -1287,23 +1542,10 @@ def _scan_jsonl_provider(provider: str, env: Mapping[str, str], home: Path, sinc
             continue
         source.found = True
         for path, stat in _walk(root, accept, since_ms):
-
-            def read(path: Path = path) -> _FileScan:
-                """Parse this file with a fresh state.
-
-                Args:
-                    path: The file.
-
-                Returns:
-                    The scan.
-                """
-                state = _codex_initial_state() if provider == "codex" else {}
-                scan = _read_jsonl(path, markers, parse, state)
-                if provider == "codex":
-                    scan.records = _codex_cross_file_keys(scan.records)
-                return scan
-
-            scan = _cached_scan(path, (stat.st_size, stat.st_mtime_ns), read)
+            scan = _jsonl_scan(provider, path, stat, markers, parse)
+            # A failed read is not cached, so its file stays out of the report key and the next read sums again.
+            if not scan.failed:
+                source.stamps.append((str(path), (stat.st_size, stat.st_mtime_ns)))
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
@@ -1360,6 +1602,8 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
                 except OSError:
                     stamps.append(None)
             scan = _cached_scan(path, (*stamps, since_ms), lambda path=path: _read_opencode_db(path, since_ms))
+            if not scan.failed:
+                source.stamps.append((str(path), (*stamps, since_ms)))
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
@@ -1389,6 +1633,8 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int) -> _Source
                 return _FileScan([record] if record else [])
 
             scan = _cached_scan(path, (stat.st_size, stat.st_mtime_ns), read)
+            if not scan.failed:
+                source.stamps.append((str(path), (stat.st_size, stat.st_mtime_ns)))
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
@@ -1429,16 +1675,23 @@ def _merge(provider: str, first: UsageRecord, other: UsageRecord) -> UsageRecord
             return a if b is None else b
         return pick(a, b)
 
-    return replace(
-        first,
-        uncached=pick(first.uncached, other.uncached),
-        cached=pick(first.cached, other.cached),
-        cache_creation=pick(first.cache_creation, other.cache_creation),
-        output=pick(first.output, other.output),
-        reasoning=pick(first.reasoning, other.reasoning),
-        reported_cost_usd=optional(first.reported_cost_usd, other.reported_cost_usd),
-        cache_creation_1h=pick(first.cache_creation_1h, other.cache_creation_1h),
-        model_calls=optional(first.model_calls, other.model_calls),
+    # A direct call, not dataclasses.replace: a long period merges hundreds of thousands of copies.
+    return UsageRecord(
+        first.provider,
+        first.timestamp_ms,
+        first.model,
+        first.session_id,
+        pick(first.uncached, other.uncached),
+        pick(first.cached, other.cached),
+        pick(first.cache_creation, other.cache_creation),
+        pick(first.output, other.output),
+        pick(first.reasoning, other.reasoning),
+        optional(first.reported_cost_usd, other.reported_cost_usd),
+        first.speed,
+        first.rate_model,
+        pick(first.cache_creation_1h, other.cache_creation_1h),
+        optional(first.model_calls, other.model_calls),
+        first.dedupe_key,
     )
 
 
@@ -1574,30 +1827,34 @@ def aggregate(
     days: int,
     time_zone: str,
     now_ms: int,
+    span: tuple[date, date] | None = None,
 ) -> dict[str, Any]:
     """Price records and sum them into buckets.
 
     One day gives 24 hourly buckets that end now. Longer periods give calendar
-    days in ``time_zone`` that end today. Keyed copies merge after the scan;
+    days in ``time_zone`` that end today; a ``span`` gives its own days. Keyed copies merge after the scan;
     the first copy picks the bucket, and a copy outside the window still claims
     its key so a later copy inside it is not counted.
 
     Args:
         sources: The provider scans.
         table: The price table.
-        days: 1, 7, 30 or 90.
+        days: 1, 7, 30 or 90, or the day count of ``span``.
         time_zone: An IANA zone name.
         now_ms: The current time.
+        span: The first and last day of a picked range, or ``None`` for a period.
 
     Returns:
         The window fields, the sorted ``buckets`` list, and the distinct
         ``sessions`` count of each provider.
     """
     zone = _zone(time_zone)
-    hourly = days == 1
+    hourly = days == 1 and span is None
     today = datetime.fromtimestamp(now_ms / 1000, zone).date()
     since_ms = now_ms - 24 * _HOUR_MS
     since_day = datetime.fromtimestamp(since_ms / 1000, zone).date() if hourly else today - timedelta(days=days - 1)
+    if span is not None:
+        since_day, today = span
     buckets: dict[tuple[str, str | None, str, str], _Bucket] = {}
     keyed: dict[tuple[str, str], list[Any]] = {}
 
@@ -1660,7 +1917,8 @@ def aggregate(
             held = keyed.get(claim)
             if held is None:
                 keyed[claim] = [bucket_of(record), record]
-            else:
+            elif held[0] is not None:
+                # A first copy outside the window only claims its key, so its merged counts are never used.
                 held[1] = _merge(record.provider, held[1], record)
     for key, record in keyed.values():
         if key is not None:
@@ -1685,21 +1943,155 @@ def aggregate(
     return window
 
 
+def _use_disk_cache(disk: Path | None, now_ms: int) -> None:
+    """Load the saved cache once per state folder. The caller holds ``_cache_lock``.
+
+    Args:
+        disk: The saved cache file, or ``None`` with no state folder.
+        now_ms: The current time; a fresh load counts as a save at this time.
+    """
+    global _disk_loaded_from, _disk_saved_at_ms
+    if disk is None or _disk_loaded_from == str(disk):
+        return
+    _disk_loaded_from = str(disk)
+    _load_disk_cache(disk)
+    _disk_saved_at_ms = now_ms if _disk_cache_valid(disk) else 0
+
+
+def _schedule_save(disk: Path | None, now_ms: int) -> None:
+    """Save changed parsed files in the background once enough time passed or enough was read.
+
+    The caller holds ``_cache_lock``. The save runs on its own thread, so the
+    report never waits for the write.
+
+    Args:
+        disk: The cache file, or ``None`` with no state folder.
+        now_ms: The current time.
+    """
+    global _disk_dirty_bytes, _disk_saved_at_ms, _saver
+    if disk is None or not _disk_dirty_bytes:
+        return
+    if now_ms - _disk_saved_at_ms < _SAVE_EVERY_MS and _disk_dirty_bytes < _SAVE_AFTER_BYTES:
+        return
+    if _saver is not None and _saver.is_alive():
+        return
+    _disk_dirty_bytes = 0
+    _disk_saved_at_ms = now_ms
+    _saver = threading.Thread(
+        target=_save_disk_cache, args=(disk, dict(_file_cache)), name="cli-token-usage-save", daemon=True
+    )
+    _saver.start()
+
+
+def warm_up_once(*, local_mode: bool, state_dir: str) -> threading.Thread | None:
+    """Read the default week once in the background when the Mac app has no saved cache yet.
+
+    The first read of a heavy user's transcripts takes tens of seconds, so it
+    runs right after sign-in instead of when the user opens the usage panel. A
+    panel request during the warm-up waits on ``_cache_lock`` and then reuses
+    the parsed files, so no file is parsed twice. Only the first call of a
+    process can start it.
+
+    Args:
+        local_mode: Whether this backend serves the Mac app; hosted backends never warm up.
+        state_dir: The local state folder that holds the saved cache.
+
+    Returns:
+        The started thread, or ``None`` when nothing started.
+    """
+    global _warm_started
+    if not local_mode or not state_dir:
+        return None
+    with _warm_lock:
+        if _warm_started:
+            return None
+        _warm_started = True
+    if _disk_cache_valid(Path(state_dir) / _DISK_CACHE):
+        return None
+    thread = threading.Thread(target=_warm_up, args=(state_dir,), name="cli-token-usage-warm-up", daemon=True)
+    thread.start()
+    return thread
+
+
+def _warm_up(state_dir: str) -> None:
+    """Read the usage panel's default 7-day period, so the cache fills and is saved.
+
+    Args:
+        state_dir: The local state folder.
+    """
+    try:
+        # Any zone works: the walk keeps files changed since the window start minus 36 hours.
+        read_token_usage(7, "UTC", state_dir=state_dir)
+    # A failed warm-up only leaves the first panel read slow, so it must never reach the app.
+    except Exception:
+        logger.warning("CLI token usage warm-up failed", exc_info=True)
+
+
+def _aggregate_once(
+    scans: list[_SourceScan],
+    table: pricing.RateTable,
+    *,
+    days: int,
+    time_zone: str,
+    now_ms: int,
+    span: tuple[date, date] | None,
+) -> dict[str, Any]:
+    """Return :func:`aggregate`'s report, reusing it while its inputs are the same.
+
+    The key holds every read file with its stamp, the price table, and the
+    window: the day for daily buckets, or the minute for hourly ones. Any file
+    change, new price table or new day or minute misses, so a reused report
+    is the one a fresh sum would give.
+
+    Args:
+        scans: The provider scans.
+        table: The price table.
+        days: The day count of the window.
+        time_zone: An IANA zone name.
+        now_ms: The current time.
+        span: The first and last day of a picked range, or ``None`` for a period.
+
+    Returns:
+        A new report dict; its ``until`` is ``now_ms`` for hourly buckets.
+    """
+    zone = _zone(time_zone)
+    hourly = days == 1 and span is None
+    moment = now_ms // 60_000 if hourly else datetime.fromtimestamp(now_ms / 1000, zone).date()
+    files = tuple((scan.provider, tuple(scan.stamps)) for scan in scans)
+    # A table is replaced only with a new fetch time, so its id names its prices; every empty table prices alike.
+    prices = (table.status, table.fetched_at_ms, id(table.rates) if table.rates else None)
+    key = (days, span, getattr(zone, "key", "UTC"), moment, prices, files)
+    with _cache_lock:
+        held = _report_cache.get(key)
+    if held is None:
+        held = aggregate(scans, table.rates, days=days, time_zone=time_zone, now_ms=now_ms, span=span)
+        with _cache_lock:
+            while len(_report_cache) >= _REPORTS_KEPT:
+                del _report_cache[next(iter(_report_cache))]
+            _report_cache[key] = held
+    report = dict(held)
+    if hourly:
+        report["until"] = _iso(now_ms)
+    return report
+
+
 def read_token_usage(
     days: int,
     time_zone: str,
     *,
     state_dir: str,
+    span: tuple[date, date] | None = None,
     now_ms: int | None = None,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
 ) -> dict[str, Any]:
-    """Read, price and sum the local CLIs' token use for a period.
+    """Read, price and sum the local CLIs' token use for a period or a picked range.
 
     Args:
-        days: 1 (hourly, the past 24 hours), 7, 30 or 90.
+        days: 1 (hourly, the past 24 hours), 7, 30 or 90. A ``span`` overrides it.
         time_zone: The viewer's IANA zone, for day boundaries.
         state_dir: The local state folder that holds the price cache.
+        span: The first and last day of a picked range, in daily buckets.
         now_ms: The current time; tests pin it.
         env: The environment variables; defaults to ``os.environ``.
         home: The home folder; defaults to ``Path.home()``.
@@ -1708,29 +2100,39 @@ def read_token_usage(
         The window, ``buckets``, a ``sources`` entry per CLI, and the ``pricing`` status.
 
     Raises:
-        ValueError: When ``days`` is not one of :data:`ALLOWED_DAYS`.
+        ValueError: When ``days`` is not one of :data:`ALLOWED_DAYS`, or ``span``
+            is reversed or longer than :data:`MAX_SPAN_DAYS`.
     """
-    if days not in ALLOWED_DAYS:
+    if span is not None:
+        days = (span[1] - span[0]).days + 1
+        if not 1 <= days <= MAX_SPAN_DAYS:
+            raise ValueError(f"span must be 1 to {MAX_SPAN_DAYS} days, first day first")
+    elif days not in ALLOWED_DAYS:
         raise ValueError(f"days must be one of {ALLOWED_DAYS}")
     now = int(time.time() * 1000) if now_ms is None else now_ms
     environ = os.environ if env is None else env
     user_home = Path.home() if home is None else home
     zone = _zone(time_zone)
-    if days == 1:
+    if span is None and days == 1:
         window_start = now - 24 * _HOUR_MS
     else:
-        first = datetime.fromtimestamp(now / 1000, zone).date() - timedelta(days=days - 1)
+        first = (
+            span[0] if span is not None else datetime.fromtimestamp(now / 1000, zone).date() - timedelta(days=days - 1)
+        )
         window_start = int(datetime.combine(first, datetime.min.time(), UTC).timestamp() * 1000)
     since_ms = window_start - _MTIME_SLACK_MS
+    disk = Path(state_dir) / _DISK_CACHE if state_dir else None
     with _cache_lock:
+        _use_disk_cache(disk, now)
         scans = [
             _scan_opencode(environ, user_home, since_ms)
             if provider == "opencode"
             else _scan_jsonl_provider(provider, environ, user_home, since_ms)
             for provider in PROVIDERS
         ]
+        _schedule_save(disk, now)
     table = pricing.rate_table(state_dir)
-    report = aggregate(scans, table.rates, days=days, time_zone=time_zone, now_ms=now)
+    report = _aggregate_once(scans, table, days=days, time_zone=time_zone, now_ms=now, span=span)
     report["sources"] = [
         {
             "provider": scan.provider,

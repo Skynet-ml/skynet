@@ -32,28 +32,31 @@ function timeZone(): string {
 }
 
 /**
- * The token and cost report of the local CLIs for the picked period.
+ * The token and cost report of the local CLIs for the picked period or from/to range.
  *
  * A cold read scans every log of the period and can take many seconds, so
- * the hook reads only on mount, on a period change and on refresh, and keeps
- * the last report on screen while the next one loads. A failed read keeps the
- * report only when it covers the picked period. Hosted builds never call the
- * route.
+ * the hook reads only on mount and on a period or range change, and keeps
+ * the last report on screen while the next one loads. A range reads once both
+ * of its days are set. A failed read keeps the report only when it covers the
+ * picked period or range. Hosted builds never call the route.
  */
 export function useCliTokenUsage(): {
   report: TokenReport | null;
   loading: boolean;
   failed: boolean;
-  days: UsagePeriod;
+  days: UsagePeriod | "custom";
+  customFrom: string | null;
+  customTo: string | null;
   setDays: (days: UsagePeriod) => void;
-  refresh: () => void;
+  setCustom: (from: string | null, to: string | null) => void;
 } {
   const enabled = isLocalMode();
-  const [days, setDaysState] = React.useState<UsagePeriod>(DEFAULT_PERIOD);
+  const [days, setDaysState] = React.useState<UsagePeriod | "custom">(DEFAULT_PERIOD);
+  const [customFrom, setCustomFrom] = React.useState<string | null>(null);
+  const [customTo, setCustomTo] = React.useState<string | null>(null);
   const [report, setReport] = React.useState<TokenReport | null>(null);
   const [loading, setLoading] = React.useState(enabled);
   const [failed, setFailed] = React.useState(false);
-  const [reads, setReads] = React.useState(0);
   const [ready, setReady] = React.useState(false);
 
   // The stored period is read after hydration, so the server render still matches.
@@ -64,9 +67,15 @@ export function useCliTokenUsage(): {
 
   React.useEffect(() => {
     if (!enabled || !ready) return;
+    const query =
+      days !== "custom"
+        ? new URLSearchParams({ days: String(days), tz: timeZone() })
+        : customFrom && customTo
+          ? new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() })
+          : null;
+    if (!query) return;
     let current = true;
     setLoading(true);
-    const query = new URLSearchParams({ days: String(days), tz: timeZone() });
     fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`, {
       method: "GET",
     })
@@ -82,7 +91,10 @@ export function useCliTokenUsage(): {
         if (!current) return;
         setFailed(true);
         // A report of another period must not stand under the picked one.
-        setReport((held) => (held?.days === days ? held : null));
+        setReport((held) => {
+          if (days !== "custom") return held?.days === days ? held : null;
+          return held?.since_day === customFrom && held?.until_day === customTo ? held : null;
+        });
       })
       .finally(() => {
         if (current) setLoading(false);
@@ -90,7 +102,7 @@ export function useCliTokenUsage(): {
     return () => {
       current = false;
     };
-  }, [enabled, ready, days, reads]);
+  }, [enabled, ready, days, customFrom, customTo]);
 
   const setDays = React.useCallback((next: UsagePeriod) => {
     setDaysState(next);
@@ -100,7 +112,12 @@ export function useCliTokenUsage(): {
       // A blocked storage only forgets the period at the next start.
     }
   }, []);
-  const refresh = React.useCallback(() => setReads((count) => count + 1), []);
 
-  return { report, loading, failed, days, setDays, refresh };
+  const setCustom = React.useCallback((from: string | null, to: string | null) => {
+    setDaysState("custom");
+    setCustomFrom(from);
+    setCustomTo(to);
+  }, []);
+
+  return { report, loading, failed, days, customFrom, customTo, setDays, setCustom };
 }

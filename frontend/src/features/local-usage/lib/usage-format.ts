@@ -80,43 +80,6 @@ export function formatPercent(share: number, locale = "en-US", digits = 1): stri
   return format(percent);
 }
 
-/** The parts of a duration, and which of the three short forms shows them. */
-export interface DurationParts {
-  form: "days" | "hours" | "minutes";
-  days: number;
-  hours: number;
-  minutes: number;
-}
-
-const DAY_MS = 86_400_000;
-const HOUR_MS = 3_600_000;
-const MINUTE_MS = 60_000;
-
-/** Split a duration for "{d}d {h}h", "{h}h {m}m" or "{m}m"; time left under a minute counts as one minute. */
-export function durationParts(ms: number): DurationParts {
-  const remaining = Math.max(0, ms);
-  const days = Math.floor(remaining / DAY_MS);
-  const hours = Math.floor((remaining % DAY_MS) / HOUR_MS);
-  const minutes = Math.floor((remaining % HOUR_MS) / MINUTE_MS);
-  if (days > 0) return { form: "days", days, hours, minutes };
-  if (hours > 0) return { form: "hours", days, hours, minutes };
-  // A countdown must not read "0m" while time is still left.
-  return { form: "minutes", days, hours, minutes: remaining > 0 ? Math.max(1, minutes) : 0 };
-}
-
-/** A duration in the short English form, such as "2h 13m". The page passes its own catalog form. */
-export function formatDuration(
-  ms: number,
-  render: (parts: DurationParts) => string = ({ form, days, hours, minutes }) =>
-    form === "days"
-      ? `${days}d ${hours}h`
-      : form === "hours"
-        ? `${hours}h ${minutes}m`
-        : `${minutes}m`,
-): string {
-  return render(durationParts(ms));
-}
-
 /** A calendar day ("2026-12-05") as a short month and day, read in UTC so the day never shifts. */
 export function formatDayShort(day: string, locale = "en-US"): string {
   const [year, month, date] = day.split("-").map(Number);
