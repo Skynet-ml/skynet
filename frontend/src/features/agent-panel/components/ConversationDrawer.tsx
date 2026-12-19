@@ -286,6 +286,7 @@ export function ConversationList({
   );
 }
 
+// Each live state's accessible name, read when the row renders so the locale is current.
 const STATUS_LABEL = {
   question: () => msg("sidebar.chats.waiting_indicator"),
   working: () => msg("agent.parallel.busy_indicator"),

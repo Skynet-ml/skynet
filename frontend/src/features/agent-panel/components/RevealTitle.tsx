@@ -153,7 +153,7 @@ export function RevealTitle({ text, from = text }: { text: string; from?: string
  * toggle's settle curve when the title starts or stops overflowing.
  *
  * Args:
- *   title: The full title, for the hover tooltip.
+ *   title: The full title, for the hover tooltip when the title is clipped.
  *   children: The rendered title.
  */
 export function ClippedTitle({ title, children }: { title: string; children: React.ReactNode }) {
@@ -173,13 +173,16 @@ export function ClippedTitle({ title, children }: { title: string; children: Rea
     return () => observer.disconnect();
   }, []);
   return (
-    <span className="block min-w-0 flex-1" title={title}>
+    // Only a clipped title needs a tooltip; a fitting one keeps the parent's tip (the header's rename hint).
+    <span className="block min-w-0 flex-1" title={clipped ? title : undefined}>
       <span
         ref={boxRef}
+        // The fade follows the title's own direction, not the page's (`rtl:` matches any [dir=rtl] ancestor).
+        dir="auto"
         className={cn(
           "block overflow-hidden whitespace-nowrap font-medium leading-tight",
           "[mask-image:linear-gradient(to_right,#000_calc(100%-2em),transparent)] [mask-position:left] [mask-repeat:no-repeat]",
-          "rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] rtl:[mask-position:right]",
+          "[&:dir(rtl)]:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] [&:dir(rtl)]:[mask-position:right]",
           "transition-[mask-size] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
           // A wider mask pushes the fade past the end, so a title that fits shows whole.
           clipped ? "[mask-size:100%_100%]" : "[mask-size:calc(100%+2em)_100%]",
@@ -192,5 +195,3 @@ export function ClippedTitle({ title, children }: { title: string; children: Rea
     </span>
   );
 }
-
-// Each live state's accessible name, read when the row renders so the locale is current.

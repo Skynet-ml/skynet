@@ -353,3 +353,50 @@ void test("a row shows its repository's short name, with the full name as its ti
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+void test("a row title fades at the end of its own direction, and a fitting title has no tip", async () => {
+  const { container, root } = await mount();
+  const text = [...container.querySelectorAll("li span")].find(
+    (el) => el.textContent === "Tune the ranking prompt" && el.classList.contains("inline-block"),
+  )!;
+  const box = text.parentElement!;
+  // jsdom does no layout, so only the class names show which direction selects the fade.
+  assert.equal(box.getAttribute("dir"), "auto");
+  const classes = box.className.split(/\s+/);
+  assert.ok(
+    classes.includes(
+      "[&:dir(rtl)]:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)]",
+    ),
+    box.className,
+  );
+  assert.ok(classes.includes("[&:dir(rtl)]:[mask-position:right]"), box.className);
+  assert.ok(!classes.some((cls) => cls.startsWith("rtl:")), box.className);
+  assert.equal(box.parentElement!.getAttribute("title"), null);
+  await React.act(async () => root.unmount());
+  container.remove();
+});
+
+void test("a clipped row title shows the full title as its tip", async () => {
+  const proto = dom.window.HTMLElement.prototype;
+  const width = Object.getOwnPropertyDescriptor(proto, "offsetWidth");
+  Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => 500 });
+  Object.assign(globalThis, {
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  });
+  try {
+    const { container, root } = await mount();
+    const tip = container.querySelector('li [title="Tune the ranking prompt"]');
+    assert.ok(tip, container.innerHTML);
+    assert.ok(tip.className.includes("flex-1"), tip.className);
+    await React.act(async () => root.unmount());
+    container.remove();
+  } finally {
+    if (width) Object.defineProperty(proto, "offsetWidth", width);
+    else delete (proto as unknown as { offsetWidth?: number }).offsetWidth;
+    delete (globalThis as { ResizeObserver?: unknown }).ResizeObserver;
+  }
+});
