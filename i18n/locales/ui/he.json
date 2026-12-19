@@ -1863,6 +1863,7 @@
   "settings.keys.removed_toast": "המפתח הוסר.",
   "settings.keys.save": "שמירת מפתח",
   "settings.keys.save_failed_toast": "לא ניתן היה לשמור את המפתח. נסה/י שוב.",
+  "settings.keys.saved_toast": "המפתח נשמר.",
   "settings.keys.unverified": "לא מאומת",
   "settings.keys.checking_toast": "בודק את המפתח…",
   "settings.keys.update_failed_toast": "לא ניתן היה לעדכן את המפתח. נסה/י שוב.",

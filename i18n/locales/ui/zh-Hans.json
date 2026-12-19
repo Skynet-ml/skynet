@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "密钥已移除。",
   "settings.keys.save": "保存密钥",
   "settings.keys.save_failed_toast": "无法保存该密钥。请重试。",
+  "settings.keys.saved_toast": "密钥已保存。",
   "settings.keys.unverified": "未验证",
   "settings.keys.checking_toast": "正在检查你的密钥…",
   "settings.keys.update_failed_toast": "无法更新密钥。请重试。",

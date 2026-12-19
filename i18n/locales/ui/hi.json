@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "कुंजी हटा दी गई।",
   "settings.keys.save": "कुंजी सहेजें",
   "settings.keys.save_failed_toast": "कुंजी सहेजी नहीं जा सकी। फिर से प्रयास करें।",
+  "settings.keys.saved_toast": "कुंजी सहेजी गई।",
   "settings.keys.unverified": "सत्यापित नहीं",
   "settings.keys.checking_toast": "आपकी कुंजी जाँची जा रही है…",
   "settings.keys.update_failed_toast": "कुंजी अपडेट नहीं हो सकी। फिर से कोशिश करें।",

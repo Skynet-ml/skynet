@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "أُزيل المفتاح.",
   "settings.keys.save": "حفظ المفتاح",
   "settings.keys.save_failed_toast": "تعذّر حفظ المفتاح. حاول مرة أخرى.",
+  "settings.keys.saved_toast": "تم حفظ المفتاح.",
   "settings.keys.unverified": "غير مُتحقَّق منه",
   "settings.keys.checking_toast": "جارٍ التحقق من مفتاحك…",
   "settings.keys.update_failed_toast": "تعذّر تحديث المفتاح. حاول مرة أخرى.",

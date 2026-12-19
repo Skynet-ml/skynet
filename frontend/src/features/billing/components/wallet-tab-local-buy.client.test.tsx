@@ -166,6 +166,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return json(routingFor("key-1", (init?.body && JSON.parse(String(init.body)).mode) || "prefer"));
     case "/billing/byok/keys/key-2/verify":
       return json({ ...staleKey, status: "verified" });
+    case "/billing/byok/openrouter/oauth/finish":
+      return new Response(null, { status: 204 });
     case "/billing/byok/models":
       return json({ providers: [], models: [] });
     default:
@@ -486,6 +488,22 @@ void test("a key that is not verified shows its status and re-checks it on deman
       new RegExp(msg("settings.keys.unverified")),
     );
     await waitFor(() => toastText().includes(msg("settings.keys.verified")), "the toast");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a finished OpenRouter sign-in says the key is saved, not that it is verified", async () => {
+  window.history.replaceState(null, "", "/#oauth_flow=openrouter&oauth_state=s1&oauth_code=c1");
+  const view = await renderKeys();
+  try {
+    await waitFor(
+      () => count("/billing/byok/openrouter/oauth/finish", "POST") === 1,
+      "the finish call",
+    );
+    await waitFor(() => toastText().includes(msg("settings.keys.saved_toast")), "the toast");
+    assert.ok(!toastText().includes(msg("settings.keys.verified_toast")));
+    assert.equal(window.location.hash, "", "the code is cleared from the address");
   } finally {
     await view.cleanup();
   }

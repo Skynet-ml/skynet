@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "키가 제거되었습니다.",
   "settings.keys.save": "키 저장",
   "settings.keys.save_failed_toast": "키를 저장할 수 없습니다. 다시 시도하세요.",
+  "settings.keys.saved_toast": "키를 저장했습니다.",
   "settings.keys.unverified": "확인되지 않음",
   "settings.keys.checking_toast": "키를 확인하는 중…",
   "settings.keys.update_failed_toast": "키를 업데이트할 수 없습니다. 다시 시도하세요.",

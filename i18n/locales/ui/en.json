@@ -1782,6 +1782,7 @@
   "settings.keys.removed_toast": "Key removed.",
   "settings.keys.save": "Save key",
   "settings.keys.save_failed_toast": "Couldn't save the key. Try again.",
+  "settings.keys.saved_toast": "Key saved.",
   "settings.keys.unverified": "Not verified",
   "settings.keys.checking_toast": "Checking your key…",
   "settings.keys.update_failed_toast": "Couldn't update the key. Try again.",

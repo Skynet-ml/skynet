@@ -74,17 +74,22 @@ function useByokErrorParam() {
 
 /**
  * Save a key behind one toast: it shows while the provider checks the key,
- * then turns into the success or the translated error. The backend stores
- * only a key that the provider accepts.
+ * then turns into `success` or the translated error. The backend stores only
+ * a key that the provider accepts, except a "Continue with OpenRouter" key:
+ * that key is minted once, so it is stored unverified when the check gets no
+ * answer.
  *
  * Returns true when the key is saved.
  */
-async function checkKeyWithToast(save: () => Promise<unknown>): Promise<boolean> {
+async function checkKeyWithToast(
+  save: () => Promise<unknown>,
+  success = msg("settings.keys.verified_toast"),
+): Promise<boolean> {
   const id = toast.loading(msg("settings.keys.checking_toast"));
   try {
     await save();
     toast.update(id, {
-      render: msg("settings.keys.verified_toast"),
+      render: success,
       type: "success",
       isLoading: false,
       autoClose: 5000,
@@ -119,7 +124,12 @@ function useOpenRouterFinishFragment(): boolean {
     const url = new URL(window.location.href);
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
     setFinishing(true);
-    void checkKeyWithToast(() => finishOAuth(finish.path, finish)).then((saved) => {
+    // The finish answers with no key status, and the key can be stored
+    // unverified, so the toast only says it is saved. The card shows the status.
+    void checkKeyWithToast(
+      () => finishOAuth(finish.path, finish),
+      msg("settings.keys.saved_toast"),
+    ).then((saved) => {
       if (saved) setFinished(true);
       else setFinishing(false);
     });
