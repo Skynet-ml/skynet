@@ -4258,7 +4258,6 @@
   "settings.code.markers.description": "Show changes with colors or with +/− signs.",
   "settings.code.markers.color": "Color",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Reset to default",
   "shared.agent.media_open": "Open {name}",
   "shared.agent.media_play": "Play {name}",
   "shared.agent.media_pause": "Pause {name}",

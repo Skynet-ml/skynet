@@ -91,7 +91,7 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
         description={msg("experience.rerun.description")}
       >
         <Button
-          variant="outline"
+          variant="plain"
           size="icon-sm"
           className={cn(
             TOUCH_TAP,
@@ -104,7 +104,7 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
             rerunIntake();
           }}
         >
-          <ArrowCounterClockwise aria-hidden="true" />
+          <ArrowCounterClockwise className="group-hover/btn:-rotate-[60deg]" aria-hidden="true" />
         </Button>
       </SettingsRow>
     </>
