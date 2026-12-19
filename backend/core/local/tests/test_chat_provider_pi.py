@@ -1340,7 +1340,7 @@ class _ScriptedModel(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         """Record the request and stream a fixed reply."""
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        type(self).requests.append({"path": self.path, "body": body})
+        type(self).requests.append({"path": self.path, "auth": self.headers["Authorization"], "body": body})
         chunks = [
             {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "done"}}]},
             {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
@@ -1364,7 +1364,7 @@ class _ScriptedModel(BaseHTTPRequestHandler):
 
 @pytest.mark.skipif(not _REAL_PI, reason="needs the pinned pi binary (set PI_BINARY)")
 async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> None:
-    """The real Pi reads the model setup from ``~/.pi`` and runs one turn through the provider.
+    """The real Pi reads the model setup and the sign-in from ``~/.pi`` and runs one turn through the provider.
 
     A scratch HOME stands in for the user's home, and a local scripted server stands in for
     the model, so the test reads no real ``~/.pi`` and calls no model.
@@ -1381,10 +1381,11 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     provider = {
         "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
         "api": "openai-completions",
-        "apiKey": "scripted",
         "models": [{"id": "scripted"}],
     }
     (agent_dir / "models.json").write_text(json.dumps({"providers": {"scripted": provider}}))
+    # The key sits where Pi's /login stores the user's sign-in, not in models.json.
+    (agent_dir / "auth.json").write_text(json.dumps({"scripted": {"type": "api_key", "key": "sk-from-auth-json"}}))
     work = tmp_path / "work"
     work.mkdir()
     config = SessionConfig(
@@ -1406,3 +1407,4 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     assert (events[-1].stop_reason, events[-1].error) == ("end_turn", None)
     assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
     assert _ScriptedModel.requests[0]["body"]["model"] == "scripted"
+    assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"
