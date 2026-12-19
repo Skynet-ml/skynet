@@ -31,6 +31,7 @@ import {
   space,
   textClass,
   truncateClass,
+  weightClass,
 } from "./ui-style";
 
 export { UiActionsContext, type UiActions } from "./ui-controls";
@@ -380,13 +381,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     }
     case "bold":
       return (
-        <strong
-          className={
-            ["light", "normal", "medium", "semibold", "bold"].includes(str(props.weight) ?? "")
-              ? `font-${str(props.weight)}`
-              : "font-semibold"
-          }
-        >
+        <strong className={weightClass(props.weight)}>
           <Nodes nodes={children} />
         </strong>
       );

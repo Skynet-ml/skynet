@@ -10,6 +10,7 @@ import {
   space,
   textClass,
   truncateClass,
+  weightClass,
 } from "./ui-style.ts";
 
 void describe("ui style", () => {
@@ -126,6 +127,13 @@ void describe("ui style", () => {
     assert.equal(textClass({ italic: "false" }), "");
     assert.equal(truncateClass(true), "truncate whitespace-nowrap");
     assert.equal(truncateClass(undefined), undefined);
+  });
+
+  void it("maps a bold weight to a literal font class, else semibold", () => {
+    assert.equal(weightClass("bold"), "font-bold");
+    assert.equal(weightClass("light"), "font-light");
+    assert.equal(weightClass(undefined), "font-semibold");
+    for (const bad of ["black", "toString", 700]) assert.equal(weightClass(bad), "font-semibold");
   });
 
   void it("draws a divider in a known color, 1 to 4 px thick, with spacing from the scale", () => {

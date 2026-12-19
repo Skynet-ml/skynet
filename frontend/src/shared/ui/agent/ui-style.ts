@@ -245,6 +245,11 @@ export function textClass(props: Readonly<Record<string, UiValue>>): string {
     .join(" ");
 }
 
+/** The font weight class of a `bold` element; semibold when it sets no known weight. */
+export function weightClass(value: UiValue | undefined): string {
+  return token(WEIGHT, value) ?? WEIGHT.semibold!;
+}
+
 /** The class a text gets for `truncate`: one line that ends in an ellipsis. */
 export function truncateClass(value: UiValue | undefined): string | undefined {
   return flag(value) ? "truncate whitespace-nowrap" : undefined;

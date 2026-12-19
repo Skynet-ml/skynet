@@ -116,11 +116,14 @@ are more specific than a rule here, follow them: they know your situation.
 - Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold weight>`,
   `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
   `<link href title>`, `<code>`, `<markdown>`, `<math>` (TeX, or a value
-  prop) and `<escape>` (shows tags as text). Text takes color (primary,
-  secondary, muted, success, warning or danger), size (xs, sm, md, lg or
-  xl), weight (normal, medium, semibold or bold), textAlign (start,
-  center or end), maxLines and truncate. `<text>` also takes italic,
-  strong, underline, lineThrough, tabularNums and headingLevel (1 to 6).
+  prop) and `<escape>` (shows tags as text). `<title>`, `<text>`,
+  `<caption>` and `<label>` take color (primary, secondary, muted,
+  success, warning or danger), size (xs, sm, md, lg or xl), weight
+  (normal, medium, semibold or bold), textAlign (start, center or end)
+  and truncate. `<title>`, `<text>` and `<caption>` also take maxLines.
+  `<title>` also takes italic, strong and tabularNums. `<text>` also
+  takes italic, strong, underline, lineThrough, tabularNums and
+  headingLevel (1 to 6). The other text tags take only the props shown.
   Fences and TeX show all their text as typed. Backticks show braces
   and unknown tags as typed, unless a known tag is in the same backtick
   span; then the tag draws and braces are read. To show a tag name as
