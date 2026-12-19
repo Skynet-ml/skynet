@@ -234,6 +234,7 @@ def _translate_gateway_reasoning(lm_kwargs: dict[str, object]) -> None:
     ``Reasoning`` signature field injects ``reasoning_effort="low"`` at call
     time whenever the LM carries no effort of its own, and OpenRouter rejects
     requests whose ``reasoning_effort`` and ``reasoning.effort`` disagree.
+    A ``max`` effort is the exception: the kwarg is set to ``None``.
 
     Args:
         lm_kwargs: The ``dspy.LM`` kwargs assembled so far, mutated in place.
@@ -253,7 +254,12 @@ def _translate_gateway_reasoning(lm_kwargs: dict[str, object]) -> None:
         native.setdefault("summary", "auto")
         if isinstance(native.get("effort"), str) and native["effort"]:
             mapped = native["effort"]
-    lm_kwargs["reasoning_effort"] = mapped
+    # LiteLLM's OpenRouter config rewrites a top-level ``max`` to ``xhigh`` (in
+    # the proxy and on a direct ``openrouter/`` call) but leaves
+    # ``reasoning.effort`` alone, so OpenRouter got two efforts and answered
+    # 400 (SKY-1324). An explicit ``None`` still stops dspy's injection, and
+    # LiteLLM drops it, so only the native ``max`` goes out.
+    lm_kwargs["reasoning_effort"] = None if mapped == "max" else mapped
     lm_kwargs["extra_body"] = merged
 
 
