@@ -12,7 +12,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from ..billing.byok_vault import ProviderKeyVault, account_byok_only
+from ..billing.byok_vault import ProviderKeyVault
 from ..billing.protected_credentials import _openrouter_endpoint
 from ..config import settings
 from .errors import DomainError
@@ -36,16 +36,8 @@ def own_openrouter_key(engine: Any, username: str, model: str) -> str | None:
         that serves the model, that the vault can decrypt and that targets
         openrouter.ai itself; otherwise None, which routes the call to the
         platform key.
-
-    Raises:
-        DomainError: 400 ``billing.byok_only_managed_model`` when the account
-            turned on BYOK only and no own key may carry the call, because the
-            platform key would then pay for it.
     """
-    secret = _verified_secret(engine, username, model)
-    if secret is None and engine is not None and account_byok_only(engine, username):
-        raise DomainError("billing.byok_only_managed_model", status=400, model=model)
-    return secret
+    return _verified_secret(engine, username, model)
 
 
 def _verified_secret(engine: Any, username: str, model: str) -> str | None:

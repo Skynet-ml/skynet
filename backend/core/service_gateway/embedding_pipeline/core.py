@@ -31,7 +31,6 @@ from typing import Any
 from sqlalchemy import inspect, text
 from sqlalchemy.orm import Session
 
-from ...billing.byok_vault import account_byok_only
 from ...billing.metering import meter_llm_run
 from ...billing.service import StripeBillingService
 from ...config import settings
@@ -207,9 +206,8 @@ def embed_finished_job(optimization_id: str, *, job_store: Any) -> bool:
 def _owner_can_fund_summary(engine: Any, owner: str | None) -> bool:
     """Return whether the job owner can pay for the LLM task summary.
 
-    An owner with no spendable balance, or with BYOK only on (SKY-960), gets
-    the free heuristic summary instead: the job still lands in explore, just
-    with a weaker description.
+    An owner with no spendable balance gets the free heuristic summary
+    instead: the job still lands in explore, just with a weaker description.
 
     Args:
         engine: SQLAlchemy engine backing the billing tables, or ``None``.
@@ -222,8 +220,6 @@ def _owner_can_fund_summary(engine: Any, owner: str | None) -> bool:
     if engine is None or not owner:
         return False
     try:
-        if account_byok_only(engine, owner):
-            return False
         return StripeBillingService(engine=engine).spendable_cents(owner) > 0
     except Exception as exc:
         logger.warning("Summary balance check failed for %s: %s", owner, exc)

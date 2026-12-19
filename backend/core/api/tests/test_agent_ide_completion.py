@@ -21,7 +21,13 @@ from core.api.errors import DomainError
 from core.api.routers import agent_ide_completion
 from core.billing.byok_vault import STATUS_UNVERIFIED, ProviderKeyVault
 from core.billing.tests.test_protected_dispatch import CATALOG
-from core.storage.models import Base, BillingCustomerModel, ExecutionBudgetModel, ExecutionOperationModel
+from core.storage.models import (
+    Base,
+    BillingCustomerModel,
+    BillingProviderKeyModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+)
 
 REQUEST = {"path": "src/app.py", "prefix": "def add(a, b):\n    ret", "suffix": "\n"}
 # The fixture replaces the lookup in every test; these tests call the real one.
@@ -327,15 +333,17 @@ def test_real_lookup_without_a_vault_key_returns_none(ide: SimpleNamespace, monk
 
 
 def test_real_lookup_skips_an_unverified_key(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return None for a stored key that the provider did not verify.
+    """Return None for a legacy stored key that the provider did not verify.
 
     Args:
         ide: The router fixture.
-        monkeypatch: Configure the vault key and make the entry probe unverified.
+        monkeypatch: Configure the vault key.
     """
     _vault(monkeypatch)
-    monkeypatch.setattr(ProviderKeyVault, "_probe", lambda *args, **kwargs: STATUS_UNVERIFIED)
     _save_key(ide.engine, "alice-own-key")
+    with Session(ide.engine) as session:
+        session.query(BillingProviderKeyModel).update({"status": STATUS_UNVERIFIED})
+        session.commit()
     assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
 
 
@@ -375,10 +383,10 @@ def test_key_for_another_host_never_goes_to_openrouter(ide: SimpleNamespace, mon
     assert [request.headers["authorization"] for request in ide.requests] == ["Bearer synthetic-platform-key"]
 
 
-def test_real_lookup_skips_a_key_that_does_not_serve_the_model(
+def test_real_lookup_ignores_a_stored_allowed_models_list(
     ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Return None for a key whose allowed models exclude the call's model (SKY-960).
+    """Return the key for every model, even with an old allowed models list that excludes the call's model.
 
     Args:
         ide: The router fixture.
@@ -386,31 +394,13 @@ def test_real_lookup_skips_a_key_that_does_not_serve_the_model(
     """
     _vault(monkeypatch)
     view = _save_key(ide.engine, "alice-own-key")
-    ProviderKeyVault(engine=ide.engine).update_key("alice", view.id, allowed_models=["openrouter/other/x"])
-    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) is None
+    with Session(ide.engine) as session:
+        row = session.get(BillingProviderKeyModel, view.id)
+        assert row is not None
+        row.allowed_models = ["openrouter/other/x"]
+        session.commit()
+    assert REAL_OWN_KEY(ide.engine, "alice", MODEL) == "alice-own-key"
     assert REAL_OWN_KEY(ide.engine, "alice", "openrouter/other/x") == "alice-own-key"
-
-
-def test_byok_only_refuses_the_platform_key(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Refuse the call under BYOK only when no key serves the model (SKY-960).
-
-    Args:
-        ide: The router fixture.
-        monkeypatch: Configure the vault key and restore the real lookup.
-    """
-    _vault(monkeypatch)
-    view = _save_key(ide.engine, "alice-own-key")
-    vault = ProviderKeyVault(engine=ide.engine)
-    vault.update_key("alice", view.id, allowed_models=["openrouter/other/x"])
-    vault.set_account_byok_only("alice", True)
-    with pytest.raises(DomainError) as refused:
-        REAL_OWN_KEY(ide.engine, "alice", MODEL)
-    assert refused.value.code == "billing.byok_only_managed_model"
-    monkeypatch.setattr(agent_ide_completion, "own_openrouter_key", REAL_OWN_KEY)
-    _sign_in(ide)
-    response = ide.client.post("/agent-ide/completions", json=REQUEST)
-    assert response.status_code == 400
-    assert ide.requests == []
 
 
 @pytest.mark.parametrize(

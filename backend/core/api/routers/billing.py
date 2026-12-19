@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
-from ...billing.byok_vault import ProviderKeyView, ResolvedConnection, serves_model
+from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
 from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
@@ -216,9 +216,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     # One key per provider: the key the run path uses, so the catalog shows the
     # models that key can run and never repeats a provider (SKY-958).
     verified = vault.run_keys(username, verified_only=True)
-    signature = tuple(
-        (view.id, view.provider, view.api_base, view.added_at, tuple(view.allowed_models or ())) for view in verified
-    )
+    signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
     now = time.monotonic()
     with _byok_user_catalog_lock:
         hit = _byok_user_catalog_cache.get(username)
@@ -258,11 +256,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
             listing_missing = True
             continue
         if view.api_base and listing is not None:
-            provider_models = [
-                model
-                for model in _custom_endpoint_models(view, listing)
-                if serves_model(view.allowed_models, model.value)
-            ]
+            provider_models = _custom_endpoint_models(view, listing)
             if serves_custom_endpoint(view):
                 custom_models.extend(provider_models)
         elif listing is not None:

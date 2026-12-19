@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from core.api.model_catalog import CatalogModel, ModelCatalogResponse
-from core.billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from core.constants import TOKEN_SOURCE_BYOK
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist
@@ -146,7 +145,7 @@ def test_custom_endpoint_suggestion_runs_on_the_turn_model(
         token_source=TOKEN_SOURCE_BYOK,
         byok_provider="silk",
         base_url="https://api.silk.example/v1",
-        extra={"api_key": "sk-silk-fake", BYOK_ALLOWED_MODELS_KEY: ["openai/silk-large"]},
+        extra={"api_key": "sk-silk-fake"},
     )
 
     assert generalist.build_local_suggest_lm(turn, 12.0) is not None
@@ -156,25 +155,6 @@ def test_custom_endpoint_suggestion_runs_on_the_turn_model(
     assert config.base_url == "https://api.silk.example/v1"
     assert config.extra["api_key"] == "sk-silk-fake"
     assert config.max_tokens == 60
-
-
-@pytest.mark.parametrize(("allowed", "suggests"), [(["openrouter/acme/tiny"], True), ([AGENT_MODEL], False)])
-def test_byok_suggestion_runs_only_on_a_model_the_key_allows(
-    built: list[ModelConfig], monkeypatch: pytest.MonkeyPatch, allowed: list[str], suggests: bool
-) -> None:
-    """A key that does not allow the scored pick gives no suggestion model (SKY-960)."""
-    monkeypatch.setattr(generalist, "byok_suggest_model", lambda: "openrouter/acme/tiny")
-    turn = ModelConfig(
-        name=AGENT_MODEL,
-        token_source=TOKEN_SOURCE_BYOK,
-        byok_provider="openrouter",
-        extra={"api_key": "sk-or-fake", BYOK_ALLOWED_MODELS_KEY: allowed},
-    )
-
-    lm = generalist.build_local_suggest_lm(turn, 12.0)
-
-    assert (lm is not None) is suggests
-    assert [config.name for config in built] == (["openrouter/acme/tiny"] if suggests else [])
 
 
 def test_no_engine_gives_no_suggestion_model(built: list[ModelConfig]) -> None:

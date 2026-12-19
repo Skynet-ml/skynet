@@ -168,7 +168,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     "usage_tab.subscription_api_rates_note_local",
     "usage_tab.api_rate",
     "tooltip.usage_tab.api_rate",
-    "settings.keys.description_local",
   ]) {
     assert.ok(en[key], key);
     assert.doesNotMatch(en[key], /platform fee|term\.appName|Skynet/, key);

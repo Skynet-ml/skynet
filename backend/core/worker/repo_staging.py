@@ -1173,7 +1173,6 @@ def _rule_judge(
     *,
     owner_id: str,
     managed_key: str,
-    byok_only: Callable[[], bool] | None = None,
 ) -> RuleJudge | None:
     """Build the constraints-file enforcement, with the watch hook when the run turned it on.
 
@@ -1187,15 +1186,13 @@ def _rule_judge(
         gateway: The run's model gateway.
         owner_id: Job identity that owns the rule events.
         managed_key: The platform's OpenRouter key, or ``""`` when not configured.
-        byok_only: Reads whether the account turned on BYOK only, which forbids
-            the managed key (SKY-960). It runs only when the hook is on.
 
     Returns:
         The enforcement, or ``None`` when the repository has no ``ascent.toml``.
 
     Raises:
         ConstraintsError: When the watch hook setting is invalid, or the hook
-            is on but its model cannot be reached or the account allows only its own keys.
+            is on but its model cannot be reached.
     """
     if not staged.constrained:
         return None
@@ -1203,11 +1200,6 @@ def _rule_judge(
     emit = run_log_emitter(owner_id)
     if not enabled or not (staged.rules or staged.intent):
         return RuleJudge(staged.rules, intent=staged.intent, ask=None, emit=emit)
-    if byok_only is not None and byok_only():
-        raise ConstraintsError(
-            f"The run turned the rule watch on, but its model {model} uses Skynet's managed key "
-            "and this account allows only its own keys (BYOK only)."
-        )
     if not managed_key:
         raise ConstraintsError("The run turned the rule watch on, but its model is not configured on this server.")
     route = gateway.register(
@@ -3515,7 +3507,6 @@ def bind_repo_scorer(
     owner_id: str,
     managed_key: str = "",
     skip_setup: tuple[str, ...] = (),
-    byok_only: Callable[[], bool] | None = None,
 ) -> None:
     """Score the run's versions in a parent-owned box and hand the guest only its route.
 
@@ -3540,8 +3531,6 @@ def bind_repo_scorer(
         skip_setup: Roles (``run``, ``metric``) whose setup box does not open. A setup
             check skips each role with a user image; the payload then gets no
             evaluator route (SKY-893).
-        byok_only: Reads whether the account turned on BYOK only; a watch hook
-            on the managed key then stops the run (SKY-960).
 
     Raises:
         ConstraintsError: When the run turned the watch hook on but it cannot run.
@@ -3549,7 +3538,7 @@ def bind_repo_scorer(
             parent, or the proposer has MCP servers or services but no model route.
     """
     model_gateway = _repo_model_gateway(payload["scorer"])
-    rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key, byok_only=byok_only)
+    rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key)
     descriptor = payload["_budget_gateway_descriptor"]
     target = payload["target"]
     scorer_spec = payload["scorer"]

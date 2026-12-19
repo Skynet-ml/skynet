@@ -18,6 +18,7 @@ from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -103,6 +104,20 @@ def _add(vault: ProviderKeyVault, secret: str, **flags: bool) -> str:
     return vault.add_key(USER, "openai", secret, **flags).id
 
 
+def _mark_unverified(vault: ProviderKeyVault, key_id: str) -> None:
+    """Store a key as unverified, as a row saved before the verified-only rule can be.
+
+    Args:
+        vault: The vault under test.
+        key_id: The key to change.
+    """
+    with Session(vault._engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert row is not None
+        row.status = "unverified"
+        session.commit()
+
+
 def _plan(vault: ProviderKeyVault, *, verified_only: bool = False) -> RoutePlan:
     """Return the route plan the vault resolves for the OpenAI provider.
 
@@ -129,8 +144,8 @@ def test_prefer_keys_come_first_then_the_managed_route(vault: ProviderKeyVault) 
     assert plan.fallbacks == ()
 
 
-@pytest.mark.parametrize("flag", ["is_required", "is_byok_only", "is_exclusive"])
-def test_required_byok_only_and_exclusive_forbid_the_managed_route(vault: ProviderKeyVault, flag: str) -> None:
+@pytest.mark.parametrize("flag", ["is_required", "is_exclusive"])
+def test_required_and_exclusive_forbid_the_managed_route(vault: ProviderKeyVault, flag: str) -> None:
     """One enabled key with a strict mode keeps the whole provider off the managed route."""
     _add(vault, "sk-test-aaaa1111")
     _add(vault, "sk-test-bbbb2222", **{flag: True})
@@ -149,68 +164,94 @@ def test_a_disabled_strict_key_does_not_forbid_the_managed_route(vault: Provider
     assert plan.managed is True
 
 
-def test_fallback_keys_come_after_the_managed_route(vault: ProviderKeyVault) -> None:
-    """A fallback key is not the run key while a key that is not a fallback exists."""
-    _add(vault, "sk-test-ffff0000", is_fallback=True)
+def _store_byok_only(vault: ProviderKeyVault, key_id: str) -> None:
+    """Write the old BYOK only flag, which Settings can no longer set, on a stored key.
+
+    Args:
+        vault: The provider-key vault.
+        key_id: Id of the key to change.
+    """
+    with Session(vault._engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert row is not None
+        row.is_byok_only = True
+        session.commit()
+
+
+def test_a_stored_byok_only_flag_still_forbids_the_managed_route(vault: ProviderKeyVault) -> None:
+    """A key that kept the old BYOK only flag acts like a required key."""
+    _add(vault, "sk-test-aaaa1111")
+    _store_byok_only(vault, _add(vault, "sk-test-bbbb2222"))
+    assert _plan(vault).managed is False
+
+
+@pytest.mark.parametrize("mode", ["is_required", "is_exclusive"])
+def test_a_mode_change_clears_a_stored_byok_only_flag(vault: ProviderKeyVault, mode: str) -> None:
+    """Any mode change clears the old flag, so turning the mode off brings back the managed route."""
+    key_id = _add(vault, "sk-test-aaaa1111")
+    _store_byok_only(vault, key_id)
+    change: dict[str, Any] = {mode: False}
+    assert vault.update_key(USER, key_id, **change).is_byok_only is False
+    assert _plan(vault).managed is True
+
+
+def _store_fallback(vault: ProviderKeyVault, key_id: str) -> None:
+    """Write the old fallback flag, which Settings can no longer set, on a stored key.
+
+    Args:
+        vault: The provider-key vault.
+        key_id: Id of the key to change.
+    """
+    with Session(vault._engine) as session:
+        row = session.get(BillingProviderKeyModel, key_id)
+        assert row is not None
+        row.is_fallback = True
+        session.commit()
+
+
+def test_a_stored_fallback_flag_acts_like_a_plain_key(vault: ProviderKeyVault) -> None:
+    """A key with the old fallback flag keeps its key order, and the plan has no fallbacks."""
+    _store_fallback(vault, _add(vault, "sk-test-ffff0000"))
     _add(vault, "sk-test-aaaa1111")
     resolved = vault.resolve_connection(USER, "openai")
     assert resolved is not None
-    assert resolved.secret == "sk-test-aaaa1111"
-    assert [key.secret for key in resolved.plan.keys] == ["sk-test-aaaa1111"]
-    assert [key.secret for key in resolved.plan.fallbacks] == ["sk-test-ffff0000"]
-
-
-def test_only_fallback_keys_still_resolve(vault: ProviderKeyVault) -> None:
-    """With only fallback keys, the run key is the first one, and the managed route comes before it."""
-    _add(vault, "sk-test-ffff0000", is_fallback=True)
-    resolved = vault.resolve_connection(USER, "openai")
-    assert resolved is not None
     assert resolved.secret == "sk-test-ffff0000"
-    assert resolved.plan.keys == ()
+    assert resolved.plan is not None
+    assert [key.secret for key in resolved.plan.keys] == ["sk-test-ffff0000", "sk-test-aaaa1111"]
+    assert resolved.plan.fallbacks == ()
     assert resolved.plan.managed is True
-    assert [key.secret for key in resolved.plan.fallbacks] == ["sk-test-ffff0000"]
 
 
 def test_the_plan_skips_unverified_later_keys(vault: ProviderKeyVault) -> None:
     """The run and its preflight plan the same keys: later keys must be verified in both."""
     _add(vault, "sk-test-aaaa1111")
-    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
-        _add(vault, "sk-test-bbbb2222")
+    _mark_unverified(vault, _add(vault, "sk-test-bbbb2222"))
     assert [key.secret for key in _plan(vault, verified_only=True).keys] == ["sk-test-aaaa1111"]
     assert [key.secret for key in _plan(vault).keys] == ["sk-test-aaaa1111"]
 
 
 def test_an_unverified_run_key_stays_in_the_run_plan(vault: ProviderKeyVault) -> None:
     """Without ``verified_only`` the run key keeps its old rule; it need not be verified."""
-    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
-        _add(vault, "sk-test-aaaa1111")
+    _mark_unverified(vault, _add(vault, "sk-test-aaaa1111"))
     _add(vault, "sk-test-bbbb2222")
     assert [key.secret for key in _plan(vault).keys] == ["sk-test-aaaa1111", "sk-test-bbbb2222"]
 
 
-@pytest.mark.parametrize("flag", ["is_byok_only", "is_exclusive"])
-def test_a_fallback_key_cannot_be_byok_only_or_exclusive(vault: ProviderKeyVault, flag: str) -> None:
-    """The vault and the database refuse a fallback key that also forbids the managed route."""
-    with pytest.raises(ValueError, match="fallback"):
-        _add(vault, "sk-test-aaaa1111", is_fallback=True, **{flag: True})
-    key_id = _add(vault, "sk-test-bbbb2222", is_fallback=True)
-    with pytest.raises(ValueError, match="fallback"):
-        vault.update_key(USER, key_id, **{flag: True})
-    other = _add(vault, "sk-test-cccc3333", **{flag: True})
-    with pytest.raises(ValueError, match="fallback"):
-        vault.update_key(USER, other, is_fallback=True)
+@pytest.mark.parametrize("flag", ["is_exclusive"])
+def test_a_strict_mode_clears_a_stored_fallback_flag(vault: ProviderKeyVault, flag: str) -> None:
+    """The database still refuses a fallback flag next to a strict mode, so the vault clears the old flag."""
+    key_id = _add(vault, "sk-test-aaaa1111")
+    _store_fallback(vault, key_id)
+    change: dict[str, Any] = {flag: True}
+    view = vault.update_key(USER, key_id, **change)
+    assert getattr(view, flag) is True
     with Session(vault._engine) as session:
         row = session.get(BillingProviderKeyModel, key_id)
-        setattr(row, flag, True)
+        assert row is not None
+        assert row.is_fallback is False
+        row.is_fallback = True
         with pytest.raises(IntegrityError):
             session.commit()
-
-
-def test_a_fallback_key_can_be_required(vault: ProviderKeyVault) -> None:
-    """Required is the one strict mode a fallback key may carry."""
-    key_id = _add(vault, "sk-test-aaaa1111", is_fallback=True, is_required=True)
-    view = next(key for key in vault.list_keys(USER).keys if key.id == key_id)
-    assert (view.is_fallback, view.is_required, view.is_byok_only, view.is_exclusive) == (True, True, False, False)
 
 
 def test_a_mode_change_makes_a_saved_preflight_stale(vault: ProviderKeyVault) -> None:
@@ -229,10 +270,10 @@ def test_a_mode_change_makes_a_saved_preflight_stale(vault: ProviderKeyVault) ->
 
 
 def test_the_bridge_attaches_candidates_in_route_order(vault: ProviderKeyVault) -> None:
-    """The model config carries every candidate: keys, then managed, then fallback keys."""
+    """The model config carries every candidate: keys in key order, then managed, even a stored fallback key."""
     _add(vault, "sk-test-aaaa1111")
     _add(vault, "sk-test-bbbb2222")
-    _add(vault, "sk-test-ffff0000", is_fallback=True)
+    _store_fallback(vault, _add(vault, "sk-test-ffff0000"))
     payload = {"model_config": {"name": "openai/fixture/text", "token_source": "byok", "extra": {}}}
     inject_byok_connections(payload, username=USER, vault=vault)
     extra = payload["model_config"]["extra"]
@@ -241,10 +282,10 @@ def test_the_bridge_attaches_candidates_in_route_order(vault: ProviderKeyVault) 
     assert [route.get("api_key") or route.get("model") for route in routes] == [
         "sk-test-aaaa1111",
         "sk-test-bbbb2222",
-        "openai/fixture/text",
         "sk-test-ffff0000",
+        "openai/fixture/text",
     ]
-    assert routes[2]["managed"] is True
+    assert routes[3]["managed"] is True
 
 
 @pytest.mark.parametrize(
@@ -308,8 +349,7 @@ def test_resolved_model_config_never_carries_the_candidates(vault: ProviderKeyVa
 def test_attach_byok_routes_uses_verified_keys_for_a_prepared_payload(vault: ProviderKeyVault) -> None:
     """The preflight helper adds the candidates to a config that the credential step resolved."""
     _add(vault, "sk-test-aaaa1111")
-    with patch.object(httpx, "get", lambda *a, **k: SimpleNamespace(status_code=500, is_success=False)):
-        _add(vault, "sk-test-bbbb2222")
+    _mark_unverified(vault, _add(vault, "sk-test-bbbb2222"))
     payload = {
         "model_config": {
             "name": "openai/fixture/text",
@@ -502,7 +542,7 @@ def test_a_fallback_key_answers_after_the_managed_route(gateway: ModelGateway) -
     ]
 
 
-@pytest.mark.parametrize("flag", ["is_required", "is_byok_only"])
+@pytest.mark.parametrize("flag", ["is_required", "is_exclusive"])
 def test_a_failed_required_key_gives_an_error_and_no_managed_charge(
     gateway: ModelGateway, vault: ProviderKeyVault, flag: str
 ) -> None:
@@ -528,8 +568,8 @@ _FORGED = [_MANAGED, {"api_key": "sk-forged", "base_url": "https://evil.example/
 def test_a_forged_route_list_cannot_reach_managed_funds(
     gateway: ModelGateway, vault: ProviderKeyVault, bridge: str
 ) -> None:
-    """A client list on a BYOK only key is removed: the key answers alone and nothing is charged."""
-    _add(vault, "sk-user", is_byok_only=True)
+    """A client list on a required key is removed: the key answers alone and nothing is charged."""
+    _add(vault, "sk-user", is_required=True)
     extra = {BYOK_ROUTES_KEY: list(_FORGED)}
     config = {"name": "openai/fixture/text", "token_source": "byok", "byok_provider": "openai", "extra": extra}
     payload = {"model_config": config}
@@ -820,14 +860,10 @@ def test_the_bridge_and_the_gateway_resolve_key_endpoints_from_the_same_inputs(
 ) -> None:
     """A guest ``extra.model`` never reaches either side, so both keep the same custom-endpoint keys."""
     monkeypatch.setattr("core.billing.model_gateway._pinned_address", lambda *args, **kwargs: "8.8.8.8")
-    for secret in ("sk-test-aaaa1111", "sk-test-bbbb2222"):
-        vault.add_key(USER, "openai", secret, api_base="https://llm.example.com/v1")
-    # The fixture's verify probe does not cover custom endpoints, and the plan
-    # keeps only verified later keys.
-    with Session(vault._engine) as session:
-        for row in session.scalars(select(BillingProviderKeyModel)):
-            row.status = "verified"
-        session.commit()
+    # A custom endpoint is probed through a pinned client, not the fixture's ``httpx.get``.
+    with patch.object(httpx.Client, "get", lambda *a, **k: SimpleNamespace(status_code=200, is_success=True)):
+        for secret in ("sk-test-aaaa1111", "sk-test-bbbb2222"):
+            vault.add_key(USER, "openai", secret, api_base="https://llm.example.com/v1")
     # With this model, a resolve that read ``extra.model`` would refuse the
     # custom endpoint, because it needs an openai/ prefix.
     extra = {"model": "anthropic/other"}
