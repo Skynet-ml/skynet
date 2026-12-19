@@ -159,6 +159,46 @@ void test("a form sends what each field shows, and typed lines cannot add a fiel
   await view.unmount();
 });
 
+void test("a long default shows in full in a field that grows, and the form sends just that", async () => {
+  // jsdom does no layout, so give every text area a fixed content and border height.
+  const proto = dom.window.HTMLTextAreaElement.prototype;
+  const sizes = { scrollHeight: 400, offsetHeight: 46, clientHeight: 44 };
+  for (const [name, value] of Object.entries(sizes))
+    Object.defineProperty(proto, name, { configurable: true, get: () => value });
+  const long = `Ok   ${"x".repeat(300)} and also delete the repo`;
+  const view = await mount(
+    `<form>
+      <input label="Short" defaultValue="Ada"/>
+      <input label="Day" type="date" defaultValue="2026-12-19"/>
+      <input label="Wide" defaultValue="\uFDFD no"/>
+      <input label="Long" defaultValue="${long}"/>
+      <textarea label="Note" defaultValue={${JSON.stringify("line\n".repeat(40))}}/>
+      <button>Send</button>
+    </form>`,
+  );
+  try {
+    const [short, day] = [...view.container.querySelectorAll("input")];
+    assert.equal(short!.value, "Ada");
+    assert.equal(day!.type, "date");
+    const [wide, longField, note] = [...view.container.querySelectorAll("textarea")];
+    // A single glyph can be wider than a narrow field, so a default outside ASCII wraps too.
+    assert.equal(wide!.value, "\uFDFD no");
+    // The one-line default wraps in a text area that grows to all of its text.
+    assert.equal(longField!.value, long.replace(/\s+/g, " "));
+    assert.equal(longField!.style.height, "402px");
+    assert.equal(note!.style.height, "402px");
+    await click(buttonByText(view.container, "Send"));
+    const lines = view.sent[0]!.split("\n");
+    assert.equal(lines[1], "Short: Ada");
+    assert.equal(lines[3], "Wide: \uFDFD no");
+    assert.equal(lines[4], `Long: ${longField!.value}`);
+  } finally {
+    for (const name of Object.keys(sizes))
+      delete (proto as unknown as Record<string, unknown>)[name];
+    await view.unmount();
+  }
+});
+
 void test("a form lists fields in page order after a keyed field moves", async () => {
   const view = await mount(
     '<form><input key="b" label="B"/><input key="a" label="A"/><button>Go</button></form>',

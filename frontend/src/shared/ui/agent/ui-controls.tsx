@@ -232,6 +232,42 @@ export function UiButton({ node }: { node: UiElement }) {
   );
 }
 
+// A default that a one-line field surely shows in full at its smallest width: up to six
+// printable ASCII characters, as six of the widest still fit. Other scripts have single glyphs
+// wider than the field (U+FDFD), so any other default gets a wrapping field.
+const SHORT_DEFAULT = /^[\x20-\x7E]{0,6}$/;
+
+/** Grow a text area to its full content, so no text that it sends is out of view. */
+function useFitHeight(ref: React.RefObject<HTMLTextAreaElement | null>, value: string) {
+  React.useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || el.tagName !== "TEXTAREA") return;
+    const fit = () => {
+      el.style.height = "auto";
+      el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`;
+    };
+    fit();
+    // A font that loads later can wrap the text into more lines.
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    fonts?.addEventListener("loadingdone", fit);
+    // A narrower chat wraps the text into more lines too.
+    let width = el.clientWidth;
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(() => {
+            if (el.clientWidth === width) return;
+            width = el.clientWidth;
+            fit();
+          });
+    observer?.observe(el);
+    return () => {
+      fonts?.removeEventListener("loadingdone", fit);
+      observer?.disconnect();
+    };
+  }, [ref, value]);
+}
+
 /** A one-line or multi-line text field. */
 export function UiTextField({ node }: { node: UiElement }) {
   const id = React.useId();
@@ -243,9 +279,17 @@ export function UiTextField({ node }: { node: UiElement }) {
       ? start.replace(/^\s*\n/, "").replace(/\n\s*\n/g, "\n")
       : oneLine(start).replace(/\s+/g, " ");
   });
+  // Fixed at mount: a switch while the user types would drop the focus.
+  const [wraps] = React.useState(
+    () =>
+      node.tag === "textarea" ||
+      // A date field shows its whole value or clears it, so it keeps its picker.
+      (node.tag === "input" && str(props.type) !== "date" && !SHORT_DEFAULT.test(value)),
+  );
   const ref = React.useRef<HTMLInputElement & HTMLTextAreaElement>(null);
-  // Enough rows for the default, so no text it sends starts out of view. A line takes a row
-  // for about each 40 characters, the width of a narrow field.
+  useFitHeight(ref, value);
+  // A first guess of the rows for the default, before useFitHeight measures it. A line takes a
+  // row for about each 40 characters, the width of a narrow field.
   const lines = React.useState(() =>
     value.split("\n").reduce((sum, line) => sum + Math.max(1, Math.ceil(line.length / 40)), 0),
   )[0];
@@ -259,13 +303,16 @@ export function UiTextField({ node }: { node: UiElement }) {
     "aria-label": shownLabel(props) ? undefined : fieldLabel(props),
     value,
   };
-  if (node.tag === "textarea")
+  if (wraps)
     return (
       <Field id={id} label={shownLabel(props)}>
         <Textarea
           {...common}
-          rows={Math.max(1, Math.min(12, Math.max(num(props.rows, 3), lines)))}
-          className={cn("resize-y", FIELD_MIN_WIDTH)}
+          rows={Math.max(
+            1,
+            Math.min(12, Math.max(node.tag === "textarea" ? num(props.rows, 3) : 1, lines)),
+          )}
+          className={FIELD_MIN_WIDTH}
           onChange={(e) => setValue(e.target.value)}
         />
       </Field>
