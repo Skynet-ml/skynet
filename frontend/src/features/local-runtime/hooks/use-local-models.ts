@@ -9,6 +9,7 @@ import {
   onByokModelCatalogChange,
 } from "@/shared/lib/model-catalog";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
+import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
@@ -113,8 +114,10 @@ export function localAgentEffort(
   _web = false,
 ): string | null {
   if (!isLocalMode()) return effort;
-  // A custom endpoint takes no effort level, and its endpoint may refuse one.
-  if (sent && customRows?.some((row) => row.value === sent)) return null;
+  // A custom model takes an effort level only when it shows the slider, so an
+  // endpoint that never declared thinking gets none to refuse.
+  const custom = sent ? customRows?.find((row) => row.value === sent) : undefined;
+  if (custom) return supportsEffortSlider(custom) ? effort : null;
   return replacedPickEffort(effort, pick, sent, [
     ...(cachedHostedCatalog()?.models ?? []),
     ...(hostCliRows ?? []),

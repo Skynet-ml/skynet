@@ -114,7 +114,7 @@ def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVaul
 
 
 def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Mac app lists a custom endpoint's models, with no effort ladder, next to the effort-rule rows.
+    """The Mac app lists a custom endpoint's models next to the effort-rule rows; a non-thinker gets no ladder.
 
     Args:
         vault: The provider-key vault.
@@ -132,8 +132,10 @@ def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, m
         catalog = _byok_catalog_for_user(vault, ALICE)
 
     custom = [model for model in catalog.models if model.byok_provider == "silk"]
-    assert [(m.value, m.reasoning_efforts, m.supports_thinking) for m in custom] == [("openai/silk-large", [], False)]
-    assert {m.value for m in catalog.models} - {"openai/silk-large"} == {
+    assert [(m.value, m.reasoning_efforts, m.supports_thinking) for m in custom] == [
+        ("silk::openai/silk-large", [], False)
+    ]
+    assert {m.value for m in catalog.models} - {"silk::openai/silk-large"} == {
         m.value for m in _static_catalog().models if m.provider == "openai"
     }
     [provider] = [p for p in catalog.providers if p.slug == "silk"]
@@ -143,6 +145,48 @@ def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, m
         None,
     )
     assert "private-secret" not in catalog.model_dump_json()
+
+
+def test_mac_app_custom_endpoint_model_shows_a_slider_only_when_declared(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a model whose endpoint declares reasoning gets a ladder; a familiar name is not evidence.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode and sets the platform snapshot.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    twin = CatalogModel(
+        value="openrouter/z-ai/glm-5.3",
+        label="GLM 5.3",
+        provider="openrouter",
+        available=True,
+        supports_thinking=True,
+        reasoning_efforts=["low", "high"],
+        default_reasoning_effort="high",
+    )
+    monkeypatch.setattr("core.api.model_catalog._cached_response", ModelCatalogResponse(providers=[], models=[twin]))
+    _save_verified(vault, "openai", "private-secret", api_base="https://inference.example/v1")
+    discovered = DiscoverModelsResponse(
+        models=["glm-5.3", "declared-thinker"],
+        base_url="https://inference.example/v1",
+        reasoning_models=["declared-thinker"],
+    )
+    with (
+        patch(
+            "core.api.routers.billing.get_byok_catalog_cached",
+            return_value=ModelCatalogResponse(providers=[], models=[]),
+        ),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    rows = {m.value: (m.supports_thinking, m.reasoning_efforts) for m in catalog.models}
+    assert rows == {
+        "openai::openai/glm-5.3": (False, []),
+        "openai::openai/declared-thinker": (True, ["low", "medium", "high"]),
+    }
 
 
 @pytest.mark.parametrize("groq_base", ["https://b.example/v1", "https://api.groq.com/openai/v1"])
@@ -172,7 +216,7 @@ def test_mac_app_catalog_lists_only_endpoints_a_run_can_use(
     ):
         catalog = _byok_catalog_for_user(vault, ALICE)
 
-    assert [(m.value, m.byok_provider) for m in catalog.models] == [("openai/a-model", "openai")]
+    assert [(m.value, m.byok_provider) for m in catalog.models] == [("openai::openai/a-model", "openai")]
     assert [p.slug for p in catalog.providers] == ["openai"]
 
 
@@ -197,7 +241,7 @@ def test_mac_app_catalog_adds_nothing_while_a_custom_endpoint_is_down(
         recovered = _byok_catalog_for_user(vault, ALICE)
 
     assert (outage.models, outage.providers) == ([], [])
-    assert [model.value for model in recovered.models] == ["openai/silk"]
+    assert [model.value for model in recovered.models] == ["openai::openai/silk"]
 
 
 def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
@@ -219,13 +263,13 @@ def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
     ):
         catalog = _byok_catalog_for_user(vault, ALICE)
 
-    assert [model.value for model in catalog.models] == ["openai/ok"]
+    assert [model.value for model in catalog.models] == ["openai::openai/ok"]
 
 
-def test_mac_app_catalog_prefers_the_custom_row_over_a_direct_key_row(
+def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
     vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An id that a direct OpenAI key and two endpoints list shows once, on the endpoint the route uses.
+    """An id that a direct OpenAI key and two endpoints list shows once for each key, each row named by its key.
 
     Args:
         vault: The provider-key vault.
@@ -246,8 +290,10 @@ def test_mac_app_catalog_prefers_the_custom_row_over_a_direct_key_row(
         catalog = _byok_catalog_for_user(vault, ALICE)
 
     assert sorted((m.value, m.byok_provider) for m in catalog.models) == [
+        ("custom::openai/gpt-4o", "custom"),
         ("openai/gpt-4.1", "openai"),
-        ("openai/gpt-4o", "silk"),
+        ("openai/gpt-4o", "openai"),
+        ("silk::openai/gpt-4o", "silk"),
     ]
 
 
@@ -272,8 +318,8 @@ def test_mac_app_catalog_follows_a_change_of_the_allowed_models(
         vault.update_key(ALICE, view.id, allowed_models=["openai/ok"])
         after = _byok_catalog_for_user(vault, ALICE)
 
-    assert [model.value for model in before.models] == ["openai/ok", "openai/no"]
-    assert [model.value for model in after.models] == ["openai/ok"]
+    assert [model.value for model in before.models] == ["openai::openai/ok", "openai::openai/no"]
+    assert [model.value for model in after.models] == ["openai::openai/ok"]
 
 
 def test_custom_catalog_is_scoped_to_the_authenticated_account(

@@ -175,8 +175,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
 });
 
 type Catalog = NonNullable<Parameters<typeof webMenuModels>[0]>;
-
-type Catalog = NonNullable<Parameters<typeof webMenuModels>[0]>;
 type CatalogRow = Catalog[number];
 
 const keyRow = (value: string, patch: Partial<CatalogRow> = {}): CatalogRow => ({
@@ -647,6 +645,9 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   const custom = customEndpointCatalog(catalog);
   assert.deepEqual(values(custom), [silk]);
   assert.equal(customEndpointCatalog(null).length, 0);
+  // With no declared levels, Thinking is on with every level.
+  assert.equal(custom[0].supports_thinking, true);
+  assert.deepEqual(custom[0].reasoning_efforts, ["low", "medium", "high"]);
 
   // Only the rows the custom catalog made skip the effort rule.
   assert.equal(menuListable(custom[0]), true);

@@ -51,10 +51,12 @@ from ..model_catalog import (
     probe_byok_provider_models,
     with_effort_controls,
 )
-from ..model_router import custom_endpoint_model_value, serves_custom_endpoint
+from ..model_router import custom_endpoint_model_value, keyed_custom_pick, serves_custom_endpoint
 from .models import discover_models_at_endpoint
 
 logger = logging.getLogger(__name__)
+
+_GENERIC_EFFORTS = ("low", "medium", "high")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -133,24 +135,25 @@ def _live_model_index(view: ProviderKeyView, resolved: ResolvedConnection | None
         if discovered.error:
             logger.warning("BYOK model discovery for %s failed: %s", view.provider, discovered.error)
             return None
-        return {model_id: {} for model_id in discovered.models}
+        reasoning = set(discovered.reasoning_models)
+        return {model_id: {"supports_reasoning": model_id in reasoning} for model_id in discovered.models}
     prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
     return probe_byok_provider_models(prefix, resolved.secret)
 
 
-def _custom_endpoint_models(view: ProviderKeyView, model_ids: list[str]) -> list[CatalogModel]:
+def _custom_endpoint_models(view: ProviderKeyView, listing: dict[str, dict]) -> list[CatalogModel]:
     """Shape discovered custom-endpoint ids as catalog entries.
 
     Args:
         view: The custom connection the ids were discovered through.
-        model_ids: Raw ids the endpoint listed.
+        listing: Raw ids the endpoint listed, each with its declared flags.
 
     Returns:
         One ``openai/``- or ``openrouter/``-prefixed entry per non-empty id.
     """
     models: list[CatalogModel] = []
     seen: set[str] = set()
-    for model_id in model_ids:
+    for model_id, meta in listing.items():
         value = custom_endpoint_model_value(view.provider, model_id)
         if value is None or value in seen:
             continue
@@ -162,10 +165,31 @@ def _custom_endpoint_models(view: ProviderKeyView, model_ids: list[str]) -> list
                 provider=view.provider,
                 byok_provider=view.provider,
                 available=True,
+                supports_thinking=bool(meta.get("supports_reasoning")),
                 reasoning_efforts=[],
             )
         )
     return models
+
+
+def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]:
+    """Give a custom-endpoint model an effort ladder only when its endpoint declares thinking.
+
+    Like T3 Code, the slider needs a declaration, never a guess from the
+    model's name. The generic ladder must be explicit: every custom-endpoint
+    id contains ``openai/``, so the client would otherwise guess OpenAI's.
+
+    Args:
+        models: The custom endpoint's catalog rows; ``supports_thinking`` is
+            what the endpoint listing declared.
+
+    Returns:
+        The rows with their thinking controls.
+    """
+    return [
+        m.model_copy(update={"reasoning_efforts": list(_GENERIC_EFFORTS) if m.supports_thinking else []})
+        for m in models
+    ]
 
 
 def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
@@ -236,7 +260,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
         if view.api_base and listing is not None:
             provider_models = [
                 model
-                for model in _custom_endpoint_models(view, list(listing))
+                for model in _custom_endpoint_models(view, listing)
                 if serves_model(view.allowed_models, model.value)
             ]
             if serves_custom_endpoint(view):
@@ -269,15 +293,20 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     if settings.local_mode and custom_models:
         # The Mac app runs a custom endpoint's models on its saved key. An
         # endpoint lists no effort ladder, so the effort rule must not drop them.
-        # A pick of a custom id always runs on its endpoint, so that row replaces
-        # a direct key's row; the first key that lists an id wins, as in the route.
-        custom_rows = {model.value: model for model in reversed(custom_models)}
+        # Each row's id names its key, so two keys that list one model give two
+        # rows, and each row runs on its own key.
+        own_rows = {(model.byok_provider, model.value) for model in custom_models}
         slugs = {provider.slug for provider in response.providers}
         response = response.model_copy(
             update={
                 "models": [
-                    *(m for m in response.models if m.value not in custom_rows),
-                    *(m for m in custom_models if custom_rows[m.value] is m),
+                    *(m for m in response.models if (m.byok_provider, m.value) not in own_rows),
+                    *_custom_endpoint_reasoning(
+                        [
+                            m.model_copy(update={"value": keyed_custom_pick(m.byok_provider or m.provider, m.value)})
+                            for m in custom_models
+                        ]
+                    ),
                 ],
                 "providers": [*response.providers, *(p for p in custom_providers if p.slug not in slugs)],
             }

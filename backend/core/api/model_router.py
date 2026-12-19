@@ -52,6 +52,8 @@ _RETIRED_AUTO_ID = "auto:intelligent"
 # checked only for this shape, because the user's key pays for the turn and
 # the Mac app's curated catalog is empty (it has no platform OpenRouter key).
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
+# Splits a keyed menu id into its key provider and its LiteLLM id.
+_KEYED_PICK_SEPARATOR = "::"
 
 
 def default_model_id() -> str | None:
@@ -344,6 +346,23 @@ def custom_endpoint_model_value(provider: str, model_id: str) -> str | None:
     return f"{prefix}/{bare.removeprefix(f'{prefix}/')}"
 
 
+def keyed_custom_pick(provider: str, value: str) -> str:
+    """Return the Mac app's menu id of a custom endpoint's model, which names its key.
+
+    Two saved keys can list one model under one LiteLLM id. The provider in
+    the menu id gives each key its own row, and the route runs that row on
+    that key only.
+
+    Args:
+        provider: The saved key's provider slug.
+        value: The model's LiteLLM id, from :func:`custom_endpoint_model_value`.
+
+    Returns:
+        The ``<provider>::<value>`` menu id.
+    """
+    return f"{provider}{_KEYED_PICK_SEPARATOR}{value}"
+
+
 def _endpoint_lists(name: str, *, provider: str, username: str, vault: ProviderKeyVault) -> bool:
     """Return whether a provider's saved custom endpoint lists a model.
 
@@ -374,8 +393,9 @@ def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault)
 
     A custom endpoint lists its own models, so the curated catalog and the
     OpenRouter listing do not check the pick; the endpoint refuses an id it
-    does not serve. Every endpoint's ids share the ``openai/`` prefix, so with
-    more than one endpoint the pick runs on the first that lists it.
+    does not serve. A menu id from :func:`keyed_custom_pick` runs on the key
+    it names. An older id without a key runs on the first endpoint that
+    lists it, because every endpoint's ids share the ``openai/`` prefix.
 
     Args:
         name: The explicit model id, as the local key catalog lists it.
@@ -390,6 +410,18 @@ def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault)
         DomainError: 400 ``billing.byok_missing_connection`` when the key is
             deleted or fails a new check after it was found.
     """
+    # A provider slug may hold any text, so the id is matched against the saved
+    # slugs instead of split at the separator.
+    owner = next(
+        (
+            key.provider
+            for key in vault.run_keys(username, verified_only=True)
+            if name.startswith(f"{key.provider}{_KEYED_PICK_SEPARATOR}")
+        ),
+        None,
+    )
+    if owner is not None:
+        name = name.removeprefix(f"{owner}{_KEYED_PICK_SEPARATOR}")
     prefix = provider_slug_for_model(name)
     # The custom catalog always emits a prefixed id; a bare id (for example
     # the retired "auto:intelligent") must keep its default route.
@@ -398,9 +430,11 @@ def _route_custom_endpoint(name: str, *, username: str, vault: ProviderKeyVault)
     views = [
         key
         for key in vault.run_keys(username, verified_only=True, model=name)
-        if serves_custom_endpoint(key) and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+        if serves_custom_endpoint(key)
+        and byok_prefix_routable(prefix, key.provider, api_base=key.api_base)
+        and owner in (None, key.provider)
     ]
-    if len(views) > 1:
+    if owner is None and len(views) > 1:
         # A generator, so the search stops at the first endpoint that lists the pick.
         listed = (key for key in views if _endpoint_lists(name, provider=key.provider, username=username, vault=vault))
         view = next(listed, None)

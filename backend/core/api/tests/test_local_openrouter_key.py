@@ -459,7 +459,7 @@ def test_custom_endpoint_pick_skips_a_key_that_cannot_run_it(
 def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
     local: list[object], monkeypatch: pytest.MonkeyPatch, custom_first: bool
 ) -> None:
-    """With two custom endpoints, send a pick only to the one that lists it, with that endpoint's key.
+    """With two custom endpoints, send a pick to the key it names, else to the one that lists it.
 
     Args:
         local: The blocked remote addresses.
@@ -515,6 +515,9 @@ def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
     assert route("openai/a-model") == a
     assert route("openai/b-model") == b
     assert route("openai/both") == (b if custom_first else a)
+    # A menu id that names its key runs on that key, whichever key was saved first.
+    assert route(model_router.keyed_custom_pick("openai", "openai/both")) == a
+    assert route(model_router.keyed_custom_pick("custom", "openai/both")) == b
 
     served.pop("https://a.example/v1")
     assert route("openai/b-model") == b

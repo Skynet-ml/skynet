@@ -148,6 +148,10 @@ export function menuListable(row: CatalogModel): boolean {
   return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
 }
 
+// A custom endpoint declares at most whether a model thinks, never its levels,
+// so Thinking is on for every custom model with the endpoint's levels, else these.
+const CUSTOM_MODEL_EFFORTS = ["low", "medium", "high"] as const;
+
 // The rows customEndpointCatalog made. Only these custom-endpoint rows skip
 // the effort rule, so the web account's own custom rows stay as they are.
 const customEndpointRows = new WeakSet<CatalogModel>();
@@ -156,23 +160,40 @@ const customEndpointRows = new WeakSet<CatalogModel>();
  * The Mac's own custom-endpoint models (for example an OpenAI-compatible
  * endpoint) as Local-side menu rows, from the local `/billing/byok/models`
  * list. A custom endpoint is a provider with its own base URL and no data
- * center. The local backend runs these rows on the saved key.
+ * center. The local backend runs these rows on the saved key. Two endpoints
+ * can list one model, so a repeated label names its provider.
  */
 export function customEndpointCatalog(
   catalog: ModelCatalogResponse | null | undefined,
 ): CatalogModel[] {
-  const custom = new Set(
+  const names = new Map(
     (catalog?.providers ?? [])
       .filter((provider) => provider.default_base_url && !provider.data_center)
-      .map((provider) => provider.slug),
+      .map((provider) => [provider.slug, provider.label]),
   );
-  return (catalog?.models ?? [])
-    .filter((model) => model.available && custom.has(model.byok_provider ?? model.provider))
-    .map((model) => {
-      const row = { ...model, featured: true, is_default: false };
-      customEndpointRows.add(row);
-      return row;
-    });
+  const rows = (catalog?.models ?? []).filter(
+    (model) => model.available && names.has(model.byok_provider ?? model.provider),
+  );
+  const counts = new Map<string, number>();
+  for (const row of rows) counts.set(row.label, (counts.get(row.label) ?? 0) + 1);
+  return rows.map((model) => {
+    const name = names.get(model.byok_provider ?? model.provider);
+    const label =
+      (counts.get(model.label) ?? 0) > 1 && name ? `${model.label} · ${name}` : model.label;
+    const row = {
+      ...model,
+      supports_thinking: true,
+      reasoning_efforts: model.reasoning_efforts?.length
+        ? model.reasoning_efforts
+        : [...CUSTOM_MODEL_EFFORTS],
+      label,
+      display_name: label,
+      featured: true,
+      is_default: false,
+    };
+    customEndpointRows.add(row);
+    return row;
+  });
 }
 
 /**
