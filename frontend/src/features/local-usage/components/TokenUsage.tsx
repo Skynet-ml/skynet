@@ -14,6 +14,7 @@ import { useReducedMotion } from "motion/react";
 
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { modelLogoSlug } from "@/shared/lib/model-provider";
 import {
   ChartBar,
   ChartLineUp,
@@ -23,6 +24,7 @@ import {
   UploadSimple,
   type Icon,
 } from "@/shared/ui/icons";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
 import {
   ink,
@@ -451,8 +453,11 @@ function ModelTable({
             >
               <td className="py-2 align-middle text-muted-foreground tabular-nums">{index + 1}</td>
               <td className="py-2">
-                <span className="block truncate" dir="ltr">
-                  {row.model}
+                <span className="flex min-w-0 items-center gap-2">
+                  <ProviderLogo slug={modelLogoSlug(row.model)} size={16} />
+                  <span className="truncate" dir="ltr">
+                    {row.model}
+                  </span>
                 </span>
               </td>
               <td className="py-2 text-end align-middle tabular-nums">

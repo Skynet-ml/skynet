@@ -134,6 +134,21 @@ async def test_native_route_moves_inline_think_into_thinking() -> None:
     assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
 
 
+async def test_held_text_reaches_pi_when_the_stream_ends_with_no_finish_reason() -> None:
+    """A short reply that looks like the start of a tag is not lost when the host sends no finish_reason."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(content="<")]))
+
+    assert "".join(delta.get("content") or "" for delta in relayed) == "<"
+
+
+async def test_held_thinking_reaches_pi_when_the_stream_ends_inside_the_block() -> None:
+    """A tail held back as a possible closing tag goes out as thinking when the stream ends."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(content="<think>I need a.</thi")]))
+
+    assert "".join(_thinking(relayed)) == "I need a.</thi"
+    assert not "".join(delta.get("content") or "" for delta in relayed)
+
+
 async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply() -> None:
     """Pi returns the moved block as ``reasoning_content``; the next call gets it inline, as the model wrote it."""
     lm = _DeltaNativeLM([Delta(content="<think>I need a.</think>Looking")])
@@ -189,6 +204,62 @@ async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
     assert replayed[-1]["reasoning_content"] == "Native plan."
+
+
+class _PerCallDeltaLM(_ScriptedLM):
+    """A native tool-call LM that streams its own deltas on each call."""
+
+    def __init__(self, calls: list[list[Delta]]) -> None:
+        """Store the deltas of each call.
+
+        Args:
+            calls: The stream chunks' deltas, one list per call.
+        """
+        super().__init__([("_lookup", {"name": "a"}), ("_lookup", {"name": "b"}), "Done"])
+        self._calls = calls
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Stream this call's deltas, then return the reply.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped response.
+        """
+        _send(self._calls.pop(0) if self._calls else [])
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+async def test_a_reply_keeps_its_native_thought_that_ends_like_another_replys_inline_block() -> None:
+    """Only a reply's own inline block is split out; another reply's block never cuts its native thinking."""
+    lm = _PerCallDeltaLM(
+        [[Delta(content="<think>I need a.</think>Looking")], [Delta(reasoning_content="Plan. I need a.")]]
+    )
+    handlers, _ = _handlers(lm)
+    first = [{"role": "user", "content": "hi"}]
+    _ = [chunk async for chunk in handlers.complete({"messages": first, "tools": []})]
+    second = [
+        *first,
+        {"role": "assistant", "content": "Looking", "reasoning_content": "I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+    _ = [chunk async for chunk in handlers.complete({"messages": second, "tools": []})]
+    call_b = [{"id": "c2", "type": "function", "function": {"name": "_lookup", "arguments": '{"name": "b"}'}}]
+    third = [
+        *second,
+        {"role": "assistant", "content": None, "reasoning_content": "Plan. I need a.", "tool_calls": call_b},
+        {"role": "tool", "tool_call_id": "c2", "content": "b"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": third, "tools": []})]
+
+    replayed = [m for m in lm.requests[2]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert replayed[0]["content"] == "<think>I need a.</think>\nLooking"
+    assert "<think>" not in (replayed[1]["content"] or "")
+    assert replayed[1]["reasoning_content"] == "Plan. I need a."
 
 
 async def test_reasoning_details_go_back_as_pi_sends_them() -> None:

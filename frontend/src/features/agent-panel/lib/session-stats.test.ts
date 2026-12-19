@@ -215,3 +215,22 @@ test("a compaction's numbers ignore later turns and later compactions", () => {
   assert.deepEqual(compactionTokens(later, { anchor: 2, after: 3 }, 128_000), first);
   assert.equal(compactionTokens(messages, { anchor: 0, after: 1 }, 128_000), null);
 });
+
+test("a compaction's numbers use the window it ran with, not the current one", () => {
+  const chat = resultsChat(12);
+  const window = Math.floor(contextTokens(chat, 1_000_000) / 0.4);
+  const messages: AgentMessage[] = [
+    ...chat,
+    { role: "user", content: "c".repeat(400), compaction: compaction("manual", 0) },
+    { role: "assistant", content: "d" },
+  ];
+  const slot = { anchor: 2, after: 3 };
+  const atRun = compactionTokens(messages, slot, window);
+  // A switch to a large-window model later does not change the notice.
+  const ran = messages.map((m, i) =>
+    i === 2 ? { ...m, compaction: { ...compaction("manual", 0), contextWindow: window } } : m,
+  );
+  assert.deepEqual(compactionTokens(ran, slot, 1_000_000), atRun);
+  // An older entry with no window falls back to the current one.
+  assert.notDeepEqual(compactionTokens(messages, slot, 1_000_000), atRun);
+});

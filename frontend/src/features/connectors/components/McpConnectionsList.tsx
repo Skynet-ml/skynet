@@ -37,6 +37,7 @@ import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error
 import { cn } from "@/shared/lib/utils";
 import {
   BigQuery,
+  Firecrawl,
   GitLab,
   GoogleDrive,
   Kaggle,
@@ -87,10 +88,7 @@ const SPOTLIGHT_Z = 60;
 /** The callback result that the web redirect carries; the Mac deep link has the same shape. */
 type McpCallback = McpDesktopCallback;
 
-/**
- * The brand mark of each remote server preset, by preset name. Firecrawl and
- * Parallel have no vector logo in our sources, so they keep the plug icon.
- */
+/** The brand mark of each remote server preset, by preset name. */
 const PRESET_MARKS: Record<string, React.ComponentType<{ size: number }>> = {
   linear: Linear.Mark,
   notion: Notion,
@@ -107,6 +105,7 @@ const PRESET_MARKS: Record<string, React.ComponentType<{ size: number }>> = {
   github: Github,
   bigquery: BigQuery.Mark,
   google_drive: GoogleDrive.Mark,
+  firecrawl: Firecrawl.Mark,
 };
 
 const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));

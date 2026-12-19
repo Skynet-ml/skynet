@@ -43,7 +43,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator, Callable, Collection
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -122,7 +122,7 @@ def _without_text_reasoning(signature: type[dspy.Signature]) -> type[dspy.Signat
     return signature
 
 
-def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()) -> dict[str, Any] | None:
+def _wire_message(message: dict[str, Any], inline_thought: str = "") -> dict[str, Any] | None:
     """Keep the OpenAI chat fields of one of Pi's tail messages.
 
     The relay moves a reply's inline ``<think>`` block to
@@ -140,8 +140,9 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
 
     Args:
         message: A message from Pi's request.
-        inline_thoughts: The inline thinking that the relay moved out of
-            earlier replies of this turn.
+        inline_thought: The inline thinking that the relay moved out of
+            this reply, or ``""``. Only this reply's own block counts, so a
+            native thought that ends with another reply's block stays whole.
 
     Returns:
         The message with only portable fields, or ``None`` to drop it.
@@ -153,7 +154,7 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
         native = None
         if isinstance(thought, str) and (content is None or isinstance(content, str)):
             stripped = thought.strip()
-            inline = max((part for part in inline_thoughts if stripped.endswith(part)), key=len, default="")
+            inline = inline_thought if inline_thought and stripped.endswith(inline_thought) else ""
             if inline:
                 content = f"<think>{inline}</think>\n" + (content or "")
             native = stripped[: len(stripped) - len(inline)].rstrip() or None
@@ -602,6 +603,31 @@ async def _tools_checked(stream: AsyncIterator[Any]) -> AsyncIterator[Any]:
         raise
 
 
+def _held_chunk(thinking: str, content: str) -> str:
+    """Return a chunk with the text that the inline splitter still held at the stream's end.
+
+    Args:
+        thinking: The held thinking.
+        content: The held content.
+
+    Returns:
+        One OpenAI stream chunk.
+    """
+    delta: dict[str, Any] = {"role": "assistant"}
+    if content:
+        delta["content"] = content
+    if thinking:
+        delta["reasoning_content"] = thinking
+    return json.dumps(
+        {
+            "id": "skynet-relay",
+            "object": "chat.completion.chunk",
+            "model": "skynet-relay",
+            "choices": [{"index": 0, "delta": delta, "finish_reason": None}],
+        }
+    )
+
+
 def stop_chunk() -> str:
     """Return a chunk that ends Pi's run with no output.
 
@@ -755,7 +781,8 @@ class ReactOnPi:
         # forced submit (SKY-1165).
         self.dropped_call = False
         self._tail: list[dict[str, Any]] = []
-        self._inline_thoughts: set[str] = set()
+        # The inline thinking of each reply of this turn, in order; "" for none.
+        self._inline_thoughts: list[str] = []
         # Turned off for the rest of the turn when the host refuses the
         # replayed thinking fields.
         self._replay_thinking = True
@@ -923,13 +950,23 @@ class ReactOnPi:
         self._calls += 1
         raw = body.get("messages") or []
         first_user = next((i for i, message in enumerate(raw) if message.get("role") == "user"), len(raw))
-        tail = [kept for message in raw[first_user + 1 :] if (kept := _wire_message(message, self._inline_thoughts))]
+        tail = []
+        replies = 0
+        for message in raw[first_user + 1 :]:
+            thought = ""
+            if message.get("role") == "assistant":
+                # Pi sends this turn's replies back in order, one per earlier call.
+                thought = self._inline_thoughts[replies] if replies < len(self._inline_thoughts) else ""
+                replies += 1
+            if kept := _wire_message(message, thought):
+                tail.append(kept)
         if not self._replay_thinking:
             tail = _without_thinking(tail) or tail
         # Kept before the stop below, so a forced submit after the step limit
         # sees the last step's call and result.
         self._tail = tail
         if self.reply is not None or self._calls > self._react.max_iters + 1:
+            self._inline_thoughts.append("")
             yield stop_chunk()
             return
         self._forcing = self._calls == self._react.max_iters + 1
@@ -963,6 +1000,11 @@ class ReactOnPi:
                 messages = self._messages(tail)
                 continue
             break
+        # A host that ends the stream with no finish_reason leaves a short
+        # reply such as "<" or "</thi" held back as a possible tag.
+        held_thinking, held_content = inline.flush()
+        if held_thinking or held_content:
+            yield _held_chunk(held_thinking, held_content)
         (outputs,) = result
         if not streamed:
             output = outputs[0] if outputs else ""
@@ -973,7 +1015,7 @@ class ReactOnPi:
                 if thinking:
                     joined = "\n".join(part for part in (output.get("reasoning_content"), thinking) if part)
                     output = {**output, "text": text, "reasoning_content": joined}
-                    self._inline_thoughts.add(thinking.strip())
+                    inline.thought = thinking
             calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
             if self._forcing and isinstance(output, dict):
                 kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]
@@ -984,8 +1026,7 @@ class ReactOnPi:
                 names[index] = _wire_call(index, call)["function"]["name"]
             async for piece in _paced(output_chunk(output), names, budget):
                 yield piece
-        if inline.thought.strip():
-            self._inline_thoughts.add(inline.thought.strip())
+        self._inline_thoughts.append(inline.thought.strip())
         self._last_tools = [names[index] for index in sorted(names) if not self._forcing or names[index] == SUBMIT_TOOL]
         if self._forcing and streamed:
             self.dropped_call = any(name != SUBMIT_TOOL for name in names.values())

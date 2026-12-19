@@ -2457,6 +2457,8 @@ async def _compaction_events(
         "tokens_after": compaction.context_tokens(
             compaction.clear_tool_results(kept_history, user_message, summary, window), user_message, summary
         ),
+        # The chat counts the notice's numbers with the window that applied then (SKY-1330).
+        "context_window": window,
         "input_tokens": sum(pair[0] for pair in breakdown.values()) if breakdown else None,
         "output_tokens": sum(pair[1] for pair in breakdown.values()) if breakdown else None,
         "cents": cost(lm),

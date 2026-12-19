@@ -394,6 +394,7 @@ def test_manual_compact_counts_tokens_as_the_context_meter_does(
     assert entry["tokens_after"] == compaction.context_tokens(
         compaction.clear_tool_results(kept, "", _SUMMARY, 40_000), "", _SUMMARY
     )
+    assert entry["context_window"] == 40_000
 
 
 def test_threshold_compaction_counts_tokens_as_the_context_meter_does(

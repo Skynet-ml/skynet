@@ -100,7 +100,9 @@ export function compactionTokens(
 ): { before: number; after: number } | null {
   const entry = messages[slot.anchor]?.compaction;
   if (!entry) return null;
-  const window = contextWindow && contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
+  // The window that applied when the compaction ran; a later model switch does not change it.
+  const atRun = entry.contextWindow ?? contextWindow;
+  const window = atRun && atRun > 0 ? atRun : DEFAULT_CONTEXT_WINDOW;
   const last = messages[slot.after];
   const cached = markerCache.get(entry);
   // A streamed turn makes a new list on every token; the messages up to
