@@ -106,11 +106,12 @@ are more specific than a rule here, follow them: they know your situation.
   A box also takes rowGap and columnGap, a row takes rowGap, and a col
   takes columnGap. A card takes only gap, padding, justify, width,
   height, background, radius, variant (outline, soft or ghost), shadow,
-  size (full fills the width) and ariaLabel. A grid takes only columns, rows, minChildWidth, gap, rowGap
-  and columnGap. Spacing is a step from 0 to 16 (4 px each). Background
-  is surface, surface-secondary, surface-tertiary, transparent, primary,
-  success, warning or danger. Radius is none, xs, sm, md, lg, xl, 2xl,
-  3xl, 4xl or full. A box that holds a control ignores its sizes.
+  size (full fills the width) and ariaLabel. A grid takes only columns,
+  rows, minChildWidth, gap, rowGap and columnGap. Spacing is a step
+  from 0 to 16 (4 px each). Background is surface, surface-secondary,
+  surface-tertiary, transparent, primary, success, warning or danger.
+  Radius is none, xs, sm, md, lg, xl, 2xl, 3xl, 4xl or full. A box that
+  holds a control ignores its sizes.
   `<spacer minSize/>` fills free space, and `<divider color size
   spacing/>` draws a line. A divider takes color (subtle, strong,
   primary or danger).

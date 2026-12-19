@@ -82,6 +82,35 @@ void describe("meta prompt and ui block tables", () => {
     assert.deepEqual([...base].sort(), registryProps("label"));
   });
 
+  void it("gives the controls and the button their registry props", () => {
+    // `copy` has its own sentence, and a button's label is its content.
+    assert.deepEqual(
+      namesAfter("A button takes ").sort(),
+      registryProps("button", ["copy", "label"]),
+    );
+    const lead = "Each takes a label, ";
+    const start = PROMPT.indexOf(lead);
+    assert.notEqual(start, -1, lead);
+    const sentence = PROMPT.slice(start, PROMPT.indexOf(".", start));
+    const controls = [
+      "input",
+      "textarea",
+      "checkbox",
+      "select",
+      "radio-group",
+      "segmented-control",
+      "slider",
+      "date-picker",
+    ] as const;
+    const shared = registryProps("input").filter((prop) =>
+      controls.every((tag) => (UI_ELEMENTS[tag].props as readonly string[]).includes(prop)),
+    );
+    assert.deepEqual(shared, ["defaultValue", "disabled", "label", "name", "value"]);
+    // `name` only sets the field's HTML name; the form message uses the label.
+    for (const prop of shared)
+      if (prop !== "name") assert.match(sentence, new RegExp(`\\b${prop}\\b`), prop);
+  });
+
   void it("names only registry props in each tag it shows", () => {
     const shown = [...PROMPT.matchAll(/`<([a-z-]+)((?: [A-Za-z]+)+) ?\/?>/g)];
     assert.ok(shown.length >= 10);

@@ -84,7 +84,7 @@ def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:
         "A card takes only gap, padding, justify, width, height, background, radius,"
         " variant (outline, soft or ghost), shadow, size (full fills the width) and ariaLabel." in _flat(META_PROMPT)
     )
-    assert "A grid takes only columns, rows, minChildWidth, gap, rowGap\n  and columnGap." in META_PROMPT
+    assert "A grid takes only columns, rows, minChildWidth, gap, rowGap and columnGap." in _flat(META_PROMPT)
 
 
 def test_meta_prompt_says_known_tags_draw_in_backticks() -> None:
