@@ -851,7 +851,11 @@ export function McpConnectionsList({
   const account = useLinkedAccount();
   // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
   const remoteOpen = !local || (account ? account.linked : wasLinked());
-  const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
+  const client: McpClientApp = !local
+    ? "web"
+    : getRuntimeEnv().appUrlScheme === "skynet-staging"
+      ? "mac-staging"
+      : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
   // An old Mac row connects again only after the read: with no presets known, a
   // preset's name would go as a custom server, which hosted can refuse as reserved.
