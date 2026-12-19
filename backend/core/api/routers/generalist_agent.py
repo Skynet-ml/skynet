@@ -131,7 +131,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
-from .billing import _byok_catalog_for_user
+from .billing import byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -2044,9 +2044,9 @@ def _subagent_catalog(model_config: ModelConfig, vault: ProviderKeyVault | None,
     """Build the subagent catalogue of a chat turn: only models that bill like the parent.
 
     A subagent is metered with its turn, under the parent's billing source,
-    so the catalogue lists only models that run under that source. In the
-    Mac app a BYOK registry model whose provider has no saved key is left
-    out, and a pick of it names the missing key.
+    so the catalogue lists only models that run under that source. In a
+    Mac app chat on a saved key, a BYOK registry model whose provider has no
+    saved key is left out, and a pick of it names the missing key.
 
     Args:
         model_config: The parent turn's model config.
@@ -2063,17 +2063,45 @@ def _subagent_catalog(model_config: ModelConfig, vault: ProviderKeyVault | None,
     if not settings.local_mode or vault is None:
         entries = [entry for entry in get_catalog_cached().models if entry.available]
         return build_catalog(entries, model_config.name, parent_effort)
-    keyed = list(_byok_catalog_for_user(vault, username).models)
     if metering_token_source(model_config) == TOKEN_SOURCE_MANAGED:
         # The linked account serves OpenRouter ids only (route_local_byok_model).
+        # A saved key cannot serve this chat (_subagent_config refuses another
+        # billing source), so no pick asks for one.
         entries = [entry for entry in get_byok_catalog_cached().models if entry.provider == "openrouter"]
-    else:
-        entries = keyed
+        return build_catalog(entries, model_config.name, parent_effort)
+    keyed = list(byok_catalog_for_user(vault, username).models)
     providers = {entry.provider for entry in keyed}
     missing = {
         entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
     }
-    return build_catalog(entries, model_config.name, parent_effort, missing)
+    return build_catalog(keyed, model_config.name, parent_effort, missing)
+
+
+def _turn_subagent_catalog(
+    model_config: ModelConfig, engine: Any, username: str, offered: bool
+) -> SubagentCatalog | None:
+    """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
+
+    In the Mac app the build can call a provider's ``/models``. A turn that
+    cannot offer subagents skips it, and a failed build costs the turn only
+    its subagent tool.
+
+    Args:
+        model_config: The parent turn's model config.
+        engine: The job store's engine, or ``None`` with no job store.
+        username: The caller, who owns the keys.
+        offered: Whether the turn can offer the subagent tool.
+
+    Returns:
+        The catalogue, or ``None`` when the turn offers no subagent tool.
+    """
+    if not offered:
+        return None
+    try:
+        return _subagent_catalog(model_config, None if engine is None else ProviderKeyVault(engine=engine), username)
+    except Exception:
+        logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
+        return None
 
 
 def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
@@ -2887,15 +2915,13 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
-            subagent_catalog = (
-                None
-                if cli_turn
-                else await asyncio.to_thread(
-                    _subagent_catalog,
-                    model_config,
-                    None if engine is None else ProviderKeyVault(engine=engine),
-                    current_user.username,
-                )
+            subagent_catalog = await asyncio.to_thread(
+                _turn_subagent_catalog,
+                model_config,
+                engine,
+                current_user.username,
+                # The same gate as run_generalist_agent's subagent tool.
+                not cli_turn and wizard_state.get("wizard_screen") is None,
             )
             subagents = (
                 None

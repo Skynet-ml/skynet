@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
-from typing import Any, Literal, cast
+from typing import Any, cast
 
 import dspy
 import pytest
@@ -187,7 +187,7 @@ def test_hosted_and_mac_chats_get_the_same_catalogue(monkeypatch: pytest.MonkeyP
     """Parity: the same catalogue gives the same allowed models, efforts and schema in both chats."""
     monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_ENTRIES))
     monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=list(_ENTRIES)))
-    monkeypatch.setattr(router_module, "_byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_ENTRIES))
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_ENTRIES))
     config = ModelConfig(name=parent, extra={"reasoning_effort": "medium"})
     monkeypatch.setattr(settings, "local_mode", False)
     hosted = router_module._subagent_catalog(config, None, "u")
@@ -224,44 +224,74 @@ def test_hosted_subagents_list_only_models_a_route_serves(monkeypatch: pytest.Mo
     assert set(catalog.efforts) == {entry.value for entry in _ENTRIES}
 
 
-@pytest.mark.parametrize(
-    ("token_source", "listed"),
-    [
-        # A saved key runs every model the account catalogue lists for it.
-        ("byok", {"openrouter/a/parent", "openrouter/b/wide"}),
-        # The linked account runs OpenRouter models only.
-        ("managed", {"openrouter/a/parent", "openrouter/b/wide"}),
-    ],
-)
-def test_mac_subagents_list_only_models_with_a_saved_key(
-    monkeypatch: pytest.MonkeyPatch, token_source: Literal["managed", "byok"], listed: set[str]
-) -> None:
+def test_mac_subagents_list_only_models_with_a_saved_key(monkeypatch: pytest.MonkeyPatch) -> None:
     """The Mac app lists no model of a provider with no saved key, and names the missing key on a pick."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
-    monkeypatch.setattr(router_module, "_byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
-    parent = ModelConfig(name="openrouter/a/parent", token_source=token_source, extra={"reasoning_effort": "medium"})
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
+    parent = ModelConfig(
+        name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK, extra={"reasoning_effort": "medium"}
+    )
 
     catalog = router_module._subagent_catalog(parent, cast(Any, object()), "u")
 
-    assert set(catalog.efforts) == listed
+    assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
     assert "fireworks_ai/f" not in tool_parameters(catalog)["model"]["anyOf"][0]["enum"]
     with pytest.raises(SubagentPickError, match="No key for fireworks_ai"):
         resolve_pick(catalog, "fireworks_ai/f", None)
 
 
 def test_mac_managed_subagents_skip_keyed_models_of_another_billing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Mac chat on the linked account lists no model that runs on a saved key, which bills another way."""
+    """A Mac chat on the linked account lists no model that runs on a saved key, which bills another way.
+
+    A saved key cannot serve a managed chat's subagent, so a pick of a keyed
+    model never asks for a key, and the turn reads no saved key.
+    """
     monkeypatch.setattr(settings, "local_mode", True)
-    keyed = [_entry("fireworks_ai/f", ["low"], provider="fireworks_ai")]
     monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
-    monkeypatch.setattr(router_module, "_byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
+
+    def no_key_read(vault: Any, user: str) -> Any:
+        """Fail: a managed chat's catalogue needs no saved key."""
+        raise AssertionError("read the saved keys")
+
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", no_key_read)
 
     catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), cast(Any, object()), "u")
 
     assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
+    assert catalog.missing_keys == {}
     with pytest.raises(SubagentPickError, match="not in this chat's model catalogue"):
         resolve_pick(catalog, "fireworks_ai/f", None)
+
+
+def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A setup-screen or coding-CLI turn gets no subagent tool, so it reads no catalogue and no provider listing."""
+
+    def no_build(*_: Any) -> Any:
+        """Fail: the turn cannot offer subagents."""
+        raise AssertionError("built the catalogue")
+
+    monkeypatch.setattr(router_module, "_subagent_catalog", no_build)
+
+    assert router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", False) is None
+
+
+def test_a_failed_catalogue_offers_no_subagent_tool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A provider listing that fails costs the turn its subagent tool, not the whole turn."""
+
+    def broken(*_: Any) -> Any:
+        """Fail as a provider's /models call can."""
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(router_module, "_subagent_catalog", broken)
+
+    with caplog.at_level("WARNING"):
+        catalog = router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", True)
+
+    assert catalog is None
+    assert "subagent" in caplog.text
 
 
 async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
@@ -420,16 +450,17 @@ async def test_refused_pick_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> Non
     assert (turn.events, turn.routed, turn.usage_sink, programs) == ([], [], [], [])
 
 
-async def test_route_refusal_ends_the_row_with_the_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A pick the parent's route cannot serve ends the subagent's row as a failure."""
+async def test_route_refusal_shows_no_row_and_uses_no_turn_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pick the parent's route cannot serve returns its error to the model, with no row and no used slot."""
     turn = _Turn()
     tool, programs, _ = await _build(monkeypatch, turn)
-    with pytest.raises(SubagentPickError):
-        await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="max")
-    assert [event["event"] for event in turn.events] == ["tool_start", "tool_end"]
-    assert turn.events[1]["data"]["status"] == "error"
-    assert "cannot run model" in turn.events[1]["data"]["result"]
-    assert (turn.usage_sink, programs) == ([], [])
+    for _ in range(MAX_SUBAGENTS_PER_TURN + 1):
+        with pytest.raises(SubagentPickError, match="cannot run model"):
+            await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="max")
+    assert (turn.events, turn.usage_sink, programs) == ([], [], [])
+    for _ in range(MAX_SUBAGENTS_PER_TURN):
+        await asyncio.to_thread(tool, task="x")
+    assert len(programs) == MAX_SUBAGENTS_PER_TURN
 
 
 async def test_a_turn_runs_at_most_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:

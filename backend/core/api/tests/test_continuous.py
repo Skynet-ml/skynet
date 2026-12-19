@@ -1967,7 +1967,7 @@ def _byok(monkeypatch: pytest.MonkeyPatch, connections: dict[str, str | None], m
     vault = SimpleNamespace(run_keys=lambda username, **_: views)
     monkeypatch.setattr(continuous, "ProviderKeyVault", lambda engine: vault)
     monkeypatch.setattr(
-        continuous, "_byok_catalog_for_user", lambda vault, username: ModelCatalogResponse(providers=[], models=entries)
+        continuous, "byok_catalog_for_user", lambda vault, username: ModelCatalogResponse(providers=[], models=entries)
     )
     monkeypatch.setattr(continuous, "get_catalog_cached", lambda: ModelCatalogResponse(providers=[], models=[]))
 
@@ -1987,7 +1987,7 @@ def test_a_custom_endpoint_model_without_its_provider_named_is_never_switched(
     _byok(monkeypatch, {"openai": "https://llm.test/v1"}, {"openai/strong": 60.0})
     monkeypatch.setattr(
         continuous,
-        "_byok_catalog_for_user",
+        "byok_catalog_for_user",
         lambda vault, username: ModelCatalogResponse(
             providers=[],
             models=[

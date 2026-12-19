@@ -19,7 +19,7 @@ import concurrent.futures
 import copy
 import threading
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
@@ -81,7 +81,7 @@ class SubagentRouting:
     """
 
     catalog: SubagentCatalog
-    route: Callable[[str, str | None], Awaitable[Any]]
+    route: Callable[[str, str | None], Coroutine[Any, Any, Any]]
 
 
 def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
@@ -310,19 +310,17 @@ def subagent_tool(
     count_lock = threading.Lock()
     skip = {SUBAGENT_TOOL, SUBMIT_TOOL, *exclude}
 
-    async def run_nested(task: str, model: str, effort: str | None, call_id: str) -> str:
+    async def run_nested(task: str, config: Any, call_id: str) -> str:
         """Run the subagent as a nested Pi turn.
 
         Args:
             task: The task.
-            model: The checked model.
-            effort: The checked effort, or ``None``.
+            config: The subagent's routed model config.
             call_id: The subagent call's id.
 
         Returns:
             The subagent's report.
         """
-        config = await routing.route(model, effort)
         lm = build_lm(config)
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
         program = AgentProgram(_SubagentSig, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
@@ -341,11 +339,14 @@ def subagent_tool(
             The subagent's report.
 
         Raises:
-            SubagentPickError: When the catalogue refuses the pick, or the
-                turn already started its last subagent.
+            SubagentPickError: When the catalogue or the parent's route refuses
+                the pick, or the turn already started its last subagent.
             RuntimeError: When the turn stops while the subagent runs.
         """
         picked, picked_effort = resolve_pick(routing.catalog, model, effort)
+        # Route before the count and the row: a refused pick is the model's
+        # mistake to fix, not a used subagent or a failed call on screen.
+        config = asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop).result()
         call_id = uuid.uuid4().hex[:12]
         with count_lock:
             if len(started) >= MAX_SUBAGENTS_PER_TURN:
@@ -364,7 +365,7 @@ def subagent_tool(
                 },
             }
         )
-        future = asyncio.run_coroutine_threadsafe(run_nested(task, picked, picked_effort, call_id), outer_loop)
+        future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
         try:
             # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
             while True:
