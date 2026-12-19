@@ -3644,6 +3644,8 @@
   "experience.setup.notifications.body": "每一行是一类更新，每一列是它可以送达你的渠道。在这里随意更改，然后继续。",
   "experience.setup.start.title": "开始你的第一个对话",
   "experience.setup.start.body": "每个新的优化都从对话开始。继续，我们会为你打开一个。",
+  "experience.setup.start.no_agent_title": "开始你的第一个优化",
+  "experience.setup.start.no_agent_body": "每个新的优化都从这里开始。继续，我们会为你打开一个。",
   "submit.modelpicker.speed_label": "速度详情",
   "submit.modelpicker.speed.seconds": "{s} 秒",
   "submit.modelpicker.speed.unknown": "未知",

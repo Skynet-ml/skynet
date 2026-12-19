@@ -3644,6 +3644,8 @@
   "experience.setup.notifications.body": "各行は更新の種類、各列はそれが届く場所です。ここで自由に変更してから続けてください。",
   "experience.setup.start.title": "最初のチャットを始めましょう",
   "experience.setup.start.body": "新しい最適化はすべてチャットから始まります。続けると、新しいチャットを開きます。",
+  "experience.setup.start.no_agent_title": "最初の最適化を始めましょう",
+  "experience.setup.start.no_agent_body": "新しい最適化はすべてここから始まります。続けると、新しい最適化を開きます。",
   "submit.modelpicker.speed_label": "速度の詳細",
   "submit.modelpicker.speed.seconds": "{s} 秒",
   "submit.modelpicker.speed.unknown": "不明",

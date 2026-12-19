@@ -3644,6 +3644,8 @@
   "experience.setup.notifications.body": "Cada linha é um tipo de atualização e cada coluna um sítio por onde pode chegar. Altere o que quiser e continue.",
   "experience.setup.start.title": "Comece o seu primeiro chat",
   "experience.setup.start.body": "Cada nova otimização começa num chat. Continue e abrimos um para si.",
+  "experience.setup.start.no_agent_title": "Comece a sua primeira otimização",
+  "experience.setup.start.no_agent_body": "Cada nova otimização começa aqui. Continue e abrimos uma para si.",
   "submit.modelpicker.speed_label": "Detalhes de velocidade",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Desconhecido",

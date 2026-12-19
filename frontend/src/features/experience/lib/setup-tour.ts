@@ -7,6 +7,7 @@
 
 import type { ColorTheme } from "@/shared/lib/color-theme";
 import type { MessageKey } from "@/shared/lib/messages";
+import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
 import type { IntakeAnswers, IntakeLlmPhase } from "./intake";
@@ -23,6 +24,9 @@ export interface SetupStop {
   body?: MessageKey;
   /** The Mac app's line, where the web line is not true there. */
   localBody?: MessageKey;
+  /** The title and line for a build without the agent, where no chat starts a run. */
+  noAgentTitle?: MessageKey;
+  noAgentBody?: MessageKey;
   question?: SetupQuestion;
   /**
    * The Settings tab that holds this stop's setting: the stop opens it and
@@ -40,13 +44,16 @@ export interface SetupStop {
   webOnly?: boolean;
   /** Only in the Mac app (local mode), where runs use the user's CLI subscriptions. */
   localOnly?: boolean;
+  /** Only in a build that ships the agent, which owns the chats. */
+  agentOnly?: boolean;
 }
 
 /*
  * The setup does not ask for the level: an empty account cannot show what
  * each level changes, so new users start at the default and change it in
  * Settings. The last stop is the New chat button, which finishing then
- * opens: a new optimization starts in a chat.
+ * opens: a new optimization starts in a chat. Without the agent the same
+ * button opens the submit page, so the stop says New optimization.
  */
 export const SETUP_STOPS: readonly SetupStop[] = [
   {
@@ -63,6 +70,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     title: "experience.setup.chats.title",
     body: "experience.setup.chats.body",
     sidebar: "chats",
+    agentOnly: true,
   },
   {
     id: "runs",
@@ -135,18 +143,43 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     anchor: "new-chat",
     title: "experience.setup.start.title",
     body: "experience.setup.start.body",
+    noAgentTitle: "experience.setup.start.no_agent_title",
+    noAgentBody: "experience.setup.start.no_agent_body",
   },
 ];
 
 /**
  * The stops this user walks: the key stop only follows a "my own key" answer,
  * the Mac app asks no billing or privacy question, only the Mac app has the
- * subscriptions stop, and the Mac app shows its own line where one exists.
+ * subscriptions stop, and the Mac app shows its own line where one exists. A
+ * build without the agent has no chats, so it skips their stop and shows the
+ * no-agent copy.
+ *
+ * Args:
+ *   billing: The user's billing answer.
+ *   local: Whether this is the Mac app (local mode).
+ *   agent: Whether this build ships the generalist agent.
+ *
+ * Returns:
+ *   The stops, in order.
  */
-export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
+export function setupStops(
+  billing: IntakeAnswers["billing"],
+  local = false,
+  agent = isGeneralistAgentEnabled(),
+): readonly SetupStop[] {
   return SETUP_STOPS.filter(
-    (s) => !(local && s.webOnly) && !(!local && s.localOnly) && (!s.byokOnly || billing === "byok"),
-  ).map((s) => (local && s.localBody ? { ...s, body: s.localBody } : s));
+    (s) =>
+      !(local && s.webOnly) &&
+      !(!local && s.localOnly) &&
+      !(!agent && s.agentOnly) &&
+      (!s.byokOnly || billing === "byok"),
+  ).map((s) => {
+    const stop = local && s.localBody ? { ...s, body: s.localBody } : s;
+    return !agent && s.noAgentTitle
+      ? { ...stop, title: s.noAgentTitle, body: s.noAgentBody ?? stop.body }
+      : stop;
+  });
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{

@@ -64,17 +64,32 @@ test("downloads follows Storage before the legal pages in global search", () => 
 });
 
 test("the Mac app search hides Storage only for the Mac's own data, hosted search lists every page", () => {
-  const localIds = searchablePages(true, false).map((page) => page.id);
+  const localIds = searchablePages(true, false, true).map((page) => page.id);
   assert.ok(!localIds.includes("download"));
   assert.ok(!localIds.includes("storage"));
   assert.ok(!localIds.includes("submit"));
   assert.equal(localIds.length, APP_PAGES.length - 3);
-  const webIds = searchablePages(true, true).map((page) => page.id);
+  const webIds = searchablePages(true, true, true).map((page) => page.id);
   assert.ok(!webIds.includes("download"));
   assert.ok(webIds.includes("storage"));
   assert.equal(webIds.length, APP_PAGES.length - 2);
   assert.deepEqual(
-    searchablePages(false, false),
+    searchablePages(false, false, true),
     APP_PAGES.filter((page) => page.id !== "submit"),
   );
+});
+
+test("search finds New optimization only while the agent is off", () => {
+  // Without the agent no chat opens the submit page, so search is a way in.
+  for (const [local, web] of [
+    [false, false],
+    [true, false],
+    [true, true],
+  ] as const) {
+    assert.ok(searchablePages(local, web, false).some((page) => page.id === "submit"));
+    assert.ok(!searchablePages(local, web, true).some((page) => page.id === "submit"));
+  }
+  assert.deepEqual(searchablePages(false, false, false), APP_PAGES);
+  // The sidebar list never shows it: its New chat button opens the page in both states.
+  assert.ok(!APP_PAGES.find((page) => page.id === "submit")!.sidebar);
 });

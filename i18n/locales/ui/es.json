@@ -3644,6 +3644,8 @@
   "experience.setup.notifications.body": "Cada fila es un tipo de aviso y cada columna un lugar por donde te puede llegar. Cambia lo que quieras aquí y continúa.",
   "experience.setup.start.title": "Empieza tu primer chat",
   "experience.setup.start.body": "Cada nueva optimización empieza en un chat. Continúa y abriremos uno para ti.",
+  "experience.setup.start.no_agent_title": "Empieza tu primera optimización",
+  "experience.setup.start.no_agent_body": "Aquí empieza cada nueva optimización. Continúa y abriremos una para ti.",
   "submit.modelpicker.speed_label": "Detalles de velocidad",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Desconocido",

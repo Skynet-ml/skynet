@@ -1483,6 +1483,29 @@ void test("linked mac: a failed hosted read still shows the Mac's own rows and d
   assert.match(document.body.textContent ?? "", /PostgreSQL/);
 });
 
+void test("linked mac: an old preset row offers no connect until the hosted directory loads", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-n",
+      name: "notion",
+      title: "Notion",
+      server_url: "https://mcp.notion.com/mcp",
+    }),
+  ];
+  connections = [];
+  // Without the presets the add would go as a custom "notion", which hosted refuses as reserved.
+  extra = (call) =>
+    call.hosted && call.path === "/mcp/connections/directory"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections/directory"));
+  assert.match(row("old-n").textContent ?? "", /Connect again to sync/);
+  assert.ok(!document.querySelector('[aria-label="Reconnect Notion"]'), "no connect yet");
+  assert.ok(!calls.some((c) => c.method === "POST"), "no add request");
+});
+
 void test("unlinked mac: remote servers ask to sign in; old rows and dataset rows still show", async () => {
   testWindow.__APP_ENV__ = { localMode: true };
   macConnections = [
