@@ -9,10 +9,9 @@
 
 /**
  * Settings tabs the Mac app never shows. Security acts on the local user's
- * sign-in, which is a placeholder, even after a link. Model keys belong to the
- * web account: the Mac runs only on its signed-in CLIs.
+ * sign-in, which is a placeholder, even after a link.
  */
-export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security", "providers"]);
+export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security"]);
 
 /** Settings tabs that need a hosted account: the Mac app shows them once linked. */
 export const LINKED_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["billing"]);

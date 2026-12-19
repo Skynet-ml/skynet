@@ -9,7 +9,6 @@ from typing import Any, cast
 import dspy
 import pytest
 
-from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents import pi_react, repo_browser, workspace_tools
 from core.service_gateway.agents.attachment_sandbox import REPO_CHECKOUT_PROMPT
@@ -29,7 +28,6 @@ def _offline_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     """
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
     monkeypatch.setattr(workspace_tools.repo_hosts, "resolve_commit", lambda *_args: "a" * 40)
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
 
 
 @pytest.mark.parametrize(

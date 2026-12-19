@@ -26,6 +26,21 @@ function supportedCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
   return { ...catalog, models: catalog.models.filter(supportsEffortSlider) };
 }
 
+/**
+ * The supported catalog without the Mac's custom-endpoint rows. Their ids
+ * name their key (`<provider>::<model>`), and only the chat menu runs them;
+ * a run refuses them, so the run picker must not offer them.
+ */
+function supportedByokCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
+  const supported = supportedCatalog(catalog);
+  return {
+    ...supported,
+    models: supported.models.filter(
+      (m) => !m.byok_provider || !m.value.startsWith(`${m.byok_provider}::`),
+    ),
+  };
+}
+
 // Stale-while-revalidate: serve whatever the last load stored — no TTL. An
 // expired cache used to leave the model menu empty for the seconds the
 // LiteLLM round-trip takes; a slightly stale list beats a blank one, and the
@@ -131,8 +146,8 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
     try {
       const data: unknown = await getByokModels();
       if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
-      _byokCache = supportedCatalog(data);
-      return supportedCatalog(data);
+      _byokCache = supportedByokCatalog(data);
+      return supportedByokCatalog(data);
     } catch {
       // Reset so a transient failure can retry on the next BYOK switch.
       _byokReady = null;
@@ -142,10 +157,21 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
   return _byokReady;
 }
 
+const _byokListeners = new Set<() => void>();
+
+/** Call `listener` after each provider connection change; returns the unsubscribe. */
+export function onByokModelCatalogChange(listener: () => void): () => void {
+  _byokListeners.add(listener);
+  return () => {
+    _byokListeners.delete(listener);
+  };
+}
+
 /** Drop the account-scoped BYOK catalog after a provider connection changes. */
 export function invalidateByokModelCatalog(): void {
   _byokCache = null;
   _byokReady = null;
+  for (const listener of [..._byokListeners]) listener();
 }
 
 /** Synchronously inspect the cached BYOK catalog (null before its first fetch resolves). */

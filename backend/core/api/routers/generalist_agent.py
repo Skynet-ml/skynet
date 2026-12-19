@@ -39,7 +39,6 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
-from ...billing.byok_vault import refuse_managed_under_byok_only
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github
@@ -562,13 +561,10 @@ def _next_prompt_lm(job_store, username: str, model: str | None) -> tuple[Any | 
         ``(lm, token_source)``; ``lm`` is ``None`` when no model can run it.
 
     Raises:
-        DomainError: When the Mac app's pick cannot be routed, or the hosted
-            model needs the managed key and the account turned on BYOK only.
+        DomainError: When the Mac app's pick cannot be routed.
     """
     if not settings.local_mode:
         picked = hosted_suggest_model()
-        # The hosted suggestion model runs only on the managed key (SKY-960).
-        refuse_managed_under_byok_only(getattr(job_store, "engine", None), username, [picked] if picked else [])
         lm = build_hosted_suggest_lm(picked, _SUGGEST_TIMEOUT_SECONDS) if picked else None
         return lm, TOKEN_SOURCE_MANAGED
     if is_host_cli_model(model):
@@ -2461,8 +2457,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             The routed model config, with effort and the speed tier applied.
 
         Raises:
-            DomainError: When the turn needs the managed route and the account
-                turned on BYOK only, or a host CLI pick comes outside the Mac app.
+            DomainError: When a host CLI pick comes outside the Mac app.
         """
         if is_host_cli_model(model):
             # The user's own CLI runs the turn (SKY-1286); only the Mac app has one.
@@ -2478,11 +2473,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await asyncio.to_thread(
             route_local_byok_model, picked, job_store=job_store, username=username
         ) or await asyncio.to_thread(route_agent_model, picked)
-        if model_config.token_source in (None, TOKEN_SOURCE_MANAGED):
-            # A hosted turn has no route through the user's own key, so BYOK only refuses it (SKY-960).
-            await asyncio.to_thread(
-                refuse_managed_under_byok_only, getattr(job_store, "engine", None), username, [model_config.name]
-            )
         effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})

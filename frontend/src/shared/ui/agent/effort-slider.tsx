@@ -320,12 +320,22 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                   if (level !== resetTo) onChange(resetTo);
                 }}
                 className={cn(
-                  "flex size-6 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors",
-                  "hover:bg-accent/60 hover:text-foreground aria-disabled:opacity-40",
+                  "group/reset flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground",
+                  "transition-[background-color,color,transform] duration-150 motion-reduce:transition-none",
+                  "hover:bg-accent hover:text-foreground active:scale-90",
+                  // At the default there is nothing to reset, so the button stays still.
+                  "aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground aria-disabled:active:scale-100",
                   "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
                 )}
               >
-                <ArrowCounterClockwise aria-hidden className="size-4" />
+                <ArrowCounterClockwise
+                  aria-hidden
+                  className={cn(
+                    "size-4 transition-transform duration-300 ease-out motion-reduce:transition-none",
+                    // The arrow turns back on hover, so the button shows what it does.
+                    "group-hover/reset:-rotate-[60deg] group-aria-disabled/reset:rotate-0",
+                  )}
+                />
               </button>
             </TooltipButton>
           )}

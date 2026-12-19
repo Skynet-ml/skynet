@@ -22,9 +22,12 @@ const {
   CLI_MODEL_DEFAULT,
   cliModelOptions,
   cliModelProposer,
+  customEndpointCatalog,
+  customFallbackModel,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
+  menuListable,
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
@@ -42,6 +45,7 @@ const {
   subscriptionProposer,
   webAgentModel,
   webMenuModels,
+  withCustomEndpointRows,
 } = await import("./local-models.ts");
 const {
   SUBSCRIPTION_CLIS,
@@ -49,6 +53,7 @@ const {
   subscriptionFromPick,
   subscriptionPick,
 } = await import("../../../shared/lib/cli-providers.ts");
+const { supportsEffortSlider } = await import("../../../shared/lib/model-efforts.ts");
 
 test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", false), null);
@@ -163,14 +168,11 @@ test("the local English texts name no fee and no Skynet charge", () => {
     "usage_tab.subscription_api_rates_note_local",
     "usage_tab.api_rate",
     "tooltip.usage_tab.api_rate",
-    "settings.keys.description_local",
   ]) {
     assert.ok(en[key], key);
     assert.doesNotMatch(en[key], /platform fee|term\.appName|Skynet/, key);
   }
 });
-
-type Catalog = NonNullable<Parameters<typeof webMenuModels>[0]>;
 
 type Catalog = NonNullable<Parameters<typeof webMenuModels>[0]>;
 type CatalogRow = Catalog[number];
@@ -622,4 +624,91 @@ test("the picker lists a registry agent and names a CLI by the backend's label",
   );
   assert.equal(otherSidePick("acp:goose/default", "local"), false);
   assert.equal(otherSidePick("acp:goose/default", "web"), true);
+});
+
+test("the Local menu adds the Mac's custom-endpoint models next to its OpenRouter key rows", () => {
+  // The backend keys a custom endpoint's row id with its provider.
+  const silk = "silk::openai/silk-large";
+  const plainSilk = { reasoning_efforts: [], supports_thinking: false };
+  const catalog = {
+    providers: [
+      { slug: "silk", label: "Silk", default_base_url: "https://api.silk.example/v1", has_env_key: true },
+      { slug: "openai", label: "OpenAI", has_env_key: true },
+      { slug: "azure", label: "Azure", default_base_url: "https://x.example", data_center: "eu", has_env_key: true },
+    ],
+    models: [
+      keyRow(silk, { provider: "silk", byok_provider: "silk", ...plainSilk }),
+      keyRow("silk::openai/silk-gone", { provider: "silk", byok_provider: "silk", available: false, ...plainSilk }),
+      keyRow("openai/gpt-5", { provider: "openai", byok_provider: "openai" }),
+      keyRow("azure/gpt-5", { provider: "azure", byok_provider: "azure" }),
+    ],
+  } as Parameters<typeof customEndpointCatalog>[0];
+  const custom = customEndpointCatalog(catalog);
+  assert.deepEqual(values(custom), [silk]);
+  assert.equal(customEndpointCatalog(null).length, 0);
+  // A direct Anthropic key and an OpenRouter key also have a base URL and no
+  // data center, but their plain ids are not custom rows.
+  const builtIn = customEndpointCatalog({
+    providers: [
+      { slug: "anthropic", label: "Anthropic", default_base_url: "https://api.anthropic.com", has_env_key: true },
+      { slug: "openrouter", label: "OpenRouter", default_base_url: "https://openrouter.ai/api/v1", has_env_key: true },
+    ],
+    models: [
+      keyRow("anthropic/claude-sonnet-4-5", { provider: "anthropic", byok_provider: "anthropic", ...plainSilk }),
+      keyRow("openrouter/lab/plain", { provider: "openrouter", byok_provider: "openrouter", ...plainSilk }),
+    ],
+  } as Parameters<typeof customEndpointCatalog>[0]);
+  assert.deepEqual(builtIn, []);
+  // A model the endpoint did not declare as thinking gets no Thinking and no effort.
+  assert.equal(custom[0].supports_thinking, false);
+  assert.deepEqual(custom[0].reasoning_efforts, []);
+  assert.equal(supportsEffortSlider(custom[0]), false);
+  // A declared thinking model keeps the levels the backend sends.
+  const declared = { provider: "silk", byok_provider: "silk", supports_thinking: true };
+  const thinker = customEndpointCatalog({
+    ...catalog,
+    models: [keyRow(silk, { ...declared, reasoning_efforts: ["low", "medium", "high"] })],
+  });
+  assert.equal(thinker[0].supports_thinking, true);
+  assert.deepEqual(thinker[0].reasoning_efforts, ["low", "medium", "high"]);
+  assert.equal(supportsEffortSlider(thinker[0]), true);
+  // A thinking flag with no levels is not enough: the slider needs the levels.
+  const flagOnly = customEndpointCatalog({
+    ...catalog,
+    models: [keyRow(silk, { ...declared, reasoning_efforts: [] })],
+  });
+  assert.equal(flagOnly[0].supports_thinking, false);
+
+  // Only the rows the custom catalog made skip the effort rule.
+  assert.equal(menuListable(custom[0]), true);
+  assert.equal(menuListable(keyRow(silk, plainSilk)), false);
+
+  const menu = webMenuModels([keyRow(SONNET, { featured: true })], null, true);
+  const merged = withCustomEndpointRows(menu, custom);
+  assert.deepEqual(values(merged.models), [SONNET, silk]);
+  assert.deepEqual(values(merged.allModels), [SONNET, silk]);
+  assert.equal(withCustomEndpointRows(menu, []), menu);
+  assert.equal(withCustomEndpointRows(merged, custom).allModels.length, 2);
+
+  // The Local menu holds the custom pick, so it is neither hidden nor stale there.
+  assert.equal(otherSidePick(silk, "local"), true);
+  assert.deepEqual(menuPickState(silk, merged.allModels, "local"), { unlisted: false, stale: false });
+  assert.deepEqual(menuPickState(silk, menu.allModels, "local"), { unlisted: true, stale: false });
+
+  // Custom rows alone do not clear a pick while the other lists still load.
+  const early = withCustomEndpointRows(webMenuModels(null, SONNET, true), custom);
+  assert.deepEqual(values(early.allModels), [silk]);
+  for (const pick of [SONNET, "claude-code/opus"]) {
+    assert.deepEqual(menuPickState(pick, early.allModels, "local"), { unlisted: false, stale: false });
+  }
+  assert.deepEqual(menuPickState("openrouter/x/gone", merged.allModels, "local"), {
+    unlisted: true,
+    stale: true,
+  });
+
+  // With only custom rows, a request sends the row the chip names, and never swaps a kept pick.
+  assert.equal(customFallbackModel(null, custom), early.models[0]?.value);
+  assert.equal(customFallbackModel("silk::openai/silk-old", custom), silk);
+  assert.equal(customFallbackModel(SONNET, custom), null);
+  assert.equal(customFallbackModel(null, null), null);
 });

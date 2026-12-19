@@ -174,6 +174,14 @@ class DiscoverModelsResponse(BaseModel):
     error: str | None = None
     truncated: bool = False
     total: int | None = None
+    reasoning_models: list[str] = []
+
+
+# OpenRouter-style listings name the request parameters each model takes. The
+# effort slider sends a top-level ``reasoning_effort``, which LiteLLM's
+# ``openai/`` route passes through unchanged. A listing that names only the
+# ``reasoning`` object may refuse that field, so only this name counts.
+_REASONING_PARAMETERS = frozenset({"reasoning_effort"})
 
 
 def discover_models_at_endpoint(
@@ -191,7 +199,8 @@ def discover_models_at_endpoint(
             every id so a user-facing catalog is not silently clipped.
 
     Returns:
-        Discovered model ids, or a bounded error response.
+        Discovered model ids, or a bounded error response. ``reasoning_models``
+        holds the ids whose listing declares ``reasoning_effort``.
     """
     base = base_url.rstrip("/")
     _, pinned_ip, validation_error = _validate_discover_url(base)
@@ -217,11 +226,17 @@ def discover_models_at_endpoint(
                 last_error = "Unexpected response shape"
                 continue
             ids: list[str] = []
+            reasoning: set[str] = set()
             for item in raw:
                 if isinstance(item, dict):
                     val = item.get("id") or item.get("name")
                     if isinstance(val, str) and val:
                         ids.append(val)
+                        params = item.get("supported_parameters")
+                        if isinstance(params, list) and _REASONING_PARAMETERS.intersection(
+                            p for p in params if isinstance(p, str)
+                        ):
+                            reasoning.add(val)
                 elif isinstance(item, str):
                     ids.append(item)
             sorted_ids = sorted(set(ids))
@@ -231,6 +246,7 @@ def discover_models_at_endpoint(
                 base_url=base,
                 truncated=truncated,
                 total=total,
+                reasoning_models=sorted(reasoning.intersection(clipped)),
             )
         except urllib.error.HTTPError as exc:
             last_error = f"HTTP {exc.code}"

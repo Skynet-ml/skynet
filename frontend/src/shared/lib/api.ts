@@ -1440,44 +1440,30 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
 }
 
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
-export type ByokKeyMode = "prefer" | "required" | "byok_only" | "exclusive";
+export type ByokKeyMode = "prefer" | "required" | "exclusive";
 
-/** One stored key's routing. `allowed_models: null` means the key serves every model. */
+/** One stored key's routing. */
 export interface ByokKeyRouting {
   id: string;
   mode: ByokKeyMode;
-  is_fallback: boolean;
-  allowed_models: string[] | null;
 }
 
-/** The account's BYOK only switch and the routing of each stored key. */
+/** The routing of each stored key. */
 export interface ByokRouting {
-  byok_only: boolean;
   keys: ByokKeyRouting[];
 }
 
 /** A change to one key's routing; a field that is not sent stays as it is. */
 export interface ByokKeyRoutingChanges {
   mode?: ByokKeyMode;
-  is_fallback?: boolean;
-  /** `null` lets the key serve every model again. */
-  allowed_models?: string[] | null;
 }
 
-/** Read the caller's BYOK only switch and the routing of each key. */
+/** Read the routing of each of the caller's keys. */
 export function getByokRouting() {
   return request<ByokRouting>("/account/byok-routing");
 }
 
-/** Turn the caller's BYOK only switch on or off. */
-export function updateByokOnly(byokOnly: boolean) {
-  return request<ByokRouting>("/account/byok-routing", {
-    method: "PUT",
-    body: JSON.stringify({ byok_only: byokOnly }),
-  });
-}
-
-/** Change one key's mode, fallback flag or allowed models. */
+/** Change one key's routing mode. */
 export function updateByokKeyRouting(id: string, changes: ByokKeyRoutingChanges) {
   return request<ByokKeyRouting>(`/billing/byok/keys/${encodeURIComponent(id)}/routing`, {
     method: "PATCH",
@@ -1886,14 +1872,6 @@ export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges)
   return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(body),
-  });
-}
-
-/** Put the caller's BYOK keys in a new order; returns the keys in that order. */
-export function reorderProviderKeys(ids: string[]) {
-  return request<ProviderKeysResponse>("/billing/byok/keys/reorder", {
-    method: "POST",
-    body: JSON.stringify({ ids }),
   });
 }
 

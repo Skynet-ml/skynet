@@ -1,6 +1,6 @@
 /** Answered ask_user questions: each question, then its answer with a check. */
 
-import { PencilSimple } from "@/shared/ui/icons";
+import { Check, PencilSimple } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
@@ -60,20 +60,7 @@ export function AnsweredQuestion({
                   {question}
                 </dt>
                 <dd className="mt-2 flex items-start gap-2.5 text-sm font-medium leading-snug text-foreground">
-                  {/* The Feather check, shared with the Mac app's startup timeline. */}
-                  <svg
-                    viewBox="0 0 24 24"
-                    aria-hidden
-                    className="size-5 shrink-0 fill-none stroke-current text-primary"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path
-                      d="M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3"
-                      strokeWidth={2.65}
-                    />
-                    <path d="M14.8 17.8Q17 14.1 20.4 12" strokeWidth={2} opacity={0.72} />
-                  </svg>
+                  <Check aria-hidden className="size-5 shrink-0 text-primary" />
                   <span dir="auto" className="min-w-0 text-pretty">
                     {answer}
                   </span>

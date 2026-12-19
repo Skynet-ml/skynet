@@ -1,10 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  allowedModelsPlaceholderKey,
-  joinInFlight,
-  parseAllowedModels,
-  runKeysByProvider, swapWithNeighbour } from "./byok.ts";
+import { byokReturnPending, joinInFlight, runKeysByProvider } from "./byok.ts";
 
 function deferred(): { promise: Promise<void>; resolve: () => void; reject: (e: Error) => void } {
   let resolve!: () => void;
@@ -85,61 +81,18 @@ void test("runKeysByProvider: a provider with only disabled keys has no run key"
   assert.deepEqual(runKeysByProvider([key("a", "openai", true)]), []);
 });
 
-void test("swapWithNeighbour: swaps only with the same provider's next key", () => {
-  const keys = [key("a", "openai"), key("x", "anthropic"), key("b", "openai")];
-  assert.deepEqual(swapWithNeighbour(keys, "a", 1), ["b", "x", "a"]);
-  assert.deepEqual(swapWithNeighbour(keys, "b", -1), ["b", "x", "a"]);
-});
-
-void test("swapWithNeighbour: no neighbour or unknown id gives null", () => {
-  const keys = [key("a", "openai"), key("x", "anthropic")];
-  assert.equal(swapWithNeighbour(keys, "a", -1), null);
-  assert.equal(swapWithNeighbour(keys, "a", 1), null);
-  assert.equal(swapWithNeighbour(keys, "nope", 1), null);
-});
-
-void test("parseAllowedModels: an empty field means every model", () => {
-  assert.equal(parseAllowedModels(""), null);
-  assert.equal(parseAllowedModels(" ,\n , "), null);
-});
-
-void test("parseAllowedModels: trims spaces and splits on commas and new lines", () => {
-  assert.deepEqual(parseAllowedModels("  openai/gpt-5 ,\n anthropic/claude  "), ["openai/gpt-5", "anthropic/claude"]);
-});
-
-void test("parseAllowedModels: strips \"/\" at both ends, as the server does", () => {
-  assert.deepEqual(parseAllowedModels("/openai/gpt-5/, //x//"), ["openai/gpt-5", "x"]);
-});
-
-void test("parseAllowedModels: refuses an id that is only \"/\"", () => {
-  assert.equal(parseAllowedModels("/"), undefined);
-  assert.equal(parseAllowedModels("openai/gpt-5, //"), undefined);
-});
-
-void test("parseAllowedModels: removes repeats after cleaning", () => {
-  assert.deepEqual(parseAllowedModels("openai/gpt-5, /openai/gpt-5/, openai/gpt-5 "), ["openai/gpt-5"]);
-});
-
-void test("parseAllowedModels: counts the 100 cap after the dedupe", () => {
-  const hundred = Array.from({ length: 100 }, (_, i) => `m/${i}`);
-  assert.equal(parseAllowedModels([...hundred, "/m/0/", "m/1"].join(","))?.length, 100);
-  assert.equal(parseAllowedModels([...hundred, "m/100"].join(",")), undefined);
-});
-
-void test("parseAllowedModels: limits each id to 255 code points", () => {
-  const emoji = "\u{1F600}";
-  assert.deepEqual(parseAllowedModels(emoji.repeat(255)), [emoji.repeat(255)]);
-  assert.equal(parseAllowedModels(emoji.repeat(256)), undefined);
-  assert.equal(parseAllowedModels("a".repeat(256)), undefined);
-});
-
-void test("parseAllowedModels: checks the length before it strips \"/\", as the server does", () => {
-  assert.deepEqual(parseAllowedModels(` /${"a".repeat(254)} `), ["a".repeat(254)]);
-  assert.equal(parseAllowedModels(`/${"a".repeat(255)}`), undefined);
-  assert.equal(parseAllowedModels(`${"a".repeat(255)}/`), undefined);
-});
-
-void test("allowedModelsPlaceholderKey: an OpenRouter key shows the openrouter/ example", () => {
-  assert.equal(allowedModelsPlaceholderKey("openrouter"), "settings.keys.allowed_models_placeholder_openrouter");
-  assert.equal(allowedModelsPlaceholderKey("openai"), "settings.keys.allowed_models_placeholder");
+void test("byokReturnPending: an OpenRouter return fragment or a byok_error param opens the BYOK tab", () => {
+  assert.equal(
+    byokReturnPending("?settings=providers", "#oauth_flow=openrouter&oauth_state=s&oauth_code=c"),
+    true,
+  );
+  assert.equal(
+    byokReturnPending("?settings=providers&byok_error=billing.byok_key_rejected", ""),
+    true,
+  );
+  assert.equal(byokReturnPending("?settings=providers", ""), false);
+  assert.equal(
+    byokReturnPending("", "#oauth_flow=connector-github&oauth_state=s&oauth_code=c"),
+    false,
+  );
 });

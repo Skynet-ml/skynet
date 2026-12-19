@@ -87,17 +87,6 @@ CONNECTORS: Mapping[str, Connector] = {
             price_source="https://developers.google.com/maps/ai/grounding-lite",
         ),
         Connector(
-            name="web_search",
-            url="https://mcp.firecrawl.dev/v2/mcp",
-            key_setting="firecrawl_api_key",
-            # Pay-as-you-go credits cost up to $0.005: a search uses 2 credits, a scrape 1.
-            tools={
-                "firecrawl_search": Decimal("0.01"),
-                "firecrawl_scrape": Decimal("0.005"),
-            },
-            price_source="https://www.firecrawl.dev/pricing",
-        ),
-        Connector(
             name="browser",
             url="https://mcp.browserbase.com/mcp",
             key_setting="browserbase_api_key",

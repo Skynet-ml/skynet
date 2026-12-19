@@ -20,7 +20,6 @@ from fastapi import FastAPI
 from fastmcp import Client, FastMCP
 from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
 from mcp.types import CallToolResult, TextContent
-from pydantic import SecretStr
 from sqlalchemy import create_engine, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -37,7 +36,7 @@ from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_r
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
 from core.local.picked_folders import is_picked
-from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react, web_tools
+from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.cli_turn import TurnInterruptedError
@@ -971,7 +970,6 @@ async def test_screen_turn_prompt_carries_the_complete_rule(
         state: The turn-start wizard snapshot.
         has_rule: Whether the system prompt must carry the rule.
     """
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
@@ -2469,7 +2467,6 @@ async def test_auto_mode_still_reviews_a_setup_write_outside_a_screen_chat() -> 
 
 async def test_a_screen_chat_gates_its_setup_tools_by_the_trust_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """A screen chat's setup tools get the default trust-mode rule, not a screen-only rule that never asks."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     rules: dict[str, Any] = {}
     real_wrap = generalist_module._wrap_tool_with_approval
 
@@ -2527,7 +2524,6 @@ async def test_a_cli_turn_the_user_cancelled_ends_with_no_error(
         monkeypatch: Replaces the MCP session and the CLI turn.
         tmp_path: The CLI turn's folder.
     """
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
@@ -2584,7 +2580,6 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
         message: The user's message.
         takes_notices: Whether the turn takes the notices.
     """
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     taken: list[object] = []
     sent: list[str] = []
 
@@ -3555,8 +3550,6 @@ async def test_turn_replays_history_natively_and_streams_the_submit(monkeypatch:
     Also covers the native-tool-call gap the CLI bridge used to close: a
     ``null`` optional never reaches the gated tool.
     """
-    # The local .env may carry a Firecrawl key; the tool list below is the MCP roster alone.
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     tool, seen = _make_recording_tool("list_models_for_agent")
     seen["untouched"] = True
 
@@ -3655,7 +3648,6 @@ class _ThinkingOnlyLM(_ScriptedLM):
 @pytest.mark.asyncio
 async def test_attached_images_reach_the_model_in_the_new_user_message(monkeypatch: pytest.MonkeyPatch) -> None:
     """An image attached to a turn reaches the model as part of the new user message."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     png = (
         "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk"
         "YPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
@@ -3697,7 +3689,6 @@ async def test_attached_images_reach_the_model_in_the_new_user_message(monkeypat
 @pytest.mark.asyncio
 async def test_turn_that_never_answers_raises_instead_of_an_empty_reply(monkeypatch: pytest.MonkeyPatch) -> None:
     """A model that only thinks fails the turn, so the chat shows an error rather than a blank message."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
@@ -3725,61 +3716,6 @@ async def test_turn_that_never_answers_raises_instead_of_an_empty_reply(monkeypa
             reply_language="English",
         )
     assert lm.requests
-
-
-@pytest.mark.asyncio
-async def test_turn_offers_web_tools_when_firecrawl_is_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With a Firecrawl key the turn lists the web tools and runs them through the gated wrapper."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", SecretStr("fc-test"))
-    posted: list[tuple[str, dict]] = []
-
-    async def fake_post(path: str, body: dict) -> dict:
-        """Record the Firecrawl call and return one search hit.
-
-        Args:
-            path: Firecrawl endpoint path.
-            body: Request body.
-
-        Returns:
-            A Firecrawl ``data`` payload.
-        """
-        posted.append((path, body))
-        return {"web": [{"url": "https://a.example", "title": "A"}]}
-
-    @asynccontextmanager
-    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncIterator[_FakeSession]:
-        """Yield an empty fake session in place of a Streamable-HTTP client.
-
-        Args:
-            mcp_url: Ignored.
-            auth_header: Ignored.
-        """
-        yield _FakeSession([])
-
-    monkeypatch.setattr(web_tools, "_firecrawl_post", fake_post)
-    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
-    lm = _ScriptedLM([("web_search", {"query": "dspy gepa"}), ("submit", {"assistant_message": "found it"})])
-    events: list[dict] = []
-
-    reply = await generalist_module._drive_generalist_agent(
-        mcp_url="http://unused/mcp/",
-        wizard_state=WizardState(),
-        chat_history=[],
-        user_message="look up gepa",
-        trust_mode="supervised",
-        registry=ApprovalRegistry(),
-        emit=events.append,
-        lm=lm,
-        reply_language="English",
-    )
-
-    assert reply == "found it"
-    assert events[0]["data"]["allowed_tools"] == sorted(
-        {*web_tools.WEB_TOOLS, "ask_user", "request_secret", "search_docs", "share_plan"}
-    )
-    assert posted == [("/search", {"query": "dspy gepa", "limit": 5})]
-    ends = [e["data"] for e in events if e["event"] == "tool_end"]
-    assert [(e["tool"], e["status"]) for e in ends] == [("web_search", "ok")]
 
 
 @pytest.mark.asyncio
@@ -3830,7 +3766,6 @@ async def test_turn_answers_from_the_docs_tool(monkeypatch: pytest.MonkeyPatch, 
 @pytest.mark.asyncio
 async def test_stored_chat_turn_offers_send_feedback_and_stores_one_report(monkeypatch: pytest.MonkeyPatch) -> None:
     """A stored chat's turn on Pi lists ``send_feedback``, and the call stores one report for the turn (SKY-580)."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -3885,7 +3820,6 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
 ) -> None:
     """A Mac plain chat runs exec_command in the picked folder after an Ask-mode card, and streams its output."""
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     monkeypatch.setenv("SHELL", "/bin/sh")
     (tmp_path / "marker.txt").write_text("here")
     monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
@@ -3956,7 +3890,6 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     monkeypatch.setattr(generalist_module, "SCRATCH_SHELL_ENABLED", scratch_shell)
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -4014,7 +3947,6 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
 ) -> None:
     """A Mac chat that has a folder gets use_folder for a new folder, but no folder picker."""
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     monkeypatch.setattr(generalist_module, "host_runner", lambda _conv, path: HostCommandRunner(Path(path)))
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
@@ -4063,7 +3995,6 @@ async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
     project.mkdir()
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(state_dir))
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -4144,7 +4075,6 @@ def _linked_chat(monkeypatch: pytest.MonkeyPatch, imported: list[str] | None = N
     Returns:
         The stored chat's target, which carries the engine and the user.
     """
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     with Session(engine) as session:
@@ -5649,7 +5579,6 @@ async def _artifact_turn(
     Returns:
         The LM, the arguments the create tool got, and the emitted events.
     """
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     create, seen = _artifact_tool("create_artifact", {"conversation_id", "kind", "title", "content", "message_id"})
