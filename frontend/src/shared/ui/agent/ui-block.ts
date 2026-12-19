@@ -111,9 +111,17 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
   const flush = () => {
     // Models indent their markup. As in JSX, whitespace that holds a line break at either end
     // drops, and each line keeps no indent; the text draws with pre-wrap.
+    // Scan the edges by hand: a trailing-whitespace regex retries at each start, which is
+    // quadratic on long whitespace runs in model output.
+    let start = 0;
+    while (start < text.length && /\s/.test(text.charAt(start))) start++;
+    let end = text.length;
+    while (end > start && /\s/.test(text.charAt(end - 1))) end--;
     const kept = text
-      .replace(/^\s*\n\s*/, "")
-      .replace(/\s*\n\s*$/, "")
+      .slice(
+        text.slice(0, start).includes("\n") ? start : 0,
+        text.slice(end).includes("\n") ? end : text.length,
+      )
       .replace(/\n[ \t]+/g, "\n");
     if (kept.trim()) stack[stack.length - 1]?.children.push({ kind: "text", text: decode(kept) });
     text = "";
