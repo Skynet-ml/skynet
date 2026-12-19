@@ -117,7 +117,6 @@ export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
   "claude-code": "Claude Code",
   "codex-cli": "Codex",
   antigravity: "Antigravity",
-  "gemini-cli": "Gemini CLI",
   kiro: "Kiro",
   copilot: "GitHub Copilot",
   opencode: "OpenCode",

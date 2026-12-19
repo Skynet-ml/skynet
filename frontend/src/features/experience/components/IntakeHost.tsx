@@ -11,6 +11,7 @@ import {
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
+import { ProviderSetupList } from "@/features/local-runtime";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -529,6 +530,7 @@ function IntakeSurface() {
         );
       }
       default:
+        if (stop.id === "agents") return <ProviderSetupList />;
         return stop.id === "subscriptions" ? <SubscriptionsStop /> : null;
     }
   };

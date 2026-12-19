@@ -49,7 +49,14 @@ function brand({
 }): Brand {
   // A black brand colour would vanish on the dark theme, so the flat mark follows the text colour.
   const markColor = hex === "#000000" ? "currentColor" : hex;
-  const glyphColor = luminance(hex) < LUMINANCE_THRESHOLD ? "#fff" : "#000";
+  const themed = hex === "#000000";
+  // A black tile melts into the dark theme, so it takes the theme's muted color
+  // and its glyph takes the text color, like the black and white provider tiles.
+  const glyphColor = themed
+    ? "currentColor"
+    : luminance(hex) < LUMINANCE_THRESHOLD
+      ? "#fff"
+      : "#000";
   const Glyph = ({ size, color }: { size: number; color: string }) => (
     <svg
       width={size}
@@ -67,12 +74,12 @@ function brand({
   const Avatar = ({ size }: BrandMarkProps) => (
     <span
       dir="ltr"
-      className={
-        hex === "#000000"
-          ? "inline-flex shrink-0 items-center justify-center rounded-full dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]"
-          : "inline-flex shrink-0 items-center justify-center rounded-full"
+      className="inline-flex shrink-0 items-center justify-center rounded-full"
+      style={
+        themed
+          ? { width: size, height: size, background: "var(--muted)", color: "var(--foreground)" }
+          : { width: size, height: size, background: hex }
       }
-      style={{ width: size, height: size, background: hex }}
     >
       <Glyph size={Math.round(size * AVATAR_ICON_MULTIPLE)} color={glyphColor} />
     </span>
@@ -127,7 +134,10 @@ function colorBrand({
   title: string;
   viewBox: string;
   paths: ReadonlyArray<readonly [d: string, fill: string]>;
-  /** The avatar disc's colour, for a logo whose own background is part of the mark. */
+  /**
+   * The avatar disc's colour, for a logo whose own background is part of the mark.
+   * A neutral logo uses ``var(--muted)`` here and ``currentColor`` paths, so it follows the theme.
+   */
   disc?: string;
 }): Brand {
   const Mark = ({ size }: BrandMarkProps) => (
@@ -148,7 +158,7 @@ function colorBrand({
     <span
       dir="ltr"
       className="inline-flex shrink-0 items-center justify-center rounded-full shadow-[inset_0_0_0_1px_rgba(0,0,0,0.08)]"
-      style={{ width: size, height: size, background: disc }}
+      style={{ width: size, height: size, background: disc, color: "var(--foreground)" }}
     >
       <Mark size={Math.round(size * AVATAR_ICON_MULTIPLE)} />
     </span>
@@ -251,27 +261,44 @@ export const GmiCloud = brand({
 export const Reflection = colorBrand({
   title: "Reflection AI",
   viewBox: "14 14 72 72",
+  disc: "var(--muted)",
   paths: [
     [
       "M17 50a15.51 15.51 0 1 0 31.02 0a15.51 15.51 0 1 0-31.02 0ZM21.5 50a11.01 11.01 0 1 1 22.02 0a11.01 11.01 0 1 1-22.02 0ZM51.99 50a15.51 15.51 0 1 0 31.02 0a15.51 15.51 0 1 0-31.02 0Z",
-      "#1a1b1a",
+      "currentColor",
     ],
   ],
 });
 
 /**
  * Thinking Machines Lab's favicon (thinkingmachines.ai/images/apple-touch-icon.png):
- * a dark rounded square in a light-grey frame. The frame is the disc, so the mark
- * does not read as a bare "stop" square on white.
+ * a rounded square in a frame. The frame is the theme disc, so the mark does not
+ * read as a bare "stop" square.
  */
 export const ThinkingMachines = colorBrand({
   title: "Thinking Machines",
   viewBox: "16 16 148 148",
-  disc: "#ebebeb",
+  disc: "var(--muted)",
   paths: [
     [
       "M41 31h98a10 10 0 0 1 10 10v98a10 10 0 0 1-10 10H41a10 10 0 0 1-10-10V41a10 10 0 0 1 10-10Z",
-      "#31373d",
+      "currentColor",
     ],
   ],
+});
+
+/** fx: the mark from T3 Code's fx provider (MIT, T3 Tools Inc.). */
+export const Fx = brand({
+  title: "fx",
+  hex: "#000000",
+  viewBox: "166.241 0 155.861 156",
+  path: "M237.89 0C243.18 0 249.38 1.42 253.03 3.07L255.09 4.01L250.08 18.63L247.68 17.75C244.9 16.72 241.94 15.8 238.49 15.8C234.98 15.8 232.79 16.56 231.08 18.32C229.23 20.23 227.63 23.64 226.23 29.76L226.23 29.76L226.23 29.76L225.14 34.85H241.67L260.43 34.95L260.69 34.95L260.84 35.17L278.85 61.63L296.74 34.95H320.87L291.68 76.74L322.1 119.75H299.33L299.18 119.55L241.14 40.48L239.35 49.4H222.07L205.69 127.21C203.93 135.71 201.19 142.84 196.78 147.87C192.27 153.01 186.2 155.75 178.34 155.75C174.18 155.75 170.75 155.11 167.91 154.11L166.24 153.52V137.18L166.9 137.4L169.53 138.28C172.18 139.16 174.41 139.8 177.14 139.8C178.53 139.8 179.7 139.53 180.73 138.98C181.76 138.43 182.68 137.6 183.52 136.44C185.3 133.99 186.72 130.13 187.9 124.67L203.76 49.4H189.87L191.76 39.44L192.04 39.35L206.82 34.47L208.15 28.64C210.52 18.21 213.77 10.94 218.71 6.32C223.74 1.61 230.13 0 237.89 0ZM273.99 99.08L260.07 120.25H234.54L261 82.02L273.99 99.08Z",
+});
+
+/** Pi: the mark from T3 Code's Pi provider (MIT, T3 Tools Inc.); the inner square winds the other way, so it stays a hole. */
+export const Pi = brand({
+  title: "Pi",
+  hex: "#000000",
+  viewBox: "165.29 165.29 469.43 469.43",
+  path: "M165.29 165.29H517.36V400H400V517.36H282.65V634.72H165.29ZM282.65 282.65V400H400V282.65ZM517.36 400H634.72V634.72H517.36Z",
 });

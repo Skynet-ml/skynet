@@ -64,8 +64,11 @@ _LOCK_DELAY_SECONDS = 0.1
 _LOCK_STALE_SECONDS = 5 * 60.0
 _STOP_GRACE_SECONDS = 3.0
 
+# The start of every registry agent's provider id, so ``acp:goose``; no built-in CLI id has it.
+PROVIDER_ID_PREFIX = "acp:"
+
 # T3 web ``FIRST_CLASS_REGISTRY_AGENT_IDS`` (its first-class drivers), plus the agents that
-# Skynet's dedicated gemini, copilot and kiro providers run. Skynet does not support Cursor.
+# Skynet's dedicated copilot and kiro providers run. Skynet supports neither Cursor nor Gemini CLI.
 HIDDEN_AGENT_IDS = frozenset(
     {
         "codex-acp",
@@ -206,6 +209,21 @@ def _valid_binary_target(value: Any) -> bool:
         and _is_args(value.get("args"))
         and _is_env(value.get("env"))
     )
+
+
+def website(agent: dict[str, Any] | None) -> str | None:
+    """Return an agent's registry ``website`` when it is a safe HTTPS link.
+
+    The UI renders it as a link, and the registry is remote data, so any other value gives ``None``.
+
+    Args:
+        agent: The registry agent, or ``None``.
+
+    Returns:
+        The HTTPS URL, or ``None``.
+    """
+    value = (agent or {}).get("website")
+    return value if _is_https(value) else None
 
 
 def parse_agent(value: Any) -> dict[str, Any] | None:
@@ -653,6 +671,23 @@ class Catalog:
             root = self._version_root(agent) / distribution["target"]
             return segments is not None and root.joinpath(*segments).is_file()
         return self._installed_package(agent, distribution["kind"], distribution["package"]) is not None
+
+    def installed_any_version(self, agent: dict[str, Any]) -> bool:
+        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+
+        A failed package install leaves its folder without a command, so that does not count.
+
+        Args:
+            agent: The agent.
+
+        Returns:
+            Whether any version's install has files.
+        """
+        for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
+            files = root / "bin" if root.name in ("npm", "python") else root
+            if files.is_dir() and any(files.iterdir()):
+                return True
+        return False
 
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
@@ -1324,7 +1359,7 @@ class RegistryProviderFactory:
         """
         self._catalog = catalog
         self._agent_id = agent["id"]
-        self.provider_id = f"acp:{agent['id']}"
+        self.provider_id = f"{PROVIDER_ID_PREFIX}{agent['id']}"
         self.binary = agent["id"]
         self.label = agent["name"].strip()
         self._session_class = type(
@@ -1342,6 +1377,32 @@ class RegistryProviderFactory:
         """
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.runner_available(agent)
+
+    def installed(self) -> bool:
+        """Return whether Skynet already installed this agent's current version.
+
+        Returns:
+            Whether the agent is in the index and its command exists.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return agent is not None and self._catalog.installed(agent)
+
+    def installed_any_version(self) -> bool:
+        """Return whether Skynet installed this agent before, in any version.
+
+        Returns:
+            Whether the agent is in the index and has an install.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return agent is not None and self._catalog.installed_any_version(agent)
+
+    def agent(self) -> dict[str, Any] | None:
+        """Return the agent's registry entry.
+
+        Returns:
+            The entry, or ``None`` when the index no longer has it.
+        """
+        return self._catalog.agent(self._agent_id)
 
     async def list_models(self) -> list[ProviderModel]:
         """Return the installed agent's models; an agent not yet installed offers its default model.
