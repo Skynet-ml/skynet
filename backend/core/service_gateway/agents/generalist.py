@@ -45,6 +45,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -6432,6 +6433,32 @@ def build_turn_lm(model_config: ModelConfig | None) -> Any:
     return build_language_model(override, disable_cache=True)
 
 
+@dataclass
+class TurnContext:
+    """A turn's task and the last ``context_state`` it emitted (SKY-1334).
+
+    A stop closes the chat stream, and the turn reports its context only in its
+    ``finally``, after the router stopped reading events. The router cancels
+    :attr:`task` and reads :attr:`state` here, so the stored reply keeps it.
+    """
+
+    task: asyncio.Task[str] | None = None
+    state: dict[str, Any] | None = None
+
+
+def _keep_context_state(turn_context: TurnContext, emit: Callable[[dict], None], ev: dict) -> None:
+    """Keep a ``context_state`` event's data in ``turn_context``, then emit the event.
+
+    Args:
+        turn_context: The turn's holder.
+        emit: The turn's emitter.
+        ev: The event.
+    """
+    if ev.get("event") == "context_state" and isinstance(ev.get("data"), dict):
+        turn_context.state = ev["data"]
+    emit(ev)
+
+
 async def run_generalist_agent(
     *,
     wizard_state: WizardState,
@@ -6458,6 +6485,7 @@ async def run_generalist_agent(
     context_window: int | None = None,
     max_output_tokens: int | None = None,
     context_state: dict[str, Any] | None = None,
+    turn_context: TurnContext | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6538,6 +6566,8 @@ async def run_generalist_agent(
         max_output_tokens: The model's output limit, or ``None`` when unknown.
         context_state: The context state the chat stored after its last turn,
             or ``None`` to measure the system prompt and tools again.
+        turn_context: Gets the turn's task and its last ``context_state``, so
+            the router can store it when the stream closes first; or ``None``.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -6565,6 +6595,8 @@ async def run_generalist_agent(
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
     emit: Callable[[dict], None] = partial(_emit_to_queue_threadsafe, loop, out_queue)
+    if turn_context is not None:
+        emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
@@ -6603,6 +6635,8 @@ async def run_generalist_agent(
             context_state=context_state,
         )
     )
+    if turn_context is not None:
+        turn_context.task = drive_task
     try:
         while not drive_task.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())

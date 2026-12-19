@@ -37,7 +37,7 @@ from sqlalchemy.pool import StaticPool
 from ...constants import TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway.agents.feedback import FEEDBACK_NOT_SENT, send_feedback_tool
-from ...service_gateway.agents.generalist import ApprovalRegistry, approval_key
+from ...service_gateway.agents.generalist import ApprovalRegistry, TurnContext, approval_key
 from ...storage.models import (
     AgentConversationModel,
     AgentFeedbackReportModel,
@@ -953,6 +953,76 @@ async def test_persist_on_early_close_after_successful_submit(wrapper_engine: En
     assert rows[0].content == "מגיש"
     assert [c["tool"] for c in (rows[0].tool_calls or [])] == ["submit_job_run_post"]
     assert rows[0].tool_calls[0]["status"] == "done"
+
+
+async def test_a_stopped_turn_stores_its_last_context_state(wrapper_engine: Engine) -> None:
+    """A stop closes the stream before the turn reports its context; the salvaged reply still stores it (SKY-1334).
+
+    The turn emits ``context_state`` only in its ``finally``, as a stopped Pi turn does, so no
+    event reaches the wrapper. The wrapper stops the turn and stores what the turn reported.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded chat.
+    """
+    turn_context = TurnContext()
+    state = {"fingerprint": "f", "system_and_tools": 900, "parts": {"system_prompt": 900}}
+
+    async def turn(started: asyncio.Event) -> str:
+        """Wait until the stop, then report the context as the turn's ``finally`` does.
+
+        Args:
+            started: Set once the turn runs.
+
+        Returns:
+            Nothing; the wait never ends.
+        """
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            turn_context.state = state
+        return ""
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Start the turn, send its first text, then wait for more.
+
+        Yields:
+            One ``message_patch``.
+        """
+        started = asyncio.Event()
+        turn_context.task = asyncio.create_task(turn(started))
+        await started.wait()
+        yield {"event": "message_patch", "data": {"chunk": "Working"}}
+        await asyncio.Event().wait()
+
+    async def stopped_context() -> dict[str, Any] | None:
+        """Stop the turn and add the router's sent state.
+
+        Returns:
+            The state the reply stores.
+        """
+        reported = await agent_mod._stop_for_context(turn_context)
+        return {**reported, "turn_model": "openai/test"} if reported else None
+
+    # The wrapper is an async generator; its declared type has no ``aclose``.
+    wrapped: Any = agent_mod._wrap_with_persistence(
+        source(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        stopped_context=stopped_context,
+    )
+    async for event in wrapped:
+        if event.get("event") == "message_patch":
+            break
+    await wrapped.aclose()
+
+    rows = _assistant_rows(wrapper_engine)
+    assert [row.content for row in rows] == ["Working"]
+    assert (rows[0].router_metadata or {}).get("context") == {**state, "turn_model": "openai/test"}
+    assert turn_context.task is not None
+    assert turn_context.task.cancelled()
 
 
 async def test_persist_on_done_writes_exactly_once(wrapper_engine: Engine) -> None:

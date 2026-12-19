@@ -7,6 +7,7 @@ import json
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1086,8 +1087,8 @@ async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkey
 async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatch: pytest.MonkeyPatch) -> None:
     """A Pi turn cancelled after a model call emits that call's ``context_usage`` and ``context_state``.
 
-    A stop closes the chat stream, so the router does not read these events and the stopped
-    reply is stored without its context state; the next turn measures again.
+    A stop closes the chat stream, so the router does not read these events; it reads the
+    kept ``context_state`` from the turn's :class:`~generalist.TurnContext` instead.
 
     Args:
         monkeypatch: Fakes the MCP session and the Pi turn.
@@ -1129,6 +1130,7 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
         return ""
 
     events: list[dict[str, Any]] = []
+    turn_context = generalist.TurnContext()
     monkeypatch.setattr(generalist, "_mcp_session", session)
     monkeypatch.setattr(generalist, "run_react_turn_on_pi", hanging_turn)
     task = asyncio.create_task(
@@ -1139,7 +1141,7 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
             user_message="go",
             trust_mode="full_access",
             registry=ApprovalRegistry(),
-            emit=events.append,
+            emit=partial(generalist._keep_context_state, turn_context, events.append),
             lm=_ScriptedLM([""]),
             reply_language="English",
             context_window=100_000,
@@ -1154,3 +1156,4 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
     assert names[-2:] == ["context_usage", "context_state"]
     assert events[-2]["data"]["used_tokens"] == 1_200
     assert events[-2]["data"]["context_window"] == 100_000
+    assert turn_context.state == events[-1]["data"]

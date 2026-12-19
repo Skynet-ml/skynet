@@ -78,6 +78,7 @@ from ...service_gateway.agents.generalist import (
     CHAT_RULES_MAX_TOOLS,
     ThinkingTrail,
     TrustMode,
+    TurnContext,
     WizardState,
     _repo_checkout,
     approval_key,
@@ -158,6 +159,9 @@ _BYOK_ENTRY_TTL_SECONDS = 60.0
 _byok_entry_cache: dict[tuple[str, str], tuple[float, Any]] = {}
 # Turns read the cache in worker threads.
 _byok_entry_lock = threading.Lock()
+# How long a closed stream waits for its stopped turn's context report. A Pi turn reports in its
+# ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
+_STOPPED_REPORT_SECONDS = 5.0
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -1595,6 +1599,7 @@ async def _wrap_with_persistence(
     claim_overlaps: bool = False,
     on_start: Callable[[], None] | None = None,
     proposes_plan: bool = False,
+    stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1631,6 +1636,8 @@ async def _wrap_with_persistence(
             generator's ``finally`` settles the turn's activity.
         proposes_plan: Whether the turn ran in plan mode, so its plan is a
             proposal that the user can run after a reload too.
+        stopped_context: Stops the turn and returns its last context state,
+            for a reply that the stream's close salvages; or ``None``.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1992,6 +1999,13 @@ async def _wrap_with_persistence(
                     if call["status"] == "running":
                         call["status"] = "error"
                         call["endedAt"] = ended_at
+                if context_state is None and stopped_context is not None:
+                    # A stopped turn reports its context after the stream closed; without it the next turn
+                    # measures the system prompt and tools again (SKY-1334).
+                    try:
+                        context_state = await stopped_context()
+                    except Exception:
+                        logger.exception("Could not read the stopped turn's context state")
                 await _do_persist("".join(assistant_buf))
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled
@@ -2483,6 +2497,38 @@ def _add_side_cents(
         meta = row.router_metadata or {}
         row.router_metadata = {**meta, "side_cents": float(meta.get("side_cents") or 0) + cents}
         session.commit()
+
+
+async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
+    """Cancel a turn whose stream closed, and wait a short time for its context report (SKY-1334).
+
+    The closed stream would cancel the turn later anyway; the turn emits its
+    context report in its ``finally``, so the wait lets the report land.
+
+    Args:
+        turn_context: The turn's task and its last context state.
+
+    Returns:
+        The last ``context_state`` the turn emitted, or ``None``.
+    """
+    task = turn_context.task
+    if task is not None and not task.done():
+        task.cancel()
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _STOPPED_REPORT_SECONDS
+        cancelled = False
+        # StreamingResponse cancels an anyio scope on disconnect, and that scope cancels again at every
+        # await, as in ``_finish_in_thread``.
+        with anyio.CancelScope(shield=True):
+            while not task.done() and (left := deadline - loop.time()) > 0:
+                try:
+                    await asyncio.wait({task}, timeout=left)
+                except asyncio.CancelledError:
+                    cancelled = True
+        if cancelled and (current := asyncio.current_task()) is not None:
+            # The salvage still stores the reply: its thread write absorbs this cancel, then raises it.
+            current.cancel()
+    return turn_context.state
 
 
 async def _finish_in_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -3037,6 +3083,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         usage_sink: list = []
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
+        turn_context = TurnContext()
+        sent_state: dict[str, Any] = {}
         steer_ids: dict[str, int] = {}
         # The agent offers its stored-chat tools (scratch files, checkout box, Mac shell and folder, connectors,
         # saved secrets) only with a target, so an editor's turn gets none of them.
@@ -3089,7 +3137,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             Yields:
                 The compaction events, if any, then the agent's events.
             """
-            nonlocal compaction_cents
+            nonlocal compaction_cents, sent_state
             full_history = history_for_agent(req.chat_history)
             summary = req.compaction_summary
             history = full_history
@@ -3224,6 +3272,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 context_window=window,
                 max_output_tokens=max_output,
                 context_state=context_state,
+                turn_context=turn_context,
             ):
                 if event.get("event") == "context_state" and isinstance(event.get("data"), dict):
                     event = {"event": "context_state", "data": {**event["data"], **sent_state}}
@@ -3298,6 +3347,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     event = {**event, "data": {**data, "stats": {**stats, "compaction_cents": compaction_cents}}}
                 yield event
 
+        async def _stopped_context() -> dict[str, Any] | None:
+            """Stop the turn and return its last context state, with the state the router sent.
+
+            Returns:
+                The state the reply stores, or ``None`` when the turn reported none.
+            """
+            state = await _stop_for_context(turn_context)
+            return {**state, **sent_state} if state else None
+
         stream_started = threading.Event()
         metered = stream_with_llm_metering(
             _turn_source(),
@@ -3319,6 +3377,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
             proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
+            stopped_context=_stopped_context,
         )
         if title_task is not None and conversation_id:
             if cli_title:
