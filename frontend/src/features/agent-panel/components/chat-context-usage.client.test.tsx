@@ -120,3 +120,31 @@ void test("an unknown window shows tokens with no percent", async () => {
   assert.equal(container.querySelector("button")?.getAttribute("aria-label"), "Context usage: 84,400 tokens");
   await cleanup();
 });
+
+void test("the popover closes when the report goes away, and does not reopen when a report comes back", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const show = (usage: ContextReport | null) =>
+    React.act(async () =>
+      root.render(
+        <TooltipProvider>
+          <ChatContextUsage usage={usage} />
+        </TooltipProvider>,
+      ),
+    );
+  await show(report());
+  const ring = container.querySelector("button")!;
+  await React.act(async () => {
+    ring.dispatchEvent(new dom.window.MouseEvent("pointerdown", { bubbles: true, button: 0 }));
+    ring.click();
+  });
+  assert.ok(document.querySelector("[data-testid=context-popover]"), "the popover opens");
+  await show(null);
+  assert.equal(document.querySelector("[data-testid=context-popover]"), null);
+  await show(report({ usedTokens: 90_000 }));
+  assert.ok(container.querySelector("button"), "the ring is back");
+  assert.equal(document.querySelector("[data-testid=context-popover]"), null, "the popover stays closed");
+  await React.act(async () => root.unmount());
+  container.remove();
+});

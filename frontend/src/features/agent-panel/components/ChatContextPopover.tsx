@@ -1,10 +1,13 @@
 "use client";
 
+import * as React from "react";
+
 import { formatRelativeTime } from "@/shared/lib/formatters";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import {
+  AFTER_COMPACT_ROW,
   BUFFER_ROW,
   COMPACT_FROM,
   FREE_ROW,
@@ -50,6 +53,7 @@ const ROW_LABELS: Record<string, MessageKey> = {
   memory_files: "agent.context.row.memory_files",
   messages: "agent.context.row.messages",
   [TOTAL_ROW]: "agent.context.row.cli_context",
+  [AFTER_COMPACT_ROW]: "agent.context.row.after_compaction",
   [BUFFER_ROW]: "agent.context.row.autocompact_buffer",
   [FREE_ROW]: "agent.context.row.free_space",
   [OTHER_ROW]: "agent.context.row.other",
@@ -69,17 +73,22 @@ function formats() {
     compact: new Intl.NumberFormat(locale, { notation: "compact", maximumFractionDigits: 1 }),
     // The bar's tooltips and the auto-compact line: two significant digits.
     sig2: new Intl.NumberFormat(locale, { notation: "compact", maximumSignificantDigits: 2 }),
-    share2: new Intl.NumberFormat(locale, { style: "percent", maximumSignificantDigits: 2 }),
-    share1: new Intl.NumberFormat(locale, {
-      style: "percent",
-      minimumFractionDigits: 1,
-      maximumFractionDigits: 1,
-    }),
     percent: new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 }),
     count: new Intl.NumberFormat(locale),
     usd: (n: number) =>
       n.toLocaleString(locale, { style: "currency", currency: "USD", maximumFractionDigits: n < 1 ? 4 : 2 }),
   };
+}
+
+/**
+ * The message `key` with each value in its own `<bdi>`. Only the numbers are
+ * isolated, so the words keep the page's direction in Hebrew.
+ */
+function withIsolatedValues(key: MessageKey, values: Record<string, string>): React.ReactNode[] {
+  const marks = Object.fromEntries(Object.keys(values).map((name) => [name, `\u0000${name}\u0000`]));
+  return formatMsg(key, marks)
+    .split("\u0000")
+    .map((part, i) => (i % 2 === 1 && Object.hasOwn(values, part) ? <bdi key={i}>{values[part]}</bdi> : part));
 }
 
 /** The stacked bar: one segment per row, 1px seams, a tooltip on each segment. */
@@ -94,9 +103,9 @@ function ContextBar({ rows, f }: { rows: readonly ContextPanelRow[]; f: ReturnTy
         const label = contextRowLabel(s.id);
         const amount = f.sig2.format(s.tokens);
         const tip =
-          s.share == null
+          s.percent == null
             ? formatMsg("agent.context.segment_tokens", { label, amount })
-            : formatMsg("agent.context.segment", { label, amount, share: f.share2.format(s.share) });
+            : formatMsg("agent.context.segment", { label, amount, share: f.percent.format(s.percent / 100) });
         return (
           <TooltipButton key={s.id} tooltip={tip} side="top">
             <span
@@ -157,15 +166,13 @@ export function ChatContextPopover({
           )}
         </div>
         <span data-testid="context-total" className="text-muted-foreground tabular-nums">
-          <bdi>
-            {panel.window == null
-              ? formatMsg("agent.context.used_only", { used })
-              : formatMsg("agent.context.used_of", { used, window: f.compact.format(panel.window) })}
-          </bdi>
+          {panel.window == null
+            ? withIsolatedValues("agent.context.used_only", { used })
+            : withIsolatedValues("agent.context.used_of", { used, window: f.compact.format(panel.window) })}
         </span>
         {panel.over > 0 && (
           <span data-testid="context-over" className="text-destructive tabular-nums">
-            <bdi>{formatMsg("agent.context.over", { over: f.compact.format(panel.over) })}</bdi>
+            {withIsolatedValues("agent.context.over", { over: f.compact.format(panel.over) })}
           </span>
         )}
       </div>
@@ -180,9 +187,9 @@ export function ChatContextPopover({
             <span className="tabular-nums">
               <bdi>{f.compact.format(row.tokens)}</bdi>
             </span>
-            {row.share != null && (
+            {row.percent != null && (
               <span className="w-12 text-end tabular-nums text-muted-foreground">
-                <bdi>{f.share1.format(row.share)}</bdi>
+                <bdi>{f.percent.format(row.percent / 100)}</bdi>
               </span>
             )}
           </li>
@@ -194,7 +201,7 @@ export function ChatContextPopover({
           {panel.autoCompact.soon ? (
             msg("agent.context.compacts_soon")
           ) : (
-            <bdi>{formatMsg("agent.context.until_compact", { tokens: f.sig2.format(panel.autoCompact.tokens) })}</bdi>
+            withIsolatedValues("agent.context.until_compact", { tokens: f.sig2.format(panel.autoCompact.tokens) })
           )}
         </p>
       )}

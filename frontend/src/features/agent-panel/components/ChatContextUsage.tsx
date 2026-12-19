@@ -25,6 +25,8 @@ export function ChatContextUsage({
 }) {
   const [open, setOpen] = React.useState(false);
   const panel = React.useMemo(() => contextPanel(usage), [usage]);
+  // With no report (another chat, or a reset) the popover closes, so it does not reopen by itself later.
+  if (!panel && open) setOpen(false);
   if (!panel) return null;
   const label =
     panel.percent == null

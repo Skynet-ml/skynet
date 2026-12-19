@@ -273,3 +273,29 @@ void test("total-only and unknown window: one row, tokens only, no percent", asy
   assert.equal(q("context-row")?.textContent?.includes("Messages and CLI context"), true);
   await cleanup();
 });
+
+void test("only the numbers sit in a <bdi>, so the words keep the page's direction", async () => {
+  const panel = contextPanel(report({ usedTokens: 210_000, rows: [] }))!;
+  const { q, cleanup } = await renderPopover({ panel });
+  const bdis = (id: string) => [...(q(id)?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent);
+  assert.deepEqual(bdis("context-total"), ["210K", "200K"]);
+  assert.deepEqual(bdis("context-over"), ["10K"]);
+  await cleanup();
+  const far = await renderPopover({ panel: contextPanel(report())! });
+  assert.deepEqual(
+    [...(far.q("context-autocompact")?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent),
+    ["120K"],
+  );
+  assert.equal(far.q("context-autocompact")?.textContent, "120K until auto-compact");
+  await far.cleanup();
+});
+
+void test("the after-compaction total has its own neutral label and the Messages color", async () => {
+  const panel = contextPanel(report({ usedTokens: 20_000, rows: [{ id: "after_compaction", tokens: 20_000 }] }))!;
+  assert.deepEqual(panel.rows[0]!.tone, contextPanel(report({ rows: [] }))!.rows[0]!.tone);
+  const { q, cleanup } = await renderPopover({ panel });
+  const label = q("context-row")?.textContent ?? "";
+  assert.equal(label.includes("Context after compaction"), true);
+  assert.equal(label.includes("CLI"), false);
+  await cleanup();
+});

@@ -1,44 +1,11 @@
 /** How full a chat's context window is, in the numbers the composer's context meter shows. */
 
-export interface ContextUsage {
-  /** Whole percent used, 0 to 100. */
-  usage: number;
-  /** Used and total tokens, in thousands. */
-  usedK: number;
-  windowK: number;
-}
-
-/**
- * Turns token counts into the meter's numbers, or null when the counts are unknown or invalid.
- * As in Codex, usage above the window counts as a full window.
- */
-export function contextUsage(usedTokens: number | null, contextWindow: number | null): ContextUsage | null {
-  if (usedTokens == null || contextWindow == null || contextWindow <= 0 || usedTokens < 0) return null;
-  const used = Math.min(usedTokens, contextWindow);
-  const usage = Math.round((used / contextWindow) * 100);
-  return {
-    usage,
-    usedK: Math.round(used / 1000),
-    windowK: Math.round(contextWindow / 1000),
-  };
-}
-
-/** From half full, Codex says "N% full" instead of "N% used (M% left)". */
-export const CONTEXT_FULL_FROM = 50;
-
 /** The meter's dots: a 4×4 grid. */
 export const CONTEXT_DOTS = 16;
 
 /** How many of the meter's dots are lit at `usage` percent. */
 export function litDots(usage: number): number {
   return Math.round((usage / 100) * CONTEXT_DOTS);
-}
-
-/** The lit dots' color: the accent, then a warning from 80%, and an error from 95%. */
-export function dotColor(usage: number): string {
-  if (usage >= 95) return "var(--destructive)";
-  if (usage >= 80) return "var(--warning)";
-  return "var(--primary)";
 }
 
 /** A local CLI's reported token and cost counts, for the meter's tooltip. */
@@ -109,6 +76,8 @@ export const CONTEXT_ROW_IDS = [
 
 /** The one row of a route that reports only a total. */
 export const TOTAL_ROW = "cli_context";
+/** The one row after a /compact that kept no other row: the compaction's measured "after" total. */
+export const AFTER_COMPACT_ROW = "after_compaction";
 export const BUFFER_ROW = "autocompact_buffer";
 export const FREE_ROW = "free_space";
 export const OTHER_ROW = "other";
@@ -132,6 +101,8 @@ export interface ContextPanelRow {
   tokens: number;
   /** Tokens over the window, 0 to 1 or more; null when the window is unknown. */
   share: number | null;
+  /** `share` as a whole percent; the used rows add up to the panel's percent. Null without a window. */
+  percent: number | null;
   tone: ContextTone;
 }
 
@@ -202,13 +173,13 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
   let nextColor = CONTEXT_ROW_IDS.length;
   const toneOf = (id: string): ContextTone => {
     const known = (CONTEXT_ROW_IDS as readonly string[]).indexOf(id);
-    const index = id === TOTAL_ROW ? CONTEXT_ROW_IDS.indexOf("messages") : known >= 0 ? known : nextColor++;
+    const index = id === TOTAL_ROW || id === AFTER_COMPACT_ROW ? CONTEXT_ROW_IDS.indexOf("messages") : known >= 0 ? known : nextColor++;
     return index < CATEGORY_COLORS ? { category: index } : "muted";
   };
   const share = (tokens: number) => (window ? tokens / window : null);
   const rows: ContextPanelRow[] = [...split]
     .filter(([, tokens]) => tokens > 0)
-    .map(([id, tokens]) => ({ id, tokens, share: share(tokens), tone: toneOf(id) }))
+    .map(([id, tokens]) => ({ id, tokens, share: share(tokens), percent: null, tone: toneOf(id) }))
     .sort((a, b) => b.tokens - a.tokens);
 
   const threshold =
@@ -218,9 +189,10 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     const room = Math.max(0, window - used);
     const reported = tokenCount(report.bufferTokens) ?? (threshold != null ? window - threshold : 0);
     const buffer = Math.min(Math.max(0, reported), room);
-    if (buffer > 0) rows.push({ id: BUFFER_ROW, tokens: buffer, share: share(buffer), tone: "muted" });
+    if (buffer > 0) rows.push({ id: BUFFER_ROW, tokens: buffer, share: share(buffer), percent: null, tone: "muted" });
     const free = room - buffer;
-    if (free > 0) rows.push({ id: FREE_ROW, tokens: free, share: share(free), tone: "free" });
+    if (free > 0) rows.push({ id: FREE_ROW, tokens: free, share: share(free), percent: null, tone: "free" });
+    setRowPercents(rows, window);
   }
 
   const percent = window ? Math.min(100, Math.round((used / window) * 100)) : null;
@@ -235,6 +207,38 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     rows,
     autoCompact: left == null ? null : left <= COMPACT_SOON_TOKENS ? { soon: true } : { soon: false, tokens: left },
   };
+}
+
+/** `tokens` as an exact, unrounded percent of the window. */
+const exactPercent = (tokens: number, window: number) => (tokens / window) * 100;
+
+/**
+ * Rounds `rows` to whole percents that add up to `target`: each row takes its
+ * floor, and the rows with the largest remainders take the missing points.
+ */
+function roundToTarget(rows: ContextPanelRow[], window: number, target: number): void {
+  const exact = rows.map((r) => exactPercent(r.tokens, window));
+  rows.forEach((r, i) => (r.percent = Math.floor(exact[i]!)));
+  let missing = target - rows.reduce((sum, r) => sum + (r.percent as number), 0);
+  const order = rows.map((_, i) => i).sort((a, b) => (exact[b]! % 1) - (exact[a]! % 1));
+  for (const i of order) {
+    if (missing <= 0) break;
+    rows[i]!.percent = (rows[i]!.percent as number) + 1;
+    missing--;
+  }
+}
+
+/**
+ * Sets each row's whole percent. The used rows add up to the header's percent
+ * (before its 100% cap), and the buffer and free space take the rest of the window.
+ */
+function setRowPercents(rows: ContextPanelRow[], window: number): void {
+  const tail = rows.filter((r) => r.id === BUFFER_ROW || r.id === FREE_ROW);
+  const usedRows = rows.filter((r) => r.id !== BUFFER_ROW && r.id !== FREE_ROW);
+  const sum = (list: ContextPanelRow[]) => list.reduce((total, r) => total + r.tokens, 0);
+  const usedTarget = Math.round(exactPercent(sum(usedRows), window));
+  roundToTarget(usedRows, window, usedTarget);
+  roundToTarget(tail, window, Math.max(0, Math.round(exactPercent(sum(rows), window)) - usedTarget));
 }
 
 /**
@@ -252,7 +256,10 @@ export function barSegments(rows: readonly ContextPanelRow[]): ContextPanelRow[]
   const share = folded.every((r) => r.share != null)
     ? folded.reduce((sum, r) => sum + (r.share as number), 0)
     : null;
-  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, tone: "muted" }, ...tail];
+  const percent = folded.every((r) => r.percent != null)
+    ? folded.reduce((sum, r) => sum + (r.percent as number), 0)
+    : null;
+  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "muted" }, ...tail];
 }
 
 /** The CSS color of a row's tone. */

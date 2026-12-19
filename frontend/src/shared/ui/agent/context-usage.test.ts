@@ -1,22 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CONTEXT_DOTS, breakdownLines, contextUsage, dotColor, litDots } from "./context-usage.ts";
-
-test("contextUsage rounds percent and thousands", () => {
-  assert.deepEqual(contextUsage(84_400, 200_000), { usage: 42, usedK: 84, windowK: 200 });
-});
-
-test("contextUsage caps usage at the window", () => {
-  assert.deepEqual(contextUsage(250_000, 200_000), { usage: 100, usedK: 200, windowK: 200 });
-});
-
-test("contextUsage is null for unknown or invalid counts", () => {
-  assert.equal(contextUsage(null, 200_000), null);
-  assert.equal(contextUsage(1000, null), null);
-  assert.equal(contextUsage(1000, 0), null);
-  assert.equal(contextUsage(-1, 200_000), null);
-});
+import { CONTEXT_DOTS, breakdownLines, contextPanel, litDots } from "./context-usage.ts";
 
 test("litDots rounds usage to the 16 dots", () => {
   assert.equal(CONTEXT_DOTS, 16);
@@ -26,15 +11,6 @@ test("litDots rounds usage to the 16 dots", () => {
   assert.equal(litDots(50), 8);
   assert.equal(litDots(97), 16);
   assert.equal(litDots(100), 16);
-});
-
-test("dotColor steps to warning at 80% and to destructive at 95%", () => {
-  assert.equal(dotColor(0), "var(--primary)");
-  assert.equal(dotColor(79), "var(--primary)");
-  assert.equal(dotColor(80), "var(--warning)");
-  assert.equal(dotColor(94), "var(--warning)");
-  assert.equal(dotColor(95), "var(--destructive)");
-  assert.equal(dotColor(100), "var(--destructive)");
 });
 
 test("breakdownLines lists input (with the cached part), output and cost, and skips unknown counts", () => {
@@ -48,4 +24,46 @@ test("breakdownLines lists input (with the cached part), output and cost, and sk
     { line: "input", tokens: 1200 },
   ]);
   assert.deepEqual(breakdownLines(null), []);
+});
+
+test("row percents are whole and add up to the header's percent and to the window", () => {
+  // Each used row is 16.665%: rounding each alone gives 17 + 17 + 17 = 51, not the header's 50.
+  const panel = contextPanel({
+    usedTokens: 99_990,
+    contextWindow: 200_000,
+    bufferTokens: 33_000,
+    rows: [
+      { id: "system_prompt", tokens: 33_330 },
+      { id: "builtin_tools", tokens: 33_330 },
+      { id: "messages", tokens: 33_330 },
+    ],
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+  })!;
+  const percents = panel.rows.map((r) => r.percent as number);
+  assert.equal(panel.percent, 50);
+  assert.ok(percents.every(Number.isInteger));
+  assert.equal(percents.slice(0, 3).reduce((a, b) => a + b, 0), panel.percent);
+  assert.equal(percents.reduce((a, b) => a + b, 0), 100);
+  assert.deepEqual(
+    panel.rows.slice(3).map((r) => [r.id, r.percent]),
+    [
+      ["autocompact_buffer", 16],
+      ["free_space", 34],
+    ],
+  );
+});
+
+test("rows have no percent without a window", () => {
+  const panel = contextPanel({
+    usedTokens: 1_000,
+    contextWindow: null,
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+  })!;
+  assert.ok(panel.rows.every((r) => r.percent === null));
 });

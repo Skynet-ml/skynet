@@ -640,7 +640,7 @@ test("a /compact clears the pre-compaction token counts, so the popover's number
   }
 });
 
-test("a /compact to fewer tokens than the kept rows drops the rows, so they cannot pass the total", async () => {
+test("a /compact to fewer tokens than the kept rows shows only the measured after-compaction total", async () => {
   const chat = await mountChat();
   const { agent, calls, compacts, act, unmount } = chat;
   try {
@@ -676,7 +676,43 @@ test("a /compact to fewer tokens than the kept rows drops the rows, so they cann
     );
     const usage = agent().contextUsage;
     assert.equal(usage?.usedTokens, 4_000);
-    assert.equal(usage?.rows, undefined);
+    assert.deepEqual(usage?.rows, [{ id: "after_compaction", tokens: 4_000 }]);
+    await act(() => compacts[0]!.close());
+  } finally {
+    await unmount();
+  }
+});
+
+test("a /compact of a report with no rows labels the total as the after-compaction context, not CLI context", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: null,
+        outputTokens: 10_000,
+        costUsd: null,
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() =>
+      compacts[0]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        kept_turns: 1,
+        tokens_before: 160_000,
+        tokens_after: 20_000,
+      }),
+    );
+    assert.deepEqual(agent().contextUsage?.rows, [{ id: "after_compaction", tokens: 20_000 }]);
     await act(() => compacts[0]!.close());
   } finally {
     await unmount();
