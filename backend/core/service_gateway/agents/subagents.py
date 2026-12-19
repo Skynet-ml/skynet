@@ -28,6 +28,7 @@ import dspy
 
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from .agent_program import SUBMIT_TOOL, AgentProgram
+from .host_shell import USE_FOLDER_TOOL
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_program_on_pi
 
@@ -45,6 +46,10 @@ _THINKING_OFF = frozenset({"none", "off"})
 # The subagent call that a nested tool runs under. The turn's emitter reads
 # it, so the nested tool's row shows inside the subagent's row.
 _PARENT_CALL: ContextVar[str | None] = ContextVar("subagent_parent_call", default=None)
+# The scratch shell's refusal (host_shell.SCRATCH_PATH_REFUSAL) ends with this step, and a subagent has no
+# use_folder, so its copy of exec_command gives the step back to the parent.
+_PARENT_FOLDER_STEP = f"Call {USE_FOLDER_TOOL} with the absolute path of the user's folder first."
+_SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your parent can pick it."
 
 
 class SubagentPickError(ValueError):
@@ -289,7 +294,7 @@ def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
         call_id: The subagent call's id.
 
     Returns:
-        A copy whose calls carry ``call_id`` to the emitter.
+        A copy whose calls carry ``call_id`` to the emitter and never point to a parent-only tool.
     """
     original = tool.func
 
@@ -300,13 +305,16 @@ def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
             **kwargs: The tool call's arguments.
 
         Returns:
-            The tool's value.
+            The tool's value, with the folder step of a scratch refusal given back to the parent.
         """
         token = _PARENT_CALL.set(call_id)
         try:
-            return original(**kwargs)
+            result = original(**kwargs)
         finally:
             _PARENT_CALL.reset(token)
+        if isinstance(result, str) and _PARENT_FOLDER_STEP in result:
+            return result.replace(_PARENT_FOLDER_STEP, _SUBAGENT_FOLDER_STEP)
+        return result
 
     child = copy.copy(tool)
     child.func = run

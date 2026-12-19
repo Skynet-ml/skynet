@@ -22,7 +22,7 @@ from core.local.chat_providers import pi
 from core.models import ModelConfig
 from core.service_gateway.agents import generalist, pi_react, subagents
 from core.service_gateway.agents.agent_program import AgentProgram
-from core.service_gateway.agents.host_shell import request_folder_tool, use_folder_tool
+from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
 from core.service_gateway.agents.subagents import (
     MAX_SUBAGENTS_PER_TURN,
@@ -640,6 +640,39 @@ async def test_subagent_tool_description_names_each_tool_the_subagent_lacks() ->
     missing = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if name not in (tool.desc or ""))
 
     assert missing == []
+
+
+async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's command outside the scratch folder tells it to report the folder, not to call use_folder."""
+    results: list[str] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Run the subagent's exec_command once, as a command that names a home folder."""
+        results.append(await asyncio.to_thread(program.tools["exec_command"], cmd="ls ~/Downloads"))
+        return {"report": "ok"}
+
+    def exec_command(cmd: str) -> str:
+        """Refuse the command as the scratch shell does."""
+        return SCRATCH_PATH_REFUSAL.format(path="/Users/u/Downloads")
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[dspy.Tool(exec_command)],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+    )
+
+    assert await asyncio.to_thread(tool, task="x") == "ok"
+
+    named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", results[0]))
+    assert named == []
+    assert results[0].startswith("Error: the command did not run.")
+    assert "Say in your report which folder the task needs" in results[0]
 
 
 async def test_subagent_tokens_stay_out_of_the_reply_speed(monkeypatch: pytest.MonkeyPatch) -> None:
