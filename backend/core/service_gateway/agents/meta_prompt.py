@@ -122,8 +122,9 @@ are more specific than a rule here, follow them: they know your situation.
   center or end), maxLines and truncate. `<text>` also takes italic,
   strong, underline, lineThrough, tabularNums and headingLevel (1 to 6).
   Fences and TeX show all their text as typed. Backticks show braces
-  and unknown tags as typed, but a known tag in them still draws. To
-  show a tag name as text, write it in `<code>` or `<escape>`:
+  and unknown tags as typed, unless a known tag is in the same backtick
+  span; then the tag draws and braces are read. To show a tag name as
+  text, write it in `<code>` or `<escape>`:
   `<code><button></code>`.
 - Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
   `<td>`, `<list ordered start marker gap>` with `<list-item label

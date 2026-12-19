@@ -751,6 +751,15 @@ void describe("parseUiSource prop and text forms", () => {
     assert.equal(el(el(nodes[0]).children[1]).tag, "bold");
   });
 
+  void it("skips a bad tag's span when it looks for the next drawn tag", () => {
+    const k = 16_000;
+    const source = `<text>{"${"<b x={ ".repeat(k)}${"}".repeat(k)} !`;
+    assert.ok(source.length >= 128_000);
+    const start = performance.now();
+    parseUiBlock(source, true);
+    assert.ok(performance.now() - start < 500, `${performance.now() - start} ms`);
+  });
+
   void it("keeps tags in code spans, fences and math as text", () => {
     const nodes = parseUiBlock(
       "<text>Use `<y>x</y>` and ``a`<z>`` or \\(x<y>z\\) and \\[{1}\\]</text>\n```\n<button>Hi</button>\n```\n<text>{1}</text>",

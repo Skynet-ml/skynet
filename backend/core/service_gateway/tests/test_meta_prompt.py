@@ -87,7 +87,8 @@ def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:
 def test_meta_prompt_says_known_tags_draw_in_backticks() -> None:
     """A known tag in backticks draws, so the prompt sends tag names as text to code or escape."""
     assert "Text in backticks, fences or TeX shows as typed" not in META_PROMPT
-    assert "a known tag in them still draws" in META_PROMPT
+    assert "unless a known tag is in the same backtick" in META_PROMPT
+    assert "then the tag draws and braces are read" in META_PROMPT
     assert "`<code><button></code>`" in META_PROMPT
 
 

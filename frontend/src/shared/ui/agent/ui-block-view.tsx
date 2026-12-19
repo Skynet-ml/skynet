@@ -704,21 +704,20 @@ function withoutLooseButtons(nodes: UiNode[], inForm: boolean, inGrid = false): 
     if (node.tag === "button" && !inForm && !isCopyButton(node.props)) return [];
     const children = withoutLooseButtons(
       node.children,
-      node.tag === "form" ? holdsField(node) : inForm,
+      node.tag === "form" ? inForm || holdsField(node) : inForm,
       node.tag === "grid",
     );
     const kept = { ...node, children };
-    // A cell, an item or a grid cell keeps its place, and an element that shows its props
-    // stays; any other box that held only dropped buttons goes too.
-    if (
-      children.length === 0 &&
-      node.children.length > 0 &&
-      !KEEPS_PLACE.has(node.tag) &&
-      !inGrid &&
-      node.tag !== "grid-item" &&
-      !showsSomething(kept)
-    )
-      return [];
+    // A grid keeps its empty cells in place, so it goes when no cell shows anything after
+    // the drop; without this, it draws a bordered block of empty cells.
+    const emptied =
+      node.tag === "grid"
+        ? showsSomething(node) && !showsSomething(kept)
+        : children.length === 0 && node.children.length > 0 && !showsSomething(kept);
+    // A cell, an item or the cell of a grid that still shows something keeps its place, and
+    // an element that shows its props stays; any other box that held only dropped buttons
+    // goes too.
+    if (emptied && !KEEPS_PLACE.has(node.tag) && !inGrid) return [];
     return [kept];
   });
 }

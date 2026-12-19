@@ -720,6 +720,9 @@ class NextDrawnTag {
         this.at = m.index;
         break;
       }
+      // An invalid "<" is text up to where its scan stopped; a "<" inside that span would
+      // scan the same text again, and nested braces would make the search quadratic.
+      this.pattern.lastIndex = Math.max(scan.at, m.index + 1);
     }
     return this.at;
   }

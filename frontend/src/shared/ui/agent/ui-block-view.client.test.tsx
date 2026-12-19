@@ -327,3 +327,33 @@ void test("a disabled or loading button sends nothing", async () => {
   assert.equal(buttonByText(view.container, "Wait").disabled, true);
   await view.unmount();
 });
+
+void test("a nested form keeps its buttons when an outer form has a field", async () => {
+  const view = await mount('<form><input label="Name"/><form><button>Send</button></form></form>');
+  assert.ok(buttonByText(view.container, "Send"));
+  await view.unmount();
+});
+
+void test("a grid or a lone grid item that held only dropped buttons draws nothing", async () => {
+  for (const source of [
+    "<grid><grid-item><button>Next</button></grid-item><grid-item><button>Back</button></grid-item></grid>",
+    "<grid><box><button>Next</button></box></grid>",
+    "<grid-item><button>Next</button></grid-item>",
+  ]) {
+    const view = await mount(source);
+    assert.equal(view.container.innerHTML, "", source);
+    await view.unmount();
+  }
+});
+
+void test("a grid with one real cell keeps its emptied cells in place", async () => {
+  const view = await mount(
+    "<grid><grid-item><button>Next</button></grid-item><grid-item>b</grid-item><grid-item><button>Back</button></grid-item></grid>",
+  );
+  const grids = [...view.container.querySelectorAll("*")].filter(
+    (el) => el.children.length === 3 && el.textContent === "b",
+  );
+  assert.equal(grids.length, 1);
+  assert.equal(view.container.querySelectorAll("button").length, 0);
+  await view.unmount();
+});
