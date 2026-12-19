@@ -484,6 +484,25 @@ class _InlineThinking:
         return "", held
 
 
+def _without_inline_thinking(text: str) -> str:
+    """Return a whole reply without its leading inline ``<think>`` block.
+
+    The live deltas lose the block in ``_InlineThinking``, but the assembled
+    reply keeps it. Its text must not reach the parser, the user's reply or
+    the marker checks. A reply cut off inside the block has no content.
+
+    Args:
+        text: The assembled reply.
+
+    Returns:
+        The reply's content.
+    """
+    inline = _InlineThinking()
+    _, content = inline.feed(text)
+    _, rest = inline.flush()
+    return content + rest
+
+
 def _thinking_and_content(chunk: Any, inline: _InlineThinking) -> tuple[str, str]:
     """Return the thinking and the content of one stream chunk, in every provider shape.
 
@@ -1200,7 +1219,7 @@ class ReactOnPi:
                 logger.warning("Forced submit arguments are not JSON")
                 return
         else:
-            text = (output.get("text") if isinstance(output, dict) else output) or ""
+            text = _without_inline_thinking((output.get("text") if isinstance(output, dict) else output) or "")
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError:
@@ -1355,7 +1374,7 @@ class ReactOnPi:
                 yield _delta_chunk({}, "tool_calls")
                 return
             output = outputs[0] if outputs else ""
-            text = (output.get("text") if isinstance(output, dict) else output) or ""
+            text = _without_inline_thinking((output.get("text") if isinstance(output, dict) else output) or "")
             try:
                 parsed = self._adapter.parse(self._signature, text)
             except AdapterParseError as error:

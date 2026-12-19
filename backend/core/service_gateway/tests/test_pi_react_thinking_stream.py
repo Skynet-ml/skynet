@@ -16,8 +16,8 @@ import pytest
 from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices
 
-from core.service_gateway.agents.pi_react import AgentReplyFormatError, _InlineThinking
-from core.service_gateway.tests.test_pi_react import _handlers, _ScriptedLM, _text_calls, _TextLM
+from core.service_gateway.agents.pi_react import PARSE_RETRY_ATTEMPTS, AgentReplyFormatError, _InlineThinking
+from core.service_gateway.tests.test_pi_react import _REPLY, _handlers, _ScriptedLM, _text_calls, _TextLM
 
 _CALL = _text_calls(("_lookup", {"name": "a"}))
 
@@ -258,3 +258,43 @@ async def test_text_reply_cut_off_every_time_names_the_output_limit() -> None:
         await _deltas(lm)
 
     assert [request.get("max_completion_tokens") for request in lm.requests] == [None, 16000, 16000]
+
+
+def _inline_prose_lm(text: str) -> _ResampledTextLM:
+    """Build an LM that streams the same reply with inline thinking on every attempt.
+
+    Args:
+        text: The whole reply, which starts with a ``<think>`` block.
+
+    Returns:
+        The LM.
+    """
+    return _ResampledTextLM([([Delta(content=text)], text, None)] * (PARSE_RETRY_ATTEMPTS + 1))
+
+
+async def test_prose_reply_after_inline_thinking_is_only_the_prose() -> None:
+    """A prose reply ends the turn without its ``<think>`` block, and the thinking shows once."""
+    relayed = await _deltas(_inline_prose_lm("<think>I should just answer.</think>\n\nHello there"))
+
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Hello there"
+    assert _thinking(relayed) == ["I should just answer."]
+
+
+async def test_protocol_marker_inside_inline_thinking_is_not_a_field() -> None:
+    """A marker that the thinking only mentions does not fail the turn or become a field."""
+    text = "<think>I must not write [[ ## completed ## ]] here.</think>\n\nHello there"
+
+    relayed = await _deltas(_inline_prose_lm(text))
+
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Hello there"
+
+
+@pytest.mark.parametrize("after", ["</think>\n\nI am done.", ""], ids=["prose-after", "cut-off"])
+async def test_forced_submit_ignores_a_call_inside_inline_thinking(after: str) -> None:
+    """A submit call that only the ``<think>`` block holds is not the forced submit's answer."""
+    thought = _text_calls(("submit", {_REPLY: "Wrong."}))
+    handlers, _ = _handlers(_TextLM([f"<think>\n{thought}\n{after}"]))
+
+    await handlers.force_submit("")
+
+    assert handlers.outputs is None
