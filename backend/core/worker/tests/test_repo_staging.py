@@ -1551,7 +1551,7 @@ def _no_hosted_token(*_: Any) -> str:
 
 
 @pytest.mark.parametrize("method", ["gh", "credential_helper", "ssh"])
-def test_a_mac_run_with_a_saved_git_method_uses_the_macs_own_git(
+def test_a_mac_run_with_a_detected_git_method_uses_the_macs_own_git(
     method: git_access.GitMethod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """With the detected method in local mode, staging pins and clones with the Mac's git and no token (SKY-1249).
@@ -1705,7 +1705,7 @@ def test_a_mac_clone_content_failure_keeps_its_message(
     assert str(raised.value) == reason
 
 
-def test_a_mac_github_run_with_no_saved_git_method_clones_with_the_macs_git(
+def test_a_mac_github_run_with_no_detected_git_method_clones_with_the_macs_git(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A Mac GitHub run pins and clones with the Mac's git and never reads the vault (SKY-1265).
@@ -3919,7 +3919,7 @@ def _mac_publish(
     failure: Exception | None = None,
     during_push: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any] | None, list[tuple[tuple[Any, ...], dict[str, Any]]], list[dict[str, Any]]]:
-    """Publish an improved result in local mode with a saved Mac git method and fake pushes.
+    """Publish an improved result in local mode with a detected Mac git method and fake pushes.
 
     Args:
         method: The detected git access method.

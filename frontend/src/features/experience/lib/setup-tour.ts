@@ -256,7 +256,7 @@ export function anchorSelector(anchor: string): string {
 
 /** Controls that own their arrow keys, so the setup never steals them. */
 const ARROW_OWNERS =
-  'input, textarea, select, [contenteditable="true"], [role="radio"], [role="tab"], [role="slider"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="combobox"], [role="spinbutton"], [data-cli-terminal]';
+  'input, textarea, select, [contenteditable="true"], [role="radio"], [role="tab"], [role="slider"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="combobox"], [role="spinbutton"]';
 
 /**
  * The step a key press asks the setup for: 1 forward, -1 back, 0 none. The
@@ -268,12 +268,17 @@ const ARROW_OWNERS =
  *   rtl: Whether the active language reads right to left.
  *
  * Returns:
- *   The step, or 0 when the key is not a bare side arrow or a control owns it.
+ *   The step, or 0 when the key is not a bare side arrow, a control owns it,
+ *   or a handler that ran first already took it (`defaultPrevented`).
  */
 export function arrowStep(
-  event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "target">,
+  event: Pick<
+    KeyboardEvent,
+    "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "target" | "defaultPrevented"
+  >,
   rtl: boolean,
 ): -1 | 0 | 1 {
+  if (event.defaultPrevented) return 0;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 0;
   if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return 0;
   const target = event.target as { closest?: (selector: string) => unknown } | null;
