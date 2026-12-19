@@ -657,6 +657,24 @@ def _tools_refused(error: BaseException) -> bool:
     )
 
 
+def _single_call_kwargs(model: str) -> dict[str, Any]:
+    """Return ``parallel_tool_calls=False`` when the model's LiteLLM route accepts it.
+
+    LiteLLM refuses the field for some routes (for example ``ollama_chat`` and
+    ``zai``) with a bad request that names tools, which would end the turn as
+    "does not support tool calls". Pi runs every call of a reply, so a route
+    without the field still works.
+
+    Args:
+        model: The LM's LiteLLM model id.
+
+    Returns:
+        The extra completion arguments.
+    """
+    supported = litellm.get_supported_openai_params(model=model) or []
+    return {"parallel_tool_calls": False} if "parallel_tool_calls" in supported else {}
+
+
 class _ToolCallingLM:
     """Show the turn's LM to DSPy as one that takes native tool calls.
 
@@ -721,7 +739,7 @@ class ReactOnPi:
         self._output_field = output_field
         self._inbox = steer_inbox
         self._adapter = AppendOnlyChatAdapter()
-        self._lm_kwargs: dict[str, Any] = {"parallel_tool_calls": False}
+        self._lm_kwargs: dict[str, Any] = _single_call_kwargs(getattr(lm, "model", ""))
         signature = _without_text_reasoning(react.react.signature)
         call_inputs = {**inputs, "tools": list(react.tools.values())}
         self._signature = self._adapter._call_preprocess(

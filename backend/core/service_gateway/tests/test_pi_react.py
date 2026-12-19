@@ -91,7 +91,8 @@ class _ScriptedLM(dspy.BaseLM):
                 message with several calls), plain text, or a ``(text,
                 [(tool, args), ...])`` pair (text beside calls).
         """
-        super().__init__(model="scripted")
+        # An OpenAI-style route: LiteLLM lists parallel_tool_calls for it.
+        super().__init__(model="openai/scripted")
         self._script = list(script)
         self.requests: list[dict[str, Any]] = []
 
@@ -1479,6 +1480,24 @@ async def test_model_unknown_to_litellm_still_gets_native_tools() -> None:
     assert "[[ ## tool_calls ## ]]" not in json.dumps(lm.requests[0]["messages"])
 
 
+@pytest.mark.parametrize("model", ["ollama_chat/qwen3", "zai/glm-4.6"])
+async def test_route_without_parallel_tool_calls_does_not_get_the_field(model: str) -> None:
+    """LiteLLM refuses ``parallel_tool_calls`` for some routes, so the relay leaves it out there (SKY-1330).
+
+    Args:
+        model: A LiteLLM route whose parameters do not list the field.
+    """
+    lm = _UnknownModelLM([("_lookup", {"name": "a"})])
+    lm.model = model
+    handlers, _ = _handlers(lm)
+
+    chunks = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert _merge(chunks)["tool_calls"][0]["function"]["name"] == "_lookup"
+    assert {tool["function"]["name"] for tool in lm.requests[0]["tools"]} >= {"_lookup", "submit"}
+    assert "parallel_tool_calls" not in lm.requests[0]
+
+
 class _RefusesToolsLM(_ScriptedLM):
     """An LM whose host answers 400 to a request with tools."""
 
@@ -1634,7 +1653,7 @@ def test_tool_calling_lm_copy_does_not_recurse() -> None:
     wrapped = copy.copy(pi_react._ToolCallingLM(_ScriptedLM([])))
 
     assert wrapped.supports_function_calling is True
-    assert wrapped.model == "scripted"
+    assert wrapped.model == "openai/scripted"
 
 
 async def test_text_reply_before_the_limit_gets_no_forced_submit(monkeypatch: pytest.MonkeyPatch) -> None:
