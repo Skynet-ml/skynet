@@ -762,8 +762,18 @@ export function getToolTitle(tool: string): string {
     TOOL_TITLES[tool]?.() ??
     TOOL_META[tool]?.title() ??
     artifactToolTitle(tool) ??
-    prettifyToolName(tool.replace(MCP_PREFIX_RE, ""))
+    prettifyToolName(withoutRepeatedServer(tool.replace(MCP_PREFIX_RE, "")))
   );
+}
+
+// A hosted connector tool is `<connection>__<tool>`. When the tool's own name
+// already starts with the connection ("tavily__tavily_search"), the row would
+// say the server twice, so the prefix goes.
+function withoutRepeatedServer(tool: string): string {
+  const cut = tool.indexOf("__");
+  if (cut <= 0) return tool;
+  const rest = tool.slice(cut + 2);
+  return rest.startsWith(`${tool.slice(0, cut)}_`) ? rest : tool;
 }
 
 // Codex names a known step by what it does, in the running form while the

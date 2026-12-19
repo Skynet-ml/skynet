@@ -310,7 +310,10 @@ export function TurnActivity({
   ));
 
   const thinkingLine = showThinking && (
-    <ThinkingLine label={latestHeading(thinking) ?? msg("shared.agent.thinking")} />
+    <ThinkingLine
+      label={latestHeading(thinking) ?? msg("shared.agent.thinking")}
+      reasoning={liveReasoning(thinking)}
+    />
   );
 
   // Codex shows no header until the turn has history to show.
@@ -370,6 +373,40 @@ function finishedThinking(thinking: readonly TurnThinking[]): Row[] {
   );
 }
 
+/**
+ * Hide the turn's last thinking when it only repeats the reply. A
+ * text-protocol model's thought streams live as thinking, and with no tool
+ * call that same thought ends the turn as the reply (SKY-1313).
+ *
+ * Args:
+ *   thinking: The turn's segments, oldest first.
+ *   reply: The turn's final answer.
+ *
+ * Returns:
+ *   The segments, with the last one that has reasoning emptied when the
+ *   reply equals it or starts with it and then a whitespace; the same array
+ *   otherwise.
+ */
+export function withoutRepeatedReply<T extends { reasoning: string }>(
+  thinking: readonly T[],
+  reply: string,
+): readonly T[] {
+  const answer = reply.trim();
+  const at = thinking.findLastIndex((t) => t.reasoning.trim());
+  const thought = at < 0 ? "" : thinking[at]!.reasoning.trim();
+  // A whole-word match only: the thought "Ok" does not repeat the reply "Okay, ...".
+  const repeats = answer === thought || (answer.startsWith(thought) && /\s/.test(answer.charAt(thought.length)));
+  if (!answer || !thought || !repeats) return thinking;
+  // Emptied, not removed: the segment's start still counts for the turn's clock.
+  return thinking.map((t, i) => (i === at ? { ...t, reasoning: "" } : t));
+}
+
+/** The reasoning of the segment still being thought, which streams in under the thinking line. */
+function liveReasoning(thinking: readonly TurnThinking[]): string {
+  const last = thinking.at(-1);
+  return last?.streaming && last.endedAt === null ? last.reasoning.trim() : "";
+}
+
 /** Codex's exploration: reading and searching, which fold together into one "Exploring" unit. */
 function isExplore(kind: ActivityKind): boolean {
   return kind === "read" || kind === "search";
@@ -423,15 +460,41 @@ function useSettled(value: boolean): boolean {
   return value && settled;
 }
 
-/** The one line naming what the agent is thinking about, shimmering while it does. */
-function ThinkingLine({ label }: { label: string }) {
+// The live line shows about three lines, so a longer tail only costs a
+// re-render on every delta. The whole text stays in the ThinkingSection.
+const LIVE_REASONING_CHARS = 2000;
+
+/** The end of ``text``, at most LIVE_REASONING_CHARS long, from a line or word start. */
+function liveTail(text: string): string {
+  if (text.length <= LIVE_REASONING_CHARS) return text;
+  const tail = text.slice(-LIVE_REASONING_CHARS);
+  const line = tail.indexOf("\n");
+  if (line >= 0 && line < tail.length - 1) return tail.slice(line + 1);
+  const word = tail.search(/\s/);
+  return word >= 0 && word < tail.length - 1 ? tail.slice(word + 1) : tail;
+}
+
+/**
+ * The one line naming what the agent is thinking about, shimmering while it
+ * does. A model that streams its thoughts shows their latest lines under it
+ * as they arrive, so a long think never looks stuck.
+ */
+function ThinkingLine({ label, reasoning }: { label: string; reasoning: string }) {
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="flex min-w-0 max-w-full items-center py-0.5 text-[0.8125rem] leading-5 text-muted-foreground"
-    >
-      <span className="min-w-0 flex-1 truncate select-none agent-shimmer-text">{label}</span>
+    <div className="flex min-w-0 max-w-full flex-col py-0.5 text-[0.8125rem] leading-5 text-muted-foreground">
+      <div role="status" aria-live="polite" className="flex min-w-0 items-center">
+        <span className="min-w-0 flex-1 truncate select-none agent-shimmer-text">{label}</span>
+      </div>
+      {reasoning && (
+        // Bottom-anchored, so the newest lines stay in view as the text grows.
+        <div
+          data-live-reasoning
+          dir="auto"
+          className="mt-1 flex max-h-[3.75rem] flex-col justify-end overflow-hidden text-muted-foreground/80"
+        >
+          <p className="whitespace-pre-wrap break-words">{liveTail(reasoning)}</p>
+        </div>
+      )}
     </div>
   );
 }

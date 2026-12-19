@@ -422,6 +422,8 @@ class MeteredLM(dspy.LM):
         self.usage_totals = LmUsageTotals()
         self.last_request_model: str | None = None
         self.last_response_model: str | None = None
+        self.last_messages: object = None
+        self.last_finish_reason: str | None = None
         registry = _job_lm_registry
         if registry is not None:
             with _USAGE_LOCK:
@@ -476,7 +478,7 @@ class MeteredLM(dspy.LM):
 
         Args:
             entry: The history dict stock dspy would have appended; only its
-                ``usage`` block and model ids are read.
+                ``usage`` block, model ids, messages and finish reason are read.
         """
         # The served-model reveal reads just these two fields of the entry
         # this class otherwise drops (see served_model_from).
@@ -485,6 +487,12 @@ class MeteredLM(dspy.LM):
             response_model = entry.get("response_model")
             self.last_request_model = request_model if isinstance(request_model, str) else None
             self.last_response_model = response_model if isinstance(response_model, str) else None
+            # A cache hit streams no chunk, so the Pi relay reads the cut-off
+            # from here (SKY-1313). The messages let it match its own call.
+            choices = getattr(entry.get("response"), "choices", None) or []
+            reason = getattr(choices[0], "finish_reason", None) if choices else None
+            self.last_messages = entry.get("messages")
+            self.last_finish_reason = reason if isinstance(reason, str) else None
         usage = entry.get("usage") if isinstance(entry, dict) else None
         total = _usage_total_tokens(usage)
         split = _usage_in_out_tokens(usage)
