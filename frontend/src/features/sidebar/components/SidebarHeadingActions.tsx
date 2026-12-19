@@ -216,3 +216,16 @@ export function NewChatButton() {
     </Tooltip>
   );
 }
+
+/**
+ * The new-run entry of the collapsed rail. The lists, with their own New chat
+ * button, are hidden in the rail, so the rail needs one in every flag state.
+ */
+export function RailNewChatButton({ collapsed }: { collapsed: boolean }) {
+  if (!collapsed) return null;
+  return (
+    <div className="flex justify-center">
+      <NewChatButton />
+    </div>
+  );
+}

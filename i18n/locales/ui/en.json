@@ -3458,6 +3458,8 @@
   "experience.setup.notifications.body": "Each row is a kind of update, each column a place it can reach you. Change anything here, then continue.",
   "experience.setup.start.title": "Start your first chat",
   "experience.setup.start.body": "Every new optimization starts in a chat. Continue and we'll open one for you.",
+  "experience.setup.start.no_agent_title": "Start your first optimization",
+  "experience.setup.start.no_agent_body": "Every new optimization begins here. Continue and we'll open one for you.",
   "submit.modelpicker.speed_label": "Speed",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Unknown",

@@ -21,6 +21,7 @@ import {
 } from "@/features/agent-panel";
 import { SETTINGS_TABS, useSettingsModal, visibleSettingsTabs } from "@/features/settings";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
+import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { APP_PAGE_ICONS, appPageDescription, appPageKeywords, appPageLabel } from "@/shared/lib/app-pages-ui";
 import { useLocale } from "@/shared/providers";
@@ -103,7 +104,8 @@ export function GlobalSearch() {
   // Built from the same registries the sidebar and Settings rail render from,
   // so new pages and settings tabs become searchable without touching this file.
   const items = React.useMemo<SearchItem[]>(() => {
-    const pages: SearchItem[] = searchablePages(isLocalMode(), web).map((page) => ({
+    const agent = isGeneralistAgentEnabled();
+    const pages: SearchItem[] = searchablePages(isLocalMode(), web, agent).map((page) => ({
       id: `page-${page.id}`,
       group: "pages",
       label: appPageLabel(page),

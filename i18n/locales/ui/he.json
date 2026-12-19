@@ -3458,6 +3458,8 @@
   "experience.setup.notifications.body": "כל שורה היא סוג עדכון, וכל עמודה מקום שבו הוא יכול להגיע אליכם. שנו מה שתרצו, ואז המשיכו.",
   "experience.setup.start.title": "התחילו את השיחה הראשונה שלכם",
   "experience.setup.start.body": "כל אופטימיזציה חדשה מתחילה בשיחה. המשיכו ונפתח לכם אחת.",
+  "experience.setup.start.no_agent_title": "התחילו את האופטימיזציה הראשונה",
+  "experience.setup.start.no_agent_body": "מכאן מתחילה כל אופטימיזציה חדשה. המשיכו ונפתח לכם אחת.",
   "submit.modelpicker.speed_label": "מהירות",
   "submit.modelpicker.speed.seconds": "{s} שנ׳",
   "submit.modelpicker.speed.unknown": "לא ידוע",
