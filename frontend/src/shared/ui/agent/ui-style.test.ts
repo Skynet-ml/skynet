@@ -83,6 +83,12 @@ void describe("ui style", () => {
       minWidth: "min(200%, 100%)",
     });
     assert.deepEqual(boxStyle({ minHeight: "99999px" }).style, { minHeight: "min(99999px, 80vh)" });
+    assert.deepEqual(boxStyle({ width: "40ch", maxWidth: "8ch", height: "10ch" }).style, {
+      width: "min(40ch, 100%)",
+      maxWidth: "8ch",
+      height: "min(10ch, 80vh)",
+    });
+    assert.deepEqual(boxStyle({ width: "7ch", maxHeight: "7ch" }).style, {});
     assert.deepEqual(boxStyle({ scrollable: true, aspectRatio: "1/1" }).style, {});
     for (const ratio of ["100/1", "1/100", 0, 5, "0/0"])
       assert.deepEqual(boxStyle({ aspectRatio: ratio }).style, {}, String(ratio));

@@ -32,7 +32,7 @@ export function length(value: UiValue | undefined): string | undefined {
   return LENGTH.test(value) ? value : undefined;
 }
 
-const ALIGN: Record<string, string> = {
+export const ALIGN: Record<string, string> = {
   start: "flex-start",
   center: "center",
   end: "flex-end",
@@ -40,7 +40,7 @@ const ALIGN: Record<string, string> = {
   baseline: "baseline",
 };
 
-const JUSTIFY: Record<string, string> = {
+export const JUSTIFY: Record<string, string> = {
   start: "flex-start",
   center: "center",
   end: "flex-end",
@@ -50,7 +50,7 @@ const JUSTIFY: Record<string, string> = {
   stretch: "stretch",
 };
 
-const BACKGROUND: Record<string, string> = {
+export const BACKGROUND: Record<string, string> = {
   surface: "bg-card",
   "surface-secondary": "bg-muted/50",
   "surface-tertiary": "bg-muted",
@@ -61,7 +61,7 @@ const BACKGROUND: Record<string, string> = {
   danger: "bg-destructive/10",
 };
 
-const RADIUS: Record<string, string> = {
+export const RADIUS: Record<string, string> = {
   none: "rounded-none",
   xs: "rounded-xs",
   sm: "rounded-sm",
@@ -86,7 +86,7 @@ export const COLOR: Record<string, string> = {
 };
 
 /** Text sizes; md is the size of chat text. */
-const SIZE: Record<string, string> = {
+export const SIZE: Record<string, string> = {
   "3xs": "text-[10px]",
   "2xs": "text-[11px]",
   xs: "text-xs",
@@ -98,7 +98,7 @@ const SIZE: Record<string, string> = {
   "3xl": "text-2xl",
 };
 
-const WEIGHT: Record<string, string> = {
+export const WEIGHT: Record<string, string> = {
   light: "font-light",
   normal: "font-normal",
   medium: "font-medium",
@@ -106,7 +106,7 @@ const WEIGHT: Record<string, string> = {
   bold: "font-bold",
 };
 
-const TEXT_ALIGN: Record<string, string> = {
+export const TEXT_ALIGN: Record<string, string> = {
   start: "text-start",
   center: "text-center",
   end: "text-end",
@@ -122,15 +122,18 @@ function token(table: Record<string, string>, value: UiValue | undefined): strin
 const MIN_BOX_SIZE_PX = 64;
 const MIN_BOX_PERCENT = 25;
 
+// A ch is about half an em in the chat font, so 8 px is a safe estimate for the minimum.
+const PX_PER_UNIT: Readonly<Record<string, number>> = { px: 1, ch: 8, rem: 16, em: 16 };
+
 /** A box size that keeps its content in view: auto, fit-content, 25% and up, or 64 px and up. */
 function boxSize(value: UiValue | undefined): string | undefined {
   const css = length(value);
   if (css === undefined || css === "auto" || css === "fit-content") return css;
-  const match = /^([\d.]+)(px|rem|em|%)$/.exec(css);
+  const match = /^([\d.]+)(px|rem|em|%|ch)$/.exec(css);
   if (!match) return undefined;
   const amount = Number(match[1]);
   if (match[2] === "%") return amount >= MIN_BOX_PERCENT ? css : undefined;
-  return amount * (match[2] === "px" ? 1 : 16) >= MIN_BOX_SIZE_PX ? css : undefined;
+  return amount * PX_PER_UNIT[match[2]!]! >= MIN_BOX_SIZE_PX ? css : undefined;
 }
 
 // A box taller than this pushes what comes after it, which may be a button, out of view.
@@ -256,7 +259,7 @@ export function truncateClass(value: UiValue | undefined): string | undefined {
 }
 
 /** A divider's line color. */
-const LINE_COLOR: Record<string, string> = {
+export const LINE_COLOR: Record<string, string> = {
   default: "border-border",
   subtle: "border-border/50",
   strong: "border-foreground/40",

@@ -80,7 +80,10 @@ def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:
     """Each layout tag gets only the props that the chat's renderer reads for it."""
     assert "They\n  take gap, rowGap, columnGap" not in META_PROMPT
     assert "A box also takes rowGap and columnGap, a row takes rowGap, and a col\n  takes columnGap." in META_PROMPT
-    assert "A card takes only gap, padding, justify, width,\n  height, background, radius, variant" in META_PROMPT
+    assert (
+        "A card takes only gap, padding, justify, width, height, background, radius,"
+        " variant (outline, soft or ghost), shadow, size (full fills the width) and ariaLabel." in _flat(META_PROMPT)
+    )
     assert "A grid takes only columns, rows, minChildWidth, gap, rowGap\n  and columnGap." in META_PROMPT
 
 
