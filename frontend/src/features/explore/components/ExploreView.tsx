@@ -14,8 +14,8 @@ import {
   SignIn,
   Warning,
 } from "@/shared/ui/icons";
-import { newRunHref } from "@/features/agent-panel";
 import { logSearchQuery } from "@/shared/lib/api";
+import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { EmptyState } from "@/shared/ui/empty-state";

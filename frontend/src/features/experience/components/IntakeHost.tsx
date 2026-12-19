@@ -11,7 +11,6 @@ import {
   CHAT_MODE_HUE,
   CHAT_MODE_LABEL,
 } from "@/shared/lib/chat-mode";
-import { newRunHref } from "@/features/agent-panel";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -19,6 +18,7 @@ import {
   updateSetupBilling,
   type InterviewOption,
 } from "@/shared/lib/api";
+import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
 import { isLocalMode } from "@/shared/lib/runtime-env";

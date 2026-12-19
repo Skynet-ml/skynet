@@ -2,10 +2,12 @@
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { newRunHref } from "@/features/agent-panel";
 import { CaretRight, Check, FunnelSimple, NotePencil } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
+import { sentenceCase } from "@/shared/lib/formatters";
+import { isGeneralistAgentEnabled, newRunHref } from "@/shared/lib/generalist-flag";
 import { msg } from "@/shared/lib/messages";
+import { TERMS } from "@/shared/lib/terms";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   DropdownMenu,
@@ -186,11 +188,14 @@ export function SidebarFilterMenu({
 /**
  * Header button that opens a new chat: a new optimization starts in a chat,
  * so the optimizations list offers the same New chat as the Chats list. With
- * the agent off it opens the submit page.
+ * the agent off it is a New optimization button that opens the submit page.
  */
 export function NewChatButton() {
   const router = useRouter();
-  const label = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
+  // With the agent off the button opens the submit page, so it says so.
+  const label = isGeneralistAgentEnabled()
+    ? msg("auto.features.agent.panel.components.conversationdrawer.new_chat")
+    : sentenceCase(TERMS.notificationNewOpt);
   return (
     <Tooltip>
       <TooltipTrigger asChild>

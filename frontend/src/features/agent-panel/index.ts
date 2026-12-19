@@ -10,7 +10,7 @@ export {
   useAgentFieldLock,
   useWizardStateOptional,
 } from "./hooks/use-wizard-state";
-export { isGeneralistAgentEnabled, newRunHref } from "./lib/feature-flag";
+export { isGeneralistAgentEnabled } from "./lib/feature-flag";
 export { lockedCodeFiles } from "./lib/wizard-write";
 export { pulseKeysAfter } from "./lib/agent-pulse";
 export { turnState, type FileEdit } from "./lib/turn-edits";

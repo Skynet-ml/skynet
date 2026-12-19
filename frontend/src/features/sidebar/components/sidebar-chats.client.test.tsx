@@ -97,26 +97,32 @@ void test("the Chats heading shows its own New chat and not the tour's one", asy
   }
 });
 
-void test("the optimizations New chat opens /submit while the agent is off", async (t) => {
+void test("the optimizations New chat is New optimization and opens /submit while the agent is off", async (t) => {
   t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  await React.act(async () =>
-    root.render(
-      <TooltipProvider>
-        <NewChatButton />
-      </TooltipProvider>,
-    ),
-  );
-  try {
+  /** Render the button under the flag value, click it, and return its label. */
+  const renderAndClick = async (flag: string) => {
+    process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = flag;
+    await React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en" key={flag}>
+          <TooltipProvider>
+            <NewChatButton />
+          </TooltipProvider>
+        </LocaleProvider>,
+      ),
+    );
     const button = container.querySelector<HTMLButtonElement>('[data-setup="new-chat"]');
     assert.ok(button, container.innerHTML);
+    await React.act(async () => button.click());
+    return button.getAttribute("aria-label");
+  };
+  try {
     pushes.length = 0;
-    process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "0";
-    await React.act(async () => button.click());
-    process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = "1";
-    await React.act(async () => button.click());
+    assert.equal(await renderAndClick("0"), "New optimization");
+    assert.equal(await renderAndClick("1"), "New chat");
     assert.deepEqual(pushes, ["/submit", "/chat?new=1"]);
   } finally {
     React.act(() => root.unmount());
