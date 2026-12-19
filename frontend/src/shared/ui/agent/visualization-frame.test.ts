@@ -154,3 +154,54 @@ test("quotableError cuts on code points, never inside a surrogate pair", () => {
   assert.ok(!/[\ud800-\udbff](?![\udc00-\udfff])/.test(cut), cut);
   assert.ok(cut.endsWith("…"));
 });
+
+test("the guard removes WebRTC for good before the hook, the runtime and the fragment", () => {
+  const doc = visualizationDocument("<p id=frag></p>", ["/*runtime*/"], THEME, "tok");
+  const webrtc = doc.indexOf(
+    '["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCSessionDescription"]',
+  );
+  assert.ok(webrtc > 0, doc);
+  assert.ok(
+    doc.indexOf(
+      "Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})",
+    ) > webrtc,
+  );
+  assert.ok(webrtc < doc.indexOf('T="tok"'));
+  assert.ok(webrtc < doc.indexOf("/*runtime*/"));
+  assert.ok(webrtc < doc.indexOf("<p id=frag>"));
+  assert.ok(doc.includes("prefetch-src 'none'"), doc);
+  assert.ok(doc.includes('<meta http-equiv="x-dns-prefetch-control" content="off">'), doc);
+});
+
+test("the guard leaves the WebRTC names undefined, and a later script cannot restore them", () => {
+  const doc = visualizationDocument("", [], THEME, null);
+  const guard = /<script>(\(function\(\)\{var n=window\.navigation[\s\S]*?)<\/script>/.exec(
+    doc,
+  )![1]!;
+  const window: Record<string, unknown> = { RTCPeerConnection: class {}, RTCDataChannel: class {} };
+  new Function("window", guard)(window);
+  for (const k of [
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+    "RTCDataChannel",
+    "RTCSessionDescription",
+  ])
+    assert.equal(window[k], undefined, k);
+  assert.throws(() => {
+    "use strict";
+    window.RTCPeerConnection = class {};
+  });
+  assert.throws(() => Object.defineProperty(window, "RTCPeerConnection", { value: 1 }));
+  assert.equal(window.RTCPeerConnection, undefined);
+});
+
+test("a fragment with a link tag or a resource hint shows as code", () => {
+  for (const fragment of [
+    '<link rel="dns-prefetch" href="//x.test">',
+    '<LINK rel=preconnect href="https://x.test">',
+    '<script>const l=document.createElement("a");l.rel="prefetch"</script>',
+    "<script>x.rel='prerender'</script>",
+  ])
+    assert.equal(isVisualizationFragment(fragment), false, fragment);
+  assert.equal(isVisualizationFragment('<div id="c"></div>'), true);
+});

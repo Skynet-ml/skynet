@@ -4,7 +4,7 @@
  * `allow-same-origin`. Its origin is opaque, so it cannot read the app's
  * cookies, storage or DOM. A content policy blocks every network request:
  * the chart library comes inline with the document, not from a CDN. A guard
- * cancels every navigation of the frame. A small hook posts the frame's
+ * cancels every navigation of the frame and removes WebRTC. A small hook posts the frame's
  * height, its load and its errors to the parent, with a token that the
  * parent checks.
  */
@@ -28,11 +28,24 @@ const PAGE_TAG = /<(!doctype|html|head|body)\b/i;
 // it too, but a fragment has no reason to carry one.
 const HTTP_EQUIV = /http-equiv/i;
 
+// A link or resource hint can make the browser resolve or connect to a host
+// that names chat data, which the CSP does not stop in every browser.
+const RESOURCE_HINT = /<link\b|\b(dns-prefetch|preconnect|prefetch|prerender)\b/i;
+
 // With no connect-src, fetch, XHR, WebSocket and beacons fail. Scripts and
 // styles come only from the document itself, and images only from data and
 // blob URLs. A policy cannot stop the frame from navigating itself, and the
 // model writes the fragment from the chat, so a prompt injection can put chat
 // data in a URL. The navigation guard below cancels those navigations.
+// connect-src does not cover WebRTC either, so the guard removes it.
+// prefetch-src is not in every browser; where it is not, the fragment check
+// above and the dns-prefetch-control meta tag cover resource hints.
+//
+// Residual risk: the frame runs in the app's own browser and network stack.
+// An opaque-origin srcdoc frame with these blocks is not a full network
+// boundary. For example, a nested about:blank frame has its own, untouched
+// WebRTC objects. The stronger fix is a follow-up: serve the frame from a
+// separate origin, or run it in an Electron session that denies all network.
 const CSP = [
   "default-src 'none'",
   "script-src 'unsafe-inline'",
@@ -41,6 +54,7 @@ const CSP = [
   "font-src data:",
   "form-action 'none'",
   "base-uri 'none'",
+  "prefetch-src 'none'",
 ].join("; ");
 
 // The six series colours, light then dark, and the base type and corner size.
@@ -61,12 +75,17 @@ const SERIES: Array<[string, string]> = [
  *
  * Returns:
  *   False for an empty fence, a very long one, a whole HTML page, or one
- *   with an http-equiv; the chat then shows the text as a code block.
+ *   with an http-equiv, a link tag or a resource hint; the chat then shows
+ *   the text as a code block.
  */
 export function isVisualizationFragment(code: string): boolean {
   const text = code.trim();
   return (
-    text.length > 0 && text.length <= MAX_FRAGMENT && !PAGE_TAG.test(text) && !HTTP_EQUIV.test(text)
+    text.length > 0 &&
+    text.length <= MAX_FRAGMENT &&
+    !PAGE_TAG.test(text) &&
+    !HTTP_EQUIV.test(text) &&
+    !RESOURCE_HINT.test(text)
   );
 }
 
@@ -140,11 +159,26 @@ function themeStyle(theme: VisualizationTheme): string {
   );
 }
 
-// The first script of the page: it cancels every navigation that the page
-// starts, before the fragment runs. The fragment cannot remove a listener it
-// has no reference to.
-const NAVIGATION_GUARD =
-  '<script>(function(){var n=window.navigation;if(n)n.addEventListener("navigate",function(e){e.preventDefault()})})()</script>';
+// WebRTC reaches STUN and TURN servers on any host, and connect-src does not
+// stop it.
+const WEBRTC = [
+  "RTCPeerConnection",
+  "webkitRTCPeerConnection",
+  "RTCDataChannel",
+  "RTCSessionDescription",
+];
+
+// The first script of the page, before the hook, the chart library and the
+// fragment. It cancels every navigation that the page starts; the fragment
+// cannot remove a listener it has no reference to. It sets the WebRTC names
+// to undefined, read-only and not configurable, so no later script can put
+// them back.
+const GUARD =
+  "<script>(function(){" +
+  'var n=window.navigation;if(n)n.addEventListener("navigate",function(e){e.preventDefault()});' +
+  `${JSON.stringify(WEBRTC)}.forEach(function(k){` +
+  "Object.defineProperty(window,k,{value:undefined,writable:false,configurable:false})});" +
+  "})()</script>";
 
 /**
  * The hook runs before the fragment. It keeps `parent` and the token in its
@@ -197,8 +231,9 @@ export function visualizationDocument(
   const head = [
     `<meta charset="utf-8">`,
     `<meta http-equiv="Content-Security-Policy" content="${CSP}">`,
+    `<meta http-equiv="x-dns-prefetch-control" content="off">`,
     `<meta name="viewport" content="width=device-width,initial-scale=1">`,
-    NAVIGATION_GUARD,
+    GUARD,
     `<style>${themeStyle(theme)}</style>`,
     token === null ? "" : hook(token),
     ...runtime.map(inlineScript),
