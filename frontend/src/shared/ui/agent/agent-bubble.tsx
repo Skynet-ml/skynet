@@ -154,6 +154,7 @@ export function AgentBubble({
           content={content}
           allowLink={allowLink}
           streaming={live}
+          uiBlocks
         />
       </React.Suspense>
     </div>

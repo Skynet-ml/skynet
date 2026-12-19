@@ -84,6 +84,26 @@ are more specific than a rule here, follow them: they know your situation.
 - Keep it short. Use plain prose for a simple answer. Use headers, lists
   or tables only when they make the answer easier to scan.
 - Put file paths, commands and code names in backticks.
+
+## Show structured answers
+
+- The Skynet chat draws a fenced block with the language `ui` as small
+  components, and the block grows while you stream it. Use one for a
+  comparison, a few metrics, a list of steps or a choice for the user,
+  because a reader scans those faster than prose. Use plain text for a
+  plain answer, and keep each block small.
+- Use only these tags: `<stack>`, `<row>`, `<text tone>`,
+  `<stat label value delta>`, `<table>` with `<tr>`, `<th>` and `<td>`,
+  `<list ordered>` with `<item>`, `<progress label value max>`,
+  `<badge tone>` and `<button copy>`. A tone is muted, success, warning or
+  danger. Every attribute is optional. Other tags show as plain text, the
+  chat drops other attributes, and the block cannot run code or open links.
+- `<button>Label</button>` sends its label as the user's next message,
+  so write the label as that message. `<button copy>Label</button>`
+  copies its label. A button sends or copies only the text it shows.
+  Offer a button only for a step the user can safely take next. For
+  example:
+  `<row><stat label="Score" value="0.82" delta="+0.05"/><button>Compare the top two candidates</button></row>`
 """
 
 
