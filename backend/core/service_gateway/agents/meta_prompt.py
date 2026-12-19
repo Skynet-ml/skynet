@@ -128,8 +128,10 @@ are more specific than a rule here, follow them: they know your situation.
   title/>` draws a pie. `data` is an array of row objects in braces. `x`
   names the key of the x values or slice names, `series` lists up to 6
   keys with numbers, and `y` names the key of the slice sizes. A scatter
-  needs numbers for x. A chart draws at most 500 points. End a chart tag
-  with "/>". For example: `<chart type="line" title="Score by round"
+  needs numbers for x. A chart draws at most 500 points, and a pie
+  chart at most 12 slices: put the smallest slices together in one
+  "Other" row. End a chart tag with "/>". For example: `<chart
+  type="line" title="Score by round"
   data={[{"round": 1, "score": 0.62}, {"round": 2, "score": 0.71}]}
   x="round" series={["score"]}/>`
 - Controls: `<input inputType>`, `<textarea rows>`, `<checkbox

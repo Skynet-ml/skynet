@@ -29,7 +29,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Spinner } from "@/shared/ui/spinner";
 
-import type { UiElement } from "./ui-block";
+import { parseUiSource, type UiElement } from "./ui-block";
 import { str, withDefaults, type UiValue } from "./ui-registry";
 
 export const CHART_TYPES = ["bar", "line", "area", "scatter"] as const;
@@ -38,6 +38,8 @@ export type ChartType = (typeof CHART_TYPES)[number];
 export const MAX_SERIES = 6;
 // One chart draws at most this many points; past it, the first rows draw with a note.
 export const MAX_POINTS = 500;
+// A pie draws at most this many slices, so each slice keeps a colour of its own.
+export const MAX_SLICES = 12;
 
 /** A cartesian chart, ready to draw: rows use the internal keys `x` and `s0`..`s5`. */
 export interface CartesianModel {
@@ -48,6 +50,8 @@ export interface CartesianModel {
   yLabel?: string;
   /** The x values are all numbers, so the x axis is a number line. */
   numericX: boolean;
+  /** The user's key of the x values, which a scatter tooltip shows. */
+  xName: string;
   names: string[];
   rows: Array<Record<string, string | number | null>>;
   total: number;
@@ -79,13 +83,16 @@ function rowsOf(data: UiValue | undefined): Row[] | null {
 const field = (row: Row, key: string): UiValue | undefined =>
   Object.hasOwn(row, key) ? row[key] : undefined;
 
+// A plain decimal number. Number() also reads "0x10", "0b1" and "Infinity", which no data means.
+const DECIMAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
 /** A cell as a finite number, null for a gap, or undefined when it is not a number. */
 function numberCell(value: UiValue | undefined): number | null | undefined {
   if (value === undefined || value === null) return null;
   const parsed =
     typeof value === "number"
       ? value
-      : typeof value === "string" && value.trim() !== ""
+      : typeof value === "string" && DECIMAL.test(value.trim())
         ? Number(value)
         : NaN;
   return Number.isFinite(parsed) ? parsed : undefined;
@@ -129,9 +136,9 @@ export function chartModel(node: UiElement): ChartModel | null {
       slices.push({ name, value });
     }
     if (!slices.some((slice) => slice.value > 0)) return null;
-    return { kind: "pie", title, slices: slices.slice(0, MAX_POINTS), total: slices.length };
+    return { kind: "pie", title, slices: slices.slice(0, MAX_SLICES), total: slices.length };
   }
-  const type = str(props.type);
+  const type = str(props.type)?.toLowerCase();
   if (!CHART_TYPES.includes(type as ChartType)) return null;
   let names: string[];
   if (props.series === undefined) {
@@ -175,6 +182,7 @@ export function chartModel(node: UiElement): ChartModel | null {
     xLabel: str(props.xLabel),
     yLabel: str(props.yLabel),
     numericX,
+    xName: x,
     names,
     rows: shown,
     total: out.length,
@@ -191,7 +199,8 @@ export function chartSource(node: UiElement): string {
   return `<${[node.tag, ...props].join(" ")}/>`;
 }
 
-// The series colours, light then dark. Fixed classes, so no model text reaches CSS.
+// The series and slice colours, light then dark. Fixed classes, so no model text reaches CSS.
+// Each of the MAX_SLICES slices has its own colour, so two slices that touch never match.
 const PALETTE_CLASS = cn(
   "[--ui-chart-1:rgb(51_156_255)] dark:[--ui-chart-1:rgb(131_195_255)]",
   "[--ui-chart-2:rgb(243_136_59)] dark:[--ui-chart-2:rgb(245_154_86)]",
@@ -199,10 +208,17 @@ const PALETTE_CLASS = cn(
   "[--ui-chart-4:rgb(235_119_177)] dark:[--ui-chart-4:rgb(240_143_192)]",
   "[--ui-chart-5:rgb(155_121_236)] dark:[--ui-chart-5:rgb(170_145_239)]",
   "[--ui-chart-6:rgb(58_185_177)] dark:[--ui-chart-6:rgb(90_203_194)]",
+  "[--ui-chart-7:rgb(222_172_36)] dark:[--ui-chart-7:rgb(238_194_80)]",
+  "[--ui-chart-8:rgb(222_77_77)] dark:[--ui-chart-8:rgb(240_120_120)]",
+  "[--ui-chart-9:rgb(92_107_192)] dark:[--ui-chart-9:rgb(140_152_230)]",
+  "[--ui-chart-10:rgb(140_165_45)] dark:[--ui-chart-10:rgb(178_200_90)]",
+  "[--ui-chart-11:rgb(165_115_80)] dark:[--ui-chart-11:rgb(196_150_115)]",
+  "[--ui-chart-12:rgb(118_133_150)] dark:[--ui-chart-12:rgb(160_175_190)]",
 );
 
-/** The colour of series or slice `i`; slices past the sixth reuse the colours in turn. */
-const color = (i: number) => `var(--ui-chart-${(i % MAX_SERIES) + 1})`;
+/** The colour of series or slice `i`, below MAX_SLICES. */
+export const chartColor = (i: number) => `var(--ui-chart-${i + 1})`;
+const color = chartColor;
 
 const HEIGHT = 240;
 const TICK = { fontSize: 11, fill: "var(--muted-foreground)" };
@@ -222,11 +238,16 @@ export function ChartPlaceholder() {
   );
 }
 
+// A "<" and a chart tag name, in any case, as the parser reads tag names.
+const CHART_START = /<(?:pie-)?chart(?![\w-])/gi;
+
 /**
  * Tell whether a chart tag is still streaming at the end of the block.
  *
  * The parser holds back a tag until its last character, so a chart whose data still streams
- * has no node yet. This finds a chart tag after which no "/>" or closing tag came.
+ * has no node yet. The parser's own tag scan reads each chart tag start from the end: a tag
+ * that runs to the end of the text is still streaming. So quotes and braces hide a "/>", and
+ * a "<chart" that cannot start a tag, as in `see <chart</text>`, is text.
  *
  * Args:
  *   source: The block's text so far.
@@ -235,10 +256,14 @@ export function ChartPlaceholder() {
  *   True when the text may end inside a chart tag.
  */
 export function chartPending(source: string): boolean {
-  const at = Math.max(source.lastIndexOf("<chart"), source.lastIndexOf("<pie-chart"));
-  if (at < 0) return false;
-  const tail = source.slice(at);
-  return !/\/>|<\/(?:pie-)?chart\s*>/i.test(tail);
+  const starts = [...source.matchAll(CHART_START)].map((m) => m.index);
+  for (const at of starts.reverse()) {
+    const { nodes, diagnostics } = parseUiSource(source.slice(at));
+    if (diagnostics.some((d) => d.code === "unterminated_tag" && d.at === 0)) return true;
+    // A complete chart tag ends the search: an earlier tag cannot run past it.
+    if (nodes[0]?.kind === "element") return false;
+  }
+  return false;
 }
 
 /** The legend: a click on a name hides or shows that series or slice. */
@@ -298,6 +323,19 @@ function seriesMark(type: ChartType, i: number, name: string, hide: boolean) {
   }
 }
 
+/** The shared chart tooltip; an x value of 0 still shows as its title. */
+export function UiTooltip({
+  label,
+  ...rest
+}: Omit<React.ComponentProps<typeof ChartTooltip>, "label"> & { label?: string | number }) {
+  return (
+    <ChartTooltip
+      {...rest}
+      label={label === undefined || label === null ? undefined : String(label)}
+    />
+  );
+}
+
 /** Draw a valid chart model. */
 function ChartView({ model }: { model: ChartModel }) {
   const [hidden, setHidden] = React.useState<ReadonlySet<number>>(new Set());
@@ -307,24 +345,31 @@ function ChartView({ model }: { model: ChartModel }) {
       if (!next.delete(i)) next.add(i);
       return next;
     });
-  const shown = model.kind === "pie" ? model.slices.length : model.rows.length;
+  // The note counts points: a row draws one point in each series.
+  const [shown, total] =
+    model.kind === "pie"
+      ? [model.slices.length, model.total]
+      : [model.rows.length * model.names.length, model.total * model.names.length];
   return (
-    <figure
-      role="img"
-      aria-label={model.title ?? msg("shared.agent.ui_chart_label")}
-      className={cn("m-0 flex min-w-0 flex-col gap-2", PALETTE_CLASS)}
-    >
+    <figure className={cn("m-0 flex min-w-0 flex-col gap-2", PALETTE_CLASS)}>
       {model.title && (
         <figcaption dir="auto" className="text-sm font-medium">
           {model.title}
         </figcaption>
       )}
       {/* Axes run left to right in every language, as numbers and time do. */}
-      <div dir="ltr" style={{ height: HEIGHT }} className="min-w-0">
+      {/* Only the plot is an image: the legend buttons outside it stay in the a11y tree. */}
+      <div
+        dir="ltr"
+        style={{ height: HEIGHT }}
+        role="img"
+        aria-label={model.title ?? msg("shared.agent.ui_chart_label")}
+        className="min-w-0"
+      >
         <ResponsiveContainer width="100%" height="100%">
           {model.kind === "pie" ? (
             <PieChart>
-              <Tooltip content={<ChartTooltip />} />
+              <Tooltip content={<UiTooltip />} />
               <Pie
                 data={model.slices
                   .map((slice, i) => ({ ...slice, i }))
@@ -349,6 +394,8 @@ function ChartView({ model }: { model: ChartModel }) {
               <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" vertical={false} />
               <XAxis
                 dataKey="x"
+                // A scatter tooltip names the x value by the axis name, else by "x".
+                name={model.xLabel ?? model.xName}
                 type={model.numericX && model.type !== "bar" ? "number" : "category"}
                 domain={["dataMin", "dataMax"]}
                 tick={TICK}
@@ -372,7 +419,7 @@ function ChartView({ model }: { model: ChartModel }) {
                 }
               />
               <Tooltip
-                content={<ChartTooltip />}
+                content={<UiTooltip />}
                 cursor={{ fill: "var(--muted)", fillOpacity: 0.4, stroke: "var(--border)" }}
               />
               {model.names.map((name, i) => seriesMark(model.type, i, name, hidden.has(i)))}
@@ -385,11 +432,11 @@ function ChartView({ model }: { model: ChartModel }) {
         hidden={hidden}
         toggle={toggle}
       />
-      {model.total > shown && (
+      {total > shown && (
         <p dir="auto" className="m-0 text-xs text-muted-foreground">
           {formatMsg("shared.agent.ui_chart_truncated", {
             shown: String(shown),
-            total: String(model.total),
+            total: String(total),
           })}
         </p>
       )}

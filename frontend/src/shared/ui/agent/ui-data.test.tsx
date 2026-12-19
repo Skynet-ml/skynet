@@ -17,7 +17,8 @@ import { parseUiBlock, type UiElement } from "./ui-block";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
-const { chartModel, chartPending, chartSource, MAX_POINTS } = await import("./ui-data");
+const { chartColor, chartModel, chartPending, chartSource, MAX_POINTS, MAX_SLICES, UiTooltip } =
+  await import("./ui-data");
 
 setServerMessages(buildActiveCatalog("en"), "en");
 setClientLocale("en");
@@ -44,6 +45,7 @@ void describe("chartModel", () => {
       xLabel: undefined,
       yLabel: undefined,
       numericX: false,
+      xName: "month",
       names: ["runs"],
       rows: [
         { x: "Jan", s0: 4 },
@@ -87,8 +89,36 @@ void describe("chartModel", () => {
       `<chart type="scatter" ${RUNS}/>`,
       `<chart data={[{"x":1,"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1}]}/>`,
       `<chart data={[{"m":"Jan"}]} x="m"/>`,
+      `<chart data={[{"m":"Jan","v":"0x10"}]}/>`,
+      `<chart data={[{"m":"Jan","v":"Infinity"}]}/>`,
+      `<chart type="scatter" data={[{"t":"0b1","v":1}]}/>`,
     ])
       assert.equal(chartModel(chart(source)), null, source);
+  });
+
+  void it("reads plain decimal numbers and a type in any case", () => {
+    const model = chartModel(
+      chart(`<chart type="Line" data={[{"t":" -1.5e1 ","v":".5"},{"t":"+2.","v":3}]}/>`),
+    );
+    assert.equal(model?.kind === "cartesian" && model.type, "line");
+    assert.deepEqual(model?.kind === "cartesian" && model.rows, [
+      { x: -15, s0: 0.5 },
+      { x: 2, s0: 3 },
+    ]);
+  });
+
+  void it("names the x key for a scatter tooltip", () => {
+    const model = chartModel(chart(`<chart type="scatter" data={[{"t":1,"v":2}]}/>`));
+    assert.equal(model?.kind === "cartesian" && model.xName, "t");
+  });
+
+  void it(`keeps at most ${MAX_SLICES} pie slices, each in its own colour`, () => {
+    const rows = Array.from({ length: 20 }, (_, i) => ({ m: `m${i}`, v: i + 1 }));
+    const model = chartModel(chart(`<pie-chart data={${JSON.stringify(rows)}}/>`));
+    assert.equal(model?.kind === "pie" && model.slices.length, MAX_SLICES);
+    assert.equal(model?.total, 20);
+    const colors = Array.from({ length: MAX_SLICES }, (_, i) => chartColor(i));
+    assert.equal(new Set(colors).size, MAX_SLICES);
   });
 
   void it("rejects a series that names no key of any row, prototype names included", () => {
@@ -128,12 +158,27 @@ void describe("chartPending", () => {
     assert.equal(chartPending(`<chart data={[]}></chart>`), false);
     assert.equal(chartPending(`<card><text>a</text>`), false);
   });
+
+  void it("reads chart tags in any case", () => {
+    assert.equal(chartPending(`<Chart data={[{"m":"Ja`), true);
+    assert.equal(chartPending(`<PIE-CHART data={[{"m":"Ja`), true);
+  });
+
+  void it("skips a '/>' in a quote and a '<chart' that starts no tag", () => {
+    assert.equal(chartPending(`<chart title="a/>b" data={[{"m":"Ja`), true);
+    assert.equal(chartPending(`<chart title="<chart" data={[{"m":"Ja`), true);
+    assert.equal(chartPending(`<card><text>see <chart</text><text>more`), false);
+    assert.equal(chartPending(`<card><chart data={[]}/><text>a <chart</text>`), false);
+  });
 });
 
 void describe("UiChart", () => {
   void it("draws a valid chart as a labelled image with a legend per series", () => {
     const html = render(`<chart type="bar" title="Runs" ${RUNS} x="month"/>`);
-    assert.match(html, /<figure role="img" aria-label="Runs"/);
+    // Only the plot is an image, so the legend buttons stay in the a11y tree.
+    assert.doesNotMatch(html, /<figure[^>]*role=/);
+    assert.match(html, /<div dir="ltr" style="height:240px" role="img" aria-label="Runs"/);
+    assert.match(html, /role="img"[^>]*><div class="recharts-responsive-container[^]*?<\/div><\/div><div class="flex flex-wrap[^"]*"><button/);
     assert.match(html, /recharts-responsive-container/);
     assert.match(html, /aria-pressed="true"[^>]*>.*runs.*aria-pressed="true"[^>]*>.*wins/);
     assert.match(html, /var\(--ui-chart-1\)/);
@@ -163,6 +208,23 @@ void describe("UiChart", () => {
     const rows = Array.from({ length: 600 }, (_, i) => ({ i, v: i }));
     const html = render(`<chart type="line" data={${JSON.stringify(rows)}}/>`);
     assert.match(html, /Shows the first 500 of 600 points\./);
+    // Two series draw two points per row.
+    const pairs = Array.from({ length: 300 }, (_, i) => ({ i, a: i, b: i }));
+    assert.match(
+      render(`<chart type="line" data={${JSON.stringify(pairs)}}/>`),
+      /Shows the first 500 of 600 points\./,
+    );
+    const slices = Array.from({ length: 20 }, (_, i) => ({ m: `m${i}`, v: 1 }));
+    const pie = render(`<pie-chart data={${JSON.stringify(slices)}}/>`);
+    assert.match(pie, /Shows the first 12 of 20 points\./);
+    assert.equal(pie.match(/aria-pressed/g)?.length, 12);
+  });
+
+  void it("shows an x value of 0 as the tooltip title", () => {
+    const html = renderToStaticMarkup(
+      <UiTooltip active label={0} payload={[{ value: 3, name: "runs" }]} />,
+    );
+    assert.match(html, /<p class="[^"]*">0<\/p>/);
   });
 
   void it("shows a placeholder while the chart streams, and draws it once complete", () => {

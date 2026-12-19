@@ -77,12 +77,13 @@ def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
 
 
 def test_meta_prompt_teaches_the_chart_tags() -> None:
-    """The ui block section teaches both chart tags, their props and the point limit."""
+    """The ui block section teaches both chart tags, their props and their limits."""
     for text in (
         "<chart type data x series title xLabel yLabel/>",
         "<pie-chart data x y",
         "line, area or scatter",
         "at most 500 points",
+        "at most 12 slices",
     ):
         assert text in META_PROMPT
 
