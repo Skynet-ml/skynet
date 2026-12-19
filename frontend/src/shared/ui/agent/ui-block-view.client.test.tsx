@@ -212,9 +212,9 @@ void test("a form lists fields in page order after a keyed field moves", async (
 });
 
 void test("a button with a label prop works before its close tag arrives", async () => {
-  const view = await mount('<button label="Next">', { open: false });
+  const view = await mount('<button copy label="Next">', { open: false });
   assert.equal(buttonByText(view.container, "Next").disabled, false);
-  await view.update('<button label="Next">', true);
+  await view.update('<button copy label="Next">', true);
   assert.equal(buttonByText(view.container, "Next").disabled, true);
   await view.unmount();
 });
@@ -264,9 +264,9 @@ void test("a select shows no placeholder text, so an empty choice looks empty", 
 });
 
 void test("a button with a label prop that is not text waits for its close tag", async () => {
-  const view = await mount("<button label>Delete all");
+  const view = await mount("<button copy label>Delete all");
   assert.equal(buttonByText(view.container, "Delete all").disabled, true);
-  await view.update("<button label>Delete all</button>");
+  await view.update("<button copy label>Delete all</button>");
   assert.equal(buttonByText(view.container, "Delete all").disabled, false);
   await view.unmount();
 });
@@ -286,7 +286,9 @@ void test("a form sends the start values that value and defaultChecked set", asy
 });
 
 void test("a disabled or loading button sends nothing", async () => {
-  const view = await mount("<button disabled>Go</button><button loading>Wait</button>");
+  const view = await mount(
+    "<form><button disabled>Go</button><button loading>Wait</button></form>",
+  );
   assert.equal(buttonByText(view.container, "Go").disabled, true);
   assert.equal(buttonByText(view.container, "Wait").disabled, true);
   await view.unmount();

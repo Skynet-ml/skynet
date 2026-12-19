@@ -207,9 +207,15 @@ function buttonLook(props: Record<string, UiValue>) {
   return { variant, size, className };
 }
 
+/** True when a button's props make it copy its label. */
+export function isCopyButton(props: Record<string, UiValue>): boolean {
+  return props.copy !== undefined && props.copy !== false && props.copy !== "false";
+}
+
 /**
  * A button. It sends or copies only what it shows, so model text cannot hide a different
- * payload. Inside a form, it sends its label and each field's label and value.
+ * payload. Inside a form, it sends its label and each field's label and value. Outside a form,
+ * only a copy button draws.
  * A button that the source never closed may hold half its label, also after the reply stops.
  */
 export function UiButton({ node }: { node: UiElement }) {
@@ -226,7 +232,7 @@ export function UiButton({ node }: { node: UiElement }) {
   // A loading button waits for work that a static block never does, so it stays off.
   const off = flag(props.disabled) || loading;
   const spinner = loading ? <Spinner size="xs" /> : null;
-  if (props.copy !== undefined && props.copy !== false && props.copy !== "false") {
+  if (isCopyButton(props)) {
     return (
       <Button
         type="button"
@@ -240,13 +246,15 @@ export function UiButton({ node }: { node: UiElement }) {
       </Button>
     );
   }
-  const send = () => actions?.send(fields ? formMessage(label, fields) : label);
+  // Only a form's button sends; UiBlock drops the others (SKY-1328).
+  if (fields === null) return null;
+  const send = () => actions?.send(formMessage(label, fields));
   return (
     <Button
       type="button"
       {...look}
       dir="auto"
-      disabled={open || off || (fields !== null && formOpen) || !actions || actions.busy || !label}
+      disabled={open || off || formOpen || !actions || actions.busy || !label}
       onClick={send}
     >
       {spinner}

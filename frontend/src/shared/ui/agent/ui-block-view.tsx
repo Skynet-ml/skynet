@@ -11,6 +11,7 @@ import { Spinner } from "@/shared/ui/spinner";
 import { parseUiBlock, rawText, uiText, type UiElement, type UiNode } from "./ui-block";
 import {
   OpenContext,
+  isCopyButton,
   UiButton,
   UiCheckbox,
   options,
@@ -641,6 +642,23 @@ function hasOpenChart(nodes: readonly UiNode[]): boolean {
 }
 
 /**
+ * The nodes without buttons that are outside a form and do not copy.
+ *
+ * Such a button sent its label as the user's next message: a suggestion chip. The composer's
+ * Tab suggestion is the chat's one next-message suggestion (SKY-1328), and old chats still hold
+ * such buttons, so they drop before they can send or count as a control.
+ */
+function withoutLooseButtons(nodes: UiNode[], inForm: boolean): UiNode[] {
+  return nodes.flatMap((node): UiNode[] => {
+    if (node.kind === "text") return [node];
+    if (node.tag === "button" && !inForm && !isCopyButton(node.props)) return [];
+    return [
+      { ...node, children: withoutLooseButtons(node.children, inForm || node.tag === "form") },
+    ];
+  });
+}
+
+/**
  * Draw one ```ui block of a chat answer.
  *
  * Args:
@@ -657,7 +675,10 @@ export function UiBlock({
   open: boolean;
   host?: UiBlockHost;
 }) {
-  const nodes = React.useMemo(() => parseUiBlock(source, open), [source, open]);
+  const nodes = React.useMemo(
+    () => withoutLooseButtons(parseUiBlock(source, open), false),
+    [source, open],
+  );
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
   // An unclosed chart element draws its own placeholder; a half-typed chart tag has no node.
   const pendingChart = open && !hasOpenChart(nodes) && chartPending(source);
