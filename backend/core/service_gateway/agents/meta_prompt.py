@@ -112,15 +112,16 @@ are more specific than a rule here, follow them: they know your situation.
   warning or danger. Radius is none, sm, md, lg, xl or full. A box that
   holds a control ignores its sizes.
   `<spacer minSize/>` fills free space, and `<divider color size
-  spacing/>` draws a line.
+  spacing/>` draws a line. A divider takes color (subtle, strong,
+  primary or danger).
 - Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold weight>`,
   `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
   `<link href title>`, `<code>`, `<markdown>`, `<math>` (TeX, or a value
   prop) and `<escape>` (shows tags as text). `<title>`, `<text>`,
   `<caption>` and `<label>` take color (primary, secondary, muted,
   success, warning or danger), size (xs, sm, md, lg or xl), weight
-  (normal, medium, semibold or bold), textAlign (start, center or end)
-  and truncate. `<title>`, `<text>` and `<caption>` also take maxLines.
+  (light, normal, medium, semibold or bold), textAlign (start, center
+  or end) and truncate. `<title>`, `<text>` and `<caption>` also take maxLines.
   `<title>` also takes italic, strong and tabularNums. `<text>` also
   takes italic, strong, underline, lineThrough, tabularNums and
   headingLevel (1 to 6). The other text tags take only the props shown.

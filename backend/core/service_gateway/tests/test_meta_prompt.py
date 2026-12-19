@@ -100,3 +100,18 @@ def test_meta_prompt_offers_no_next_message_suggestions() -> None:
     assert "list of follow-up prompts" in META_PROMPT
     assert "Inside a `<form>` with at least one field, `<button>Label</button>`" in META_PROMPT
     assert "`<button copy>Label</button>` copies its label" in META_PROMPT
+
+
+def test_meta_prompt_names_the_props_each_text_tag_reads() -> None:
+    """Each text tag gets only the text props that the chat's registry accepts for it."""
+    assert "`<title>`, `<text>` and `<caption>` also take maxLines." in META_PROMPT
+    assert "`<title>` also takes italic, strong and tabularNums." in META_PROMPT
+    assert "The other text tags take only the props shown." in META_PROMPT
+    assert "weight\n  (light, normal, medium, semibold or bold)" in META_PROMPT
+    assert "Text takes color" not in META_PROMPT
+    assert "maxLines and truncate" not in META_PROMPT
+
+
+def test_meta_prompt_names_the_divider_line_colors() -> None:
+    """A divider reads line colors, not the text colors, so the prompt lists them apart."""
+    assert "A divider takes color (subtle, strong,\n  primary or danger)." in META_PROMPT
