@@ -176,6 +176,52 @@ def test_mac_app_catalog_lists_only_endpoints_a_run_can_use(
     assert [p.slug for p in catalog.providers] == ["openai"]
 
 
+def test_mac_app_catalog_adds_nothing_while_a_custom_endpoint_is_down(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed listing shows no registry models as the endpoint's own, and is not cached.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
+    discovered = DiscoverModelsResponse(models=["silk"], base_url="https://gateway.example/v1")
+    down = DiscoverModelsResponse(models=[], base_url="https://gateway.example/v1", error="timeout")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", side_effect=[down, discovered]),
+    ):
+        outage = _byok_catalog_for_user(vault, ALICE)
+        recovered = _byok_catalog_for_user(vault, ALICE)
+
+    assert (outage.models, outage.providers) == ([], [])
+    assert [model.value for model in recovered.models] == ["openai/silk"]
+
+
+def test_mac_app_catalog_lists_only_the_models_a_custom_key_allows(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A custom key's allowed models narrow the endpoint's listing.
+
+    Args:
+        vault: The provider-key vault.
+        monkeypatch: Turns on local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
+        vault.add_key(ALICE, "openai", "sk-gw", api_base="https://gateway.example/v1", allowed_models=["openai/ok"])
+    discovered = DiscoverModelsResponse(models=["ok", "no"], base_url="https://gateway.example/v1")
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
+    ):
+        catalog = _byok_catalog_for_user(vault, ALICE)
+
+    assert [model.value for model in catalog.models] == ["openai/ok"]
+
+
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:

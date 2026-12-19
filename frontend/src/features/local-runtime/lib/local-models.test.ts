@@ -23,6 +23,7 @@ const {
   cliModelOptions,
   cliModelProposer,
   customEndpointCatalog,
+  customFallbackModel,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
@@ -662,4 +663,21 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   assert.equal(otherSidePick(silk, "local"), true);
   assert.deepEqual(menuPickState(silk, merged.allModels, "local"), { unlisted: false, stale: false });
   assert.deepEqual(menuPickState(silk, menu.allModels, "local"), { unlisted: true, stale: false });
+
+  // Custom rows alone do not clear a pick while the other lists still load.
+  const early = withCustomEndpointRows(webMenuModels(null, SONNET, true), custom);
+  assert.deepEqual(values(early.allModels), [silk]);
+  for (const pick of [SONNET, "claude-code/opus"]) {
+    assert.deepEqual(menuPickState(pick, early.allModels, "local"), { unlisted: false, stale: false });
+  }
+  assert.deepEqual(menuPickState("openrouter/x/gone", merged.allModels, "local"), {
+    unlisted: true,
+    stale: true,
+  });
+
+  // With only custom rows, a request sends the row the chip names, and never swaps a kept pick.
+  assert.equal(customFallbackModel(null, custom), early.models[0]?.value);
+  assert.equal(customFallbackModel("openai/silk-old", custom), silk);
+  assert.equal(customFallbackModel(SONNET, custom), null);
+  assert.equal(customFallbackModel(null, null), null);
 });

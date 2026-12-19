@@ -98,6 +98,17 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
+/**
+ * The model a Local-side request sends when no CLI or hosted row resolves: the
+ * first custom-endpoint row, which the chip names when no pick applies here.
+ */
+export function customFallbackModel(
+  pick: string | null,
+  custom: CatalogModel[] | null,
+): string | null {
+  return pick && !otherSidePick(pick, "local") ? null : (custom?.[0]?.value ?? null);
+}
+
 // The Mac's own agent CLIs that the local backend can chat through
 // (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
 // The backend also lists each public ACP registry agent as `acp:<id>`; those
@@ -438,7 +449,8 @@ export function otherSidePick(pick: string | null, side: MenuSide | undefined): 
 /**
  * Whether the composer menu lists a saved pick, and whether the pick is stale
  * (the menu clears it). Only a non-empty list judges a pick, so a list that
- * still loads or failed never clears one. A pick from the other side is
+ * still loads or failed never clears one. Custom-endpoint rows load on their
+ * own, so they alone do not judge a pick. A pick from the other side is
  * unlisted but not stale, unless the list holds it (a Local-side custom
  * endpoint's row).
  */
@@ -448,7 +460,7 @@ export function menuPickState(
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
   const held = !!pick && !!listed?.some((model) => model.value === pick);
-  const omitted = !!pick && !!listed && listed.length > 0 && !held;
+  const omitted = !!pick && !!listed?.some((model) => !customEndpointRows.has(model)) && !held;
   const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
 }

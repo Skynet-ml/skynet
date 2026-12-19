@@ -12,6 +12,7 @@ import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
+  customFallbackModel,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
@@ -95,7 +96,8 @@ export async function localAgentModel(
     if (cli.length) return webAgentModel(model, cli);
   }
   const catalog = await getHostedModelCatalog().catch(() => null);
-  return webAgentModel(model, catalog?.models, openRouterOnly || !web);
+  const sent = webAgentModel(model, catalog?.models, openRouterOnly || !web);
+  return sent ?? (web ? null : customFallbackModel(model, customRows));
 }
 
 /**

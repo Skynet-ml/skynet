@@ -27,7 +27,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
-from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
+from ...billing.byok_vault import ProviderKeyView, ResolvedConnection, serves_model
 from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
@@ -185,7 +185,8 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     vice versa). When a provider exposes no listing (Anthropic, Gemini, Cohere)
     or the probe fails, the static registry list stands in. Only models with
     an effort control are listed, except a custom endpoint's models in the
-    Mac app, which runs them on the saved key.
+    Mac app, which runs them on the saved key. There, a custom endpoint that
+    gives no listing adds no models, and the next read asks it again.
 
     Args:
         vault: Encrypted provider-connection vault.
@@ -228,11 +229,20 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     models: list[CatalogModel] = []
     custom_providers: list[CatalogProvider] = []
     custom_models: list[CatalogModel] = []
+    listing_missing = False
     for (view, _resolved), listing in zip(jobs, listings, strict=True):
         prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
         static = static_by_prefix.get(prefix, [])
+        if settings.local_mode and view.api_base and listing is None:
+            # The Mac app would offer the registry's models as the endpoint's own.
+            listing_missing = True
+            continue
         if view.api_base and listing is not None:
-            provider_models = _custom_endpoint_models(view, list(listing))
+            provider_models = [
+                model
+                for model in _custom_endpoint_models(view, list(listing))
+                if serves_model(view.allowed_models, model.value)
+            ]
             if serves_custom_endpoint(view):
                 custom_models.extend(provider_models)
         elif listing is not None:
@@ -271,8 +281,9 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
                 "providers": [*response.providers, *(p for p in custom_providers if p.slug not in slugs)],
             }
         )
-    with _byok_user_catalog_lock:
-        _byok_user_catalog_cache[username] = (signature, now, response)
+    if not listing_missing:
+        with _byok_user_catalog_lock:
+            _byok_user_catalog_cache[username] = (signature, now, response)
     return response
 
 
