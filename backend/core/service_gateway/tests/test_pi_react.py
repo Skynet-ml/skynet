@@ -1531,6 +1531,8 @@ async def test_host_that_refuses_tools_raises_its_own_message() -> None:
             " parts of the function call turn.",
             False,
         ),
+        ("messages.1.content.1: `tool_use` ids must be unique", False),
+        ("thinking is enabled but reasoning_content is missing in assistant tool call message at index 2", False),
         ("temperature out of range", False),
     ],
 )

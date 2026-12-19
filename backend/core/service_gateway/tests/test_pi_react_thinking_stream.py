@@ -187,6 +187,44 @@ async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
 
 
+class _NativeAndInlineLM(_ScriptedLM):
+    """A native tool-call LM that streams nothing and returns native thinking beside an inline block."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Return the scripted reply with native thinking added.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            An OpenAI-shaped response.
+        """
+        response = super().forward(prompt=prompt, messages=messages, **kwargs)
+        response.choices[0].message.reasoning_content = "Native plan."
+        return response
+
+
+async def test_unstreamed_reply_sends_back_only_its_inline_part() -> None:
+    """A reply that did not stream (a cache hit) goes back like a streamed one: only the inline part, inline."""
+    lm = _NativeAndInlineLM([("<think>I need a.</think>Looking", [("_lookup", {"name": "a"})]), "Done"])
+    handlers, _ = _handlers(lm)
+    relayed = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+    thought = "".join(chunk["choices"][0]["delta"].get("reasoning_content") or "" for chunk in relayed)
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Looking", "reasoning_content": thought, "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    assert thought == "Native plan.\nI need a."
+    replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+
+
 async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
     """A reply with no ``<think>`` block reaches Pi as it came."""
     relayed = await _deltas(_DeltaNativeLM([Delta(content="Plain "), Delta(content="answer")]))

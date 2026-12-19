@@ -594,9 +594,12 @@ def stop_chunk() -> str:
 # still names its real cause.
 _TOOLS_MENTION = re.compile(r"tool|function.?call", re.IGNORECASE)
 # A broken tool message in the history names tools too, but any host
-# rejects it, so the hint would mislead. Gemini says "function response".
+# rejects it, so the hint would mislead. Gemini says "function response",
+# Anthropic names ``tool_use`` blocks, and Moonshot an "assistant tool call
+# message".
 _TOOL_HISTORY_ERROR = re.compile(
-    r"tool_call_id|tool_use_id|tool_result|role\W+tool\b|tool messages?\b|function.?response", re.IGNORECASE
+    r"tool_call_id|tool_use|tool_result|role\W+tool\b|tool messages?\b|tool.?call messages?\b|function.?response",
+    re.IGNORECASE,
 )
 
 
