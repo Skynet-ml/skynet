@@ -260,6 +260,50 @@ async def test_text_reply_cut_off_every_time_names_the_output_limit() -> None:
     assert [request.get("max_completion_tokens") for request in lm.requests] == [None, 16000, 16000]
 
 
+async def test_text_reply_cut_off_every_time_with_thinking_blames_the_thinking() -> None:
+    """When every attempt is cut off and thought, the error gives the true count and blames the thinking."""
+    cut = ([Delta(reasoning_content="long thought")], "", "length")
+    lm = _ResampledTextLM([cut, cut, cut], max_tokens=4000)
+
+    with pytest.raises(AgentReplyFormatError) as error:
+        await _deltas(lm)
+
+    assert "on 3 of 3 attempts" in str(error.value)
+    assert "Its thinking used up the room" in str(error.value)
+
+
+async def test_text_reply_cut_off_only_on_the_last_attempt_counts_one_and_does_not_blame_thinking() -> None:
+    """Only the last attempt is cut off and none thought, so the error says one cut and does not blame thinking."""
+    broken = "[[ ## tool_calls ## ]]\n{bro"
+    lm = _ResampledTextLM(
+        [([Delta(content=broken)], broken, None)] * 2 + [([Delta(content=broken)], broken, "length")],
+        max_tokens=4000,
+    )
+
+    with pytest.raises(AgentReplyFormatError, match="output limit") as error:
+        await _deltas(lm)
+
+    assert "on 1 of 3 attempts" in str(error.value)
+    assert "thinking used up" not in str(error.value)
+
+
+async def test_text_resample_after_shown_thinking_shows_no_more_thinking() -> None:
+    """Only the first attempt that shows thinking shows it: a resample's next_thought text stays quiet too."""
+    first = "[[ ## next_thought ## ]]\nI need a.\n\n[[ ## tool_calls ## ]]\n{bro"
+    second = f"[[ ## next_thought ## ]]\nA second take.\n\n{_CALL}"
+    lm = _ResampledTextLM(
+        [
+            ([Delta(reasoning_content="Raw thought."), Delta(content=first)], first, None),
+            ([Delta(reasoning_content="Raw again."), Delta(content=second)], second, None),
+        ]
+    )
+
+    relayed = await _deltas(lm)
+
+    assert "".join(_thinking(relayed)) == "Raw thought.I need a."
+    assert any(delta.get("tool_calls") for delta in relayed)
+
+
 def _inline_prose_lm(text: str) -> _ResampledTextLM:
     """Build an LM that streams the same reply with inline thinking on every attempt.
 

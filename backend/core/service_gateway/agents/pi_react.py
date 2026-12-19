@@ -567,6 +567,10 @@ def _shown_deltas(thinking: str, deltas: list[dict[str, Any]], *, quiet: bool) -
         The deltas, the thinking first.
     """
     pieces = ([{"reasoning_content": thinking}] if thinking else []) + deltas
+    # Pi adds all thinking of a reply to one block, so only the first attempt
+    # that shows thinking shows it. Quiet also drops the next_thought text and
+    # the held thought that _LiveTextReply builds: a resample's thought is a
+    # second take on the same step, and showing it would duplicate the block.
     return [delta for delta in pieces if not (quiet and "reasoning_content" in delta)]
 
 
@@ -1322,6 +1326,8 @@ class ReactOnPi:
         limit_key = "max_completion_tokens" if lm_kwargs.get("max_completion_tokens") else "max_tokens"
         limit = lm_kwargs.get(limit_key)
         cut = False
+        cut_attempts = 0
+        cut_thought = False
         # Pi adds every thinking delta to one thinking block, so a resample's
         # thinking would show after the failed attempt's (the same thought twice).
         shown = False
@@ -1359,6 +1365,8 @@ class ReactOnPi:
             for delta in _shown_deltas(text, live.feed(content), quiet=quiet):
                 shown = shown or "reasoning_content" in delta
                 yield _delta_chunk(delta)
+            cut_attempts += cut
+            cut_thought = cut_thought or (cut and thought)
             (outputs,) = result
             if any(call.sent for call in live.calls):
                 # Pi already holds these calls and cannot drop them, so the
@@ -1452,9 +1460,11 @@ class ReactOnPi:
             problem = "the reply has no tool call"
             call_messages = _with_user_text(messages, _format_nudge(str(field)))
         if cut:
+            # Only a cut attempt with thinking shows that the thinking took the room.
+            blame = " Its thinking used up the room for the answer." if cut_thought else ""
             raise AgentReplyFormatError(
                 f"The model reached its output limit{_tokens(limit)} before it finished its answer, "
-                f"{attempts} times. Its thinking used up the room for the answer. "
+                f"on {cut_attempts} of {attempts} attempts.{blame} "
                 "Choose a lower thinking effort or another model."
             )
         raise AgentReplyFormatError(
