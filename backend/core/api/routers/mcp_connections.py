@@ -661,8 +661,8 @@ def create_mcp_connections_router() -> APIRouter:
             DomainError: 422 for an unknown preset, a preset whose required
                 OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client,
-                ``connectors.mac_uses_git`` for a repository host's dataset link on the Mac, or
+                server needs a pre-registered client, ``connectors.mac_uses_git``
+                for a repository host's dataset link on the Mac, or
                 ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
                 502 when discovery fails.
         """

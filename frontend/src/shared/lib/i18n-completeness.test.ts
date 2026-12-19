@@ -8,8 +8,7 @@ import test from "node:test";
 import { FULL_TRANSLATION_LOCALES } from "./locale.ts";
 
 const catalogRoot = path.join(process.cwd(), "..", "i18n", "locales");
-const simplifiedOnlyCharacters =
-  /[设据优这为个里进还复后发关门开归读写该请页览议译选择应验证错误认帐号户体网项标签击删储显处从将与万]/;
+const simplifiedOnlyCharacters = /[设据优这为个里进还复后发关门开归读写该请页览议译选择应验证错误认帐号户体网项标签击删储显处从将与万]/;
 const cantoneseEnglishAllowlist = new Set([
   "auth.halo.text_to_sql",
   "auth.login.email_placeholder",
@@ -46,7 +45,10 @@ test("every advertised distinct language has complete translation catalogs", () 
     const ui = readJson(path.join(catalogRoot, "ui", `${locale}.json`));
     const backend = readJson(path.join(catalogRoot, `${locale}.json`));
     const missingUi = missingKeys(uiBase, ui);
-    const missingMessages = missingKeys(baseMessages, backend.messages as Record<string, unknown>);
+    const missingMessages = missingKeys(
+      baseMessages,
+      backend.messages as Record<string, unknown>,
+    );
     const missingTerms = missingKeys(baseTerms, backend.terms as Record<string, unknown>);
     const unexpectedEmptyUi = Object.entries(ui)
       .filter(([, value]) => typeof value === "string" && !value.trim())
@@ -64,7 +66,11 @@ test("every advertised distinct language has complete translation catalogs", () 
       [],
       `${locale} is missing ${missingTerms.length} term translations`,
     );
-    assert.deepEqual(unexpectedEmptyUi, [], `${locale} has unexpected empty UI translations`);
+    assert.deepEqual(
+      unexpectedEmptyUi,
+      [],
+      `${locale} has unexpected empty UI translations`,
+    );
   }
 });
 
