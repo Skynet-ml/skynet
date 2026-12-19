@@ -1184,8 +1184,9 @@ async def _stream_turn(
         await _interrupt(provider, pump)
         raise
     finally:
-        # A turn that ends or fails still filled the context, so the chat gets the CLI's last report.
-        if usage is not None:
+        # A turn that ends or fails still filled the context, so the chat gets the CLI's last report. A failed
+        # resume runs the turn again in a new session, and only that attempt reports.
+        if usage is not None and not (completed is not None and completed.resume_failed):
             emit(context_usage_payload(usage))
         pump.cancel()
         for task in list(helpers):

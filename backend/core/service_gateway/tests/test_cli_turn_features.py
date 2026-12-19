@@ -1434,6 +1434,41 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
 
 
+async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the attempt that runs the turn reports its context, so the turn sends one ``context_usage``.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Report the old session's usage and fail the resume, then answer in the new session.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The usage and the end of the turn.
+        """
+        if config.resume_id:
+            yield UsageUpdated(900, context_window=1000)
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield UsageUpdated(40, context_window=1000)
+            yield TextDelta("fresh")
+            yield TurnCompleted(resume_id="new")
+
+    _install(monkeypatch, script, frozenset({"fork", "rollback"}))
+    _fork_chat(tmp_path, 1)
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events, history=_HISTORY)
+    assert [e["data"]["used_tokens"] for e in events if e["event"] == "context_usage"] == [40]
+
+
 def _config(tmp_path: Path) -> SessionConfig:
     """Build a session config for a direct ``_stream_turn`` call.
 

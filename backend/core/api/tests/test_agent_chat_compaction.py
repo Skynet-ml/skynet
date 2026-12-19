@@ -25,6 +25,9 @@ from ..routers.agent_history import ConversationDetail, conversation_detail
 from .test_generalist_persistence import _fund, _session_token, persistence_client  # noqa: F401
 
 _SUMMARY = "## Goal\nShip the metric."
+# The real catalog lookups, kept before the fixture replaces them.
+_REAL_CONTEXT_WINDOW = agent_mod._context_window
+_REAL_MAX_OUTPUT_TOKENS = agent_mod._max_output_tokens
 
 
 class _SummaryLM:
@@ -1281,7 +1284,15 @@ def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it
     assert "context_state" not in names
     cid = dict(first)["conversation_meta"]["conversation_id"]
     stored = agent_mod._last_context_state(SimpleNamespace(engine=compaction_env["engine"]), cid)
-    assert stored == {**state, "messages_estimate": compaction.context_tokens([], "next", None), "summary": None}
+    assert stored is not None
+    assert stored == {
+        **state,
+        "messages_estimate": compaction.context_tokens([], "next", None),
+        "summary": None,
+        "turn_model": stored["turn_model"],
+    }
+    assert isinstance(stored["turn_model"], str)
+    assert stored["turn_model"]
     assert received == [None]
 
     short = [{"role": "user", "content": "next"}, {"role": "assistant", "content": "ok"}]
@@ -1298,4 +1309,129 @@ def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it
 
     entry = dict(_events(resp.text))["compaction"]
     assert entry["tokens_before"] == compaction.compared_tokens(history, "go on", None, overhead=5_000, last=last)
+    assert received[-1] is None
+
+
+def test_a_byok_model_that_the_managed_catalog_does_not_list_takes_the_byok_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A BYOK vendor model is in the BYOK catalog only, so its window and output limit come from there."""
+    managed = SimpleNamespace(
+        models=[SimpleNamespace(value="openai/gpt-test", max_input_tokens=60_000, max_output_tokens=4_096)]
+    )
+    byok = SimpleNamespace(
+        models=[SimpleNamespace(value="anthropic/claude-byok", max_input_tokens=200_000, max_output_tokens=64_000)]
+    )
+    monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: managed)
+    monkeypatch.setattr(agent_mod, "get_byok_catalog_cached", lambda: byok)
+
+    assert _REAL_CONTEXT_WINDOW("anthropic/claude-byok") == 200_000
+    assert _REAL_MAX_OUTPUT_TOKENS("anthropic/claude-byok") == 64_000
+    assert _REAL_CONTEXT_WINDOW("openai/gpt-test") == 60_000
+    assert _REAL_CONTEXT_WINDOW("openai/my-local-llm") is None
+
+
+@pytest.mark.parametrize("managed", [None, SimpleNamespace(models=[])], ids=["cold-catalog", "custom-endpoint"])
+def test_a_model_that_no_catalog_lists_still_compacts_at_the_default_window(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, managed: Any
+) -> None:
+    """A custom-endpoint model, or any model before the catalog loads, compacts at the default window.
+
+    The event still gets no window, so the popover shows no percent.
+
+    Args:
+        compaction_env: The route, the fake LM and the captured values.
+        monkeypatch: Replaces the catalogs and the agent.
+        managed: The managed catalog: not built yet, or built without the model.
+    """
+    monkeypatch.setattr(agent_mod, "_context_window", _REAL_CONTEXT_WINDOW)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", _REAL_MAX_OUTPUT_TOKENS)
+    monkeypatch.setattr(agent_mod, "catalog_snapshot", lambda: managed)
+    monkeypatch.setattr(agent_mod, "get_byok_catalog_cached", lambda: SimpleNamespace(models=[]))
+    windows: list[int | None] = []
+
+    async def stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the window the agent gets and finish the turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            One ``done`` event.
+        """
+        windows.append(kwargs["context_window"])
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", stream)
+    chat = _long_chat(80)
+    full = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    assert compaction.should_compact(
+        compaction.context_tokens(full, "go on", None, compaction.UNMEASURED_OVERHEAD_TOKENS),
+        compaction.DEFAULT_CONTEXT_WINDOW,
+    )
+
+    resp = compaction_env["client"].post(
+        "/optimizations/generalist-agent", json=_turn(chat, message="go on"), headers=_auth()
+    )
+
+    assert "compaction_start" in [name for name, _ in _events(resp.text)]
+    assert windows == [None]
+
+
+def test_a_model_switch_drops_the_measure_of_the_other_model(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored measure counts tokens with the last turn's model; another model's turn uses the plain estimate."""
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    state = {
+        "system_and_tools": 5_000,
+        "parts": {"system_prompt": 3_000, "builtin_tools": 2_000},
+        "fingerprint": "f1",
+        "model": "m",
+        "total": 45_000,
+        "output": 100,
+        "turn_start": 45_000,
+    }
+    received: list[dict[str, Any] | None] = []
+
+    async def measured_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the stored state the agent gets, then report the measure.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            ``context_state`` and ``done``.
+        """
+        received.append(kwargs["context_state"])
+        yield {"event": "context_state", "data": dict(state)}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", measured_stream)
+    client = compaction_env["client"]
+    first = _events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text)
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    engine = compaction_env["engine"]
+    stored = agent_mod._last_context_state(SimpleNamespace(engine=engine), cid)
+    assert stored is not None
+    assert isinstance(stored["turn_model"], str)
+    assert stored["turn_model"]
+    with Session(engine) as session:
+        row = (
+            session.query(AgentMessageModel)
+            .filter_by(conversation_id=cid, role="assistant")
+            .order_by(AgentMessageModel.created_at.desc())
+            .first()
+        )
+        assert row is not None
+        row.router_metadata = {**(row.router_metadata or {}), "context": {**stored, "turn_model": "other/model"}}
+        session.commit()
+
+    chat = _long_chat(16)
+    history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    resp = client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
+
+    entry = dict(_events(resp.text))["compaction"]
+    plain = compaction.context_tokens(history, "go on", None, compaction.UNMEASURED_OVERHEAD_TOKENS)
+    assert entry["tokens_before"] == plain
     assert received[-1] is None

@@ -116,6 +116,9 @@ _TAIL_FIND_ATTEMPTS = 40
 _TAIL_MAX_BYTES = 256 * 1024
 # How long a finished turn waits for the ``get_context_usage`` answer (SKY-1334).
 _CONTEXT_USAGE_WAIT_SECONDS = 3.0
+# The CLI binaries that let one ``get_context_usage`` wait run out. A CLI version that does not answer never
+# will, and each cold start is a new session object, so the provider remembers it by binary (SKY-1334).
+_silent_context_binaries: set[str] = set()
 # Claude Code's context categories that match Skynet's row ids; any other
 # category keeps its own snake_case name.
 _CONTEXT_ROW_IDS = {
@@ -1183,8 +1186,6 @@ class _Live:
     stderr_tail: deque[str]
     loop: asyncio.AbstractEventLoop
     timer: asyncio.TimerHandle | None = None
-    # The CLI let one ``get_context_usage`` wait run out, so its later turns do not ask (SKY-1334).
-    context_silent: bool = False
 
 
 # The kept CLIs by session id, oldest use first.
@@ -1368,8 +1369,8 @@ class ClaudeCodeSession:
         # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
         self._context_request: str | None = None
         self._context_deadline = 0.0
-        # This CLI let one context wait run out; asking again would add the wait to each kept turn.
-        self._context_silent = False
+        # The CLI binary this turn runs; :data:`_silent_context_binaries` is keyed by it.
+        self._binary: str | None = None
         # A kept CLI wrote turn output while the context answer was awaited, so it must not be kept.
         self._stray = False
         # T3 ``ClaudeScopedLimitNames.overageIncluded``: the model the 7-day overage-included window counts.
@@ -1409,6 +1410,7 @@ class ClaudeCodeSession:
         if binary is None:
             yield TurnCompleted(resume_id=self._session_id, stop_reason="error", error="Claude Code is not installed.")
             return
+        self._binary = binary
         env = claude_env() | config.env
         self._tail_root = _task_output_root(env)
         resume_id, resume_at = config.resume_id, None
@@ -1692,7 +1694,6 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir, self._stderr_task = entry.proc, entry.tmpdir, entry.stderr_task
         self._reader, self._stderr_tail = entry.reader, entry.stderr_tail
-        self._context_silent = entry.context_silent
 
     def _park(self) -> bool:
         """Keep the CLI up for the chat's next turn, and close the oldest kept CLI over the cap.
@@ -1709,7 +1710,6 @@ class ClaudeCodeSession:
             return False
         loop = asyncio.get_running_loop()
         entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
-        entry.context_silent = self._context_silent
         entry.timer = loop.call_later(_LIVE_IDLE_SECONDS, _expire_live, session_id, entry)
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)
@@ -1762,11 +1762,11 @@ class ClaudeCodeSession:
 
         The question goes out after the result, not during the stream, so it
         never delays a reply. The answer comes with the title and suggestion
-        lines, so no line of a later turn is read here. A CLI that let one
-        wait run out is not asked again, so it costs the wait only once.
+        lines, so no line of a later turn is read here. A CLI binary that let
+        one wait run out is not asked again, so it costs the wait only once.
         """
         proc = self._proc
-        if self._context_silent or proc is None or proc.stdin is None or proc.stdin.is_closing():
+        if self._binary in _silent_context_binaries or proc is None or proc.stdin is None or proc.stdin.is_closing():
             return
         request_id = self._new_request_id()
         try:
@@ -1981,7 +1981,8 @@ class ClaudeCodeSession:
                     self._title_request = None
                 if self._context_request is not None and self._context_deadline <= now:
                     self._context_request = None
-                    self._context_silent = True
+                    if self._binary is not None:
+                        _silent_context_binaries.add(self._binary)
                 continue
             line = await self._read_line(remaining)
             if line is None:

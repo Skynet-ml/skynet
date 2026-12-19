@@ -5584,12 +5584,20 @@ def _message_chars(message: Mapping[str, Any]) -> int:
         message: One LiteLLM chat message.
 
     Returns:
-        The characters of the content text, the reasoning, and each tool
-        call's name and arguments; image parts count as none.
+        The characters of the content text, the reasoning (or the text of its
+        ``reasoning_details`` blocks), and each tool call's name and
+        arguments; image parts count as none.
     """
     chars = _content_chars(message.get("content"))
     reasoning = message.get("reasoning_content")
-    chars += len(reasoning) if isinstance(reasoning, str) else 0
+    if isinstance(reasoning, str):
+        chars += len(reasoning)
+    else:
+        # OpenRouter and MiniMax replay the thinking as ``reasoning_details`` blocks instead; Pi sends one
+        # form or the other, so only one counts. Encrypted blocks hold no readable text.
+        for block in message.get("reasoning_details") or []:
+            text = (block.get("text") or block.get("summary")) if isinstance(block, Mapping) else None
+            chars += len(text) if isinstance(text, str) else 0
     for call in message.get("tool_calls") or []:
         function = call.get("function") if isinstance(call, Mapping) else getattr(call, "function", None)
         if function is None:
@@ -5647,7 +5655,8 @@ def turn_context_usage(
 
     The total is the last call's input tokens: LiteLLM's ``prompt_tokens``
     already holds the cache reads and writes. The system and tool tokens come
-    from ``previous`` while the tools, skills and model stay the same.
+    from ``previous`` while the system text, tools, skills and model stay the
+    same.
     Otherwise this turn's first call measures them: its tokens for each
     request character price the chat messages, and the rest of its input is
     the system prompt and the tools.
@@ -5675,7 +5684,12 @@ def turn_context_usage(
     first, last = measured[0], measured[-1]
     messages = [message for message in first.get("messages") or [] if isinstance(message, Mapping)]
     tools = [spec for spec in first.get("tools") or [] if isinstance(spec, dict)]
-    key = json.dumps([sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model])
+    # The system text changes with the files prompt and the environment block, not only with the tools.
+    system = [m.get("content") for m in messages if m.get("role") == "system"]
+    key = json.dumps(
+        [sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model, system],
+        default=str,
+    )
     fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
     stored_parts = previous.get("parts") if previous else None
     stored_total = previous.get("system_and_tools") if previous else None
@@ -6248,21 +6262,25 @@ async def _drive_generalist_agent(
                     PI_CONTEXT_WINDOW.reset(window_token)
                     with suppress(TypeError):
                         vars(lm).pop("update_history", None)
-                    # A stopped turn still used its context, so it reports it too.
-                    report = turn_context_usage(
-                        calls,
-                        previous=context_state,
-                        model=str(getattr(lm, "model", "")),
-                        connector_names={tool.name for tool in account_connectors.tools if tool.name},
-                        skill_names=[skill.name for skill in skills],
-                        named_skills=[skill.name for skill in picked],
-                        skill_chars=len(listing_text or "") + len(picked_text or ""),
-                        window=context_window,
-                        max_output=max_output_tokens,
-                    )
-                    if report is not None:
-                        emit({"event": "context_usage", "data": report[0]})
-                        emit({"event": "context_state", "data": report[1]})
+                    # A stopped turn still used its context, so it reports it too. The report runs in a
+                    # ``finally``: its own failure must not hide the turn's error, so it is only logged.
+                    try:
+                        report = turn_context_usage(
+                            calls,
+                            previous=context_state,
+                            model=str(getattr(lm, "model", "")),
+                            connector_names={tool.name for tool in account_connectors.tools if tool.name},
+                            skill_names=[skill.name for skill in skills],
+                            named_skills=[skill.name for skill in picked],
+                            skill_chars=len(listing_text or "") + len(picked_text or ""),
+                            window=context_window,
+                            max_output=max_output_tokens,
+                        )
+                        if report is not None:
+                            emit({"event": "context_usage", "data": report[0]})
+                            emit({"event": "context_state", "data": report[1]})
+                    except Exception:
+                        logger.exception("Could not report the turn's context usage")
         except asyncio.CancelledError:
             # Stop ends the turn; a command that still runs in the folder copy must end with it.
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):

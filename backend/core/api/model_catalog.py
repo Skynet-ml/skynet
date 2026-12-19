@@ -2087,7 +2087,7 @@ def get_byok_catalog() -> ModelCatalogResponse:
                 supports_vision=bool(meta.get("supports_vision")),
                 available=True,
                 # LiteLLM's table is the fallback; narrow_models_to_served puts the vendor's window over it
-                # when the vendor's model API lists one (OpenAI and Gemini do not) (SKY-1334).
+                # when the vendor's model API lists one (OpenAI does not) (SKY-1334).
                 max_input_tokens=_meta_max_input_tokens(meta),
                 max_output_tokens=_meta_max_output_tokens(meta),
                 input_cost_per_token=_positive_cost(meta, "input_cost_per_token"),

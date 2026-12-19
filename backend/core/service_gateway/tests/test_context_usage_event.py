@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,8 @@ from core.local.chat_providers.base import (
     UsageUpdated,
 )
 from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
+from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
 
 # The Skynet route has no connector instructions or memory files, so it sends no rows for them.
 _PARTS = ["system_prompt", "builtin_tools", "connector_tools", "skills", compaction.MESSAGES_ROW]
@@ -286,6 +289,32 @@ def test_a_named_skill_measures_the_split_again_and_its_absence_does_too() -> No
     assert after[1]["fingerprint"] == plain["fingerprint"]
 
 
+def test_a_changed_system_prompt_measures_the_split_again() -> None:
+    """A new files prompt or environment block in the system message makes the turn measure again."""
+    tools = [_tool("search_docs", 1_000)]
+    _, state = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)])
+    stale = {**state, "system_and_tools": 1}
+    same = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)], previous=stale)
+    assert same is not None
+    assert same[1]["system_and_tools"] == 1
+    files = _usage([_call(4_000, system="s" * 4_000 + "\nFiles: a.py", chat="u" * 4_000, tools=tools)], previous=stale)
+    assert files is not None
+    assert files[1]["system_and_tools"] != 1
+    assert files[1]["fingerprint"] != state["fingerprint"]
+
+
+def test_replayed_reasoning_details_count_as_message_characters() -> None:
+    """OpenRouter and MiniMax replay their thinking in ``reasoning_details``; its text fills the prompt too."""
+    details = [
+        {"type": "reasoning.text", "text": "r" * 100},
+        {"type": "reasoning.summary", "summary": "s" * 10},
+        {"type": "reasoning.encrypted", "data": "opaque"},
+    ]
+    assert generalist._message_chars({"role": "assistant", "content": "ok", "reasoning_details": details}) == 112
+    both = {"role": "assistant", "content": "ok", "reasoning_content": "r" * 100, "reasoning_details": details}
+    assert generalist._message_chars(both) == 102
+
+
 def test_a_small_window_reports_a_threshold_at_half_the_window() -> None:
     """A 16k window inside the reserve still gets a threshold, and the buffer is the rest of the window."""
     report = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)], window=16_000)
@@ -516,21 +545,31 @@ async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monke
     proc: Any = type("Proc", (), {"stdin": _Stdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
     monkeypatch.setattr(session, "_proc", proc)
     monkeypatch.setattr(session, "_send", send)
+    monkeypatch.setattr(claude, "_silent_context_binaries", set())
     session._keep_key = ("kept",)
+    session._binary = "/fake/claude"
 
     await session._ask_context_usage()
     assert await session._read_after_result("Hi", False) == []
-    assert session._context_silent
     await session._ask_context_usage()
     assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
     if session._reader is not None:
         session._reader.cancel()
 
-    kept = claude._Live(("kept",), proc, None, None, None, session._stderr_tail, asyncio.get_running_loop())
-    kept.context_silent = True
-    later = claude.ClaudeCodeSession()
-    later._adopt(kept)
-    assert later._context_silent
+    # A cold start is a new session object; the same CLI binary is still not asked.
+    cold = claude.ClaudeCodeSession()
+    monkeypatch.setattr(cold, "_proc", proc)
+    monkeypatch.setattr(cold, "_send", send)
+    cold._binary = "/fake/claude"
+    await cold._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+
+    other = claude.ClaudeCodeSession()
+    monkeypatch.setattr(other, "_proc", proc)
+    monkeypatch.setattr(other, "_send", send)
+    other._binary = "/other/claude"
+    await other._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage", "get_context_usage"]
 
 
 class _Provider:
@@ -800,3 +839,61 @@ async def test_a_pi_tool_does_not_take_the_turn_window() -> None:
         assert pi_bridge.PI_CONTEXT_WINDOW.get() == 128_000
     finally:
         pi_bridge.PI_CONTEXT_WINDOW.reset(token)
+
+
+async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report runs in the turn's ``finally``; its own failure is logged, so the turn's real error still shows.
+
+    Args:
+        monkeypatch: Fakes the MCP session, the Pi turn and the report.
+    """
+
+    @asynccontextmanager
+    async def session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an empty fake session.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _Session([])
+
+    async def failing_turn(*_args: Any, **_kwargs: Any) -> str:
+        """Fail as a broken model call would.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("the model call failed")
+
+    def failing_report(*_args: Any, **_kwargs: Any) -> None:
+        """Fail inside the report.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError("bad usage")
+
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(generalist, "run_react_turn_on_pi", failing_turn)
+    monkeypatch.setattr(generalist, "turn_context_usage", failing_report)
+    with pytest.raises(RuntimeError, match="the model call failed"):
+        await generalist._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=lambda event: None,
+            lm=_ScriptedLM([""]),
+            reply_language="English",
+        )

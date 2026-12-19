@@ -104,7 +104,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..model_catalog import ReasoningEffort, catalog_snapshot
+from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..suggest_model import hosted_suggest_model
@@ -2045,17 +2045,24 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
 
 
 def _catalog_entry(model_name: str) -> Any:
-    """Find a model in the model catalog.
+    """Find a model in the managed catalog, then in the BYOK catalog.
+
+    A BYOK vendor id (for example ``anthropic/...``) is often only in the
+    BYOK catalog, and the managed catalog is ``None`` until the boot prewarm
+    lands (SKY-1334).
 
     Args:
         model_name: The LiteLLM id the turn runs on.
 
     Returns:
-        The catalog entry, or ``None`` when the catalog is not built yet or
-        does not list the model.
+        The catalog entry, or ``None`` when no catalog lists the model (for
+        example a custom-endpoint model).
     """
-    catalog = catalog_snapshot()
-    return next((m for m in catalog.models if m.value == model_name), None) if catalog else None
+    for catalog in (catalog_snapshot(), get_byok_catalog_cached()):
+        entry = next((m for m in catalog.models if m.value == model_name), None) if catalog else None
+        if entry is not None:
+            return entry
+    return None
 
 
 def _context_window(model_name: str) -> int | None:
@@ -2069,7 +2076,8 @@ def _context_window(model_name: str) -> int | None:
 
     Returns:
         The catalog's ``max_input_tokens``, or ``None`` when the window is
-        unknown: such a chat never compacts by itself.
+        unknown: the event then has no window, and compaction uses
+        ``DEFAULT_CONTEXT_WINDOW``.
     """
     entry = _catalog_entry(model_name)
     return entry.max_input_tokens if entry and entry.max_input_tokens else None
@@ -3030,16 +3038,25 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 history = compaction.clear_tool_results(full_history, req.user_message, summary, cli_window, **limits)
                 history = compaction.fit_history(history, req.user_message, summary, cli_window, **limits)
             else:
+                # The stored measure counts tokens with the last turn's model; another model's tokenizer and
+                # system prompt differ, so a model switch measures again (SKY-1334).
+                if last and last.get("turn_model") != model_config.name:
+                    last = None
                 measured = last.get("system_and_tools") if last else None
                 overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
                 # A new summary changes the messages, so the next call measures the context again.
                 context_state = last if last and last.get("summary") == _summary_key(summary) else None
                 limits = {"overhead": overhead, "max_output": max_output}
-                history = compaction.clear_tool_results(full_history, req.user_message, summary, window, **limits)
+                # A model that no catalog lists (a custom endpoint, or before the catalog loads) still
+                # compacts; the event keeps ``window`` None, so the chat shows no percent (SKY-1334).
+                compact_window = window or compaction.DEFAULT_CONTEXT_WINDOW
+                history = compaction.clear_tool_results(
+                    full_history, req.user_message, summary, compact_window, **limits
+                )
                 tokens = compaction.compared_tokens(history, req.user_message, summary, overhead=overhead, last=last)
                 cut = 0
-                if compaction.should_compact(tokens, window, max_output):
-                    cut = compaction.manual_cut(history, compaction.keep_tokens(window or 0))
+                if compaction.should_compact(tokens, compact_window, max_output):
+                    cut = compaction.manual_cut(history, compaction.keep_tokens(compact_window))
                     # A summary that frees almost nothing would run again on every
                     # turn of a small window; fit_history below drops turns instead.
                     if not compaction.shrinks_prompt(history, cut):
@@ -3086,18 +3103,21 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         context_state = None
                         # The summary frees room, so the kept turns may get their cleared results back.
                         history = compaction.clear_tool_results(
-                            full_history[cut:], req.user_message, summary, window, **limits
+                            full_history[cut:], req.user_message, summary, compact_window, **limits
                         )
                 if compaction.should_compact(
-                    compaction.context_tokens(history, req.user_message, summary, overhead), window, max_output
+                    compaction.context_tokens(history, req.user_message, summary, overhead),
+                    compact_window,
+                    max_output,
                 ):
                     # A failed summary, or one large recent turn, would still
                     # overflow the window; the oldest turns go so the turn can run.
-                    history = compaction.fit_history(history, req.user_message, summary, window, **limits)
+                    history = compaction.fit_history(history, req.user_message, summary, compact_window, **limits)
             # The next turn's compaction check corrects the measured total by how these messages change.
             sent_state = {
                 "messages_estimate": compaction.context_tokens(history, req.user_message, summary),
                 "summary": _summary_key(summary),
+                "turn_model": model_config.name,
             }
             if media_references:
                 reference_ids = [held_media.get(row.id, row.id) for row in media_references]
@@ -3290,6 +3310,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 if req.conversation_id and job_store is not None
                 else None
             )
+            if last and last.get("turn_model") != model_config.name:
+                last = None
             measured = last.get("system_and_tools") if last else None
             # The same overhead as the automatic check, so the notice matches the context meter (SKY-1334).
             overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
