@@ -3001,16 +3001,11 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  /* No blur and no sequence: the old title fades out and the new one fades in. */
-  .title-swap[data-out] {
-    filter: none;
+  /* RevealTitle swaps the text at once here; this covers a switch mid-change. */
+  .title-swap {
+    transition: none;
   }
   .title-reveal > span {
-    animation: title-fade 150ms ease-out both;
-  }
-}
-@keyframes title-fade {
-  from {
-    opacity: 0;
+    animation: none;
   }
 }

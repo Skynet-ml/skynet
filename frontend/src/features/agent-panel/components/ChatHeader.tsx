@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
 import { ChatShareDialog } from "./ChatShareDialog";
-import { RevealTitle } from "./RevealTitle";
+import { RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 /**
  * Show the chat's title at the start, and the Share menu and the workspace toggle at the end.
@@ -269,7 +269,7 @@ function TitleField({ title, onEnd }: { title: string; onEnd: (title: string | n
         if (e.key === "Escape") end(null);
       }}
       onBlur={() => end(draft.trim())}
-      maxLength={120}
+      maxLength={TITLE_MAX_CHARS}
       aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
       className="field-sizing-content min-w-8 max-w-full rounded-md bg-accent/60 px-1.5 py-1 text-[13px] font-medium text-foreground outline-none"
       dir="auto"

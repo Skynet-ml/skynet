@@ -242,6 +242,22 @@ void test("a new title shows part by part, then as plain text; the first title d
   container.remove();
 });
 
+void test("with reduced motion a new title shows at once, with no fade", async () => {
+  const win = dom.window as unknown as { matchMedia?: (query: string) => { matches: boolean } };
+  win.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
+  try {
+    const { container, root, show } = await mount();
+    await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+    assert.equal(container.querySelector(".title-swap[data-out]"), null);
+    assert.equal(container.querySelector(".title-reveal"), null);
+    assert.ok(container.textContent!.includes("Ranking"));
+    await React.act(async () => root.unmount());
+    container.remove();
+  } finally {
+    delete win.matchMedia;
+  }
+});
+
 void test("the title that comes back after a rename shows part by part when it is new", async () => {
   const { container, root, show } = await mount();
   await pickAction(container, 0, "Rename chat");

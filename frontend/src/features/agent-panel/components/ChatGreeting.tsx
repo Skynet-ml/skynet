@@ -135,6 +135,7 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
         />
       ) : (
         <p
+          key={run}
           className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground"
           dir="auto"
         >

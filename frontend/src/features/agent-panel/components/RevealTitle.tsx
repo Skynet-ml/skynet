@@ -9,12 +9,23 @@ const REVEAL_STEP_MS = 30;
 // The reveal holds four steps past the last part, so the last part's 90 ms animation ends.
 const REVEAL_TAIL_STEPS = 4;
 const SWAP_OUT_MS = 200;
+// The longest chat title. Keep in sync with TITLE_MAX_CHARS in backend/core/api/routers/generalist_agent.py.
+export const TITLE_MAX_CHARS = 200;
 // Hebrew, Arabic and the other right-to-left scripts. Their letters join or take marks,
 // so a title in one of them, or any title in a right-to-left UI, shows word by word.
 const RTL_SCRIPT =
   /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
 
 type Part = { text: string; slot: number };
+
+/** Return true when the reader asks for reduced motion. */
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 type Phase = "idle" | "out" | "revealing";
 
 /**
@@ -60,8 +71,12 @@ function revealParts(text: string): Part[] {
 export function RevealTitle({ text, from = text }: { text: string; from?: string }) {
   const [shown, setShown] = React.useState(from);
   const [phase, setPhase] = React.useState<Phase>("idle");
-  // A title that changes during a reveal waits for the reveal to end.
-  if (text !== shown && phase === "idle") setPhase("out");
+  // A title that changes during a reveal waits for the reveal to end. With
+  // reduced motion the new title shows at once, with no fade.
+  if (text !== shown && phase === "idle") {
+    if (prefersReducedMotion()) setShown(text);
+    else setPhase("out");
+  }
   const parts = React.useMemo(
     () => (phase === "revealing" ? revealParts(shown) : []),
     [phase, shown],

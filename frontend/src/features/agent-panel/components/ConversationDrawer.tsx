@@ -36,7 +36,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
-import { RevealTitle } from "./RevealTitle";
+import { RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
@@ -403,7 +403,7 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
           if (e.key === "Escape") end(null);
         }}
         onBlur={() => end(draft.trim())}
-        maxLength={120}
+        maxLength={TITLE_MAX_CHARS}
         aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
         className="h-7 px-2 text-[0.6875rem] font-medium"
         dir="auto"
