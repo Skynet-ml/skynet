@@ -30,20 +30,27 @@ interface ThinkingSectionProps {
   thinking: AgentThinking;
   /** A plain step row inside a turn's activity, which owns the padding. */
   compact?: boolean;
-  /** Set by a parent that keeps the open state, so a row it joins with another keeps it. */
+  /**
+   * The reader's own choice, set by a parent that keeps it, so a row it joins
+   * with another keeps it. Undefined until the reader clicks the row.
+   */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
 }
 
 // As in Codex, the row reads "Thinking" while the model reasons and only
-// "Thought for Ns" after. The summary stays off the row; here the text only
-// opens on request. While a turn streams, TurnActivity's thinking line shows
-// the latest raw reasoning live (SKY-1313).
+// "Thought for Ns" after. The summary stays off the row. While the model
+// thinks, the row stands open on one line, the newest line of its reasoning,
+// and closes by itself when the stretch ends; after that the full text opens
+// only on request. A click by the reader wins over both (SKY-1338).
 export function ThinkingSection({ thinking, compact = false, open: openProp, onOpenChange }: ThinkingSectionProps) {
   const { reasoning, startedAt, endedAt, streaming } = thinking;
   const isThinking = streaming && !endedAt && Boolean(startedAt);
-  const [ownOpen, setOwnOpen] = React.useState(false);
-  const open = openProp ?? ownOpen;
+  const [ownOpen, setOwnOpen] = React.useState<boolean | null>(null);
+  // A parent that keeps the choice owns it; this row's own state would
+  // follow a row that a steer moved to an earlier turn.
+  const choice = onOpenChange ? openProp : ownOpen;
+  const open = choice ?? isThinking;
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const stickToBottomRef = React.useRef(true);
   const reduce = useReducedMotion();
@@ -77,7 +84,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
     }
     const el = scrollRef.current;
     if (el && stickToBottomRef.current) el.scrollTop = el.scrollHeight;
-  }, [reasoning, open]);
+  }, [reasoning, open, isThinking]);
 
   if (!reasoning && !isThinking) return null;
 
@@ -139,21 +146,52 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
         )}
       </button>
       <Reveal open={open && Boolean(reasoning)}>
-        <div
-          ref={scrollRef}
-          onScroll={handleScroll}
-          dir="auto"
-          className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
-        >
-          {Markdown ? (
-            <Markdown content={reasoning} />
-          ) : (
-            <span className="whitespace-pre-wrap">{reasoning}</span>
-          )}
-        </div>
+        {isThinking ? (
+          // One line, never the whole text: the reasoning is still moving.
+          <p
+            data-live-reasoning
+            dir="auto"
+            className="mb-1.5 truncate ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80"
+          >
+            {lastLine(reasoning)}
+          </p>
+        ) : (
+          <div
+            ref={scrollRef}
+            onScroll={handleScroll}
+            dir="auto"
+            className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
+          >
+            {Markdown ? (
+              <Markdown content={reasoning} />
+            ) : (
+              <span className="whitespace-pre-wrap">{reasoning}</span>
+            )}
+          </div>
+        )}
       </Reveal>
     </div>
   );
+}
+
+/**
+ * The newest line of the reasoning that has text, as the live row shows it.
+ *
+ * Args:
+ *   text: The reasoning so far.
+ *
+ * Returns:
+ *   That line, trimmed and without bold markers; empty when there is none.
+ */
+export function lastLine(text: string): string {
+  let end = text.length;
+  while (end > 0) {
+    const start = text.lastIndexOf("\n", end - 1) + 1;
+    const line = text.slice(start, end).trim();
+    if (line) return line.replace(/\*\*/g, "");
+    end = start - 1;
+  }
+  return "";
 }
 
 /** A duration as Codex writes it: "42s", "1m 5s", "1h 2m 3s", in the active locale. Never under 1s. */

@@ -22,6 +22,8 @@ Object.assign(globalThis, {
   HTMLElement: dom.window.HTMLElement,
   Element: dom.window.Element,
   Node: dom.window.Node,
+  // The row's "Thinking" label pops out for "Thought for" and measures itself.
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 after(() => dom.window.close());
@@ -551,61 +553,133 @@ void it("hides a repeated thought only when the reply repeats it as whole words"
   assert.equal(withoutRepeatedReply(thinking, "Ok\n\nHere is the plan.")[0]!.reasoning, "", "a joined reply hides it");
 });
 
-void it("shows no row for the segment still being thought, only the thinking line", async () => {
-  const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
-    streaming: true,
-    thinking: [segment("Still working it out.", 1, { endedAt: null, streaming: true })],
-  });
+/** Mounts a TurnActivity whose props each render can change. */
+function liveTurn() {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const render = (props: Partial<Props> & Pick<Props, "thinking">) =>
+    act(async () => {
+      root.render(
+        <TurnActivity
+          streaming
+          steps={[]}
+          renderStep={(c) => <span data-step={c.id}>{c.id}</span>}
+          stepKind={() => "edit"}
+          {...props}
+        />,
+      );
+    });
+  const unmount = async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  };
+  return { host, render, unmount };
+}
+
+/** The live "Thinking" rows; the test loads no catalog, so each shows its key. */
+function liveRows(host: HTMLElement): Element[] {
+  return [...host.querySelectorAll("button")].filter((b) =>
+    /shared\.agent\.thinking\b/.test(b.textContent ?? ""),
+  );
+}
+
+const live = (reasoning: string, toolsBefore = 0) =>
+  segment(reasoning, toolsBefore, { endedAt: null, streaming: true });
+
+// SKY-1338: the stretch still being thought is its row, open on its newest line.
+void it("shows the segment still being thought as an open row, with no thinking line", async () => {
+  const { host, render, unmount } = liveTurn();
   // A live turn keeps a timer; unmount even when an assertion fails, or the run hangs.
   try {
-    const liveRows = [...host.querySelectorAll("button")].filter((b) =>
-      /shared\.agent\.thinking\b/.test(b.textContent ?? ""),
-    );
-    assert.equal(liveRows.length, 0, host.innerHTML);
+    await render({ thinking: [live("Still working it out.", 1)], steps: [{ call: call("edit-a"), isRetry: false, index: 0 }] });
+    const rows = liveRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    assert.equal(rows[0]!.getAttribute("aria-expanded"), "true", "the live row stands open");
+    assert.equal(host.querySelector("[data-live-reasoning]")?.textContent, "Still working it out.");
+    assert.equal(host.querySelector('[role="status"]'), null, "no second live line");
     assert.equal(thoughtRows(host).length, 0, host.innerHTML);
-    assert.ok(host.querySelector('[role="status"]'), "the thinking line shows");
   } finally {
     await unmount();
   }
 });
 
-// A model that streams its thoughts shows them as they arrive, not only at the step's end.
-void it("streams the live segment's reasoning under the thinking line as it grows", async () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const render = (reasoning: string) =>
-    act(async () => {
-      root.render(
-        <TurnActivity
-          thinking={[segment(reasoning, 0, { endedAt: null, streaming: true })]}
-          streaming
-          steps={[]}
-          renderStep={() => null}
-        />,
-      );
-    });
+void it("streams only the newest line of the live reasoning", async () => {
+  const { host, render, unmount } = liveTurn();
   try {
-    await render("I need");
-    const live = () => host.querySelector("[data-live-reasoning]");
-    assert.equal(live()?.textContent, "I need", host.innerHTML);
-    assert.equal(live()?.getAttribute("dir"), "auto", "Hebrew thinking takes its own direction");
-    await render("I need the config first.");
-    assert.equal(
-      live()?.textContent,
-      "I need the config first.",
-      "the text fills in while the model thinks",
-    );
-    assert.ok(host.querySelector('[role="status"]'), "the thinking line stays");
-    const long = Array.from({ length: 400 }, (_, n) => `Line ${n} of the plan.`).join("\n");
-    await render(long);
-    const tail = live()?.textContent ?? "";
-    assert.ok(tail.length <= 2000 && tail.length > 1000, `the live line holds only the tail (${tail.length})`);
-    assert.ok(long.endsWith(tail), "the tail ends where the thinking ends");
-    assert.ok(tail.startsWith("Line "), "the tail starts at a line start");
+    const line = () => host.querySelector("[data-live-reasoning]");
+    await render({ thinking: [live("I need")] });
+    assert.equal(line()?.textContent, "I need", host.innerHTML);
+    assert.equal(line()?.getAttribute("dir"), "auto", "Hebrew thinking takes its own direction");
+    assert.ok(line()?.classList.contains("truncate"), "a long line ends in an ellipsis");
+    assert.equal(liveRows(host).length, 1, "the row shows with no header");
+    await render({ thinking: [live("I need the config first.\n**Reading it**\nThen the tests.\n\n")] });
+    assert.equal(line()?.textContent, "Then the tests.", "the newest line with text, and only it");
+    assert.ok(!host.textContent?.includes("I need the config first."), "the older lines stay hidden");
+    await render({ thinking: [live("First.\n**Reading it**")] });
+    assert.equal(line()?.textContent, "Reading it", "no bold markers");
   } finally {
-    await act(async () => root.unmount());
-    host.remove();
+    await unmount();
+  }
+});
+
+void it("closes the live row by itself when the next tool starts", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const edit = { call: call("edit-a", "running"), isRetry: false, index: 0 };
+    await render({ thinking: [live("Check the config.\nThen edit it.")] });
+    const row = liveRows(host)[0];
+    assert.equal(row?.getAttribute("aria-expanded"), "true", host.innerHTML);
+    await render({ thinking: [segment("Check the config.\nThen edit it.", 0, { streaming: true })], steps: [edit] });
+    const rows = thoughtRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    assert.equal(rows[0], row, "the same row closes, it is not swapped for a new one");
+    assert.equal(rows[0]!.getAttribute("aria-expanded"), "false", "the row closed by itself");
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, "the live line is gone");
+    assert.ok(before(rows[0]!, host.querySelector('[data-step="edit-a"]')!), "the tool comes after the row");
+    await act(async () => (rows[0] as HTMLButtonElement).click());
+    assert.ok(host.textContent?.includes("Check the config."), "a click opens the full reasoning");
+  } finally {
+    await unmount();
+  }
+});
+
+void it("closes the live row by itself when the answer starts", async () => {
+  for (const steps of [[], [{ call: call("edit-a"), isRetry: false, index: 0 }]] as Array<Props["steps"]>) {
+    const { host, render, unmount } = liveTurn();
+    try {
+      const toolsBefore = steps.length;
+      await render({ thinking: [live("Work it out.", toolsBefore)], steps });
+      assert.equal(liveRows(host).length, 1, host.innerHTML);
+      await render({ thinking: [segment("Work it out.", toolsBefore, { streaming: true })], steps, answering: true });
+      assert.equal(liveRows(host).length, 0, host.innerHTML);
+      assert.ok(thoughtRows(host).every((b) => !shown(b)), `the row folds away (${steps.length} steps)`);
+      assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+    } finally {
+      await unmount();
+    }
+  }
+});
+
+void it("lets the reader's own toggle win over the auto open and close", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    const thinking = (text: string) => [live(text)];
+    await render({ thinking: thinking("One.") });
+    await act(async () => (liveRows(host)[0] as HTMLButtonElement).click());
+    assert.equal(liveRows(host)[0]!.getAttribute("aria-expanded"), "false", "a click closes the live row");
+    await render({ thinking: thinking("One.\nTwo.") });
+    assert.equal(liveRows(host)[0]!.getAttribute("aria-expanded"), "false", "new tokens do not reopen it");
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+    await act(async () => (liveRows(host)[0] as HTMLButtonElement).click());
+    assert.equal(host.querySelector("[data-live-reasoning]")?.textContent, "Two.", "reopened, it still shows one line");
+    const edit = { call: call("edit-a", "running"), isRetry: false, index: 0 };
+    await render({ thinking: [segment("One.\nTwo.", 0, { streaming: true })], steps: [edit] });
+    const row = thoughtRows(host)[0];
+    assert.equal(row?.getAttribute("aria-expanded"), "true", "the row the reader opened stays open");
+    assert.ok(host.textContent?.includes("One."), "once done, the open row shows the full reasoning");
+  } finally {
+    await unmount();
   }
 });
 
