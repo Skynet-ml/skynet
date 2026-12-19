@@ -26,7 +26,6 @@ import {
 
 import { ChartTooltip } from "@/shared/charts/chart-utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { cn } from "@/shared/lib/utils";
 import { Spinner } from "@/shared/ui/spinner";
 
 import { parseUiSource, type UiElement } from "./ui-block";
@@ -211,25 +210,11 @@ export function chartSource(node: UiElement): string {
   return `<${[node.tag, ...props].join(" ")}/>`;
 }
 
-// The series and slice colours, light then dark. Fixed classes, so no model text reaches CSS.
-// Each of the MAX_SLICES slices has its own colour, so two slices that touch never match.
-const PALETTE_CLASS = cn(
-  "[--ui-chart-1:rgb(51_156_255)] dark:[--ui-chart-1:rgb(131_195_255)]",
-  "[--ui-chart-2:rgb(243_136_59)] dark:[--ui-chart-2:rgb(245_154_86)]",
-  "[--ui-chart-3:rgb(93_201_119)] dark:[--ui-chart-3:rgb(116_213_139)]",
-  "[--ui-chart-4:rgb(235_119_177)] dark:[--ui-chart-4:rgb(240_143_192)]",
-  "[--ui-chart-5:rgb(155_121_236)] dark:[--ui-chart-5:rgb(170_145_239)]",
-  "[--ui-chart-6:rgb(58_185_177)] dark:[--ui-chart-6:rgb(90_203_194)]",
-  "[--ui-chart-7:rgb(222_172_36)] dark:[--ui-chart-7:rgb(238_194_80)]",
-  "[--ui-chart-8:rgb(222_77_77)] dark:[--ui-chart-8:rgb(240_120_120)]",
-  "[--ui-chart-9:rgb(92_107_192)] dark:[--ui-chart-9:rgb(140_152_230)]",
-  "[--ui-chart-10:rgb(140_165_45)] dark:[--ui-chart-10:rgb(178_200_90)]",
-  "[--ui-chart-11:rgb(165_115_80)] dark:[--ui-chart-11:rgb(196_150_115)]",
-  "[--ui-chart-12:rgb(118_133_150)] dark:[--ui-chart-12:rgb(160_175_190)]",
-);
-
+// The design-system chart tokens, light and dark in globals.css. Fixed names, so no model
+// text reaches CSS. Each of the MAX_SLICES slices has its own token, so two slices that touch
+// never match.
 /** The colour of series or slice `i`, below MAX_SLICES. */
-export const chartColor = (i: number) => `var(--ui-chart-${i + 1})`;
+export const chartColor = (i: number) => `var(--chart-${i + 1})`;
 const color = chartColor;
 
 const HEIGHT = 240;
@@ -287,40 +272,23 @@ export function chartPending(source: string): boolean {
   return false;
 }
 
-/** The legend: a click on a name hides or shows that series or slice. */
-function Legend({
-  names,
-  hidden,
-  toggle,
-}: {
-  names: string[];
-  hidden: ReadonlySet<number>;
-  toggle: (i: number) => void;
-}) {
+/** The legend: the colour and name of each series or slice. A chart holds no controls. */
+function Legend({ names }: { names: string[] }) {
   return (
-    <div className="flex flex-wrap justify-center gap-x-3 gap-y-1">
+    <ul className="m-0 flex list-none flex-wrap justify-center gap-x-3 gap-y-1 p-0">
       {names.map((name, i) => (
-        <button
-          key={i}
-          type="button"
-          aria-pressed={!hidden.has(i)}
-          onClick={() => toggle(i)}
-          className={cn(
-            "flex items-center gap-1.5 rounded px-1 text-xs text-muted-foreground hover:text-foreground",
-            hidden.has(i) && "opacity-50 line-through",
-          )}
-        >
+        <li key={i} className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
           <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color(i) }} />
           <span dir="auto">{name}</span>
-        </button>
+        </li>
       ))}
-    </div>
+    </ul>
   );
 }
 
 /** The bars, lines, areas or dots of one series. */
-function seriesMark(type: ChartType, i: number, name: string, hide: boolean) {
-  const common = { key: i, dataKey: `s${i}`, name, hide, isAnimationActive: false };
+function seriesMark(type: ChartType, i: number, name: string) {
+  const common = { key: i, dataKey: `s${i}`, name, isAnimationActive: false };
   switch (type) {
     case "bar":
       return <Bar {...common} fill={color(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
@@ -359,27 +327,22 @@ export function UiTooltip({
 
 /** Draw a valid chart model. */
 function ChartView({ model }: { model: ChartModel }) {
-  const [hidden, setHidden] = React.useState<ReadonlySet<number>>(new Set());
-  const toggle = (i: number) =>
-    setHidden((old) => {
-      const next = new Set(old);
-      if (!next.delete(i)) next.add(i);
-      return next;
-    });
   // The note counts points: a row draws one point in each series. A pie counts slices.
   const [shown, total] =
     model.kind === "pie"
       ? [model.slices.length, model.total]
       : [model.rows.length * model.names.length, model.total * model.names.length];
   return (
-    <figure className={cn("m-0 flex min-w-0 flex-col gap-2", PALETTE_CLASS)}>
+    // recharts draws a percent-wide plot at 0 px in a box with no width of its own, as in a
+    // centred column or a row: so the figure takes the full width, or a share of the row.
+    <figure className="m-0 flex w-full min-w-60 flex-1 flex-col gap-2">
       {model.title && (
         <figcaption dir="auto" className="text-sm font-medium">
           {model.title}
         </figcaption>
       )}
       {/* Axes run left to right in every language, as numbers and time do. */}
-      {/* Only the plot is an image: the legend buttons outside it stay in the a11y tree. */}
+      {/* Only the plot is an image: the legend names outside it stay in the a11y tree. */}
       <div
         dir="ltr"
         style={{ height: HEIGHT }}
@@ -390,13 +353,11 @@ function ChartView({ model }: { model: ChartModel }) {
         <ResponsiveContainer width="100%" height="100%">
           {model.kind === "pie" ? (
             // recharts' accessibility layer adds a focusable role="application" inside our
-            // role="img", whose children the a11y tree hides; the legend buttons do the work.
+            // role="img", whose children the a11y tree hides; the legend names the slices.
             <PieChart accessibilityLayer={false}>
               <Tooltip content={<UiTooltip />} />
               <Pie
-                data={model.slices
-                  .map((slice, i) => ({ ...slice, i }))
-                  .filter(({ i }) => !hidden.has(i))}
+                data={model.slices}
                 dataKey="value"
                 nameKey="name"
                 innerRadius="45%"
@@ -404,12 +365,9 @@ function ChartView({ model }: { model: ChartModel }) {
                 paddingAngle={1}
                 isAnimationActive={false}
               >
-                {model.slices
-                  .map((_, i) => i)
-                  .filter((i) => !hidden.has(i))
-                  .map((i) => (
-                    <Cell key={i} fill={color(i)} stroke="var(--background)" />
-                  ))}
+                {model.slices.map((_, i) => (
+                  <Cell key={i} fill={color(i)} stroke="var(--background)" />
+                ))}
               </Pie>
             </PieChart>
           ) : (
@@ -449,15 +407,13 @@ function ChartView({ model }: { model: ChartModel }) {
                 content={<UiTooltip />}
                 cursor={{ fill: "var(--muted)", fillOpacity: 0.4, stroke: "var(--border)" }}
               />
-              {model.names.map((name, i) => seriesMark(model.type, i, name, hidden.has(i)))}
+              {model.names.map((name, i) => seriesMark(model.type, i, name))}
             </ComposedChart>
           )}
         </ResponsiveContainer>
       </div>
       <Legend
         names={model.kind === "pie" ? model.slices.map((slice) => slice.name) : model.names}
-        hidden={hidden}
-        toggle={toggle}
       />
       {total > shown && (
         <p dir="auto" className="m-0 text-xs text-muted-foreground">

@@ -218,22 +218,24 @@ void describe("chartPending", () => {
 void describe("UiChart", () => {
   void it("draws a valid chart as a labelled image with a legend per series", () => {
     const html = render(`<chart type="bar" title="Runs" ${RUNS} x="month"/>`);
-    // Only the plot is an image, so the legend buttons stay in the a11y tree.
+    // Only the plot is an image, so the legend names stay in the a11y tree.
     assert.doesNotMatch(html, /<figure[^>]*role=/);
     assert.match(html, /<div dir="ltr" style="height:240px" role="img" aria-label="Runs"/);
     assert.match(
       html,
-      /role="img"[^>]*><div class="recharts-responsive-container[^]*?<\/div><\/div><div class="flex flex-wrap[^"]*"><button/,
+      /role="img"[^>]*><div class="recharts-responsive-container[^]*?<\/div><\/div><ul class="[^"]*"><li/,
     );
     assert.match(html, /recharts-responsive-container/);
-    assert.match(html, /aria-pressed="true"[^>]*>.*runs.*aria-pressed="true"[^>]*>.*wins/);
-    assert.match(html, /var\(--ui-chart-1\)/);
+    assert.match(html, /<li[^>]*>.*runs.*<li[^>]*>.*wins/);
+    // A chart holds no controls: the legend is static.
+    assert.doesNotMatch(html, /<button|aria-pressed/);
+    assert.match(html, /var\(--chart-1\)/);
   });
 
   void it("names an untitled chart and draws a pie chart", () => {
     const html = render(`<pie-chart data={[{"m":"A","v":3},{"m":"B","v":1}]}/>`);
     assert.match(html, /aria-label="Chart"/);
-    assert.match(html, /aria-pressed="true"[^>]*>.*>A<.*aria-pressed="true"[^>]*>.*>B</);
+    assert.match(html, /<li[^>]*>.*>A<.*<li[^>]*>.*>B</);
   });
 
   void it("keeps the axes left to right in a right-to-left block", () => {
@@ -263,7 +265,22 @@ void describe("UiChart", () => {
     const slices = Array.from({ length: 20 }, (_, i) => ({ m: `m${i}`, v: 1 }));
     const pie = render(`<pie-chart data={${JSON.stringify(slices)}}/>`);
     assert.match(pie, /Shows the 12 largest of 20 slices\./);
-    assert.equal(pie.match(/aria-pressed/g)?.length, 12);
+    assert.equal(pie.match(/<li/g)?.length, 12);
+    // Each kept slice takes its own design-system chart token.
+    for (let i = 1; i <= 12; i++) assert.match(pie, new RegExp(`var\\(--chart-${i}\\)`));
+  });
+
+  void it("takes the full width in a column and a share of a row", () => {
+    // recharts draws a percent-wide plot at 0 px in a box that has no width of its own.
+    const figure = (html: string) => /<figure class="([^"]*)"/.exec(html)?.[1]?.split(" ") ?? [];
+    const pie = `<pie-chart data={[{"m":"A","v":3}]}/>`;
+    for (const html of [
+      render(`<row><chart ${RUNS}/>${pie}</row>`),
+      render(`<col align="center">${pie}</col>`),
+    ]) {
+      const classes = figure(html);
+      for (const name of ["w-full", "flex-1", "min-w-60"]) assert.ok(classes.includes(name), name);
+    }
   });
 
   void it("shows an x value of 0 as the tooltip title", () => {
@@ -295,7 +312,7 @@ void describe("UiChart", () => {
 });
 
 void describe("UiChart in a browser", () => {
-  void it("draws the series as SVG, and a legend click hides one and shows it again", async () => {
+  void it("draws every series as SVG, with no control in the chart", async () => {
     const { JSDOM } = await import("jsdom");
     const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
     // A sized box: jsdom does no layout, and the chart draws nothing at size 0.
@@ -338,19 +355,11 @@ void describe("UiChart in a browser", () => {
     const focusable =
       plot.querySelector('[tabindex]:not([tabindex="-1"]), [role="application"]')?.outerHTML ??
       null;
-    const runs = container.querySelector("button")!;
-    await React.act(async () =>
-      runs.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })),
-    );
-    assert.equal(runs.getAttribute("aria-pressed"), "false");
-    assert.equal(container.querySelectorAll(".recharts-line").length, 1);
-    await React.act(async () =>
-      runs.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })),
-    );
-    assert.equal(container.querySelectorAll(".recharts-line").length, 2);
+    const controls = container.querySelectorAll("button, input, select, textarea").length;
     await React.act(async () => root.unmount());
     dom.window.close();
     assert.ok(hasSvg);
     assert.equal(focusable, null);
+    assert.equal(controls, 0);
   });
 });
