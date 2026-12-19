@@ -351,18 +351,16 @@ export function ComposerModelMenu({
     available.some((m) => modelSource(m) === "cli") &&
     available.some((m) => modelSource(m) === "byok");
   const activeSource = source ?? (current && modelSource(current)) ?? "cli";
-  // A credit row has no source, so a split list shows it under both.
-  const inSource = (m: CatalogModel) => {
-    const from = modelSource(m);
-    return !splitSources || from === null || from === activeSource;
-  };
+  // A credit row has no source; a split list shows it once, under CLI.
+  const inSource = (m: CatalogModel) => !splitSources || (modelSource(m) ?? "cli") === activeSource;
   const sourceAvailable = available.filter(inSource);
   const sourceFeatured = featured.filter(inSource);
-  const hasTabs = sourceAvailable.length > sourceFeatured.length;
+  // A source with no suggested rows shows only All, never an empty Suggested tab.
+  const hasTabs = sourceFeatured.length > 0 && sourceAvailable.length > sourceFeatured.length;
   const view = query || !hasTabs ? "all" : tab;
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
-    : view === "all" && hasTabs
+    : view === "all"
       ? sourceAvailable
       : sourceFeatured;
   const sections = modelSections(visibleModels);

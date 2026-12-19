@@ -17,7 +17,8 @@ export interface HostCliProvider {
   label: string | null;
   /** `cli` is a CLI Skynet drives itself; `acp` an ACP registry agent. */
   kind: "cli" | "acp";
-  binary: string;
+  /** The CLI's command; null for a registry agent. */
+  binary: string | null;
   /** Whether the CLI is on this Mac (an agent: whether Skynet installed it). */
   installed: boolean;
   /** Whether the composer lists it. */
@@ -148,14 +149,17 @@ export function groupProviders(providers: readonly HostCliProvider[]): {
   const rest = providers.filter(
     (p) => !(FIRST_CLASS_PROVIDERS as readonly string[]).includes(p.id),
   );
+  // The backend lists a registry agent only when the user added it or Skynet
+  // installed it in some version, so every one it returns counts as found.
+  const isFound = (p: HostCliProvider) => p.installed || p.added || p.kind === "acp";
   const found = rest
-    .filter((p) => p.installed || p.added)
+    .filter(isFound)
     .sort(
       (a, b) =>
         STATE_ORDER[providerState(a)] - STATE_ORDER[providerState(b)] ||
         providerName(a).localeCompare(providerName(b)),
     );
-  return { firstClass, found, available: rest.filter((p) => !p.installed && !p.added) };
+  return { firstClass, found, available: rest.filter((p) => !isFound(p)) };
 }
 
 /**
@@ -185,7 +189,7 @@ export function agentProvider(agent: RegistryAgent): HostCliProvider {
     name: agent.name,
     label: null,
     kind: "acp",
-    binary: "",
+    binary: null,
     installed: agent.installed,
     enabled: true,
     added: agent.added,

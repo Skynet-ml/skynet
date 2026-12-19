@@ -383,12 +383,12 @@ function ConfigStep({ provider }: { provider: HostCliProvider }) {
     <div className="flex flex-col gap-3 text-sm">
       {provider.installed ? (
         <p className="text-muted-foreground">
-          {msg("local_providers.wizard.found", { name: provider.binary })}
+          {msg("local_providers.wizard.found", { name: provider.binary ?? provider.name })}
         </p>
       ) : (
         <div className="flex flex-col gap-1.5">
           <p className="text-muted-foreground">
-            {msg("local_providers.wizard.not_found", { name: provider.binary })}
+            {msg("local_providers.wizard.not_found", { name: provider.binary ?? provider.name })}
           </p>
           {provider.install_url && (
             <ExternalLink href={provider.install_url}>

@@ -628,6 +628,38 @@ void test("the Local list splits CLI models from own-key models with a source sw
   }
 });
 
+void test("a split Local list shows a credit row once, under CLI", async () => {
+  const m = await mount(null, [CLI_ROW, OWN_KEY, LISTED[0]!], undefined, undefined, "local");
+  try {
+    await openModelList();
+    const names = () => rowNotes().map(([name]) => name).sort();
+    assert.deepEqual(names(), ["GPT-5.5", "Opus"]);
+    await click(byLabel("BYOK")!);
+    assert.deepEqual(names(), ["GPT-5.4 mini"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a source with no suggested rows lists all its rows and shows no Suggested tab", async () => {
+  const otherKey: CatalogModel = { ...LISTED[0]!, byok_provider: "openai" };
+  const m = await mount(null, [CLI_ROW], [CLI_ROW, OWN_KEY, otherKey], undefined, "local");
+  try {
+    await openModelList();
+    assert.deepEqual(rowNotes().map(([name]) => name), ["Opus"]);
+    await click(byLabel("BYOK")!);
+    assert.deepEqual(rowNotes().map(([name]) => name).sort(), ["GPT-5.4 mini", "GPT-5.5"]);
+    assert.equal(
+      [...document.querySelectorAll('[role="radio"]')].some((r) =>
+        /Suggested/.test(r.getAttribute("aria-label") ?? r.textContent ?? ""),
+      ),
+      false,
+    );
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("a credit row on the Local side is no own-key row, so CLI and credits do not split", async () => {
   const m = await mount(null, [CLI_ROW, LISTED[0]!], undefined, undefined, "local");
   try {

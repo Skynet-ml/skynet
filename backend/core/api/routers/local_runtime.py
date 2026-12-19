@@ -166,7 +166,8 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, 422 for a label that is too long.
+            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+                422 for a label that is too long.
         """
         try:
             await registry.save_provider(provider_id, enabled=choice.enabled, label=choice.label)

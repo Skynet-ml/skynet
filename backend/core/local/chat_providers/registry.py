@@ -183,7 +183,8 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         description}``.
     """
     if isinstance(provider, acp_registry.RegistryProviderFactory):
-        registry_agent, agent, installed = True, provider.agent(), provider.installed()
+        # A version bump must not hide an agent Skynet installed before; its next run installs the new one.
+        registry_agent, agent, installed = True, provider.agent(), provider.installed_any_version()
     else:
         registry_agent, agent, installed = False, None, provider.available()
     return {
@@ -242,28 +243,38 @@ async def registry_agents(query: str = "") -> list[dict[str, Any]]:
     """
     await _refresh()
     choices = await asyncio.to_thread(provider_choices.load, _choices_path())
-    rows = []
-    for provider in PROVIDERS.values():
-        if not isinstance(provider, acp_registry.RegistryProviderFactory):
-            continue
-        agent = provider.agent()
-        if agent is None or not provider_choices.matches(agent, query):
-            continue
-        # The runner lookup may start a login shell, so it stays off the event loop.
-        if not await asyncio.to_thread(provider.available):
-            continue
-        choice = choices.get(provider.provider_id)
-        rows.append(
-            {
-                "id": provider.provider_id,
-                "name": provider.label,
-                "description": agent.get("description"),
-                "install_url": agent.get("website"),
-                "installed": provider.installed(),
-                "added": choice is not None and choice.enabled,
-            }
-        )
-    return rows
+
+    def build() -> list[dict[str, Any]]:
+        """Read the index and each agent's install state off the event loop.
+
+        The runner lookup may also start a login shell.
+
+        Returns:
+            The rows.
+        """
+        rows = []
+        for provider in PROVIDERS.values():
+            if not isinstance(provider, acp_registry.RegistryProviderFactory):
+                continue
+            agent = provider.agent()
+            if agent is None or not provider_choices.matches(agent, query):
+                continue
+            if not provider.available():
+                continue
+            choice = choices.get(provider.provider_id)
+            rows.append(
+                {
+                    "id": provider.provider_id,
+                    "name": provider.label,
+                    "description": agent.get("description"),
+                    "install_url": agent.get("website"),
+                    "installed": provider.installed(),
+                    "added": choice is not None and choice.enabled,
+                }
+            )
+        return rows
+
+    return await asyncio.to_thread(build)
 
 
 async def _known(provider_id: str) -> bool:

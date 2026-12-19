@@ -59,19 +59,21 @@ class _FakeCli:
 class _FakeAgent(acp_registry.RegistryProviderFactory):
     """A registry agent with a fixed install state and no catalog."""
 
-    def __init__(self, agent_id: str, installed: bool, available: bool = True) -> None:
+    def __init__(self, agent_id: str, installed: bool, available: bool = True, any_version: bool | None = None) -> None:
         """Build the fake.
 
         Args:
             agent_id: The registry id.
-            installed: Whether Skynet installed it.
+            installed: Whether Skynet installed its current version.
             available: Whether its runner is on this host.
+            any_version: Whether Skynet installed any version; ``None`` follows ``installed``.
         """
         self.provider_id = f"acp:{agent_id}"
         self.label = agent_id.title()
         self.binary = agent_id
         self.capabilities = frozenset()
         self._installed = installed
+        self._any_version = installed if any_version is None else any_version
         self._available = available
         self._id = agent_id
 
@@ -92,12 +94,12 @@ class _FakeAgent(acp_registry.RegistryProviderFactory):
         return self._installed
 
     def installed_any_version(self) -> bool:
-        """Return the fixed install state.
+        """Return the fixed install state of any version.
 
         Returns:
-            Whether Skynet installed it.
+            Whether Skynet installed some version of it.
         """
-        return self._installed
+        return self._any_version
 
     def agent(self) -> dict[str, Any] | None:
         """Return a registry entry.
@@ -270,6 +272,22 @@ async def test_registry_search_hides_agents_without_a_runner(state: Path, monkey
     """
     monkeypatch.setitem(registry.PROVIDERS, "acp:norunner", _FakeAgent("norunner", False, available=False))
     assert [row["id"] for row in await registry.registry_agents("")] == ["acp:goose", "acp:devin"]
+
+
+async def test_version_bump_keeps_an_installed_agent_found(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent Skynet installed in an older version stays listed as installed, so the tour keeps it.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    monkeypatch.setitem(registry.PROVIDERS, "acp:bumped", _FakeAgent("bumped", False, any_version=True))
+    listed = {entry["id"]: entry for entry in await registry.provider_list()}
+    assert listed["acp:bumped"]["installed"]
+    # The search still says the current version needs an install.
+    assert [(row["id"], row["installed"]) for row in await registry.registry_agents("bumped")] == [
+        ("acp:bumped", False)
+    ]
 
 
 @pytest.mark.parametrize("enabled", [None, True, False])

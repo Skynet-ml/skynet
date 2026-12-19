@@ -104,6 +104,14 @@ test("the welcome groups keep T3's first-class order and show only found provide
   );
 });
 
+test("a registry agent the backend lists stays found after a version bump clears installed", () => {
+  const groups = groupProviders([
+    provider("acp:goose", { kind: "acp", binary: null, installed: false, added: false, name: "Goose" }),
+  ]);
+  assert.deepEqual(groups.found.map((p) => p.id), ["acp:goose"]);
+  assert.deepEqual(groups.available, []);
+});
+
 test("the Provider step lists CLIs only: first class, then installed, then the rest", () => {
   const ids = providerOptions([
     provider("kiro", { installed: false }),
