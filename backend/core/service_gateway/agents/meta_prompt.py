@@ -135,7 +135,8 @@ are more specific than a rule here, follow them: they know your situation.
 - Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
   `<td>`, `<list ordered start marker gap>` with `<list-item label
   description>`, `<progress label value max/>`, `<badge color>` and
-  `<loading label size/>`.
+  `<loading label size/>`. A list takes marker (number, decimal or
+  none). A loading takes size (xs, sm, md or lg).
 - Controls: `<input inputType>`, `<textarea rows>`, `<checkbox
   defaultChecked>`, `<select>`, `<radio-group direction>`,
   `<segmented-control>`, `<slider min max step>` and `<date-picker min
@@ -148,7 +149,8 @@ are more specific than a rule here, follow them: they know your situation.
   sends the form: its label and then one "Label: value" line for each
   field.
   `<button copy>Label</button>` copies its label. The chat does not show
-  any other button. A button takes variant, color, size, block, pill,
+  any other button. A button takes variant (solid, soft, outline, ghost
+  or danger), color (danger), size (xs, sm, md or lg), block, pill,
   disabled and loading. A button sends or copies only the text it shows.
   For example:
   `<form><input label="Run name"/><button>Start the run</button></form>`

@@ -28,6 +28,8 @@ import {
   dividerStyle,
   headingLevel,
   length,
+  LIST_MARKER,
+  LOADING_SIZE,
   space,
   textClass,
   truncateClass,
@@ -543,7 +545,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "list": {
       const start = num(props.start, undefined);
-      const marker = str(props.marker);
+      const marker = LIST_MARKER.find((name) => name === str(props.marker));
       const ordered =
         flag(props.ordered) || start !== undefined || marker === "number" || marker === "decimal";
       const List = ordered ? "ol" : "ul";
@@ -590,14 +592,14 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "loading": {
       const label = str(props.label);
-      const size = str(props.size);
+      const size = LOADING_SIZE.find((name) => name === str(props.size)) ?? "sm";
       return (
         <div
           role="status"
           dir="auto"
           className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <Spinner size={size === "xs" || size === "md" || size === "lg" ? size : "sm"} />
+          <Spinner size={size} />
           {label ?? <span className="sr-only">{msg("shared.agent.ui_loading")}</span>}
         </div>
       );

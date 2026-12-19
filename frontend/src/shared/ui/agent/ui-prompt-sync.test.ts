@@ -7,9 +7,13 @@ import { canonicalProp, canonicalTag, UI_ELEMENTS } from "./ui-registry.ts";
 import {
   ALIGN,
   BACKGROUND,
+  BUTTON_SIZE,
+  BUTTON_VARIANT,
   COLOR,
   JUSTIFY,
   LINE_COLOR,
+  LIST_MARKER,
+  LOADING_SIZE,
   RADIUS,
   SIZE,
   TEXT_ALIGN,
@@ -64,6 +68,10 @@ void describe("meta prompt and ui block tables", () => {
       `weight (${spoken(keys(WEIGHT))})`,
       `textAlign (${spoken(keys(TEXT_ALIGN))})`,
       `A divider takes color (${spoken(line)}).`,
+      `A list takes marker (${spoken(LIST_MARKER)}).`,
+      `A loading takes size (${spoken(LOADING_SIZE)}).`,
+      // A button's color draws only danger, as the danger variant does.
+      `A button takes variant (${spoken(keys(BUTTON_VARIANT))}), color (danger), size (${spoken(keys(BUTTON_SIZE))}),`,
     ])
       assert.ok(PROMPT.includes(phrase), phrase);
   });

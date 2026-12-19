@@ -258,6 +258,24 @@ export function truncateClass(value: UiValue | undefined): string | undefined {
   return flag(value) ? "truncate whitespace-nowrap" : undefined;
 }
 
+/** A ui button's variants, as the button primitive's variants. */
+export const BUTTON_VARIANT = {
+  solid: "default",
+  soft: "secondary",
+  outline: "outline",
+  ghost: "ghost",
+  danger: "destructive",
+} as const;
+
+/** A ui button's sizes, as the button primitive's sizes. */
+export const BUTTON_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const;
+
+/** The list markers: number and decimal number the items, and none hides the marker. */
+export const LIST_MARKER = ["number", "decimal", "none"] as const;
+
+/** The spinner sizes of a loading element; any other size draws sm. */
+export const LOADING_SIZE = ["xs", "sm", "md", "lg"] as const;
+
 /** A divider's line color. */
 export const LINE_COLOR: Record<string, string> = {
   default: "border-border",

@@ -12,6 +12,7 @@ import { Spinner } from "@/shared/ui/spinner";
 
 import { uiText, type UiElement } from "./ui-block";
 import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
+import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
 
 /**
  * What a ui block's button may do. Only a chat that provides it draws ui blocks.
@@ -193,16 +194,6 @@ function Field({ id, label, children }: { id: string; label?: string; children: 
     </div>
   );
 }
-
-const BUTTON_VARIANT = {
-  solid: "default",
-  soft: "secondary",
-  outline: "outline",
-  ghost: "ghost",
-  danger: "destructive",
-} as const;
-
-const BUTTON_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const;
 
 // A long label wraps, so the whole text that the button sends or copies stays in view.
 const BUTTON_CLASS = "h-auto min-h-8 py-1.5 max-w-full whitespace-normal break-words text-start";
