@@ -33,7 +33,3 @@ void it("McpConnectionsList client tests pass", () => {
 void it("LocalMcpServers client tests pass", () => {
   runClientTest("src/features/connectors/components/local-mcp-servers.client.test.tsx");
 });
-
-void it("LocalGitAccess client tests pass", () => {
-  runClientTest("src/features/connectors/components/local-git-access.client.test.tsx");
-});

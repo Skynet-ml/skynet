@@ -482,7 +482,7 @@ export function GlobalSearch() {
             <div
               role="radiogroup"
               aria-label={msg("app.shell.search.scope_aria")}
-              className="flex items-center gap-0.5"
+              className="flex min-w-0 flex-1 items-center gap-0.5"
             >
               {SCOPES.map((value) => (
                 <button
@@ -495,7 +495,7 @@ export function GlobalSearch() {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => setScope(value)}
                   className={cn(
-                    "h-6 shrink-0 cursor-pointer rounded-md px-2 text-xs transition-colors duration-100",
+                    "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-2 text-xs transition-colors duration-100",
                     scope === value
                       ? "bg-accent font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",
@@ -505,10 +505,6 @@ export function GlobalSearch() {
                 </button>
               ))}
             </div>
-            <span className="ms-auto hidden shrink-0 items-center gap-1.5 text-xs text-muted-foreground/70 sm:flex">
-              <Kbd>{"Tab"}</Kbd>
-              {msg("app.shell.search.tab_hint")}
-            </span>
           </div>
         </DialogContent>
       </Dialog>

@@ -226,15 +226,36 @@ void test("a new title shows part by part, then as plain text; the first title d
   const { container, root, show } = await mount();
   assert.equal(container.querySelector(".title-reveal"), null);
   await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+  // The old title fades out first, then the new one shows part by part.
+  assert.ok(container.querySelector(".title-swap[data-out]"), container.innerHTML);
+  assert.equal(container.querySelector(".title-reveal"), null);
+  await React.act(async () => new Promise((r) => setTimeout(r, 250)));
   const reveal = container.querySelector(".title-reveal");
   assert.ok(reveal, container.innerHTML);
   assert.equal(reveal.children.length, 7);
   assert.equal(reveal.textContent, "Ranking");
   await React.act(async () => new Promise((r) => setTimeout(r, 400)));
   assert.equal(container.querySelector(".title-reveal"), null);
+  assert.equal(container.querySelector(".title-swap[data-out]"), null);
   assert.ok(container.textContent!.includes("Ranking"));
   await React.act(async () => root.unmount());
   container.remove();
+});
+
+void test("with reduced motion a new title shows at once, with no fade", async () => {
+  const win = dom.window as unknown as { matchMedia?: (query: string) => { matches: boolean } };
+  win.matchMedia = (query) => ({ matches: query === "(prefers-reduced-motion: reduce)" });
+  try {
+    const { container, root, show } = await mount();
+    await show([{ ...ROWS[0]!, title: "Ranking" }, ROWS[1]!]);
+    assert.equal(container.querySelector(".title-swap[data-out]"), null);
+    assert.equal(container.querySelector(".title-reveal"), null);
+    assert.ok(container.textContent!.includes("Ranking"));
+    await React.act(async () => root.unmount());
+    container.remove();
+  } finally {
+    delete win.matchMedia;
+  }
 });
 
 void test("the title that comes back after a rename shows part by part when it is new", async () => {
@@ -243,6 +264,8 @@ void test("the title that comes back after a rename shows part by part when it i
   // The store sets the new title while the field still has the place of the title.
   await show([{ ...ROWS[0]!, title: "New name" }, ROWS[1]!]);
   await press("Escape");
+  // The row mounts again with the new name and writes it in at once, with no blank fade-out.
+  assert.equal(container.querySelector(".title-swap[data-out]"), null);
   assert.equal(container.querySelector(".title-reveal")?.textContent, "New name");
   await pickAction(container, 1, "Rename chat");
   await press("Escape");

@@ -295,6 +295,7 @@
     "mcp_connection.needs_auth": "התחברו שוב לשרת ה-MCP {name} כדי לראות את הכלים שלו.",
     "mcp_connection.issuer_missing": "שרת ה-OAuth לא ציין את המנפיק שלו בתשובת ההתחברות.",
     "mcp_connection.tools_unavailable": "שרת ה-MCP {name} לא שלח את רשימת הכלים שלו. נסו שוב.",
+    "mcp_connection.mac_uses_hosted": "אפליקציית ה-Mac מוסיפה שרתי MCP מרוחקים בחשבון {term.appName} המקושר שלכם. התחברו לסנכרון, ואז חברו שוב את השרת.",
     "connectors.hf_oauth_state_invalid": "קישור ההתחברות ל-Hugging Face לא תקין או שפג תוקפו. התחילו מחדש.",
     "notifications.slack_not_configured": "Slack עדיין לא הוגדר בשרת הזה.",
     "notifications.slack_not_connected": "Slack לא מחובר. יש להוסיף את {term.appName} ל-Slack קודם.",

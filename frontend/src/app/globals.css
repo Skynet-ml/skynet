@@ -1063,6 +1063,46 @@ main {
   }
 }
 
+/* The rail's two forms swap in one frame, so the form that arrives fades in
+   over the same 200ms as the width glide instead of popping in. Expanding, the
+   labels and the mode toggle trail in from the icons' side; collapsing, the
+   icons settle from a little larger. The snapping flag limits this to the
+   collapse and expand snap: a page load or a drag never plays it. */
+@media (min-width: 768px) {
+  html[data-sidebar-snapping]:not([data-sidebar-collapsed]) .sidebar-expand-in {
+    animation: sidebar-expand-in 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  }
+  html[data-sidebar-snapping][data-sidebar-collapsed] .sidebar-collapse-in {
+    animation: sidebar-collapse-in 200ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  }
+}
+
+@keyframes sidebar-expand-in {
+  from {
+    opacity: 0;
+    translate: var(--sidebar-expand-from, -6px) 0;
+  }
+}
+
+[dir="rtl"] .sidebar-expand-in {
+  --sidebar-expand-from: 6px;
+}
+
+@keyframes sidebar-collapse-in {
+  from {
+    opacity: 0;
+    scale: 1.15;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-sidebar-snapping] .sidebar-expand-in,
+  html[data-sidebar-snapping] .sidebar-collapse-in {
+    animation-name: docs-fade-in;
+    animation-duration: 140ms;
+  }
+}
+
 /* Radix popovers (Select, Dialog, DropdownMenu) lock scroll via
    react-remove-scroll, which tags <body data-scroll-locked> and adds
    margin/padding to compensate for the document scrollbar it hides. The root
@@ -1079,19 +1119,6 @@ html body[data-scroll-locked] {
   padding-right: 0 !important;
   padding-left: 0 !important;
   --removed-body-scroll-bar-size: 0px;
-}
-
-/* A held answer card lands: it settles back from the press with a small overshoot. */
-@keyframes choice-confirm {
-  0% {
-    transform: scale(0.985);
-  }
-  60% {
-    transform: scale(1.012);
-  }
-  100% {
-    transform: scale(1);
-  }
 }
 
 /* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
@@ -2600,6 +2627,46 @@ table {
   }
 }
 
+/* The sidebar's Chats | Optimizations views stay mounted and swap by
+   display, which restarts this animation on each switch. Each view slides in
+   from the side of its tab, so the content follows the thumb. The same holds
+   for every state inside: rows, skeleton or empty state. */
+.mode-pane-start,
+.mode-pane-end {
+  animation: mode-pane-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+
+.mode-pane-start {
+  --mode-pane-from: -10px;
+}
+
+.mode-pane-end {
+  --mode-pane-from: 10px;
+}
+
+[dir="rtl"] .mode-pane-start {
+  --mode-pane-from: 10px;
+}
+
+[dir="rtl"] .mode-pane-end {
+  --mode-pane-from: -10px;
+}
+
+@keyframes mode-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--mode-pane-from));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mode-pane-start,
+  .mode-pane-end {
+    animation-name: docs-fade-in;
+    animation-duration: 140ms;
+  }
+}
+
 /* The reply hook catches once when it fires: it drops in from above, bites,
    and swings to rest about its eye. Saved chats show it still. */
 .agent-hook-fired [data-hook-icon] {
@@ -2911,8 +2978,18 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   --titlebar-inset: 68px;
 }
 
-/* A new chat title shows one grapheme after the other, each from a blur.
-   The timing is that of the session list in the Claude desktop app. */
+/* A chat title changes as in the session list of the Claude desktop app:
+   the old title fades out into a blur in 200 ms, then the new one shows
+   one grapheme after the other, each from a blur. The values are Claude's. */
+.title-swap {
+  transition:
+    opacity 200ms ease-out,
+    filter 200ms ease-out;
+}
+.title-swap[data-out] {
+  opacity: 0;
+  filter: blur(6px);
+}
 .title-reveal > span {
   animation: title-grapheme-reveal 90ms cubic-bezier(0.215, 0.61, 0.355, 1) both;
   animation-delay: calc(var(--i, 0) * 30ms);
@@ -2924,13 +3001,11 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  /* No blur and no sequence: the whole title fades in one time. */
-  .title-reveal > span {
-    animation: title-fade 150ms ease-out both;
+  /* RevealTitle swaps the text at once here; this covers a switch mid-change. */
+  .title-swap {
+    transition: none;
   }
-}
-@keyframes title-fade {
-  from {
-    opacity: 0;
+  .title-reveal > span {
+    animation: none;
   }
 }

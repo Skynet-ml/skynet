@@ -1,6 +1,7 @@
 /*
  * Mounts the sidebar Chats view in jsdom: its heading, and the Fork item of
  * a chat row's menu (the copy opens), and rows that show no repository name.
+ * Also mounts the optimizations heading's New chat button.
  * sidebar-chats.render.test.ts runs this file through jiti inside
  * `npm run test:unit`, with next/navigation swapped for
  * __fixtures__/next-navigation-mock.ts.
@@ -50,6 +51,7 @@ registerHooks({
 });
 const { createRoot } = await import("react-dom/client");
 const { SidebarChats } = await import("./SidebarMode");
+const { NewChatButton } = await import("./SidebarHeadingActions");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { LocaleProvider } = await import("@/shared/providers/locale-provider");
 const { toast } = await import("react-toastify");
@@ -82,16 +84,49 @@ async function mount(active = false) {
   };
 }
 
-void test("the Chats heading shows New chat and no New optimization button", async () => {
+void test("the Chats heading shows its own New chat and not the tour's one", async () => {
   const view = await mount();
   try {
     assert.ok(
       view.container.querySelector('button[aria-label="New chat"]'),
       view.container.innerHTML,
     );
-    assert.equal(view.container.querySelector('[data-setup="new-optimization"]'), null);
+    assert.equal(view.container.querySelector('[data-setup="new-chat"]'), null);
   } finally {
     view.unmount();
+  }
+});
+
+void test("the optimizations New chat is New optimization and opens /submit while the agent is off", async (t) => {
+  t.after(() => delete process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  /** Render the button under the flag value, click it, and return its label. */
+  const renderAndClick = async (flag: string) => {
+    process.env.NEXT_PUBLIC_FEATURE_GENERALIST_AGENT = flag;
+    await React.act(async () =>
+      root.render(
+        <LocaleProvider initialLocale="en" key={flag}>
+          <TooltipProvider>
+            <NewChatButton />
+          </TooltipProvider>
+        </LocaleProvider>,
+      ),
+    );
+    const button = container.querySelector<HTMLButtonElement>('[data-setup="new-chat"]');
+    assert.ok(button, container.innerHTML);
+    await React.act(async () => button.click());
+    return button.getAttribute("aria-label");
+  };
+  try {
+    pushes.length = 0;
+    assert.equal(await renderAndClick("0"), "New optimization");
+    assert.equal(await renderAndClick("1"), "New chat");
+    assert.deepEqual(pushes, ["/submit", "/chat?new=1"]);
+  } finally {
+    React.act(() => root.unmount());
+    container.remove();
   }
 });
 

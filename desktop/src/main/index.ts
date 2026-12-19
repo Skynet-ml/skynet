@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
-import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl, useAppScheme } from "./app-url";
+import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
@@ -621,6 +621,26 @@ async function openApp(): Promise<void> {
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
   // The app opens on the chat, as Claude Code and Codex do.
   await loadAppUrl(new URL("/chat", frontendUrl).toString());
+  if (!app.isPackaged) warmRoutes(frontendUrl);
+}
+
+/**
+ * next dev compiles each route on its first visit (5-7 s). Request the main
+ * screens once, one at a time, with the window's sign-in cookies: a request
+ * without them is redirected to sign-in and compiles nothing.
+ */
+function warmRoutes(origin: string): void {
+  const session = win?.webContents.session;
+  if (!session) return;
+  void (async () => {
+    for (const route of ["/", "/explore", "/datasets", "/submit", "/docs"]) {
+      if (quitting) return;
+      await session.fetch(new URL(route, origin).toString(), { credentials: "include" }).then(
+        (r) => r.arrayBuffer(),
+        () => undefined,
+      );
+    }
+  })();
 }
 
 /**
@@ -832,6 +852,12 @@ function isAllowedUrl(target: string): boolean {
 
 function guardNavigation(event: Electron.Event, url: string): void {
   if (url.startsWith("file://")) return;
+  const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
+  if (docsUrl !== null) {
+    event.preventDefault();
+    void shell.openExternal(docsUrl);
+    return;
+  }
   const appUrl = frontendUrl === null ? null : appWindowUrl(url, frontendUrl);
   if (appUrl === url) return;
   event.preventDefault();
@@ -888,9 +914,9 @@ function createWindow(): void {
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : appDocsUrl(url, frontendUrl);
+    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
     if (docsUrl !== null) {
-      loadAppUrl(docsUrl).catch((err) => log(`docs page load failed: ${err instanceof Error ? err.message : String(err)}`));
+      void shell.openExternal(docsUrl);
     } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });

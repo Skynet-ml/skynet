@@ -41,17 +41,19 @@ function subscribeTour(listener: () => void): () => void {
   return () => observer.disconnect();
 }
 
-function touring(): boolean {
-  return document.documentElement.hasAttribute("data-setup-tour");
+// The tour's attribute value names the list its stop shows; empty means the run list.
+function touring(): string | null {
+  return document.documentElement.getAttribute("data-setup-tour");
 }
 
-function notTouring(): boolean {
-  return false;
+function notTouring(): null {
+  return null;
 }
 
 /**
  * Hold the sidebar's mode. Chats is the default; the last choice persists.
- * While the setup tour runs, and when the agent is off, the mode is Optimizations.
+ * When the agent is off, the mode is Optimizations. While the setup tour runs,
+ * the mode is the list its stop shows.
  *
  * The first client render already reads the saved choice, so a saved
  * Optimizations never shows Chats (and loads its list) for a frame.
@@ -66,9 +68,9 @@ export function useSidebarMode(
   chatsEnabled: boolean,
 ): [SidebarMode | null, (next: SidebarMode) => void] {
   const mode = React.useSyncExternalStore(subscribeMode, savedMode, unknownMode);
-  // The setup tour points at the run list, so the list shows while the tour
-  // runs. The saved choice stays as it is.
-  const inTour = React.useSyncExternalStore(subscribeTour, touring, notTouring);
+  // The setup tour shows the list its stop points at: the chats on the chats
+  // stop, the run list on every other stop. The saved choice stays as it is.
+  const tour = React.useSyncExternalStore(subscribeTour, touring, notTouring);
   const change = React.useCallback((next: SidebarMode) => {
     pageMode = next;
     try {
@@ -78,6 +80,7 @@ export function useSidebarMode(
     }
     for (const listener of modeListeners) listener();
   }, []);
-  if (inTour || !chatsEnabled) return ["optimizations", change];
+  if (!chatsEnabled) return ["optimizations", change];
+  if (tour !== null) return [tour === "chats" ? "chats" : "optimizations", change];
   return [mode, change];
 }

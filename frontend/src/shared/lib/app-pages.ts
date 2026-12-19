@@ -32,6 +32,8 @@ export type AppPage = {
   keywordsKey: string;
   /** Rendered in the sidebar nav, in registry order. */
   sidebar?: boolean;
+  /** No sidebar or search entry: a new optimization starts in a chat, which opens the page. */
+  unlisted?: boolean;
   /** Route prefixes that mark the sidebar item active (defaults to `href`). */
   match?: readonly string[];
 };
@@ -56,7 +58,7 @@ export const APP_PAGES: readonly AppPage[] = [
     label: { term: "notificationNewOpt" },
     descriptionKey: "app.shell.search.new_optimization_description",
     keywordsKey: "app.shell.search.kw.new_optimization",
-    sidebar: true,
+    unlisted: true,
   },
   {
     id: "explore",
@@ -110,8 +112,9 @@ export const APP_PAGES: readonly AppPage[] = [
  * there only while a linked Mac works on the web account.
  */
 export function searchablePages(localMode: boolean, webData: boolean): readonly AppPage[] {
-  if (!localMode) return APP_PAGES;
-  return APP_PAGES.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
+  const listed = APP_PAGES.filter((page) => !page.unlisted);
+  if (!localMode) return listed;
+  return listed.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
 }
 
 /** Split a localized keyword string into search terms. */

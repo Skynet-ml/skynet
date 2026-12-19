@@ -9,6 +9,7 @@ import {
   deleteMcpConnection,
   finishMcpConnection,
   getMcpDirectory,
+  mcpConnectionSource,
   reconnectMcpConnection,
   removeConnector,
   removeHuggingFaceConnector,
@@ -27,6 +28,7 @@ import {
   type McpDesktopMessage,
   type McpDesktopResult,
 } from "@/shared/lib/mcp-desktop-finish";
+import { startHostedSignIn, useLinkedAccount, wasLinked } from "@/shared/hooks/use-linked-account";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
@@ -65,10 +67,6 @@ const PENDING_KEY = "skynet.mcp.pending";
 const CHANGED_KEY = "skynet.mcp.changed";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// The Mac app focuses the window before it sends the callback event. A focus
-// with no event in this time means the user closed the browser sign-in.
-const MAC_EVENT_GRACE_MS = 1500;
 
 const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 
@@ -297,7 +295,7 @@ function Spotlight({ target, onDone }: { target: () => HTMLElement | null; onDon
   );
 }
 
-type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
+type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending" | "sync";
 
 const STATUS_DOT: Record<StatusKind, string> = {
   connected: "var(--status-success)",
@@ -305,10 +303,15 @@ const STATUS_DOT: Record<StatusKind, string> = {
   failed: "var(--status-failed)",
   disabled: "var(--status-cancelled)",
   pending: "var(--status-pending)",
+  sync: "var(--status-paused)",
 };
 
-/** The badge of a row; a disabled connection shows "Off" whatever its sign-in state. */
+/**
+ * The badge of a row; a disabled connection shows "Off" whatever its sign-in
+ * state. An old remote row on the Mac shows that it must connect again to sync.
+ */
 function statusKind(connection: McpConnection): StatusKind {
+  if (connection.legacy) return "sync";
   if (!connection.enabled) return "disabled";
   if (
     connection.status === "connected" ||
@@ -320,10 +323,10 @@ function statusKind(connection: McpConnection): StatusKind {
   return "pending";
 }
 
-/** A colored dot and the status word. */
+/** A colored dot and the status word, kept together on one line. */
 function StatusBadge({ kind }: { kind: StatusKind }) {
   return (
-    <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
+    <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[0.6875rem] text-muted-foreground">
       <span
         aria-hidden="true"
         className="size-2 rounded-full"
@@ -344,6 +347,7 @@ function McpConnectionRow({
   focused,
   errorKey,
   busy,
+  canReconnect,
   onReconnect,
   onChange,
   onDeleted,
@@ -362,6 +366,8 @@ function McpConnectionRow({
   /** An error from the last callback, shown before the stored one. */
   errorKey: string | null;
   busy: boolean;
+  /** False for an old Mac row while the Mac is not linked: it can connect again only on the hosted account. */
+  canReconnect: boolean;
   onReconnect: () => void;
   onChange: (connection: McpConnection) => void;
   onDeleted: () => void;
@@ -377,7 +383,10 @@ function McpConnectionRow({
   const [removing, setRemoving] = React.useState(false);
   const [toggling, setToggling] = React.useState(false);
   const kind = statusKind(connection);
-  const connected = connection.status === "connected";
+  const source = mcpConnectionSource(connection);
+  // An old Mac row only connects again on the hosted account, or goes away.
+  const legacy = connection.legacy === true;
+  const connected = !legacy && connection.status === "connected";
   const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
   const error = errorKey ?? connection.last_error;
   const errorText = error
@@ -387,7 +396,7 @@ function McpConnectionRow({
   const toggle = async (enabled: boolean) => {
     setToggling(true);
     try {
-      onChange(await updateMcpConnection(connection.id, { enabled }));
+      onChange(await updateMcpConnection(connection.id, { enabled }, source));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
     } finally {
@@ -398,7 +407,7 @@ function McpConnectionRow({
   const remove = async () => {
     setRemoving(true);
     try {
-      await deleteMcpConnection(connection.id);
+      await deleteMcpConnection(connection.id, source);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
       setRemoving(false);
@@ -476,7 +485,8 @@ function McpConnectionRow({
               onAddKey={onAddKey}
             />
           ) : (
-            !connected && (
+            !connected &&
+            canReconnect && (
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -504,13 +514,15 @@ function McpConnectionRow({
               <Wrench className="size-4" />
             </Button>
           )}
-          <Switch
-            checked={connection.enabled}
-            disabled={toggling}
-            onCheckedChange={(enabled) => void toggle(enabled)}
-            aria-label={formatMsg("connectors.mcp.enabled", { name: connection.title })}
-            className="mx-1"
-          />
+          {!legacy && (
+            <Switch
+              checked={connection.enabled}
+              disabled={toggling}
+              onCheckedChange={(enabled) => void toggle(enabled)}
+              aria-label={formatMsg("connectors.mcp.enabled", { name: connection.title })}
+              className="mx-1"
+            />
+          )}
           <Button
             variant="ghost"
             size="icon-sm"
@@ -764,13 +776,19 @@ function CustomServerForm({
  */
 export function McpConnectionsList({
   focusProvider = null,
+  showHeading = true,
 }: {
   /** Deep-linked from an import of this provider: show its row or its connect step. */
   focusProvider?: string | null;
+  /** False inside the Connectors tabs, where the tab already names the list. */
+  showHeading?: boolean;
 }) {
   const { connections, loading, error, replace, refetch } = useMcpConnections();
   const links = useConnectors();
   const local = isLocalMode();
+  const account = useLinkedAccount();
+  // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
+  const remoteOpen = !local || (account ? account.linked : wasLinked());
   const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
   const [customOpen, setCustomOpen] = React.useState(false);
@@ -778,7 +796,6 @@ export function McpConnectionsList({
   const [pending, setPending] = React.useState<string | null>(null);
   // The id (or preset name) of the start request in flight.
   const [starting, setStarting] = React.useState<string | null>(null);
-  const [notFinished, setNotFinished] = React.useState(false);
   // Errors from a callback, per connection. The backend keeps no error for a decline.
   const [callbackErrors, setCallbackErrors] = React.useState<Record<string, string>>({});
   const pendingRef = React.useRef<string | null>(null);
@@ -800,7 +817,7 @@ export function McpConnectionsList({
 
   React.useEffect(() => {
     let cancelled = false;
-    getMcpDirectory()
+    getMcpDirectory("hosted")
       .then((res) => {
         if (!cancelled) setDirectory(res.presets);
       })
@@ -817,10 +834,7 @@ export function McpConnectionsList({
     (result: McpDesktopResult) => {
       const id = result.ok ? result.connection.id : result.connection;
       if (id) {
-        if (pendingRef.current === id) {
-          setPending(null);
-          setNotFinished(false);
-        }
+        if (pendingRef.current === id) setPending(null);
         forgetPending(id);
       }
       if (result.ok) {
@@ -889,11 +903,8 @@ export function McpConnectionsList({
         showResult(message);
         return;
       }
-      // The sign-in came back and its finish runs now: it is no longer "not finished".
-      if (pendingRef.current === message.finishing) {
-        setPending(null);
-        setNotFinished(false);
-      }
+      // The sign-in came back and its finish runs now.
+      if (pendingRef.current === message.finishing) setPending(null);
     });
   }, [local, showResult]);
 
@@ -909,31 +920,20 @@ export function McpConnectionsList({
     return () => window.removeEventListener("storage", onStorage);
   }, [local, refetch]);
 
-  // Back from the browser with a sign-in still open.
+  // Web: back from the sign-in tab. The callback finishes in its own tab; this
+  // tab only loads the result. On the Mac an unfinished sign-in keeps its row's
+  // "Not connected" badge and Connect button.
   React.useEffect(() => {
-    if (!pending) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!pending || local) return;
     const onFocus = () => {
-      if (!local) {
-        // The web callback finishes in its own tab; this tab only loads the result.
-        setPending(null);
-        refetch();
-        return;
-      }
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (pendingRef.current) setNotFinished(true);
-      }, MAC_EVENT_GRACE_MS);
+      setPending(null);
+      refetch();
     };
     window.addEventListener("focus", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      clearTimeout(timer);
-    };
+    return () => window.removeEventListener("focus", onFocus);
   }, [pending, local, refetch]);
 
   const begin = async (key: string, start: () => Promise<McpConnectionStart>) => {
-    setNotFinished(false);
     setStarting(key);
     // The new tab copies this tab's sessionStorage. A return path left there by
     // another sign-in would send the callback away before this list finishes it.
@@ -1021,15 +1021,31 @@ export function McpConnectionsList({
   };
 
   const connectPreset = (preset: McpDirectoryEntry) =>
-    void begin(preset.name, () => addMcpConnection({ preset: preset.name, client }));
+    void begin(preset.name, () => addMcpConnection({ preset: preset.name, client }, "hosted"));
   const connectCustom = (name: string, url: string) =>
     void begin(name, async () => {
-      const started = await addMcpConnection({ name, url, client });
+      const started = await addMcpConnection({ name, url, client }, "hosted");
       setCustomOpen(false);
       return started;
     });
+  // An old Mac row connects again as a new hosted connection; its token never
+  // leaves the Mac. The hosted row takes its place, and a load after the
+  // hosted row connects deletes the old one.
+  const connectAgain = (connection: McpConnection) =>
+    void begin(connection.id, async () => {
+      const started = await addMcpConnection(
+        directory.some((preset) => preset.name === connection.name)
+          ? { preset: connection.name, client }
+          : { name: connection.name, url: connection.server_url, client },
+        "hosted",
+      );
+      replace(connection.id, null);
+      return started;
+    });
   const reconnect = (connection: McpConnection) =>
-    void begin(connection.id, () => reconnectMcpConnection(connection.id, client));
+    connection.legacy
+      ? connectAgain(connection)
+      : void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
 
   const names = new Set(connections.map((c) => c.name));
   // Until the list loads, no preset is known to be free.
@@ -1038,9 +1054,10 @@ export function McpConnectionsList({
   const linksFailed = links.error && links.connectors.length === 0;
   const datasetIds = new Set<string>(DATASET_PROVIDERS);
   // A provider that is also a dataset connector (Notion, Hugging Face) links once, as the dataset entry.
-  const available = listShown
-    ? directory.filter((preset) => !names.has(preset.name) && !datasetIds.has(preset.name))
-    : [];
+  const available =
+    listShown && remoteOpen
+      ? directory.filter((preset) => !names.has(preset.name) && !datasetIds.has(preset.name))
+      : [];
   // The link status, not a row's name, says that a provider is linked: a Mac
   // copy of the web link or a remote connection that serves it makes no dataset row.
   const rowProviders = new Set(
@@ -1085,11 +1102,11 @@ export function McpConnectionsList({
   return (
     <section
       ref={listRef}
-      aria-labelledby="mcp-connections-heading"
+      aria-labelledby={showHeading ? "mcp-connections-heading" : undefined}
       className="flex flex-col gap-2.5"
     >
       {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
-      <div className="flex flex-col gap-0.5">
+      {showHeading && (
         <h4
           id="mcp-connections-heading"
           className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground"
@@ -1097,13 +1114,6 @@ export function McpConnectionsList({
           <Plug className="size-3.5 shrink-0" aria-hidden="true" />
           {msg("connectors.mcp.heading")}
         </h4>
-        <p className="text-xs text-muted-foreground">{msg("connectors.mcp.subtitle")}</p>
-      </div>
-
-      {notFinished && (
-        <p role="status" className="text-xs text-destructive">
-          {msg("connectors.mcp.not_finished")}
-        </p>
       )}
 
       {linksFailed && (
@@ -1122,9 +1132,7 @@ export function McpConnectionsList({
           <p className="text-sm text-muted-foreground">{msg("connectors.mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={refetch} />
         </div>
-      ) : connections.length === 0 && linkedOnly.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{msg("connectors.mcp.empty")}</p>
-      ) : (
+      ) : connections.length === 0 && linkedOnly.length === 0 ? null : (
         <ul className="flex flex-col gap-2.5">
           {connections.map((connection) => {
             const provider = datasetProvider(connection);
@@ -1140,6 +1148,7 @@ export function McpConnectionsList({
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
+                canReconnect={remoteOpen || !connection.legacy}
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {
@@ -1244,20 +1253,36 @@ export function McpConnectionsList({
         </div>
       )}
 
-      {customOpen ? (
-        <CustomServerForm
-          busy={starting !== null}
-          onSubmit={connectCustom}
-          onCancel={() => setCustomOpen(false)}
-        />
-      ) : (
-        <div>
-          <Button variant="ghost" size="sm" onClick={() => setCustomOpen(true)}>
-            <Plus className="size-4" aria-hidden="true" />
-            {msg("connectors.mcp.add_custom")}
+      {local && !remoteOpen && (
+        <div className="flex flex-col items-start gap-2 rounded-lg border border-border/50 px-3 py-2.5">
+          <p className="text-xs text-muted-foreground">{msg("connectors.mcp.link_prompt")}</p>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void startHostedSignIn()}
+          >
+            {msg("local_identity.sign_in")}
           </Button>
         </div>
       )}
+
+      {listShown &&
+        remoteOpen &&
+        (customOpen ? (
+          <CustomServerForm
+            busy={starting !== null}
+            onSubmit={connectCustom}
+            onCancel={() => setCustomOpen(false)}
+          />
+        ) : (
+          <div>
+            <Button variant="ghost" size="sm" onClick={() => setCustomOpen(true)}>
+              <Plus className="size-4" aria-hidden="true" />
+              {msg("connectors.mcp.add_custom")}
+            </Button>
+          </div>
+        ))}
     </section>
   );
 }

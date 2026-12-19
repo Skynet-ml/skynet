@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "請重新登入 MCP 伺服器 {name}，先睇到佢嘅工具。",
     "mcp_connection.issuer_missing": "OAuth 伺服器喺登入回應入面冇講明發行者。",
     "mcp_connection.tools_unavailable": "MCP 伺服器 {name} 冇傳送工具清單。請再試一次。",
+    "mcp_connection.mac_uses_hosted": "Mac app 會將遠端 MCP 伺服器加到你已連結嘅 {term.appName} 帳戶。請先登入同步，再重新連接伺服器。",
     "artifacts.not_found": "呢個成品唔存在，或者唔係你嘅。",
     "artifacts.content_too_large": "成品內容超過 1 MB 上限。",
     "artifacts.text_unstorable": "文字入面有一個儲存唔到嘅字元。",

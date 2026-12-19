@@ -112,11 +112,15 @@ def test_clean_title_keeps_the_word_rule_for_korean() -> None:
     assert MAX_UNSPACED_TITLE_CHARS < len(title) <= MAX_TITLE_CHARS
 
 
-def test_prompt_is_short_and_clips_the_message() -> None:
-    """The system prompt stays short and a long paste is clipped."""
+def test_prompt_states_the_title_contract_and_clips_the_message() -> None:
+    """The system prompt asks for a short JSON title over fenced data, and a long paste is clipped."""
     messages = build_messages("fix   my\nbot " + "x" * 5000)
-    assert len(messages[0]["content"]) < 300
-    fenced = messages[1]["content"].split("<message>\n", 1)[1].removesuffix("\n</message>")
+    system = messages[0]["content"]
+    assert "2 to 5 words" in system
+    assert "<session>" in system
+    assert "language of the user" in system
+    assert system.endswith('{"title": "<name>"}')
+    fenced = messages[1]["content"].split("<session>\n", 1)[1].removesuffix("\n</session>")
     assert fenced.startswith("fix my bot ")
     assert len(fenced) == chat_title.MESSAGE_CHARS
 
@@ -125,7 +129,28 @@ def test_prompt_asks_for_a_title_in_the_user_turn() -> None:
     """A CLI engine folds the system prompt into text, so the user turn itself asks for the title."""
     user = build_messages("use gcloud and tell me what you can do")[1]["content"]
     assert "Do not answer it" in user
-    assert user.endswith("<message>\nuse gcloud and tell me what you can do\n</message>")
+    assert user.endswith("<session>\nuse gcloud and tell me what you can do\n</session>")
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('{"title": "CSV upload encoding"}', "CSV upload encoding"),
+        ('```json\n{"title": "Support bot prompt"}\n```', "Support bot prompt"),
+        ('Here you go:\n{"title": "GEPA engine"}', "GEPA engine"),
+        ('{"title": "A"} and more {x}', "A"),
+        ('{"title": "X",}', "X"),
+        ('{"title": "Say \\"hi\\""', 'Say "hi"'),
+        ('{"title": null}', ""),
+        ('{"name": "x"}', ""),
+        ("{not json", "{not json"),
+        ("Fix {x} parsing", "Fix {x} parsing"),
+        ("CSV upload encoding", "CSV upload encoding"),
+    ],
+)
+def test_clean_title_reads_the_json_answer(raw: str, expected: str) -> None:
+    """The ``title`` field of the JSON answer is the title; JSON syntax never is; plain text stays."""
+    assert clean_title(raw) == expected
 
 
 def test_write_chat_title_reads_the_first_output() -> None:

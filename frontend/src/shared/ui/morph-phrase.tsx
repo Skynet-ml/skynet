@@ -35,17 +35,20 @@ function typeDelays(text: string, start: number): { delays: number[]; end: numbe
  *   startMs: Delay in ms before the first letter appears.
  *   height: The height of the 92-unit letter box in px.
  *   className: Extra classes for the outer span.
+ *   endless: Keep morphing until unmount instead of settling after 10 seconds.
  */
 export function MorphPhrase({
   text,
   height,
   startMs = TYPE_START_MS,
   className,
+  endless = false,
 }: {
   text: string;
   height: number;
   startMs?: number;
   className?: string;
+  endless?: boolean;
 }) {
   const { letters, width } = layoutPhrase(text);
   const { delays, end } = typeDelays(text, startMs);
@@ -92,7 +95,7 @@ export function MorphPhrase({
       clearTimeout(settle);
       setActive(still());
     };
-    const settle = setTimeout(stop, end + 200 + SETTLE_MS + MORPH_FOR_MS);
+    const settle = endless ? undefined : setTimeout(stop, end + 200 + SETTLE_MS + MORPH_FOR_MS);
     const onChange = () => {
       if (reduce.matches) stop();
     };

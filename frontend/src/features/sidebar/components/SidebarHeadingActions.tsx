@@ -1,13 +1,12 @@
 "use client";
 
 import * as React from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CaretRight, Check, FunnelSimple, Plus } from "@/shared/ui/icons";
+import { CaretRight, Check, FunnelSimple, NotePencil } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
-import { msg } from "@/shared/lib/messages";
 import { sentenceCase } from "@/shared/lib/formatters";
-import { recentResumableId } from "@/shared/lib/recent-session";
+import { isGeneralistAgentEnabled, newRunHref } from "@/shared/lib/generalist-flag";
+import { msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -187,36 +186,30 @@ export function SidebarFilterMenu({
 }
 
 /**
- * Header button that starts a new optimization, as the rail's New
- * optimization entry does: it reopens a recent setup session, or else runs
- * `onStart` (which can offer a left setup draft) in place of the plain link.
+ * Header button that opens a new chat: a new optimization starts in a chat,
+ * so the optimizations list offers the same New chat as the Chats list. With
+ * the agent off it is a New optimization button that opens the submit page.
  */
-export function NewOptimizationButton({ onStart }: { onStart?: () => void }) {
+export function NewChatButton() {
   const router = useRouter();
-  const label = sentenceCase(TERMS.notificationNewOpt);
-  const onClick = (e: React.MouseEvent) => {
-    // Let modifier-clicks (open-in-new-tab) fall through to the plain href.
-    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-    const id = recentResumableId("optimization");
-    if (!id && !onStart) return;
-    e.preventDefault();
-    if (id) router.push(`/optimizations/${id}`);
-    else onStart?.();
-  };
+  // With the agent off the button opens the submit page, so it says so.
+  const label = isGeneralistAgentEnabled()
+    ? msg("auto.features.agent.panel.components.conversationdrawer.new_chat")
+    : sentenceCase(TERMS.notificationNewOpt);
   return (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
-          asChild
+          type="button"
           variant="ghost"
           size="icon-xs"
           autoTooltip={false}
           aria-label={label}
+          onClick={() => router.push(newRunHref())}
+          data-setup="new-chat"
           className="text-muted-foreground hover:text-foreground"
         >
-          <Link href="/submit" onClick={onClick} data-setup="new-optimization">
-            <Plus className="size-3.5" aria-hidden="true" />
-          </Link>
+          <NotePencil className="size-3.5" aria-hidden="true" />
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom">{label}</TooltipContent>

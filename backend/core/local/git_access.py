@@ -1,12 +1,10 @@
 """Read GitHub repositories with the Mac's own git setup, in the Mac app (SKY-1249).
 
 Claude Code and Codex use the machine's own git login in local mode, and the
-Mac app does the same: the user picks ``gh`` (the GitHub CLI login), the git
-credential helper the Mac already has, or the Mac's SSH key. Skynet runs only
+Mac app does the same: it finds ``gh`` (the GitHub CLI login), the Mac's SSH
+key, or the git credential helper the Mac already has. Skynet runs only
 the standard ``gh``, ``git`` and ``ssh`` commands. It never reads a credential
 file, adds no Skynet token, and never lets a command ask for input.
-
-The picked method is saved in ``<local state dir>/git-access.json``.
 
 Every command runs with ``GIT_SSH_COMMAND`` set to batch-mode ``ssh``, so ssh
 never asks for a passphrase. That setting replaces a ``core.sshCommand`` from
@@ -43,7 +41,6 @@ import subprocess
 import tempfile
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -55,7 +52,6 @@ from .clones import local_clone
 
 GitMethod = Literal["gh", "credential_helper", "ssh"]
 METHODS: tuple[GitMethod, ...] = get_args(GitMethod)
-GIT_ACCESS_FILE = "git-access.json"
 GITHUB_HTTPS = "https://github.com"
 GITHUB_SSH = "git@github.com"
 NO_ACCESS_ADVICE = (
@@ -163,19 +159,6 @@ def _works(argv: list[str], expect: str | None = None) -> bool:
     return result.returncode == 0
 
 
-def _helper_configured() -> bool:
-    """Tell whether git has a credential helper for github.com.
-
-    Returns:
-        Whether a helper is configured. The check does not ask the helper for a credential.
-    """
-    try:
-        found = _run(["git", "config", "--get-urlmatch", "credential.helper", GITHUB_HTTPS], _CHECK_TIMEOUT_SECONDS)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    return found.returncode == 0 and bool(found.stdout.strip())
-
-
 def gh_signed_in() -> bool:
     """Check that the GitHub CLI is installed and signed in to github.com.
 
@@ -198,49 +181,13 @@ def ssh_signed_in() -> bool:
     )
 
 
-def available_methods() -> dict[GitMethod, bool]:
-    """Check which git access methods this Mac has now.
-
-    The checks run at the same time, so the slowest one sets the wait.
-
-    Returns:
-        ``gh`` and ``ssh`` mapped to whether they reach github.com, and
-        ``credential_helper`` mapped to whether a helper is configured for github.com.
-    """
-    with ThreadPoolExecutor(max_workers=len(METHODS)) as pool:
-        checks = {
-            "gh": pool.submit(gh_signed_in),
-            "credential_helper": pool.submit(_helper_configured),
-            "ssh": pool.submit(ssh_signed_in),
-        }
-        return {method: checks[method].result() for method in METHODS}
-
-
-def saved_method(state_dir: str) -> GitMethod | None:
-    """Read the method the user picked for this Mac.
-
-    Args:
-        state_dir: The desktop app's local state folder.
-
-    Returns:
-        The saved method, or ``None`` when none is saved or the file cannot be read.
-    """
-    if not state_dir:
-        return None
-    try:
-        method = json.loads((Path(state_dir) / GIT_ACCESS_FILE).read_text(encoding="utf-8")).get("method")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return method if method in METHODS else None
-
-
 # A sign-in the user adds or removes takes effect within this time.
 _DETECTED_TTL_SECONDS = 60.0
 _DETECTED: list[Any] = []
 
 
-def _detected_method() -> GitMethod:
-    """Pick the Mac's own GitHub access when the user saved no method, as Claude Code and Codex do (SKY-1265).
+def detected_method() -> GitMethod:
+    """Pick the Mac's own GitHub access, as Claude Code and Codex do (SKY-1265).
 
     A proven sign-in wins: the ``gh`` login, then an SSH key that github.com
     accepts. Else plain HTTPS git, which uses the system credential helper
@@ -271,37 +218,13 @@ def method_for(provider: str) -> GitMethod | None:
         provider: The repository host.
 
     Returns:
-        On the Mac, for a GitHub repository, the method the user picked, else
-        the sign-in that :func:`_detected_method` finds. ``None`` outside the
-        Mac and for other hosts, which keeps the token path.
+        On the Mac, for a GitHub repository, the sign-in that
+        :func:`detected_method` finds. ``None`` outside the Mac and for
+        other hosts, which keeps the token path.
     """
     if not settings.local_mode or provider != PROVIDER:
         return None
-    return saved_method(settings.local_state_dir) or _detected_method()
-
-
-def save_method(state_dir: str, method: GitMethod | None) -> None:
-    """Save the picked method, or clear it with ``None``.
-
-    Args:
-        state_dir: The desktop app's local state folder; must not be empty.
-        method: The picked method.
-
-    Raises:
-        OSError: When the file cannot be written; the old choice stays.
-    """
-    file = Path(state_dir) / GIT_ACCESS_FILE
-    file.parent.mkdir(parents=True, exist_ok=True)
-    # Write and rename, so a run never reads a half-written file.
-    handle, name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.name}.", suffix=".tmp")
-    tmp = Path(name)
-    try:
-        with os.fdopen(handle, "w", encoding="utf-8") as stream:
-            stream.write(json.dumps({"method": method}))
-        tmp.replace(file)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    return detected_method()
 
 
 def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, str]]:
@@ -333,7 +256,7 @@ def remote_and_env(method: GitMethod, repository: str) -> tuple[str, dict[str, s
         # An empty helper entry first clears the helpers from the user's git config, as `gh auth setup-git` does.
         config += [(key, ""), (key, f"!{shlex.quote(gh)} auth git-credential")]
     # A submodule on the other transport would reach the SSH key or the HTTPS helper that
-    # the user did not pick; git refuses that transport for the whole clone.
+    # Skynet did not pick; git refuses that transport for the whole clone.
     config.append(("protocol.https.allow" if method == "ssh" else "protocol.ssh.allow", "never"))
     # A github.com submodule on the other transport moves to the picked one, so it uses the
     # same sign-in; the host and owner checks run on the URL as written.
@@ -416,16 +339,14 @@ def _check_transport(method: GitMethod, remote: str, environment: dict[str, str]
         # The real git command fails later with its own error.
         return
     url = found.stdout.strip()
-    if method == "ssh":
-        moved, pick = url.startswith(("https://", "http://")), _LABELS["gh"]
-    else:
-        # An alias such as ``github:`` or ``git+ssh://`` also leaves HTTPS, so anything but HTTP(S) counts.
-        moved, pick = not url.startswith(("https://", "http://")), _LABELS["ssh"]
+    https = url.startswith(("https://", "http://"))
+    # An alias such as ``github:`` or ``git+ssh://`` also leaves HTTPS, so anything but HTTP(S) counts.
+    moved = https if method == "ssh" else not https
     if found.returncode == 0 and moved:
         # The rewritten URL may hold a password or token, so the message does not show it.
         raise RepoFetchError(
             "This Mac's git config has a url.insteadOf rule that moves github.com to the other transport, "
-            f"so {_LABELS[method]} cannot read the repository. Pick {pick} instead, or remove that rule."
+            f"so {_LABELS[method]} cannot read the repository. Remove that rule."
         )
 
 

@@ -1,9 +1,9 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``,
-``GET``/``PUT /local/git-access`` and the git-access repository and branch lists exist only in local mode. Hosted deployments answer 404 and leave them out of
-the OpenAPI schema, so the public API contract is the same with or without
-local mode.
+``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``
+and the git-access repository and branch lists exist only in local mode. Hosted
+deployments answer 404 and leave them out of the OpenAPI schema, so the public API
+contract is the same with or without local mode.
 """
 
 from __future__ import annotations
@@ -12,7 +12,6 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
 
 from ...config import settings
 from ...connectors.github import REPO_NAME
@@ -27,11 +26,6 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
-
-
-# The git access method the user picks for this Mac; null clears the choice (SKY-1249).
-class GitAccessChoice(BaseModel):
-    method: git_access.GitMethod | None
 
 
 def require_local_mode() -> None:
@@ -49,7 +43,7 @@ def create_local_runtime_router() -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
-        ``GET /local/host-cli/models``, ``GET``/``PUT /local/git-access``, ``GET /local/git-access/repos`` and
+        ``GET /local/host-cli/models``, ``GET /local/git-access/repos`` and
         ``GET /local/git-access/branches``.
     """
     router = APIRouter()
@@ -113,38 +107,6 @@ def create_local_runtime_router() -> APIRouter:
         """
         return {"models": await registry.host_cli_models()}
 
-    @router.get("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def local_git_access(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Report which git access methods work on this Mac and which one is picked (SKY-1249).
-
-        Args:
-            user: The signed-in local user.
-
-        Returns:
-            ``{methods: {gh, credential_helper, ssh: bool}, selected}``.
-        """
-        methods = await asyncio.to_thread(git_access.available_methods)
-        return {"methods": methods, "selected": git_access.saved_method(settings.local_state_dir)}
-
-    @router.put("/local/git-access", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def save_local_git_access(choice: GitAccessChoice, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Save the git access method that local GitHub runs use (SKY-1249).
-
-        Args:
-            choice: The picked method, or ``null`` to go back to the hosted connection.
-            user: The signed-in local user.
-
-        Returns:
-            ``{selected}``.
-
-        Raises:
-            DomainError: 404 ``local.not_available`` when the Mac app gave no state folder.
-        """
-        if not settings.local_state_dir:
-            raise DomainError("local.not_available", status=404)
-        await asyncio.to_thread(git_access.save_method, settings.local_state_dir, choice.method)
-        return {"selected": choice.method}
-
     @router.get("/local/git-access/repos", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_repositories(
         user: AuthenticatedUserDep, search: Annotated[str, Query(max_length=200)] = ""
@@ -156,15 +118,12 @@ def create_local_runtime_router() -> APIRouter:
             search: Search words, or ``owner/name``.
 
         Returns:
-            ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``;
-            empty when no method is saved.
+            ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``.
 
         Raises:
             HTTPException: 502 when the Mac's git or ``gh`` fails.
         """
-        method = git_access.saved_method(settings.local_state_dir)
-        if method is None:
-            return {"repositories": []}
+        method = await asyncio.to_thread(git_access.detected_method)
         try:
             repositories = await asyncio.to_thread(git_access.list_repositories, method, search)
         except RepoFetchError as error:
@@ -182,15 +141,12 @@ def create_local_runtime_router() -> APIRouter:
             repo: The repository as ``owner/name``.
 
         Returns:
-            ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``;
-            empty when no method is saved.
+            ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``.
 
         Raises:
             HTTPException: 502 when the Mac's git cannot read the repository.
         """
-        method = git_access.saved_method(settings.local_state_dir)
-        if method is None:
-            return {"default_branch": None, "branches": []}
+        method = await asyncio.to_thread(git_access.detected_method)
         try:
             return await asyncio.to_thread(git_access.list_branches, method, repo)
         except RepoFetchError as error:

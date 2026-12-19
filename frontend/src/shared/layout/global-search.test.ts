@@ -66,7 +66,8 @@ void test("Downloads and Storage stay searchable on the web but not in the deskt
         assert.equal(
           html.includes(`id="global-search-page-${page.id}"`),
           // The server render has no Local/Web pick, so it shows the Mac's own data.
-          !(local && (page.id === "download" || page.id === "storage")),
+          // New optimization has no entry: a new optimization starts in a chat.
+          page.id !== "submit" && !(local && (page.id === "download" || page.id === "storage")),
           `${local}: ${page.id}`,
         );
       }

@@ -30,6 +30,8 @@ export interface SetupStop {
    * stop without a question leaves the framed controls to the user.
    */
   settings?: string;
+  /** The sidebar list this stop shows; the others show the optimizations. */
+  sidebar?: "chats";
   /** The card sits wide above the anchor instead of beside it. */
   above?: boolean;
   /** Shown only after the user chose to bring their own model key. */
@@ -43,8 +45,8 @@ export interface SetupStop {
 /*
  * The setup does not ask for the level: an empty account cannot show what
  * each level changes, so new users start at the default and change it in
- * Settings. The last stop is the new-optimization entry, which finishing
- * then opens.
+ * Settings. The last stop is the New chat button, which finishing then
+ * opens: a new optimization starts in a chat.
  */
 export const SETUP_STOPS: readonly SetupStop[] = [
   {
@@ -53,6 +55,14 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     title: "experience.setup.theme.title",
     question: "theme",
     above: true,
+  },
+  // The chats come first, as the sidebar opens on them; the optimizations follow.
+  {
+    id: "chats",
+    anchor: "chats",
+    title: "experience.setup.chats.title",
+    body: "experience.setup.chats.body",
+    sidebar: "chats",
   },
   {
     id: "runs",
@@ -122,7 +132,7 @@ export const SETUP_STOPS: readonly SetupStop[] = [
   },
   {
     id: "start",
-    anchor: "new-optimization",
+    anchor: "new-chat",
     title: "experience.setup.start.title",
     body: "experience.setup.start.body",
   },
@@ -213,7 +223,7 @@ export function anchorSelector(anchor: string): string {
 
 /** Controls that own their arrow keys, so the setup never steals them. */
 const ARROW_OWNERS =
-  'input, textarea, select, [contenteditable="true"], [role="radio"], [role="tab"], [role="slider"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="combobox"], [role="spinbutton"]';
+  'input, textarea, select, [contenteditable="true"], [role="radio"], [role="tab"], [role="slider"], [role="menu"], [role="menuitem"], [role="listbox"], [role="option"], [role="combobox"], [role="spinbutton"], [data-cli-terminal]';
 
 /**
  * The step a key press asks the setup for: 1 forward, -1 back, 0 none. The
