@@ -1314,6 +1314,10 @@ def create_billing_router(*, job_store) -> APIRouter:
     def finish_openrouter_oauth(body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep) -> Response:
         """Trade the code for a key when the caller started this sign-in.
 
+        OpenRouter mints the key once, and the code cannot be traded again. So
+        a probe with no verdict, after one retry, still stores the key as
+        ``unverified``; only a key that OpenRouter rejects is refused.
+
         Args:
             body: The state and code from the callback.
             user: Authenticated caller.
@@ -1323,14 +1327,14 @@ def create_billing_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 for a forged or expired state, or a refused code;
-                403 when another user started the sign-in; 503 when the vault
-                is not configured.
+                403 when another user started the sign-in; 400 when OpenRouter
+                rejects the minted key; 503 when the vault is not configured.
         """
         payload = openrouter_oauth.parse_state(body.state)
         if payload["u"] != user.username:
             raise DomainError("billing.openrouter_oauth_state_invalid", status=403)
         key = openrouter_oauth.exchange_code(body.code, payload["v"])
-        vault.save_key(user.username, openrouter_oauth.PROVIDER, key)
+        vault.save_key(user.username, openrouter_oauth.PROVIDER, key, keep_unverified=True)
         _invalidate_byok_user_catalog(user.username)
         return Response(status_code=204)
 

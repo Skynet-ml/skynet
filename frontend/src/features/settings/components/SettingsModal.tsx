@@ -1212,6 +1212,28 @@ const SETTINGS_RAIL_ITEM_CLASS =
 // toggle that grows the modal to fill the screen.
 const EXPANDABLE_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set(["usage", "admin"]);
 
+/**
+ * Providers: in the Mac app a CLI tab (the CLI sign-ins) and a BYOK tab (the
+ * saved keys). The web has no CLIs, so it shows only the keys.
+ */
+function ProvidersTab() {
+  if (!isLocalMode()) return <ByokKeysSection />;
+  return (
+    <Tabs defaultValue="cli" className="gap-4">
+      <TabsList>
+        <TabsTrigger value="cli">{msg("settings.providers.tab.cli")}</TabsTrigger>
+        <TabsTrigger value="byok">{msg("settings.providers.tab.byok")}</TabsTrigger>
+      </TabsList>
+      <TabsContent value="cli">
+        <LocalCliUsagePanel />
+      </TabsContent>
+      <TabsContent value="byok">
+        <ByokKeysSection />
+      </TabsContent>
+    </Tabs>
+  );
+}
+
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
   const { data: session } = useSession();
@@ -1390,7 +1412,7 @@ export function SettingsModal() {
                 <UsageTab localPanel={<LocalCliUsagePanel />} />
               </TabsContent>
               <TabsContent value="providers">
-                <ByokKeysSection />
+                <ProvidersTab />
               </TabsContent>
               <TabsContent value="connectors">
                 <ConnectorsTab />

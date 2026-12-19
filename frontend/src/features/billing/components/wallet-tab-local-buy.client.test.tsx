@@ -100,6 +100,25 @@ let hostedCents = 1000;
 let hostedWalletStatus = 200;
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
+const savedKey = {
+  id: "key-1",
+  provider: "openai",
+  label: null,
+  last4: "0001",
+  api_base: "https://gateway.example/v1",
+  status: "verified",
+  added_at: "2026-01-01T00:00:00Z",
+  disabled: false,
+  sort_order: 0,
+};
+// A key from before keys were checked on save: runs refuse it until it verifies.
+const staleKey = { ...savedKey, id: "key-2", last4: "0002", status: "unverified", sort_order: 1 };
+const routingFor = (id: string, mode = "prefer") => ({
+  id,
+  mode,
+  is_fallback: false,
+  allowed_models: null,
+});
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const wallet = (cents: number) => ({ balance_cents: cents, usage: [] });
@@ -139,6 +158,16 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       return checkoutStatus === 200
         ? json({ client_secret: "cs_local", publishable_key: "pk_test_local" })
         : json({ code: checkoutCode, detail: "no form" }, checkoutStatus);
+    case "/billing/byok/keys":
+      return json({ keys: [savedKey, staleKey] });
+    case "/account/byok-routing":
+      return json({ keys: [routingFor("key-1"), routingFor("key-2")] });
+    case "/billing/byok/keys/key-1/routing":
+      return json(routingFor("key-1", (init?.body && JSON.parse(String(init.body)).mode) || "prefer"));
+    case "/billing/byok/keys/key-2/verify":
+      return json({ ...staleKey, status: "verified" });
+    case "/billing/byok/models":
+      return json({ providers: [], models: [] });
     default:
       return json({ detail: "not found" }, 404);
   }
@@ -152,6 +181,9 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { msg } = await import("@/shared/lib/messages");
 const { BalanceProvider } = await import("../providers/balance-provider");
 const { WalletTab } = await import("./WalletTab");
+const { ByokKeysProvider } = await import("../providers/byok-provider");
+const { ByokKeysSection } = await import("./ByokKeysSection");
+const { cachedByokCatalog, getByokModelCatalog } = await import("@/shared/lib/model-catalog");
 
 after(() => dom.window.close());
 
@@ -367,6 +399,94 @@ void test("a form that Stripe refuses closes with an error and does not poll the
     assert.equal(count("/local/hosted/billing/wallet"), 0, "no wallet poll");
   } finally {
     stripeRefuses = false;
+    await view.cleanup();
+  }
+});
+
+/** Render the Providers key list and wait until both saved keys show. */
+async function renderKeys() {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <SessionProvider
+        session={{ user: { name: "Test User", email: "t@example.test" }, expires: "2099-01-01" }}
+        refetchOnWindowFocus={false}
+      >
+        <LocaleProvider initialLocale="en">
+          <TooltipProvider>
+            <ByokKeysProvider>
+              <ByokKeysSection />
+            </ByokKeysProvider>
+            <ToastContainer />
+          </TooltipProvider>
+        </LocaleProvider>
+      </SessionProvider>,
+    ),
+  );
+  await waitFor(
+    () => container.querySelectorAll("[data-key-id]").length === 2,
+    "the two saved keys",
+  );
+  return {
+    card: (id: string) => container.querySelector<HTMLElement>(`[data-key-id="${id}"]`)!,
+    async cleanup() {
+      await React.act(async () => root.unmount());
+      container.remove();
+    },
+  };
+}
+
+void test("a saved key routing change drops the picker's cached key catalog", async () => {
+  const view = await renderKeys();
+  try {
+    const modeLabel = `${msg("settings.keys.routing")}: ${msg("settings.keys.mode.prefer")}`;
+    const trigger = () =>
+      view.card("key-1").querySelector<HTMLButtonElement>(`button[aria-label="${modeLabel}"]`);
+    await waitFor(() => trigger() !== null, "the routing mode menu");
+    await getByokModelCatalog();
+    assert.notEqual(cachedByokCatalog(), null);
+    await React.act(async () => {
+      trigger()!.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }),
+      );
+    });
+    const required = () =>
+      [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(
+        (item) => item.textContent === msg("settings.keys.mode.required"),
+      );
+    await waitFor(() => required() !== undefined, "the mode menu");
+    await React.act(async () => required()!.click());
+    await waitFor(() => count("/billing/byok/keys/key-1/routing", "PATCH") === 1, "the save");
+    assert.deepEqual(
+      calls.find((c) => c.path === "/billing/byok/keys/key-1/routing")?.body,
+      { mode: "required" },
+    );
+    await waitFor(() => cachedByokCatalog() === null, "the catalog to drop after the key change");
+  } finally {
+    await view.cleanup();
+  }
+});
+
+void test("a key that is not verified shows its status and re-checks it on demand", async () => {
+  const view = await renderKeys();
+  try {
+    const verify = (id: string) =>
+      [...view.card(id).querySelectorAll<HTMLButtonElement>("button")].find(
+        (b) => b.textContent === msg("settings.keys.verify"),
+      );
+    assert.equal(verify("key-1"), undefined, "a verified key shows no re-check");
+    assert.match(view.card("key-2").textContent ?? "", new RegExp(msg("settings.keys.unverified")));
+    await React.act(async () => verify("key-2")!.click());
+    await waitFor(() => count("/billing/byok/keys/key-2/verify", "POST") === 1, "the re-check");
+    await waitFor(() => verify("key-2") === undefined, "the badge to clear");
+    assert.doesNotMatch(
+      view.card("key-2").textContent ?? "",
+      new RegExp(msg("settings.keys.unverified")),
+    );
+    await waitFor(() => toastText().includes(msg("settings.keys.verified")), "the toast");
+  } finally {
     await view.cleanup();
   }
 });

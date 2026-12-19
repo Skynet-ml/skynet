@@ -76,10 +76,17 @@ def _static_catalog() -> ModelCatalogResponse:
     )
 
 
-def _save_verified(vault: ProviderKeyVault, provider: str, secret: str, **kwargs: str) -> None:
+def _save_verified(
+    vault: ProviderKeyVault,
+    provider: str,
+    secret: str,
+    *,
+    label: str | None = None,
+    api_base: str | None = None,
+) -> None:
     """Save a key that verifies without touching the network."""
     with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
-        vault.save_key(ALICE, provider, secret, **kwargs)
+        vault.save_key(ALICE, provider, secret, label=label, api_base=api_base)
 
 
 def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVault) -> None:

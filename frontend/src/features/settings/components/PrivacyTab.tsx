@@ -329,12 +329,13 @@ export function PrivacyTab() {
           description={msg("settings.privacy.clear_cache.description")}
         >
           <Button
-            variant="plain"
+            variant="outline"
             size="icon-sm"
             onClick={handleClearCache}
+            autoTooltip={false}
             aria-label={msg("settings.privacy.clear_cache.action")}
           >
-            <Eraser className="size-3.5 group-hover/btn:-rotate-12" aria-hidden="true" />
+            <Eraser className="size-3.5" aria-hidden="true" />
           </Button>
         </SettingsRow>
 
@@ -368,18 +369,16 @@ export function PrivacyTab() {
           <PopoverPrimitive.Root>
             <PopoverPrimitive.Trigger asChild>
               <Button
-                variant="plain"
+                variant="outline"
                 size="icon-sm"
                 disabled={signedOut || exporting}
+                autoTooltip={false}
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (
                   <Spinner className="size-3.5" />
                 ) : (
-                  <DownloadSimple
-                    className="size-3.5 group-hover/btn:translate-y-0.5"
-                    aria-hidden="true"
-                  />
+                  <DownloadSimple className="size-3.5" aria-hidden="true" />
                 )}
               </Button>
             </PopoverPrimitive.Trigger>

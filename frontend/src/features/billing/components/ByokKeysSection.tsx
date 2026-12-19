@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import {
+  ArrowClockwise,
   CaretDown,
   Check,
   FloppyDisk,
@@ -354,6 +355,63 @@ function KeyDetail({ label, children }: { label: string; children: React.ReactNo
   );
 }
 
+/**
+ * The badge and re-check action of a key that is not verified. New saves keep
+ * only verified keys, but older keys and a "Continue with OpenRouter" key can
+ * be unverified or invalid, and runs refuse such a key.
+ */
+function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
+  const { verifyKey } = useByokKeys();
+  const [checking, setChecking] = React.useState(false);
+  const invalid = saved.status === "invalid";
+
+  const handleVerify = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const status = await verifyKey(saved.id);
+      if (status === "verified") toast.success(msg("settings.keys.verified"));
+      else if (status === "invalid") toast.error(msg("settings.keys.invalid_toast"));
+      else toast.error(msg("settings.keys.verify_failed_toast"));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("settings.keys.verify_failed_toast")));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-7 items-center justify-between gap-3">
+      <span
+        className={cn(
+          "rounded-sm px-1.5 py-0.5 font-medium",
+          invalid
+            ? "bg-destructive/10 text-destructive"
+            : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+        )}
+      >
+        {msg(invalid ? "settings.keys.invalid" : "settings.keys.unverified")}
+      </span>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="-me-2"
+        onClick={() => void handleVerify()}
+        disabled={checking}
+        aria-busy={checking}
+        aria-describedby={nameId}
+      >
+        {checking ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          <ArrowClockwise className="size-3.5 text-muted-foreground" aria-hidden />
+        )}
+        {msg("settings.keys.verify")}
+      </Button>
+    </div>
+  );
+}
+
 /** One saved key of a provider, shown as a card like the API token card. */
 function SavedKeyCard({
   saved,
@@ -417,6 +475,7 @@ function SavedKeyCard({
           <Trash className="size-3.5 group-hover/btn:-rotate-12" />
         </Button>
       </KeyDetail>
+      {saved.status !== "verified" && <KeyStatusRow saved={saved} nameId={nameId} />}
       {saved.apiBase && (
         <KeyDetail label={msg("settings.keys.field.endpoint")}>
           <code dir="ltr" className="truncate font-mono text-foreground" title={saved.apiBase}>

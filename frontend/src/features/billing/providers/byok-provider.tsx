@@ -7,6 +7,7 @@ import {
   getProviderKeys,
   saveProviderKey,
   updateProviderKey,
+  verifyProviderKey,
   removeProviderKey,
   type ProviderKeyResponse,
   type SaveProviderKeyOptions,
@@ -48,6 +49,8 @@ interface ByokContextValue {
   addKey: (provider: string, secret: string, opts?: SaveProviderKeyOptions) => Promise<KeyStatus>;
   /** Change one key by id: its label, on or off, or a new secret. Resolves to its status. */
   updateKey: (id: string, changes: UpdateProviderKeyChanges) => Promise<KeyStatus>;
+  /** Re-run the verify probe against one stored key (by id) and persist the fresh verdict. */
+  verifyKey: (id: string) => Promise<KeyStatus>;
   /** Forget one key (by id). */
   removeKey: (id: string) => Promise<void>;
 }
@@ -116,7 +119,7 @@ export function ByokKeysProvider({
   const [failed, setFailed] = React.useState(false);
   const [openrouterOAuthAvailable, setOpenrouterOAuthAvailable] = React.useState(false);
   const { status: sessionStatus } = useSession();
-  // Bumped when a save, change, or remove sets the keys: a list fetch that
+  // Bumped when a save, verify, or remove sets the keys: a list fetch that
   // started before then may hold the older server list, so it is dropped.
   const keysGen = React.useRef(0);
 
@@ -137,7 +140,7 @@ export function ByokKeysProvider({
       return getProviderKeys()
         .then((r) => {
           if (!mounted.current) return;
-          // A save, change, or remove set the keys meanwhile, so this result
+          // A save, verify, or remove set the keys meanwhile, so this result
           // may be older: fetch again. Only a key change starts another fetch.
           if (gen !== keysGen.current) return load();
           setKeys(r.keys.map(toProviderKey));
@@ -165,7 +168,7 @@ export function ByokKeysProvider({
     getProviderKeys()
       .then((r) => {
         if (!active) return;
-        // A save, change, or remove set the keys meanwhile, so this result may be older: fetch again.
+        // A save, verify, or remove set the keys meanwhile, so this result may be older: fetch again.
         if (gen !== keysGen.current) return reload();
         setKeys(r.keys.map(toProviderKey));
         setOpenrouterOAuthAvailable(r.openrouter_oauth_available ?? false);
@@ -260,6 +263,15 @@ export function ByokKeysProvider({
     [upsert],
   );
 
+  const verifyKey = React.useCallback(
+    async (id: string): Promise<KeyStatus> => {
+      const verified = await verifyProviderKey(id);
+      upsert(toProviderKey(verified), "update");
+      return verified.status;
+    },
+    [upsert],
+  );
+
   const removeKey = React.useCallback(
     async (id: string): Promise<void> => {
       const gen = keysGen.current;
@@ -280,6 +292,7 @@ export function ByokKeysProvider({
       saveKey,
       addKey,
       updateKey,
+      verifyKey,
       removeKey,
     }),
     [
@@ -292,6 +305,7 @@ export function ByokKeysProvider({
       saveKey,
       addKey,
       updateKey,
+      verifyKey,
       removeKey,
     ],
   );

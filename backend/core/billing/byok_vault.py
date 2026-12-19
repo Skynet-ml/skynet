@@ -15,7 +15,9 @@ key entry, so a typo'd or revoked key is caught before a job ever runs rather
 than failing mid-optimization. A key is stored only when the probe returns
 ``verified``. An auth rejection raises ``billing.byok_key_rejected`` (400) and a
 probe with no verdict (network or transient error) raises
-``billing.byok_key_unverifiable`` (502); neither writes a row. Rows from before
+``billing.byok_key_unverifiable`` (502); neither writes a row. One exception: a
+key that OpenRouter just minted for "Continue with OpenRouter" cannot be minted
+again, so after one more probe it is stored as ``unverified``. Rows from before
 this rule can still carry ``unverified`` or ``invalid``, and a re-test
 (:meth:`ProviderKeyVault.verify_key`) can still set those states.
 
@@ -581,6 +583,7 @@ class ProviderKeyVault:
         label: str | None = None,
         api_base: str | None = None,
         params: dict[str, Any] | None = None,
+        keep_unverified: bool = False,
     ) -> ProviderKeyView:
         """Encrypt and store a provider connection, then verify it on entry.
 
@@ -592,7 +595,7 @@ class ProviderKeyVault:
         which is turned on again, because an old client has no other way to
         make it usable. The verify probe runs synchronously — against
         ``api_base`` when supplied, so a custom endpoint is checked too — and
-        only a verified key is stored.
+        only a verified key is stored, unless ``keep_unverified`` is set.
 
         Args:
             username: Account the connection belongs to.
@@ -602,17 +605,22 @@ class ProviderKeyVault:
             label: Optional user-facing name for the connection.
             api_base: Optional custom endpoint; required for an unknown provider.
             params: Optional extra LiteLLM kwargs to carry with the connection.
+            keep_unverified: Store the key as ``unverified`` when the probe,
+                after one retry, cannot reach a verdict. Only a key that the
+                provider itself just minted sets it.
 
         Returns:
-            The masked, verified view of the stored connection.
+            The masked view of the stored connection.
 
         Raises:
             DomainError: 400 when the provider or secret is invalid, the custom
                 endpoint is unsafe, or the provider rejects the key; 502 when
-                the probe cannot reach a verdict; 503 when the vault key is
-                unconfigured.
+                the probe cannot reach a verdict and ``keep_unverified`` is not
+                set; 503 when the vault key is unconfigured.
         """
-        secret, api_base, ciphertext, status = self._prepare_secret(provider, secret, api_base)
+        secret, api_base, ciphertext, status = self._prepare_secret(
+            provider, secret, api_base, keep_unverified=keep_unverified
+        )
         safe_params = safe_connection_params(params)
         now = datetime.now(UTC)
         with Session(self._engine) as session:
@@ -847,7 +855,9 @@ class ProviderKeyVault:
             session.commit()
         return VaultSnapshot(keys=keys)
 
-    def _prepare_secret(self, provider: str, secret: str, api_base: str | None) -> tuple[str, str | None, bytes, str]:
+    def _prepare_secret(
+        self, provider: str, secret: str, api_base: str | None, *, keep_unverified: bool = False
+    ) -> tuple[str, str | None, bytes, str]:
         """Validate, encrypt and verify a secret before it is stored.
 
         Args:
@@ -855,16 +865,19 @@ class ProviderKeyVault:
                 custom ``api_base`` is supplied.
             secret: The plaintext provider key.
             api_base: Optional custom endpoint; required for an unknown provider.
+            keep_unverified: Probe once more when the first probe has no
+                verdict, then accept :data:`STATUS_UNVERIFIED` and do not refuse.
 
         Returns:
             The stripped secret, the normalized endpoint, the ciphertext, and
-            the verification status, which is always :data:`STATUS_VERIFIED`.
+            the verification status: :data:`STATUS_VERIFIED`, or
+            :data:`STATUS_UNVERIFIED` only with ``keep_unverified``.
 
         Raises:
             DomainError: 400 when the provider or secret is invalid, the custom
                 endpoint is unsafe, or the provider rejects the key; 502 when
-                the probe cannot reach a verdict; 503 when the vault key is
-                unconfigured.
+                the probe cannot reach a verdict and ``keep_unverified`` is not
+                set; 503 when the vault key is unconfigured.
         """
         secret = secret.strip()
         api_base = (api_base or "").strip() or None
@@ -889,11 +902,13 @@ class ProviderKeyVault:
         cipher = self._cipher()
         ciphertext = cipher.encrypt(secret.encode("utf-8"))
         status = STATUS_UNVERIFIED if resolution_failed else self._probe(provider, secret, api_base)
+        if status == STATUS_UNVERIFIED and keep_unverified and not resolution_failed:
+            status = self._probe(provider, secret, api_base)
         # The app keeps only keys that the provider accepted; nothing is stored
         # for a rejected key or one the probe could not check.
         if status == STATUS_INVALID:
             raise DomainError("billing.byok_key_rejected", status=400, provider=provider)
-        if status != STATUS_VERIFIED:
+        if status != STATUS_VERIFIED and not keep_unverified:
             # 502, as for an unreachable OpenRouter: the provider gave no
             # verdict, so the same key can succeed on a later try.
             raise DomainError("billing.byok_key_unverifiable", status=502, provider=provider)

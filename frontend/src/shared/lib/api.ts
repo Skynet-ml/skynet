@@ -1466,7 +1466,7 @@ export function getByokRouting() {
   return request<ByokRouting>("/account/byok-routing");
 }
 
-/** Change one key's mode, fallback flag or allowed models. */
+/** Change one key's routing mode. */
 export function updateByokKeyRouting(id: string, changes: ByokKeyRoutingChanges) {
   return request<ByokKeyRouting>(`/billing/byok/keys/${encodeURIComponent(id)}/routing`, {
     method: "PATCH",
@@ -1876,6 +1876,11 @@ export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges)
     method: "PATCH",
     body: JSON.stringify(body),
   });
+}
+
+/** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
+export function verifyProviderKey(id: string) {
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
 }
 
 /**
