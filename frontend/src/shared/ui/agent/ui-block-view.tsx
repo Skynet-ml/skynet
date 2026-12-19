@@ -39,11 +39,15 @@ function num(value: string | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(parsed) ? parsed : fallback;
 }
 
-/** Draw `nodes`; each key is its index, so a node keeps its state while later ones stream in. */
+/**
+ * Draw `nodes`; each key is its index, so a node keeps its state while later ones stream in.
+ *
+ * With `only`, the parent is a table, row or list: it draws just those child tags.
+ */
 function Nodes({ nodes, only }: { nodes: readonly UiNode[]; only?: readonly string[] }) {
   return nodes.map((node, i) =>
     only && (node.kind === "text" || !only.includes(node.tag)) ? null : (
-      <UiNodeView key={i} node={node} />
+      <UiNodeView key={i} node={node} inPlace={only !== undefined} />
     ),
   );
 }
@@ -80,9 +84,12 @@ function UiButton({ node }: { node: UiElement }) {
   );
 }
 
-function UiNodeView({ node }: { node: UiNode }) {
+/** Draw one node. A row, cell or item outside its table or list draws only its content. */
+function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean }) {
   if (node.kind === "text") return <span className="whitespace-pre-wrap">{node.text}</span>;
   const { attrs, children } = node;
+  // Outside their parent these tags would make invalid DOM.
+  if (!inPlace && ["tr", "th", "td", "item"].includes(node.tag)) return <Nodes nodes={children} />;
   switch (node.tag) {
     case "stack":
       return (
@@ -97,10 +104,11 @@ function UiNodeView({ node }: { node: UiNode }) {
         </div>
       );
     case "text":
+      // A div, not a p: a text may hold rows, tables and lists.
       return (
-        <p className={cn("m-0 whitespace-pre-wrap", TONE_CLASS[attrs.tone ?? ""])}>
+        <div className={cn("whitespace-pre-wrap", TONE_CLASS[attrs.tone ?? ""])}>
           <Nodes nodes={children} />
-        </p>
+        </div>
       );
     case "stat":
       return (
@@ -171,8 +179,9 @@ function UiNodeView({ node }: { node: UiNode }) {
     }
     case "badge":
       return (
+        // A badge is inline, so it shows only its text.
         <Badge variant="outline" className={TONE_CLASS[attrs.tone ?? ""]}>
-          <Nodes nodes={children} />
+          {uiText(node)}
         </Badge>
       );
     case "button":

@@ -124,4 +124,22 @@ void describe("parseUiBlock", () => {
     assert.equal(nodes.length, 1);
     assert.equal(uiText(el(nodes[0])), "ok");
   });
+
+  void it("does not draw a half-typed closing fence as text", () => {
+    for (const tail of ["\n`", "\n``", "\n~", "\n~~", "\n  ``"]) {
+      const nodes = parseUiBlock(`<text>Hi</text>${tail}`, true);
+      assert.equal(nodes.length, 1, JSON.stringify(nodes));
+    }
+    assert.equal(parseUiBlock("<text>Hi</text>\n``", false).length, 2);
+    assert.equal(uiText(el(parseUiBlock("<text>a `b`</text>", true)[0])), "a `b`");
+  });
+
+  void it("checks a long unclosed quote in linear time", () => {
+    const input = `<stat a="${"w ".repeat(8000)}" !`;
+    const start = performance.now();
+    parseUiBlock(input, true);
+    parseUiBlock(input, false);
+    // Quadratic matching took about a second here; linear takes well under a millisecond.
+    assert.ok(performance.now() - start < 50, `${performance.now() - start} ms`);
+  });
 });

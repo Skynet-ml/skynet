@@ -72,11 +72,16 @@ function readAttrs(tag: UiTag, raw: string): Record<string, string> {
   return attrs;
 }
 
+// An unclosed quote may only end the text. An optional closing quote let the
+// words inside a quote also read as attributes, which made this check quadratic.
+const PARTIAL_TAG =
+  /^<\/?(?:[a-zA-Z][\w-]*(?:\s+[a-zA-Z_][\w-]*(?:\s*=\s*(?:"[^"]*(?:"|$)|'[^']*(?:'|$))?)?)*\s*\/?)?$/;
+
+const HALF_FENCE = /(?:^|\n)[ \t]{0,3}(?:`{1,2}|~{1,2})$/;
+
 /** Whether `rest` (from a "<") may still grow into a complete tag as more text streams in. */
 function mayBecomeTag(rest: string): boolean {
-  return /^<\/?(?:[a-zA-Z][\w-]*(?:\s+[a-zA-Z_][\w-]*(?:\s*=\s*(?:"[^"]*"?|'[^']*'?)?)?)*\s*\/?)?$/.test(
-    rest,
-  );
+  return PARTIAL_TAG.test(rest);
 }
 
 /**
@@ -90,6 +95,8 @@ function mayBecomeTag(rest: string): boolean {
  *   The top-level nodes. Text between tags keeps its words; whitespace-only text drops.
  */
 export function parseUiBlock(source: string, streaming = false): UiNode[] {
+  // The fence's closing ``` arrives one mark at a time; its first marks are not text.
+  if (streaming) source = source.replace(HALF_FENCE, "");
   const root: UiElement = { kind: "element", tag: "stack", attrs: {}, children: [] };
   const stack: UiElement[] = [root];
   let elements = 0;

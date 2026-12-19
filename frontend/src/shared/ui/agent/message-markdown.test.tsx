@@ -281,4 +281,21 @@ void describe("MessageMarkdown", () => {
     const busy = button(renderInChat(block, { busy: true }));
     assert.ok(busy.includes('disabled=""') && busy.includes(">Next</button>"), busy);
   });
+
+  void it("draws a ui block as valid DOM, whatever the nesting", () => {
+    const html = renderInChat(
+      "```ui\n<text>See <list><item>one</item></list><table><tr><td>a</td></tr></table></text>" +
+        "<td>stray cell</td><tr><th>stray row</th></tr><item>stray item</item>" +
+        '<badge><row>in badge</row></badge>\n```',
+    );
+    const block = html.slice(html.indexOf("</style>") + 1);
+    assert.ok(!/<p[ >]/.test(block), html);
+    assert.equal((block.match(/<td/g) ?? []).length, 1, html);
+    assert.equal((block.match(/<th/g) ?? []).length, 0, html);
+    assert.equal((block.match(/<tr/g) ?? []).length, 1, html);
+    assert.equal((block.match(/<li/g) ?? []).length, 1, html);
+    for (const text of ["stray cell", "stray row", "stray item", "in badge"]) assert.ok(block.includes(text), text);
+    const badge = block.slice(block.indexOf('data-slot="badge"'));
+    assert.ok(badge.indexOf("in badge") < badge.indexOf("<"), badge);
+  });
 });

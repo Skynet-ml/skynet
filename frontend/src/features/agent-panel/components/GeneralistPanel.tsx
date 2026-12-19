@@ -1332,15 +1332,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // the caller shows the chat. One queued before the lazy panel mounted drains here.
   const agentSend = agent.send;
   // A button in an answer's ui block sends its label as the user's next message.
-  // While a reply streams it is off: a send would stop that reply.
+  // It is off while the chat shows the agent working: a send would stop that turn.
+  const uiBusy = activeBusy || shownStreaming;
+  // Like Send, it carries the answers picked in open questions and the line comments.
   const uiActions = React.useMemo<UiActions>(
     () => ({
       send: (text) => {
-        if (!activeBusy) void agentSend(text);
+        if (uiBusy) return;
+        const typed = joinLineComments(text, lineComments);
+        const message = asked ? withAnswersSoFar(asked.questions, askAnswers, typed) : typed;
+        if (agentSend(message)) clearLineComments?.();
       },
-      busy: activeBusy,
+      busy: uiBusy,
     }),
-    [agentSend, activeBusy],
+    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers],
   );
   React.useEffect(() => {
     const drain = () => {
