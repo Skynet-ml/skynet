@@ -17,23 +17,17 @@ from .tabular import download_ceiling
 
 PROVIDER_LABELS = {
     "huggingface": "Hugging Face",
-    "google_sheets": "Google Sheets",
     "github": "GitHub",
     "gitlab": "GitLab",
     "bitbucket": "Bitbucket",
-    "gcs": "Google Cloud Storage",
     "kaggle": "Kaggle",
     "google_drive": "Google Drive",
-    "postgres": "PostgreSQL",
-    "mysql": "MySQL",
     "bigquery": "BigQuery",
-    "snowflake": "Snowflake",
-    "foundry": "Palantir Foundry",
     "langfuse": "Langfuse",
     "langsmith": "LangSmith",
-    "braintrust": "Braintrust",
     "notion": "Notion",
     "supabase": "Supabase",
+    "mcp": "MCP",
 }
 API_TIMEOUT = httpx.Timeout(30.0)
 DOWNLOAD_TIMEOUT = httpx.Timeout(30.0, read=300.0)

@@ -35,7 +35,7 @@ from ...billing import mcp_oauth_client
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError
 from ...billing.model_dispatch import ModelHTTPResult
 from ...config import settings
-from ...connectors import dataset_mcp, kaggle, notion, registry
+from ...connectors import dataset_mcp, langfuse, notion, registry
 from ...connectors import huggingface as hf
 from ...connectors import oauth as generic_oauth
 from ...connectors.base import Credential, Entry
@@ -134,7 +134,6 @@ def test_list_is_empty_and_reports_oauth_unavailable(vault_key: str) -> None:
         "account_label": None,
         "auth_method": None,
         "oauth_available": False,
-        "picker_available": False,
         "connected_at": None,
     }
 
@@ -891,7 +890,7 @@ def test_a_credential_dataset_preset_checks_the_credentials_first(
     _with_mcp_routes(client)
 
     def refuse(fields: dict[str, str]) -> Any:
-        """Refuse every pair, as Kaggle does for a bad key.
+        """Refuse every pair, as Langfuse does for a bad key.
 
         Args:
             fields: The pasted fields.
@@ -901,17 +900,21 @@ def test_a_credential_dataset_preset_checks_the_credentials_first(
         """
         raise DomainError("connectors.invalid_credentials", status=400)
 
-    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
-    monkeypatch.setattr(kaggle, "verify_credentials", refuse)
+    body = {
+        "kind": "dataset",
+        "preset": "langfuse",
+        "credentials": {"public_key": "pk-lf-1", "secret_key": "kg-secret"},
+    }
+    monkeypatch.setattr(langfuse, "verify_credentials", refuse)
     refused = client.post("/mcp/connections", json=body)
 
     assert (refused.status_code, refused.json()["code"]) == (400, "connectors.invalid_credentials")
     assert "kg-secret" not in refused.text
-    assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
+    assert ConnectorVault(store.engine).resolve("alice", "langfuse") is None
     assert _connection_kinds(store) == []
 
     monkeypatch.setattr(
-        kaggle,
+        langfuse,
         "verify_credentials",
         lambda fields: Credential(secret=json.dumps(fields), auth_method="credentials", account_label="alice"),
     )
@@ -920,11 +923,11 @@ def test_a_credential_dataset_preset_checks_the_credentials_first(
     assert linked.status_code == 200, linked.text
     assert linked.json()["authorize_url"] is None
     connection = linked.json()["connection"]
-    assert (connection["kind"], connection["preset"], connection["status"]) == ("dataset", "kaggle", "connected")
+    assert (connection["kind"], connection["preset"], connection["status"]) == ("dataset", "langfuse", "connected")
     assert "kg-secret" not in linked.text
-    secret = ConnectorVault(store.engine).resolve("alice", "kaggle")
+    secret = ConnectorVault(store.engine).resolve("alice", "langfuse")
     assert secret is not None
-    assert json.loads(secret.access_token)["key"] == "kg-secret"
+    assert json.loads(secret.access_token)["secret_key"] == "kg-secret"
 
 
 def test_a_dataset_preset_must_be_a_dataset_provider(bound_store: Any) -> None:
@@ -1060,6 +1063,8 @@ def mac(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "hosted_api_url", "https://hosted.test")
     fake = _HostedKaggle()
     monkeypatch.setitem(registry.PROVIDERS, "kaggle", fake)
+    # Kaggle left the dataset providers (SKY-1321); the fake keeps its slug only as a test name.
+    monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {"kaggle"})
     hosted = _MemStore()
     ConnectorVault(hosted.engine).save(
         "alice", "kaggle", access_token="kaggle-key", auth_method="token", account_label=None
@@ -1184,8 +1189,10 @@ def test_the_mac_refuses_and_hides_a_repository_host_token(
 
     assert (saved.status_code, saved.json()["code"]) == (409, "connectors.mac_uses_git")
     assert (started.status_code, started.json()["code"]) == (409, "connectors.mac_uses_git")
-    assert (pasted.status_code, pasted.json()["code"]) == (409, "connectors.mac_uses_git")
-    assert (signed_in.status_code, signed_in.json()["code"]) == (409, "connectors.mac_uses_git")
+    # GitHub and GitLab data now come from their MCP presets, so a dataset link is not a valid preset (SKY-1321).
+    refusal = (409, "connectors.mac_uses_git") if provider == "bitbucket" else (422, "mcp_connection.invalid_preset")
+    assert (pasted.status_code, pasted.json()["code"]) == refusal
+    assert (signed_in.status_code, signed_in.json()["code"]) == refusal
     assert _connection_kinds(store) == []
     status = next(entry for entry in listed.json()["connectors"] if entry["provider"] == provider)
     assert status["connected"] is False
@@ -1278,31 +1285,6 @@ def test_the_mac_reads_a_dataset_through_the_hosted_proxy(mac: Any) -> None:
     assert set(fake.tokens) == {"kaggle-key"}
     assert ConnectorVault(store.engine).resolve("alice", "kaggle") is None
     assert "kaggle-key" not in browse.text + preview.text + saved.text
-
-
-def test_the_mac_imports_from_google_drive_with_no_local_token(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Mac import from Google Drive goes through the hosted proxy; the Mac holds no Drive token (SKY-1239).
-
-    Args:
-        mac: The Mac client, the Mac store and the fake connector.
-        monkeypatch: Pytest fixture used to serve Google Drive from the fake.
-    """
-    client, store, fake = mac
-    monkeypatch.setitem(registry.PROVIDERS, "google_drive", fake)
-    ConnectorVault(_ProxyBroker.hosted_engine).save(
-        "alice", "google_drive", access_token="ya29.hosted", auth_method="token", account_label=None
-    )
-    rows = [{"id": "c-drive", "name": "drive", "kind": "dataset", "preset": "google_drive", "status": "connected"}]
-    monkeypatch.setattr(hosted_link, "mcp_connections", lambda _engine, _username: rows)
-    monkeypatch.setattr(_ProxyBroker, "provider", "google_drive")
-
-    saved = client.post("/connectors/google_drive/import", json={"ref": "owner/data.csv"})
-
-    assert saved.status_code == 200, saved.text
-    assert {broker.url for broker in _ProxyBroker.made} == {"https://hosted.test/v1/mcp/c-drive"}
-    assert set(fake.tokens) == {"ya29.hosted"}
-    assert ConnectorVault(store.engine).resolve("alice", "google_drive") is None
-    assert "ya29.hosted" not in saved.text
 
 
 def test_a_mac_import_pages_when_hosted_has_no_whole_reads(mac: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1850,8 +1832,8 @@ def test_a_name_conflict_stores_no_pasted_credential(bound_store: Any, monkeypat
         session.add(
             McpServerConnectionModel(
                 username="alice",
-                name="kaggle",
-                title="kaggle",
+                name="langfuse",
+                title="langfuse",
                 server_url="https://mcp.example/mcp",
                 status="connected",
                 tool_approvals={},
@@ -1859,14 +1841,18 @@ def test_a_name_conflict_stores_no_pasted_credential(bound_store: Any, monkeypat
         )
         session.commit()
     checked: list[dict[str, str]] = []
-    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
-    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "kg-secret"}}
+    monkeypatch.setattr(langfuse, "verify_credentials", checked.append)
+    body = {
+        "kind": "dataset",
+        "preset": "langfuse",
+        "credentials": {"public_key": "pk-lf-1", "secret_key": "kg-secret"},
+    }
 
     response = client.post("/mcp/connections", json=body)
 
     assert (response.status_code, response.json()["code"]) == (409, "mcp_connection.name_reserved")
     assert checked == []
-    assert ConnectorVault(store.engine).get("alice", "kaggle") is None
+    assert ConnectorVault(store.engine).get("alice", "langfuse") is None
 
 
 def _start_notion(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]:
@@ -1941,8 +1927,12 @@ def test_a_credential_value_has_a_length_cap(bound_store: Any, monkeypatch: pyte
     client, _ = bound_store
     _with_mcp_routes(client)
     checked: list[dict[str, str]] = []
-    monkeypatch.setattr(kaggle, "verify_credentials", checked.append)
-    body = {"kind": "dataset", "preset": "kaggle", "credentials": {"username": "alice", "key": "k" * 16385}}
+    monkeypatch.setattr(langfuse, "verify_credentials", checked.append)
+    body = {
+        "kind": "dataset",
+        "preset": "langfuse",
+        "credentials": {"public_key": "pk-lf-1", "secret_key": "k" * 16385},
+    }
 
     response = client.post("/mcp/connections", json=body)
 

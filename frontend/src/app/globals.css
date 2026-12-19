@@ -1857,14 +1857,6 @@ table {
   }
 }
 
-/* The Google Picker mounts on <body>, which an open modal dialog sets to
-   pointer-events: none; without this the Picker opened from the import
-   dialog can't be clicked. */
-.picker-dialog-bg,
-.picker-dialog {
-  pointer-events: auto;
-}
-
 /* While the setup tour frames a Settings tab, its dim sits over the modal
    (z 51). Menus and tooltips opened from the framed controls must rise over
    it, or they open under the dim and can't be clicked. */

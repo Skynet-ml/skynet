@@ -127,8 +127,6 @@
     "connectors.oauth_state_invalid": "Oturum açma bağlantısı geçersiz veya süresi dolmuş. Yeniden başlayın.",
     "connectors.provider_error": "{provider} beklenmeyen bir hata döndürdü (HTTP {status_code}). Biraz sonra tekrar deneyin.",
     "connectors.rejected": "{provider} isteği reddetti. Kimlik bilgilerinizin bu öğeye erişimi olmayabilir.",
-    "connectors.picker_unavailable": "Bu kurulumda Google'dan dosya seçimi ayarlanmamış.",
-    "connectors.picker_needs_oauth": "Dosya seçmek için Google ile oturum açılarak bağlanmış bir {provider} hesabı gerekir.",
     "connectors.unknown_provider": "Bilinmeyen bağlayıcı: {provider}.",
     "connectors.unreachable": "{provider} ile bağlantı kurulamadı. Biraz sonra tekrar deneyin.",
     "connectors.import_too_many_rows": "Bu öğede {max_rows} satırdan fazlası var. Daha küçük bir bölümünü içe aktarın.",

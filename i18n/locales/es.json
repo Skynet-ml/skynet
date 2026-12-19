@@ -127,8 +127,6 @@
     "connectors.oauth_state_invalid": "El enlace de inicio de sesión no es válido o ha expirado. Vuelva a empezar.",
     "connectors.provider_error": "{provider} devolvió un error inesperado (HTTP {status_code}). Inténtelo de nuevo en unos instantes.",
     "connectors.rejected": "{provider} rechazó la solicitud. Es posible que sus credenciales no tengan acceso a este elemento.",
-    "connectors.picker_unavailable": "La selección de archivos de Google no está configurada en esta implementación.",
-    "connectors.picker_needs_oauth": "Para elegir archivos se necesita una cuenta de {provider} vinculada con el inicio de sesión de Google.",
     "connectors.unknown_provider": "Conector desconocido: {provider}.",
     "connectors.unreachable": "No se pudo contactar con {provider}. Inténtelo de nuevo en unos instantes.",
     "connectors.import_too_many_rows": "Este elemento tiene más de {max_rows} filas. Importa una parte más pequeña.",

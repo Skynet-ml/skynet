@@ -53,10 +53,14 @@ from .vault import ConnectorVault
 
 logger = logging.getLogger(__name__)
 
-PROVIDERS: frozenset[str] = frozenset({hf.PROVIDER, *registry.PROVIDERS})
 # Repository reads use these credentials too, so a dataset connection of a
 # repository host never owns them.
 REPOSITORY_HOSTS: frozenset[str] = frozenset({"github", "gitlab", "bitbucket"})
+# GitHub and GitLab serve data through their remote MCP presets now (SKY-1321),
+# so their credential links no dataset connection. An old dataset row of such
+# a host or of a removed provider stays in the database and serves no tools.
+MCP_PRESET_HOSTS: frozenset[str] = frozenset({"github", "gitlab"})
+PROVIDERS: frozenset[str] = frozenset({hf.PROVIDER, *(registry.PROVIDERS.keys() - MCP_PRESET_HOSTS)})
 
 BROWSE_TOOL, PREVIEW_TOOL, READ_TOOL = DATASET_TOOL_NAMES
 TOOL_NAMES: frozenset[str] = frozenset(DATASET_TOOL_NAMES)

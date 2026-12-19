@@ -1,28 +1,8 @@
 "use client";
 
 import type * as React from "react";
-import {
-  Github,
-  GoogleCloud,
-  HuggingFace,
-  Langfuse,
-  LangSmith,
-  Notion,
-  Snowflake,
-} from "@lobehub/icons";
-import {
-  BigQuery,
-  Bitbucket,
-  Braintrust,
-  GitLab,
-  GoogleDrive,
-  GoogleSheets,
-  Kaggle,
-  MySQL,
-  Palantir,
-  PostgreSQL,
-  Supabase,
-} from "@/shared/ui/brand-marks";
+import { Github, HuggingFace, Langfuse, Notion } from "@lobehub/icons";
+import { Bitbucket, GitLab } from "@/shared/ui/brand-marks";
 import {
   saveConnectorCredentials,
   saveHuggingFaceToken,
@@ -48,7 +28,7 @@ export interface CredentialField {
 }
 
 /** Section a provider is listed under, in menus and on the Connectors tab. */
-export type ProviderCategory = "hubs" | "files" | "docs" | "databases" | "traces";
+export type ProviderCategory = "hubs" | "files" | "docs" | "traces";
 
 /** What the Connectors list and the import dialogs need to draw and link one dataset connector. */
 export interface ProviderMeta {
@@ -74,24 +54,17 @@ export const PROVIDER_GROUPS: Array<{
   category: ProviderCategory;
   providers: ConnectorProvider[];
 }> = [
-  { category: "hubs", providers: ["huggingface", "kaggle"] },
-  {
-    category: "files",
-    providers: ["google_drive", "github", "gitlab", "bitbucket", "gcs"],
-  },
-  { category: "docs", providers: ["google_sheets", "notion"] },
-  {
-    category: "databases",
-    providers: ["postgres", "mysql", "supabase", "bigquery", "snowflake", "foundry"],
-  },
-  { category: "traces", providers: ["langfuse", "langsmith", "braintrust"] },
+  { category: "hubs", providers: ["huggingface"] },
+  { category: "files", providers: ["bitbucket"] },
+  { category: "docs", providers: ["notion"] },
+  { category: "traces", providers: ["langfuse"] },
 ];
 
 /** Every dataset connector provider, in display order. */
 export const DATASET_PROVIDERS: ConnectorProvider[] = PROVIDER_GROUPS.flatMap((g) => g.providers);
 
-// GitLab and Bitbucket hold repositories to optimize, not data files, so the import menu skips them.
-const REPO_ONLY_PROVIDERS: ReadonlySet<ConnectorProvider> = new Set(["gitlab", "bitbucket"]);
+// Bitbucket holds repositories to optimize, not data files, so the import menu skips it.
+const REPO_ONLY_PROVIDERS: ReadonlySet<ConnectorProvider> = new Set(["bitbucket"]);
 
 /** The sections of the import menu: every provider that has data files to import. */
 export const IMPORT_GROUPS = PROVIDER_GROUPS.map((group) => ({
@@ -126,16 +99,12 @@ export function categoryLabel(category: ProviderCategory): string {
   return msg(`connectors.category.${category}`);
 }
 
-// Langfuse and LangSmith paint near-black discs that melt into the dark theme, so they
-// get the same faint ring the black brand-marks avatars use.
+// Langfuse paints a near-black disc that melts into the dark theme, so it
+// gets the same faint ring the black brand-marks avatars use.
 const DARK_DISC_RING = "dark:shadow-[inset_0_0_0_1px_rgba(255,255,255,0.1)]";
 
 function LangfuseAvatar({ size }: { size: number }) {
   return <Langfuse.Avatar size={size} className={DARK_DISC_RING} />;
-}
-
-function LangSmithAvatar({ size }: { size: number }) {
-  return <LangSmith.Avatar size={size} className={DARK_DISC_RING} />;
 }
 
 const generic = (id: Exclude<ConnectorProvider, "huggingface">, name: string) => ({
@@ -151,15 +120,6 @@ const secretField = (key: string, label: string, placeholder?: string): Credenti
   label,
   placeholder,
   secret: true,
-  required: true,
-});
-
-const serviceAccountField = (): CredentialField => ({
-  key: "service_account_json",
-  label: msg("connectors.field.service_account_json"),
-  placeholder: msg("connectors.field.service_account_json_placeholder"),
-  secret: true,
-  multiline: true,
   required: true,
 });
 
@@ -191,15 +151,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
         toastConnected: msg("connectors.toast.connected"),
         startOAuth: startHuggingFaceOAuth,
         saveCredentials: (fields) => saveHuggingFaceToken(fields.token ?? ""),
-      };
-    case "google_sheets":
-      return {
-        ...generic(id, msg("connectors.google_sheets.name")),
-        Avatar: GoogleSheets.Avatar,
-        Mark: GoogleSheets.Mark,
-        oauthButton: msg("connectors.google_sheets.oauth_button"),
-        credentialsHelp: msg("connectors.google_sheets.credentials_help"),
-        fields: [serviceAccountField()],
       };
     case "github":
       return {
@@ -256,36 +207,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
           },
         ],
       };
-    case "gcs":
-      return {
-        ...generic(id, msg("connectors.gcs.name")),
-        Avatar: GoogleCloud.Avatar,
-        Mark: GoogleCloud.Color,
-        credentialsHelp: msg("connectors.gcs.credentials_help"),
-        fields: [serviceAccountField(), { key: "bucket", label: msg("connectors.field.bucket") }],
-      };
-    case "kaggle":
-      return {
-        ...generic(id, msg("connectors.kaggle.name")),
-        Avatar: Kaggle.Avatar,
-        Mark: Kaggle.Mark,
-        credentialsHelp: msg("connectors.kaggle.credentials_help"),
-        helpUrl: "https://www.kaggle.com/settings",
-        helpUrlLabel: "kaggle.com/settings",
-        fields: [
-          { key: "username", label: msg("connectors.field.username"), required: true },
-          secretField("key", msg("connectors.field.key")),
-        ],
-      };
-    case "google_drive":
-      return {
-        ...generic(id, msg("connectors.google_drive.name")),
-        Avatar: GoogleDrive.Avatar,
-        Mark: GoogleDrive.Mark,
-        oauthButton: msg("connectors.google_drive.oauth_button"),
-        credentialsHelp: msg("connectors.google_drive.credentials_help"),
-        fields: [serviceAccountField()],
-      };
     case "notion":
       return {
         ...generic(id, msg("connectors.notion.name")),
@@ -301,100 +222,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
             msg("connectors.field.notion_token"),
             msg("connectors.field.notion_token_placeholder"),
           ),
-        ],
-      };
-    case "postgres":
-      return {
-        ...generic(id, msg("connectors.postgres.name")),
-        Avatar: PostgreSQL.Avatar,
-        Mark: PostgreSQL.Mark,
-        credentialsHelp: msg("connectors.postgres.credentials_help"),
-        fields: [
-          secretField(
-            "url",
-            msg("connectors.field.database_url"),
-            msg("connectors.field.postgres_url_placeholder"),
-          ),
-        ],
-      };
-    case "mysql":
-      return {
-        ...generic(id, msg("connectors.mysql.name")),
-        Avatar: MySQL.Avatar,
-        Mark: MySQL.Mark,
-        credentialsHelp: msg("connectors.mysql.credentials_help"),
-        fields: [
-          secretField(
-            "url",
-            msg("connectors.field.database_url"),
-            msg("connectors.field.mysql_url_placeholder"),
-          ),
-        ],
-      };
-    case "supabase":
-      return {
-        ...generic(id, msg("connectors.supabase.name")),
-        Avatar: Supabase.Avatar,
-        Mark: Supabase.Mark,
-        oauthButton: msg("connectors.supabase.oauth_button"),
-        credentialsHelp: msg("connectors.supabase.credentials_help"),
-        helpUrl: "https://supabase.com/dashboard",
-        helpUrlLabel: "supabase.com/dashboard",
-        fields: [
-          secretField(
-            "url",
-            msg("connectors.field.database_url"),
-            msg("connectors.field.supabase_url_placeholder"),
-          ),
-        ],
-      };
-    case "bigquery":
-      return {
-        ...generic(id, msg("connectors.bigquery.name")),
-        Avatar: BigQuery.Avatar,
-        Mark: BigQuery.Mark,
-        credentialsHelp: msg("connectors.bigquery.credentials_help"),
-        fields: [
-          serviceAccountField(),
-          {
-            key: "project",
-            label: msg("connectors.field.project"),
-            placeholder: msg("connectors.field.project_placeholder"),
-          },
-        ],
-      };
-    case "snowflake":
-      return {
-        ...generic(id, msg("connectors.snowflake.name")),
-        Avatar: Snowflake.Avatar,
-        Mark: Snowflake.Color,
-        credentialsHelp: msg("connectors.snowflake.credentials_help"),
-        fields: [
-          {
-            key: "account",
-            label: msg("connectors.field.account"),
-            placeholder: msg("connectors.field.account_placeholder"),
-            required: true,
-          },
-          secretField("token", msg("connectors.field.pat")),
-          { key: "warehouse", label: msg("connectors.field.warehouse"), required: true },
-          { key: "role", label: msg("connectors.field.role") },
-        ],
-      };
-    case "foundry":
-      return {
-        ...generic(id, msg("connectors.foundry.name")),
-        Avatar: Palantir.Avatar,
-        Mark: Palantir.Mark,
-        credentialsHelp: msg("connectors.foundry.credentials_help"),
-        fields: [
-          {
-            key: "host",
-            label: msg("connectors.field.foundry_host"),
-            placeholder: msg("connectors.field.foundry_host_placeholder"),
-            required: true,
-          },
-          secretField("token", msg("connectors.field.token")),
         ],
       };
     case "langfuse":
@@ -420,43 +247,6 @@ export function providerMeta(id: ConnectorProvider): ProviderMeta {
             label: msg("connectors.field.host"),
             placeholder: msg("connectors.field.host_placeholder"),
           },
-        ],
-      };
-    case "langsmith":
-      return {
-        ...generic(id, msg("connectors.langsmith.name")),
-        Avatar: LangSmithAvatar,
-        Mark: LangSmith,
-        credentialsHelp: msg("connectors.langsmith.credentials_help"),
-        helpUrl: "https://smith.langchain.com/settings",
-        helpUrlLabel: "smith.langchain.com/settings",
-        fields: [
-          secretField(
-            "api_key",
-            msg("connectors.field.api_key"),
-            msg("connectors.field.langsmith_key_placeholder"),
-          ),
-          {
-            key: "endpoint",
-            label: msg("connectors.field.endpoint"),
-            placeholder: msg("connectors.field.endpoint_placeholder"),
-          },
-        ],
-      };
-    case "braintrust":
-      return {
-        ...generic(id, msg("connectors.braintrust.name")),
-        Avatar: Braintrust.Avatar,
-        Mark: Braintrust.Mark,
-        credentialsHelp: msg("connectors.braintrust.credentials_help"),
-        helpUrl: "https://www.braintrust.dev/app/settings?subroute=api-keys",
-        helpUrlLabel: "braintrust.dev/app/settings",
-        fields: [
-          secretField(
-            "api_key",
-            msg("connectors.field.api_key"),
-            msg("connectors.field.braintrust_key_placeholder"),
-          ),
         ],
       };
   }

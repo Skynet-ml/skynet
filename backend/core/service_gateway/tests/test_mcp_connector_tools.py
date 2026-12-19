@@ -215,7 +215,7 @@ def test_hosted_chat_gets_only_the_enabled_connection_tools(
     """An enabled connection gives its tools as ``<connection>__<tool>``; a disabled one gives none."""
     toolset = _toolset([_view("linear"), _view("notion", enabled=False)], monkeypatch)
 
-    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue", "save_as_dataset"]
     assert {broker.url for broker in hosted} == {"https://linear.example/mcp"}
     assert hosted[0].token_source() == "vault-linear"
     assert asyncio.run(toolset.tools[0].func()) == "ran list_issues"
@@ -564,7 +564,7 @@ def test_a_connector_failure_never_breaks_the_chat_turn(
         lambda username, name: broken() if name == "linear" else f"https://{name}.example/mcp",
     )
     toolset = asyncio.run(module.account_connector_tools(None, "bob"))
-    assert [tool.name for tool in toolset.tools] == ["notion__list_issues", "notion__create_issue"]
+    assert [tool.name for tool in toolset.tools] == ["notion__list_issues", "notion__create_issue", "save_as_dataset"]
 
 
 def test_the_mac_refuses_a_non_auto_tool_at_once_without_asking(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -660,7 +660,7 @@ def test_a_tool_named_like_the_connection_default_never_reaches_the_chat(
     monkeypatch.setattr(_FakeBroker, "listing", [star, *_LISTING])
     toolset = _toolset([_view("linear", approvals={"*": "auto"})], monkeypatch)
 
-    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue", "save_as_dataset"]
     assert "linear___" not in toolset.approvals
 
 
@@ -846,7 +846,7 @@ async def test_one_account_cannot_take_every_connector_thread(
         release.set()
         await alice
 
-    assert [tool.name for tool in bob.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert [tool.name for tool in bob.tools] == ["linear__list_issues", "linear__create_issue", "save_as_dataset"]
     assert load["peak"] <= 4
 
 
@@ -865,7 +865,7 @@ async def test_a_slow_connector_is_skipped_at_the_listing_deadline(
         release.set()
 
     assert time.monotonic() - started < 2
-    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue"]
+    assert [tool.name for tool in toolset.tools] == ["linear__list_issues", "linear__create_issue", "save_as_dataset"]
 
 
 def test_the_connection_list_is_read_off_the_connector_pool(
@@ -1137,7 +1137,11 @@ def test_an_unlinked_dataset_connection_asks_for_a_read_with_no_stored_mode(
 
     toolset = _toolset([_hf()], monkeypatch)
 
-    assert {str(tool.name) for tool in toolset.tools} == {"huggingface__dataset_browse", "huggingface__dataset_read"}
+    assert {str(tool.name) for tool in toolset.tools} == {
+        "huggingface__dataset_browse",
+        "huggingface__dataset_read",
+        "save_as_dataset",
+    }
     assert toolset.needs_approval("huggingface__dataset_browse", "full_access")
 
 
@@ -1244,7 +1248,7 @@ def test_a_connection_with_no_dataset_provider_gets_no_import_tool(
 
     tools = {str(tool.name) for tool in _toolset([_view("custom")], monkeypatch).tools}
 
-    assert tools == {"custom__dataset_browse", "custom__dataset_read"}
+    assert tools == {"custom__dataset_browse", "custom__dataset_read", "save_as_dataset"}
 
 
 @pytest.fixture
