@@ -554,6 +554,32 @@ void test("a tool mode change calls PATCH with that tool only", async () => {
   assert.equal(approve.getAttribute("aria-checked"), "true");
 });
 
+void test("screen readers read the tool totals of each mode", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return {
+        body: {
+          tools: [
+            { name: "search_issues", description: "Search", approval: "auto" },
+            { name: "create_issue", description: null, approval: "prompt" },
+            { name: "delete_issue", description: null, approval: "prompt" },
+          ],
+        },
+      };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  const totals = [...document.querySelectorAll<HTMLElement>(".sr-only")].map((el) => el.textContent);
+  assert.deepEqual(
+    totals.filter((t) => /^(Auto|Ask|Approve): \d+$/.test(t ?? "")),
+    ["Auto: 1", "Ask: 2", "Approve: 0"],
+  );
+  assert.ok(!document.querySelector('span[aria-label="Ask: 2"]'));
+});
+
 void test("a failed tool save puts back only that tool, not a save that worked", async () => {
   connections = [connection()];
   extra = (call) => {

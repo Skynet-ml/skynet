@@ -734,6 +734,15 @@ void test("a tool mode change sends the whole approval map and keeps the tools",
   assert.match(row("files").textContent ?? "", /Connected/);
 });
 
+void test("a click on a tool's current mode sends no PATCH", async () => {
+  servers = [server({ tool_approvals: { read_file: "auto" } })];
+  await mount();
+  await click(byLabel("Tools of files"));
+  await click(radio(byLabel("How runs call read_file"), "Auto"));
+  await click(radio(byLabel("How runs call write_file"), "Ask"));
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 0);
+});
+
 void test("sign out deletes the tokens with POST logout", async () => {
   const notes = server({
     name: "notes",

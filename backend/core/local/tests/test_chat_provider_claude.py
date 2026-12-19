@@ -1391,9 +1391,10 @@ async def test_a_prewarmed_spare_runs_the_first_turn(fake_cli: Path, tmp_path: P
     stdin = _log(fake_cli, "stdin")
     assert [m["request"]["subtype"] for m in stdin[:3]] == ["claim_session", "initialize", "mcp_set_servers"]
     assert stdin[0]["request"]["cwd"] == str(tmp_path)
-    # CLI 2.1.353 drops the claim's prompt, so the initialize after the claim sends it too.
-    assert stdin[0]["request"]["appendSystemPrompt"] == "Be brief."
+    # CLI 2.1.353 drops a claim's prompt, so only the initialize after the claim sends it.
+    assert stdin[0]["request"] == {"subtype": "claim_session", "cwd": str(tmp_path)}
     assert stdin[1]["request"] == {"subtype": "initialize", "appendSystemPrompt": "Be brief."}
+    assert sum("appendSystemPrompt" in m.get("request", {}) for m in stdin) == 1
     [mcp] = _log(fake_cli, "mcp")
     assert mcp["mcpServers"]["skynet"]["headers"]["Authorization"] == "Bearer tok-secret"
 

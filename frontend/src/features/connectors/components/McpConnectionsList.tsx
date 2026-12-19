@@ -380,7 +380,6 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
   );
 }
 
-/** One MCP server: title, host, status, last error and its actions. */
 /** Draw a remote server preset's brand mark, or the plug icon when it has none. */
 function PresetMark({ name }: { name: string }) {
   const Mark = PRESET_MARKS[name];
@@ -392,6 +391,7 @@ function PresetMark({ name }: { name: string }) {
   );
 }
 
+/** One MCP server: title, host, status, last error and its actions. */
 function McpConnectionRow({
   connection,
   dataset,

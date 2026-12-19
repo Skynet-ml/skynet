@@ -304,8 +304,8 @@ export function McpToolList({
               <span
                 key={mode}
                 className="flex items-center gap-1 text-xs tabular-nums text-muted-foreground"
-                aria-label={`${msg(`connectors.mcp.mode.${mode}`)}: ${count}`}
               >
+                <span className="sr-only">{`${msg(`connectors.mcp.mode.${mode}`)}: ${count}`}</span>
                 <Icon
                   className="size-3.5"
                   weight="fill"
