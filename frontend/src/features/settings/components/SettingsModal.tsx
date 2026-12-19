@@ -1145,11 +1145,11 @@ function ApiTab() {
         >
           {local ? (
             <button type="button">
-              <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
+              <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </button>
           ) : (
             <a href={docsUrl} target="_blank" rel="noopener noreferrer">
-              <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
+              <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </a>
           )}
         </Button>
@@ -1186,7 +1186,7 @@ function ApiTab() {
             target="_blank"
             rel="noopener noreferrer"
           >
-            <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
+            <ArrowSquareOut className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
           </a>
         </Button>
       </SettingsRow>
