@@ -353,12 +353,12 @@ def _tools(state: dict[str, Any], turn: _TurnAuthoringFlag, token: Any = None) -
 
 
 def test_metric_focus_has_the_agent_read_and_write_the_code_itself() -> None:
-    """The Metric instructions name the workspace tools and the guide, never a hand-off or fetch_url."""
+    """The Metric instructions name the workspace tools and the guide, never a hand-off."""
     focus = SCREEN_FOCUS["metric"]
     for name in (LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL):
         assert name in focus
     assert METRIC_GUIDE in focus
-    assert "never ``fetch_url``" in focus
+    assert "fetch_url" not in focus
     assert "hand_off_to_coding_agent" not in focus
 
 
@@ -1709,7 +1709,6 @@ def _mcp_tool(_session: Any, spec: _Spec) -> dspy.Tool:
 @pytest.mark.asyncio
 async def test_setup_agent_reads_the_repository_and_writes_the_metric_itself(monkeypatch: pytest.MonkeyPatch) -> None:
     """In one turn the setup agent reads the repository, writes the scorer and replies, with no second agent."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     reads: list[str] = []
     _fake_github(monkeypatch, reads)
 
@@ -2665,7 +2664,6 @@ async def test_a_setup_turn_runs_the_folder_shell_in_ask_mode_with_no_card(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
 ) -> None:
     """In ask mode a patch runs at once and reaches the editor; the attachment shell tools are left out."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     state, root = _shell_run(monkeypatch, tmp_path)
     monkeypatch.setattr(generalist_module, "saved_setup_secrets", lambda *_args: [])
 
@@ -2722,7 +2720,6 @@ async def test_a_folder_copy_that_cannot_open_keeps_the_attachment_shell(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
 ) -> None:
     """A folder past the copy limit gives no folder shell, so the attached files stay readable (SKY-997)."""
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     state, _ = _shell_run(monkeypatch, tmp_path)
     monkeypatch.setattr(generalist_module, "saved_setup_secrets", lambda *_args: [])
     monkeypatch.setattr(folder_workspace, "COPY_BYTES_MAX", 1)

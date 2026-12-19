@@ -4192,7 +4192,6 @@
   "agent.tools.tour.edit_workspace_file": "Changes one exact part of metric.py or ascent.toml and keeps the rest.",
   "agent.tools.tour.check_setup": "Checks your ascent.toml setup the way a run reads it and lists every error and warning.",
   "agent.tools.tour.search_docs": "Answers your questions from the docs, with links to the pages.",
-  "agent.tools.tour.web_search": "Searches the web and reads the links you send.",
   "agent.tools.tour.ask_user": "Asks you a question with a few options to pick from.",
   "agent.tools.tour.repositories": "Lists your GitHub, GitLab and Bitbucket repositories, or creates a new one for the run.",
   "agent.tool.content.cut": "Output cut short",

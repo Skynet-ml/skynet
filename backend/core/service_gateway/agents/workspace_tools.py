@@ -143,7 +143,7 @@ How to write the run's files:
 * Read the repository before you write. Call ``{LIST_REPO_TOOL}`` with ``""`` first: it returns the tree with
   the README and the manifest. Then read the files that show how the project runs and how it is judged (the
   entry point, its tests, the code the task names) with ``{READ_REPO_TOOL}``. Use only paths and commands that
-  the files you read confirm. Never guess the repository's code and never ``fetch_url`` it.
+  the files you read confirm. Never guess the repository's code.
 * Write ``metric.py``, ``ascent.toml`` or any other file of the repository with ``{WRITE_FILE_TOOL}`` (the
   whole file), or change part of one with ``{EDIT_FILE_TOOL}``. Each write goes into the editor at once. The run
   uses your repository files in place of the repository's own; the user's repository stays unchanged. Change

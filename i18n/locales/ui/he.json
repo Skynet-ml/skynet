@@ -4192,7 +4192,6 @@
   "agent.tools.tour.edit_workspace_file": "משנה חלק מדויק אחד ב-metric.py או ב-ascent.toml, ושומר על השאר.",
   "agent.tools.tour.check_setup": "בודק את הגדרת ascent.toml שלך כמו שהרצה קוראת אותה, ומציג כל שגיאה וכל אזהרה.",
   "agent.tools.tour.search_docs": "עונה על השאלות שלך מתוך התיעוד, עם קישורים לעמודים.",
-  "agent.tools.tour.web_search": "מחפש ברשת וקורא את הקישורים ששלחת.",
   "agent.tools.tour.ask_user": "שואל אותך שאלה עם כמה אפשרויות לבחירה.",
   "agent.tools.tour.repositories": "מציג את מאגרי הקוד שלך ב-GitHub, ב-GitLab וב-Bitbucket, או יוצר מאגר חדש להרצה.",
   "agent.tool.content.cut": "הפלט קוצר",

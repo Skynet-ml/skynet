@@ -4094,7 +4094,6 @@
   "agent.tools.tour.edit_workspace_file": "metric.py veya ascent.toml dosyasının tam bir kısmını değiştirir, gerisini olduğu gibi bırakır.",
   "agent.tools.tour.check_setup": "ascent.toml kurulumunuzu bir çalıştırmanın okuduğu gibi kontrol eder ve her hatayı ve uyarıyı listeler.",
   "agent.tools.tour.search_docs": "Sorularınızı belgelerden, sayfalara bağlantılarla yanıtlar.",
-  "agent.tools.tour.web_search": "Web'de arama yapar ve gönderdiğiniz bağlantıları okur.",
   "agent.tools.tour.ask_user": "Size seçebileceğiniz birkaç seçenekle bir soru sorar.",
   "agent.tools.tour.repositories": "GitHub, GitLab ve Bitbucket depolarınızı listeler veya çalıştırma için yeni bir depo oluşturur.",
   "submit.setup_check.invalid": "Devam etmeden önce ascent.toml dosyasını düzeltin. {p1}",

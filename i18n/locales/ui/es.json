@@ -4094,7 +4094,6 @@
   "agent.tools.tour.edit_workspace_file": "Cambia una parte exacta de metric.py u ascent.toml y deja el resto igual.",
   "agent.tools.tour.check_setup": "Comprueba tu configuración de ascent.toml como la lee una ejecución y enumera cada error y advertencia.",
   "agent.tools.tour.search_docs": "Responde a tus preguntas con la documentación, con enlaces a las páginas.",
-  "agent.tools.tour.web_search": "Busca en la web y lee los enlaces que envías.",
   "agent.tools.tour.ask_user": "Te hace una pregunta con algunas opciones para elegir.",
   "agent.tools.tour.repositories": "Muestra tus repositorios de GitHub, GitLab y Bitbucket, o crea uno nuevo para la ejecución.",
   "submit.setup_check.invalid": "Corrige ascent.toml antes de continuar. {p1}",
