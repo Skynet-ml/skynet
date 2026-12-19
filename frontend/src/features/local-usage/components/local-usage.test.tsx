@@ -180,6 +180,19 @@ void describe("LocalCliUsageView", () => {
     assert.match(render({ report, tokens: tokens(), defaultCli: "codex" }), /localUsage\.empty/);
   });
 
+  // The share titles sit beside "Totals" under the level-2 tab title, so all are level 3.
+  void it("titles the share bars and totals as level-3 headings", () => {
+    const html = render({ report, tokens: tokens() });
+    const headings = [
+      ...new JSDOM(html).window.document.querySelectorAll('[data-usage-tokens] [role="heading"]'),
+    ];
+    const level = (key: string) =>
+      headings.find((each) => each.textContent === key)?.getAttribute("aria-level");
+    assert.equal(level("localUsage.share.costByType"), "3");
+    assert.equal(level("localUsage.totals"), "3");
+    assert.doesNotMatch(html, /<h[4-6]/);
+  });
+
   void it("shows no cost and token part without the token report", () => {
     assert.doesNotMatch(render({ report }), /data-usage-tokens/);
   });

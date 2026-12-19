@@ -369,7 +369,9 @@ function ShareBar({
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <h4 className="text-sm font-medium">{title}</h4>
+        <p role="heading" aria-level={3} className="text-sm font-medium">
+          {title}
+        </p>
         {aside && <span className="text-xs text-muted-foreground tabular-nums">{aside}</span>}
       </div>
       <div className="flex h-2 gap-0.5">
