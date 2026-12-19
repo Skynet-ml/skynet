@@ -1114,7 +1114,10 @@ void describe("LocalCliUsageView review fixes", () => {
       );
       const id = pi?.getAttribute("aria-controls");
       assert.ok(id, "the Pi segment controls no region");
-      assert.ok(container.querySelector(`[id="${id}"]`)?.querySelector('[data-usage-tokens="pi"]'));
+      const box = container.querySelector(`[id="${id}"]`);
+      assert.ok(box?.querySelector('[data-usage-tokens="pi"]'));
+      // The box stays in the DOM when empty, so it must not add a gap under the switcher.
+      assert.ok(box?.classList.contains("empty:-mt-4"), "an empty box keeps the column gap");
     });
   });
 

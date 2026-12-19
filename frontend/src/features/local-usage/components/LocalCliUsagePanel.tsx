@@ -745,8 +745,9 @@ export function LocalCliUsageView({
           )}
         </div>
       )}
-      {/* The switcher controls this box, so it renders for a log-only CLI too. */}
-      <div id={PANEL_ID} className="flex flex-col gap-4">
+      {/* The switcher controls this box, so it renders for a log-only CLI too.
+          When it is empty, the negative margin cancels the column gap above it. */}
+      <div id={PANEL_ID} className="flex flex-col gap-4 empty:-mt-4">
         {cli && (
           <ComposerLoader active={!report && loading} radius={8}>
             <motion.div
