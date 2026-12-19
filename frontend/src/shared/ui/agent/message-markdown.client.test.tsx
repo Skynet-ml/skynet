@@ -103,6 +103,7 @@ registerHooks({
 const { createRoot } = await import("react-dom/client");
 const { MessageMarkdown } = await import("./message-markdown");
 const { FileLinkContext } = await import("./markdown-media");
+const { UiActionsContext } = await import("./ui-block-view");
 
 after(() => dom.window.close());
 
@@ -257,4 +258,33 @@ void test("shows a mermaid fence that is still streaming as code", async () => {
   assert.ok(container.querySelector("pre")?.textContent?.includes("graph TD"), container.innerHTML);
   assert.ok(container.querySelector('img[alt="Mermaid"]') === null, container.innerHTML);
   await unmount();
+});
+
+void test("a ui block's buttons send or copy, and its nodes stay mounted as it streams", async () => {
+  const sent: string[] = [];
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const draw = (content: string, streaming: boolean) =>
+    React.act(async () =>
+      root.render(
+        <UiActionsContext.Provider value={{ send: (text) => sent.push(text) }}>
+          <MessageMarkdown content={content} streaming={streaming} uiBlocks />
+        </UiActionsContext.Provider>,
+      ),
+    );
+  const head = '```ui\n<row><stat label="A" value="1"/>';
+  await draw(head, true);
+  const stat = container.querySelector(".tabular-nums");
+  assert.ok(stat, container.innerHTML);
+  const buttons = '<button send="Use A">Pick A</button><button copy="0.82">Copy</button>';
+  await draw(`${head}${buttons}</row>\n\`\`\``, false);
+  assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
+  const [send, copy] = container.querySelectorAll("button");
+  await React.act(async () => send!.click());
+  await React.act(async () => copy!.click());
+  assert.deepEqual(sent, ["Use A"]);
+  assert.equal(clipboard.text.at(-1), "0.82");
+  await React.act(async () => root.unmount());
+  container.remove();
 });

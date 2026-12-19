@@ -2973,6 +2973,7 @@
   "shared.agent.show_source": "显示源代码",
   "shared.agent.show_preview": "显示预览",
   "shared.agent.copy_table": "复制表格",
+  "shared.agent.ui_send_off": "此处的按钮无法发送消息",
   "shared.agent.scrollable_table": "可滚动表格",
   "shared.agent.edit_and_resend": "编辑并重新发送",
   "shared.agent.fork": "从此处分支",

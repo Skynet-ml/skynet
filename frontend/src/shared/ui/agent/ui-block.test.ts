@@ -1,0 +1,121 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import { parseUiBlock, uiText, type UiElement, type UiNode } from "./ui-block.ts";
+
+const el = (node: UiNode | undefined): UiElement => {
+  assert.equal(node?.kind, "element", JSON.stringify(node));
+  return node as UiElement;
+};
+
+void describe("parseUiBlock", () => {
+  void it("reads a complete block into a tree", () => {
+    const nodes = parseUiBlock(
+      '<row><stat label="Score" value="0.82" delta="+0.05"/><badge tone="success">best</badge></row>',
+    );
+    const row = el(nodes[0]);
+    assert.equal(row.tag, "row");
+    assert.deepEqual(el(row.children[0]).attrs, { label: "Score", value: "0.82", delta: "+0.05" });
+    assert.equal(uiText(row.children[1] as UiNode), "best");
+  });
+
+  void it("closes tags that the text leaves open", () => {
+    const nodes = parseUiBlock("<list><item>one<item>two");
+    const list = el(nodes[0]);
+    assert.equal(list.tag, "list");
+    const first = el(list.children[0]);
+    assert.equal(uiText(first), "onetwo");
+  });
+
+  void it("holds back a half-typed tag while the block streams", () => {
+    for (const cut of [
+      '<row><stat label="Sc',
+      "<row><st",
+      "<row><",
+      "<row></ro",
+      '<row><stat label="a>b',
+    ]) {
+      const nodes = parseUiBlock(cut, true);
+      const row = el(nodes[0]);
+      assert.equal(row.children.length, 0, cut);
+    }
+  });
+
+  void it("shows a half-typed tag as text once the block ends", () => {
+    const nodes = parseUiBlock("<text>a <st</text>");
+    assert.equal(uiText(el(nodes[0])), "a <st");
+  });
+
+  void it("keeps a lone < in streaming text", () => {
+    const nodes = parseUiBlock("<text>a < b and more", true);
+    assert.equal(uiText(el(nodes[0])), "a < b and more");
+  });
+
+  void it("never throws on any prefix of a block", () => {
+    const block =
+      '<stack><text tone="muted">Pick one</text><table><tr><th>A</th><td>1 &amp; 2</td></tr></table><button send="Use A">A</button></stack>';
+    for (let i = 0; i <= block.length; i++) {
+      assert.doesNotThrow(() => parseUiBlock(block.slice(0, i), true));
+      assert.doesNotThrow(() => parseUiBlock(block.slice(0, i), false));
+    }
+  });
+
+  void it("keeps the first nodes the same while later ones stream in", () => {
+    const early = parseUiBlock('<row><stat label="A" value="1"/>', true);
+    const later = parseUiBlock('<row><stat label="A" value="1"/><stat label="B"', true);
+    assert.deepEqual(el(later[0]).children[0], el(early[0]).children[0]);
+  });
+
+  void it("shows unknown tags as plain text", () => {
+    const nodes = parseUiBlock("<text><blink>hi</blink></text>");
+    assert.equal(uiText(el(nodes[0])), "<blink>hi</blink>");
+  });
+
+  void it("shows a script tag as text, never as an element", () => {
+    const nodes = parseUiBlock("<script>alert(1)</script><img src=x onerror=alert(1)>");
+    assert.ok(
+      nodes.every((n) => n.kind === "text"),
+      JSON.stringify(nodes),
+    );
+    assert.equal(
+      nodes.map((n) => uiText(n)).join(""),
+      "<script>alert(1)</script><img src=x onerror=alert(1)>",
+    );
+  });
+
+  void it("drops event handlers, styles and links from allowed tags", () => {
+    const nodes = parseUiBlock(
+      '<button send="hi" onclick="alert(1)" href="javascript:alert(1)" style="x" ONMOUSEOVER="y">Go</button>',
+    );
+    assert.deepEqual(el(nodes[0]).attrs, { send: "hi" });
+  });
+
+  void it("decodes entities only into text, never into tags", () => {
+    const nodes = parseUiBlock("<text>&lt;script&gt;alert(1)&lt;/script&gt;</text>");
+    const text = el(nodes[0]);
+    assert.equal(text.children.length, 1);
+    assert.equal(uiText(text), "<script>alert(1)</script>");
+  });
+
+  void it("does not let an object key pass as a tag", () => {
+    const nodes = parseUiBlock("<constructor>x</constructor><__proto__>y</__proto__>");
+    assert.ok(nodes.every((n) => n.kind === "text"));
+  });
+
+  void it("stops drawing elements past the depth limit", () => {
+    const nodes = parseUiBlock("<stack>".repeat(20) + "deep");
+    let depth = 0;
+    let node: UiNode | undefined = nodes[0];
+    while (node?.kind === "element") {
+      depth += 1;
+      node = node.children[0];
+    }
+    assert.ok(depth <= 8, String(depth));
+  });
+
+  void it("ignores a closing tag with no open match", () => {
+    const nodes = parseUiBlock("</row><text>ok</text>");
+    assert.equal(nodes.length, 1);
+    assert.equal(uiText(el(nodes[0])), "ok");
+  });
+});

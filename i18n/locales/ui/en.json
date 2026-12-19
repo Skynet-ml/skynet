@@ -1973,6 +1973,7 @@
   "shared.agent.show_source": "Show source",
   "shared.agent.show_preview": "Show preview",
   "shared.agent.copy_table": "Copy table",
+  "shared.agent.ui_send_off": "Buttons cannot send messages here",
   "shared.agent.scrollable_table": "Scrollable table",
   "shared.agent.edit_and_resend": "Edit and resend",
   "shared.agent.fork": "Fork from here",

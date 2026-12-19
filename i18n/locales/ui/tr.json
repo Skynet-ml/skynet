@@ -2973,6 +2973,7 @@
   "shared.agent.show_source": "Kaynağı göster",
   "shared.agent.show_preview": "Önizlemeyi göster",
   "shared.agent.copy_table": "Tabloyu kopyala",
+  "shared.agent.ui_send_off": "Düğmeler burada mesaj gönderemez",
   "shared.agent.scrollable_table": "Kaydırılabilir tablo",
   "shared.agent.edit_and_resend": "Düzenle ve yeniden gönder",
   "shared.agent.fork": "Buradan dallan",

@@ -2701,6 +2701,7 @@
   "shared.agent.show_source": "顯示原始碼",
   "shared.agent.show_preview": "顯示預覽",
   "shared.agent.copy_table": "複製表格",
+  "shared.agent.ui_send_off": "呢度啲掣唔可以傳送訊息",
   "shared.agent.scrollable_table": "可捲動表格",
   "shared.agent.edit_and_resend": "編輯並重新傳送",
   "shared.agent.fork": "由呢度分支",

@@ -2973,6 +2973,7 @@
   "shared.agent.show_source": "Mostrar código fuente",
   "shared.agent.show_preview": "Mostrar vista previa",
   "shared.agent.copy_table": "Copiar tabla",
+  "shared.agent.ui_send_off": "Aquí los botones no pueden enviar mensajes",
   "shared.agent.scrollable_table": "Tabla desplazable",
   "shared.agent.edit_and_resend": "Editar y reenviar",
   "shared.agent.fork": "Bifurcar desde aquí",

@@ -2973,6 +2973,7 @@
   "shared.agent.show_source": "소스 보기",
   "shared.agent.show_preview": "미리보기 보기",
   "shared.agent.copy_table": "표 복사",
+  "shared.agent.ui_send_off": "여기서는 버튼으로 메시지를 보낼 수 없습니다",
   "shared.agent.scrollable_table": "스크롤 가능한 표",
   "shared.agent.edit_and_resend": "편집 후 다시 보내기",
   "shared.agent.fork": "여기서 분기",

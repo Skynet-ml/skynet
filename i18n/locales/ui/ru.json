@@ -2973,6 +2973,7 @@
   "shared.agent.show_source": "Показать исходный код",
   "shared.agent.show_preview": "Показать предпросмотр",
   "shared.agent.copy_table": "Копировать таблицу",
+  "shared.agent.ui_send_off": "Здесь кнопки не могут отправлять сообщения",
   "shared.agent.scrollable_table": "Прокручиваемая таблица",
   "shared.agent.edit_and_resend": "Изменить и отправить снова",
   "shared.agent.fork": "Ответвить отсюда",
