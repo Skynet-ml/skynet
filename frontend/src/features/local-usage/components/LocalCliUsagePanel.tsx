@@ -86,6 +86,17 @@ import { TokenUsageBlocks } from "./TokenUsage";
 const CLI_ORDER: readonly CliProvider[] = ["claude", "codex", "antigravity"];
 
 const PANEL_ID = "local-cli-usage-panel";
+// Log-only CLIs keep this order in the switcher; a provider not listed follows, by name.
+const LOG_ONLY_ORDER = ["pi", "opencode", "muse", "grok"];
+
+/** Sort log-only providers in a fixed order, so the switcher does not reorder between periods. */
+function byLogOnlyOrder(a: string, b: string): number {
+  const rank = (provider: string) => {
+    const index = LOG_ONLY_ORDER.indexOf(provider);
+    return index === -1 ? LOG_ONLY_ORDER.length : index;
+  };
+  return rank(a) - rank(b) || a.localeCompare(b);
+}
 
 const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
   "5h": "localUsage.window.5h",
@@ -653,9 +664,9 @@ export function LocalCliUsageView({
   }
   // A CLI that Skynet reads only from its local logs has no sign-in and no limits, only cost and tokens.
   const extra = tokens?.report
-    ? [...new Set(tokens.report.buckets.map((bucket) => bucket.provider))].filter(
-        (provider) => !isCli(provider),
-      )
+    ? [...new Set(tokens.report.buckets.map((bucket) => bucket.provider))]
+        .filter((provider) => !isCli(provider))
+        .sort(byLogOnlyOrder)
     : [];
   // A log-only CLI that the new period no longer has falls back, so the screen is never empty.
   const shown = isCli(selected) || extra.includes(selected) ? selected : defaultCli;
@@ -734,57 +745,59 @@ export function LocalCliUsageView({
           )}
         </div>
       )}
-      {cli && (
-        <ComposerLoader active={!report && loading} radius={8}>
-          <motion.div
-            layout={reduce ? false : "size"}
-            transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-            id={PANEL_ID}
-            className={cn("overflow-hidden rounded-lg", !terminal && "border border-border p-4")}
-          >
-            {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
-            {!report && loading && (
-              <p className="agent-shimmer-text text-sm text-muted-foreground">
-                {msg("localUsage.loading")}
-              </p>
-            )}
-            {/* Each body fades in on its own; an exit animation would hold the next body back. */}
-            {terminal ? (
-              <div
-                key={bare ? "terminal" : `terminal-${cli}`}
-                className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none"
-              >
-                {access.notes}
-                <CliTerminal
-                  // With the switcher on screen, the user already picked the CLI.
-                  clis={bare ? CLI_ORDER : [cli]}
-                  locked={access.pending}
-                  // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
-                  autoConnect={
-                    autoConnect && entry?.quota.status !== "loading" && !entry?.quota.refreshing
-                  }
-                  reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
-                />
-              </div>
-            ) : (
-              entry && (
+      {/* The switcher controls this box, so it renders for a log-only CLI too. */}
+      <div id={PANEL_ID} className="flex flex-col gap-4">
+        {cli && (
+          <ComposerLoader active={!report && loading} radius={8}>
+            <motion.div
+              layout={reduce ? false : "size"}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className={cn("overflow-hidden rounded-lg", !terminal && "border border-border p-4")}
+            >
+              {failed && <InlineErrorRow message={msg("localUsage.loadFailed")} />}
+              {!report && loading && (
+                <p className="agent-shimmer-text text-sm text-muted-foreground">
+                  {msg("localUsage.loading")}
+                </p>
+              )}
+              {/* Each body fades in on its own; an exit animation would hold the next body back. */}
+              {terminal ? (
                 <div
-                  key={`usage-${entry.cli}`}
-                  className="animate-in fade-in duration-150 motion-reduce:animate-none"
+                  key={bare ? "terminal" : `terminal-${cli}`}
+                  className="flex flex-col gap-3 animate-in fade-in duration-150 motion-reduce:animate-none"
                 >
-                  <CliQuota
-                    entry={entry}
-                    locale={locale}
-                    onCodexReset={onCodexReset}
-                    access={access.notes}
+                  {access.notes}
+                  <CliTerminal
+                    // With the switcher on screen, the user already picked the CLI.
+                    clis={bare ? CLI_ORDER : [cli]}
+                    locked={access.pending}
+                    // Until the usage read answers, the CLI may turn out to be signed in on this Mac.
+                    autoConnect={
+                      autoConnect && entry?.quota.status !== "loading" && !entry?.quota.refreshing
+                    }
+                    reading={setups[cli].step === "done" && entry?.quota.status !== "ok"}
                   />
                 </div>
-              )
-            )}
-          </motion.div>
-        </ComposerLoader>
-      )}
-      {tokens && !bare && <TokenParts provider={shown} tokens={tokens} locale={locale} />}
+              ) : (
+                entry && (
+                  <div
+                    key={`usage-${entry.cli}`}
+                    className="animate-in fade-in duration-150 motion-reduce:animate-none"
+                  >
+                    <CliQuota
+                      entry={entry}
+                      locale={locale}
+                      onCodexReset={onCodexReset}
+                      access={access.notes}
+                    />
+                  </div>
+                )
+              )}
+            </motion.div>
+          </ComposerLoader>
+        )}
+        {tokens && !bare && <TokenParts provider={shown} tokens={tokens} locale={locale} />}
+      </div>
     </div>
   );
 }

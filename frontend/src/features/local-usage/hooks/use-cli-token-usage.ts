@@ -61,6 +61,8 @@ export function useCliTokenUsage(): {
   const [loading, setLoading] = React.useState(enabled);
   const [failed, setFailed] = React.useState(false);
   const [ready, setReady] = React.useState(false);
+  // The query of the report on screen: a custom 7-day range and the 7-day period have the same `days`.
+  const heldQuery = React.useRef<string | null>(null);
 
   // The stored period is read after hydration, so the server render still matches.
   React.useLayoutEffect(() => {
@@ -87,17 +89,18 @@ export function useCliTokenUsage(): {
         const next = parseTokenReport(await res.json());
         if (!next) throw new Error("local token usage shape");
         if (!current) return;
+        heldQuery.current = query.toString();
         setReport(next);
         setFailed(false);
       })
       .catch(() => {
         if (!current) return;
         setFailed(true);
-        // A report of another period must not stand under the picked one.
-        setReport((held) => {
-          if (days !== "custom") return held?.days === days ? held : null;
-          return held?.since_day === customFrom && held?.until_day === customTo ? held : null;
-        });
+        // A report of another period or range must not stand under the picked one.
+        if (heldQuery.current !== query.toString()) {
+          heldQuery.current = null;
+          setReport(null);
+        }
       })
       .finally(() => {
         if (current) setLoading(false);

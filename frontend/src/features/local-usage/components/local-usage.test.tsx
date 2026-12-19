@@ -647,6 +647,40 @@ void describe("useCliTokenUsage", () => {
   });
 });
 
+void describe("useCliTokenUsage after a custom range", () => {
+  void it("drops a custom 7-day report when the 7-day period then fails", async () => {
+    const realFetch = globalThis.fetch;
+    let status = 200;
+    globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify(tokenReport), { status }));
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
+        const Probe = () => {
+          const { report: held, failed, setDays, setCustom } = useCliTokenUsage();
+          return (
+            <>
+              <p>{`${held?.days ?? "none"} ${failed ? "failed" : "ok"}`}</p>
+              <button onClick={() => setDays(30)}>30</button>
+              <button onClick={() => setCustom("2026-11-01", "2026-11-07")}>1-7</button>
+              <button onClick={() => setDays(7)}>7</button>
+            </>
+          );
+        };
+        const text = () => container.querySelector("p")?.textContent;
+        await mount(<Probe />);
+        await click("30");
+        await click("1-7");
+        assert.equal(text(), "7 ok");
+        status = 400;
+        await click("7");
+        assert.equal(text(), "none failed");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+});
+
 void describe("providerUsage", () => {
   void it("gives the share of tokens with no price, not of records", () => {
     const priced = bucket("claude", "claude-opus", "2026-11-03", 1, 90);
@@ -1069,6 +1103,34 @@ void describe("LocalCliUsageView review fixes", () => {
       await show({ tokens: tokens({ report: noPi }) });
       assert.ok(container.querySelector('[data-usage-tokens="claude"]'), "the screen shows nothing");
     });
+  });
+
+  void it("points the switcher's aria-controls at a box that renders for a log-only CLI", async () => {
+    await inDom(async ({ show, click, container }) => {
+      await show({ tokens: tokens() });
+      await click("Pi");
+      const pi = [...container.querySelectorAll("[aria-controls]")].find(
+        (each) => each.getAttribute("aria-label") === "Pi",
+      );
+      const id = pi?.getAttribute("aria-controls");
+      assert.ok(id, "the Pi segment controls no region");
+      assert.ok(container.querySelector(`[id="${id}"]`)?.querySelector('[data-usage-tokens="pi"]'));
+    });
+  });
+
+  void it("orders log-only CLIs the same way in every period", () => {
+    const order = (providers: string[]) => {
+      const buckets = providers.map((provider) => bucket(provider, `${provider}-model`, "2026-11-03", 1, 10));
+      const html = render({ tokens: tokens({ report: { ...tokenReport, buckets } }) });
+      const panel = 'aria-controls="local-cli-usage-panel"';
+      return [...html.matchAll(/<button[^>]*>/g)]
+        .map(([tag]) => tag)
+        .filter((tag) => tag.includes(panel))
+        .map((tag) => /aria-label="([^"]*)"/.exec(tag)?.[1] ?? "");
+    };
+    const first = order(["zeta", "grok", "muse", "pi", "opencode"]);
+    assert.deepEqual(order(["opencode", "pi", "zeta", "muse", "grok"]), first);
+    assert.deepEqual(first.slice(-5).map((label) => label.toLowerCase()), ["pi", "opencode", "muse", "grok", "zeta"]);
   });
 
   void it("makes the token blocks a size container, so the @sm, @md and @2xl columns can match", () => {
