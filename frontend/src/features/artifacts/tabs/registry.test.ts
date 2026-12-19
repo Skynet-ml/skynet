@@ -177,7 +177,7 @@ test("a connector browse, an import error or another tab kind opens nothing", ()
     null,
   );
   assert.equal(paneTabAction("not_a_provider_import", "ok", queued, true), null);
-  // A removed provider's import tool opens nothing (SKY-1293).
+  // A removed provider's import tool opens nothing (SKY-1321).
   assert.equal(paneTabAction("google_drive_import", "ok", queued, true), null);
 });
 

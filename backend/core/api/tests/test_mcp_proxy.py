@@ -909,7 +909,7 @@ def _link_provider(engine: Any, monkeypatch: pytest.MonkeyPatch, provider: str) 
         provider: The provider slug.
     """
     monkeypatch.setitem(registry.PROVIDERS, provider, _fake_provider([]))
-    # The fake slug need not be a dataset provider any more (SKY-1293), so serve it as one here.
+    # The fake slug need not be a dataset provider any more (SKY-1321), so serve it as one here.
     monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {provider})
     monkeypatch.setattr(mcp_connections_router, "DATASET_PROVIDERS", dataset_mcp.PROVIDERS)
     ConnectorVault(engine).save(

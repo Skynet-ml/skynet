@@ -6,7 +6,7 @@ Notion) additionally expose ``oauth_app``, ``oauth_available`` and
 ``fetch_account_label``. Hugging Face keeps its own module and routes.
 
 Kaggle, Supabase, LangSmith, BigQuery and Google Drive connect as remote MCP
-presets now (SKY-1293), so they have no module here. A stored credential or a
+presets now (SKY-1321), so they have no module here. A stored credential or a
 dataset row of a removed provider stays in the database unused.
 """
 

@@ -87,13 +87,13 @@ const TAB_TOOLS: ReadonlySet<string> = new Set([
 
 // Each connector the backend gives a `<provider>_import` chat tool (SKY-1151). The
 // Record type makes typecheck fail when `ConnectorProvider` gains a provider that this lacks.
-// GitHub and GitLab serve data through their MCP presets now, so they have no import tool (SKY-1293).
+// GitHub and GitLab serve data through their MCP presets now, so they have no import tool (SKY-1321).
 const CONNECTOR_IMPORT_PROVIDERS: Record<Exclude<ConnectorProvider, "github" | "gitlab">, true> = {
   huggingface: true,
   langfuse: true,
   notion: true,
 };
-// `save_as_dataset` saves rows from any MCP tool result and opens the Data tab too (SKY-1293).
+// `save_as_dataset` saves rows from any MCP tool result and opens the Data tab too (SKY-1321).
 const CONNECTOR_IMPORT_TOOLS: ReadonlySet<string> = new Set([
   ...Object.keys(CONNECTOR_IMPORT_PROVIDERS).map((provider) => `${provider}_import`),
   "save_as_dataset",

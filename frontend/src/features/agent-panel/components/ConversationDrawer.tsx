@@ -3,7 +3,15 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
 import { Reorder, useDragControls } from "motion/react";
-import { Copy, DotsThree, GitFork, PencilSimple, PushPin, Trash } from "@/shared/ui/icons";
+import {
+  CalendarBlank,
+  Copy,
+  DotsThree,
+  GitFork,
+  PencilSimple,
+  PushPin,
+  Trash,
+} from "@/shared/ui/icons";
 
 import { Input } from "@/shared/ui/primitives/input";
 import { Popover as PopoverPrimitive } from "radix-ui";
@@ -28,6 +36,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ConversationDrawerSkeleton } from "./ConversationDrawerSkeleton";
+import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
@@ -236,7 +245,12 @@ export function ConversationList({
         return (
           <div key={group.key} className="mt-2 first:mt-0">
             {group.label && !flat && (
-              <div className="px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+              <div className="flex items-center gap-1.5 px-2 py-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+                {group.key === "pinned" ? (
+                  <PushPin className="size-3 shrink-0" aria-hidden="true" />
+                ) : (
+                  <CalendarBlank className="size-3 shrink-0" aria-hidden="true" />
+                )}
                 {group.label}
               </div>
             )}
@@ -269,67 +283,6 @@ export function ConversationList({
         }}
       />
     </div>
-  );
-}
-
-const REVEAL_STEP_MS = 30;
-const REVEAL_GRAPHEME_MS = 90;
-// Letters of these scripts join or stack, so a title in one of them shows word by word.
-const JOINING_SCRIPT =
-  /[\p{Script=Arabic}\p{Script=Syriac}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}]/u;
-
-/**
- * Split a title into the parts that show one after the other.
- *
- * Args:
- *   text: The chat title.
- *
- * Returns:
- *   The graphemes of the title, or its words when its letters join.
- */
-function revealParts(text: string): string[] {
-  if (typeof Intl.Segmenter !== "function") return Array.from(text);
-  const granularity = JOINING_SCRIPT.test(text) ? "word" : "grapheme";
-  return Array.from(new Intl.Segmenter(undefined, { granularity }).segment(text), (s) => s.segment);
-}
-
-/**
- * A chat title that shows a new text one grapheme after the other, each from a blur,
- * as the session list of the Claude desktop app does. The first text shows at once.
- *
- * Args:
- *   text: The title to show.
- *   from: The title the row showed before this component mounted, when it showed one.
- */
-function RevealTitle({ text, from = text }: { text: string; from?: string }) {
-  const [shown, setShown] = React.useState(from);
-  const [revealing, setRevealing] = React.useState(false);
-  if (text !== shown) {
-    setShown(text);
-    setRevealing(true);
-  }
-  const parts = React.useMemo(() => (revealing ? revealParts(text) : []), [revealing, text]);
-  React.useEffect(() => {
-    if (!revealing) return;
-    // Plain text comes back after the last part, so the letters shape and truncate as one run.
-    const timer = window.setTimeout(
-      () => setRevealing(false),
-      parts.length * REVEAL_STEP_MS + REVEAL_GRAPHEME_MS,
-    );
-    return () => window.clearTimeout(timer);
-  }, [revealing, parts]);
-  if (!revealing) return text;
-  return (
-    <>
-      <span className="sr-only">{text}</span>
-      <span aria-hidden="true" className="title-reveal">
-        {parts.map((part, index) => (
-          <span key={index} style={{ "--i": index } as React.CSSProperties}>
-            {part}
-          </span>
-        ))}
-      </span>
-    </>
   );
 }
 
@@ -401,7 +354,7 @@ function RenameField({ title, onEnd }: { title: string; onEnd: (title: string | 
           if (e.key === "Escape") end(null);
         }}
         onBlur={() => end(draft.trim())}
-        maxLength={120}
+        maxLength={TITLE_MAX_CHARS}
         aria-label={msg("auto.features.agent.panel.components.conversationdrawer.rename_title")}
         className="h-7 px-2 text-[0.6875rem] font-medium"
         dir="auto"
@@ -497,9 +450,9 @@ function ConversationRow({
             <SidebarRowStatusMark status={status} label={STATUS_LABEL[status]()} />
           </span>
         )}
-        <span className="block min-w-0 flex-1 truncate font-medium leading-tight" title={title}>
+        <ClippedTitle title={title}>
           <RevealTitle text={title} from={titleBeforeRename} />
-        </span>
+        </ClippedTitle>
         {row.workspace && !hideWorkspace && (
           <span
             className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70"

@@ -7,7 +7,6 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import { modelDisplayName } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
 import type { ModelRow, ShareBar } from "../lib/transform-chart-data";
 import type { AnalyticsRange } from "../hooks/use-analytics-filters";
@@ -137,7 +136,6 @@ export function RangeControl({
       range={custom ? "custom" : value}
       customFrom={from}
       customTo={to ?? from}
-      locale={getActiveIntlLocale()}
       onPreset={onPreset}
       onCustom={onCustom}
     />

@@ -7,6 +7,7 @@ import { Plus, SidebarSimple } from "@/shared/ui/icons";
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
 import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { UiActionsContext, type UiActions } from "@/shared/ui/agent/ui-block-view";
 import { Composer } from "@/shared/ui/agent/composer";
 import { CopyChatMenu } from "@/shared/ui/agent/copy-chat-menu";
 import { agentSteerChannel, newSteerKey, useSteerQueue } from "@/shared/ui/agent/use-steer-queue";
@@ -343,6 +344,17 @@ export function DocsAgentPanel({
     saveHistory([]);
   };
 
+  // A button in an answer's ui block asks its label as the next question; it is off while a reply streams.
+  const uiActions = React.useMemo<UiActions>(
+    () => ({
+      send: (text) => {
+        if (!streaming) void ask(text);
+      },
+      busy: streaming,
+    }),
+    [streaming, ask],
+  );
+
   const submit = () => {
     if (streaming || !draft.trim()) return;
     // Keep the draft so the reader can shorten it.
@@ -475,29 +487,31 @@ export function DocsAgentPanel({
                   notice,
                 ]}
               >
-                <ChatTranscript
-                  messages={transcript}
-                  streaming={streaming}
-                  editAndResend={editAndResend}
-                  allowLink={isDocsHref}
-                  renderToolCall={renderToolCall}
-                  isStepCall={isStepCall}
-                  stepKind={stepKind}
-                  animatePairs
-                  trailing={() =>
-                    notice && (
-                      <ChatErrorBanner
-                        message={
-                          notice === "rate"
-                            ? labels.agentRateLimited
-                            : notice === "tooLong"
-                              ? fillChrome(labels.agentTooLong, { limit: MAX_QUESTION_CHARS.toLocaleString(locale) })
-                              : labels.agentError
-                        }
-                      />
-                    )
-                  }
-                />
+                <UiActionsContext.Provider value={uiActions}>
+                  <ChatTranscript
+                    messages={transcript}
+                    streaming={streaming}
+                    editAndResend={editAndResend}
+                    allowLink={isDocsHref}
+                    renderToolCall={renderToolCall}
+                    isStepCall={isStepCall}
+                    stepKind={stepKind}
+                    animatePairs
+                    trailing={() =>
+                      notice && (
+                        <ChatErrorBanner
+                          message={
+                            notice === "rate"
+                              ? labels.agentRateLimited
+                              : notice === "tooLong"
+                                ? fillChrome(labels.agentTooLong, { limit: MAX_QUESTION_CHARS.toLocaleString(locale) })
+                                : labels.agentError
+                          }
+                        />
+                      )
+                    }
+                  />
+                </UiActionsContext.Provider>
               </AgentThread>
 
               <Composer

@@ -150,7 +150,9 @@ _SUGGEST_TIMEOUT_SECONDS = 30.0
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-TITLE_MAX_CHARS = 40
+# The title column's size. The UI cuts long titles on screen, so the stored title
+# keeps the whole first message and a wider sidebar shows more of it.
+TITLE_MAX_CHARS = 200
 # Composer blocks for attached files and long pastes (frontend
 # ``shared/ui/agent/pasted-text.ts``); their bodies are not the user's words.
 _COMPOSER_BLOCK_RE = re.compile(
@@ -626,8 +628,8 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
 def _derive_title(user_message: str, media_name: str = "") -> str:
     """Auto-title a fresh conversation from the user's opening message.
 
-    Truncates whitespace-collapsed text to ``TITLE_MAX_CHARS`` and appends an
-    ellipsis when truncation actually loses characters. Attached-file and
+    Keeps whitespace-collapsed text up to ``TITLE_MAX_CHARS``, with no
+    ellipsis: the UI marks a cut on screen. Attached-file and
     pasted-text blocks are left out; a message with only files is titled
     from the first file's name. A message with no text and only media files
     is titled from the first media file's name. A setup wizard kickoff gives
@@ -648,9 +650,7 @@ def _derive_title(user_message: str, media_name: str = "") -> str:
         files = [m.group(1) for m in _COMPOSER_BLOCK_RE.finditer(user_message) if m.group(1)]
         typed = files[0] if files else media_name
     collapsed = " ".join(typed.split())
-    if len(collapsed) <= TITLE_MAX_CHARS:
-        return collapsed
-    return collapsed[: TITLE_MAX_CHARS - 1].rstrip() + "…"
+    return collapsed[:TITLE_MAX_CHARS].rstrip()
 
 
 @contextmanager
@@ -1043,6 +1043,18 @@ def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) 
     return saved == 1
 
 
+def _typed_words(user_message: str) -> str:
+    """Keep the words the user typed: no composer blocks and no setup wizard back mark.
+
+    Args:
+        user_message: The first user message.
+
+    Returns:
+        The typed words, whitespace collapsed.
+    """
+    return " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+
+
 def _ai_title(
     job_store, username: str, model: str | None, conversation_id: str, user_message: str, cut_title: str
 ) -> str:
@@ -1063,7 +1075,7 @@ def _ai_title(
     Returns:
         The saved title, or ``""`` when the cut title stays.
     """
-    typed = " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+    typed = _typed_words(user_message)
     if not typed:
         return ""
     try:
@@ -1125,6 +1137,67 @@ def _start_title_task(
     _TITLE_TASKS.add(task)
     task.add_done_callback(_TITLE_TASKS.discard)
     return task
+
+
+def _cli_title_task(
+    job_store, conversation_id: str, cut_title: str
+) -> tuple[asyncio.Future[str], Callable[[str], Awaitable[None]]]:
+    """Make the title task of a new host CLI chat, which the CLI itself names.
+
+    Claude Code writes the title in the chat's own session (``generate_session_title``), as
+    Claude Desktop asks it to. So the title costs no Skynet model call.
+
+    Args:
+        job_store: Job store whose engine backs the conversation row.
+        conversation_id: The new conversation.
+        cut_title: The title cut from the first message.
+
+    Returns:
+        The task, which resolves to the saved title or ``""``, and the callback that saves
+        the CLI's title. The callback runs on the turn's event loop.
+    """
+    task: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    _TITLE_TASKS.add(task)
+    task.add_done_callback(_TITLE_TASKS.discard)
+
+    async def on_title(raw: str) -> None:
+        """Save the CLI's title unless the user renamed the chat, and resolve the task.
+
+        Args:
+            raw: The CLI's title.
+        """
+        title = " ".join(raw.split())[:TITLE_MAX_CHARS].rstrip()
+        saved = ""
+        if title and title != cut_title:
+            try:
+                if await asyncio.to_thread(_save_ai_title, job_store, conversation_id, cut_title, title):
+                    saved = title
+            except Exception:
+                logger.warning("chat title save failed", exc_info=True)
+        if not task.done():
+            task.set_result(saved)
+
+    return task, on_title
+
+
+async def _end_title_task(
+    source: AsyncIterator[dict[str, Any]], title_task: asyncio.Future[str]
+) -> AsyncIterator[dict[str, Any]]:
+    """Pass ``source`` through; when it ends, a CLI that wrote no title leaves the cut title.
+
+    Args:
+        source: The turn's event stream.
+        title_task: The CLI title task.
+
+    Yields:
+        The source events.
+    """
+    try:
+        async for item in source:
+            yield item
+    finally:
+        if not title_task.done():
+            title_task.set_result("")
 
 
 def _persist_user_turn(
@@ -2763,19 +2836,21 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             raise
         # A new chat gets a model title in parallel with the turn. The setup
         # wizard kickoff has no cut title and gets no model title either.
-        title_task = (
-            _start_title_task(
-                job_store,
-                current_user.username,
-                req.model,
-                conversation_id,
-                # A message with only media files gives the model the file name to title.
-                req.user_message if req.user_message.strip() else title,
-                title,
-            )
-            if conversation_id and title and not req.conversation_id
-            else None
-        )
+        title_task: asyncio.Future[str] | None = None
+        cli_title = False
+        if conversation_id and title and not req.conversation_id:
+            # A message with only media files gives the model the file name to title.
+            first_message = req.user_message if req.user_message.strip() else title
+            if cli_settings is not None:
+                title_task, on_title = _cli_title_task(job_store, conversation_id, title)
+                cli_settings = dataclasses.replace(
+                    cli_settings, title_message=_typed_words(first_message) or title, on_title=on_title
+                )
+                cli_title = True
+            else:
+                title_task = _start_title_task(
+                    job_store, current_user.username, req.model, conversation_id, first_message, title
+                )
         usage_sink: list = []
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
@@ -3009,6 +3084,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
         )
         if title_task is not None and conversation_id:
+            if cli_title:
+                wrapped = _end_title_task(wrapped, title_task)
             wrapped = with_title_event(wrapped, title_task, conversation_id, title or "")
 
         async def _release_unstarted() -> None:

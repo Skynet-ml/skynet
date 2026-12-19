@@ -9,7 +9,12 @@ import type { ActivityKind } from "@/shared/lib/activity-summary";
 
 import { RevealText } from "./reveal-text";
 import { ThinkingSection } from "./thinking-section";
-import { TurnActivity, type EarlierTurn, type TurnThinking } from "./turn-activity";
+import {
+  TurnActivity,
+  withoutRepeatedReply,
+  type EarlierTurn,
+  type TurnThinking,
+} from "./turn-activity";
 import { turnStart, visibleThinking } from "./turn-timing";
 import type { AgentMessage, AgentThinking, AgentToolCall } from "./types";
 
@@ -107,14 +112,17 @@ export function AgentBubble({
   const turnStreaming = streaming ?? Boolean(liveThinking?.streaming);
   // Segments saved on the message win: they stream live and outlast the
   // turn. Chats that only keep one live thinking state show it as one row.
-  const allThinking = React.useMemo<TurnThinking[]>(
+  const allThinking = React.useMemo<readonly TurnThinking[]>(
     () =>
-      msg.thinkingSegments
-        ? msg.thinkingSegments.map((s) => ({ ...s, streaming: turnStreaming }))
-        : liveThinking
-          ? [{ ...liveThinking, toolsBefore: 0 }]
-          : [],
-    [msg.thinkingSegments, liveThinking, turnStreaming],
+      withoutRepeatedReply(
+        msg.thinkingSegments
+          ? msg.thinkingSegments.map((s) => ({ ...s, streaming: turnStreaming }))
+          : liveThinking
+            ? [{ ...liveThinking, toolsBefore: 0 }]
+            : [],
+        msg.content,
+      ),
+    [msg.thinkingSegments, liveThinking, turnStreaming, msg.content],
   );
   // A segment with no reasoning yet is no row: it showed as "Thinking" for a
   // second and then vanished with the turn's header.
@@ -146,6 +154,7 @@ export function AgentBubble({
           content={content}
           allowLink={allowLink}
           streaming={live}
+          uiBlocks
         />
       </React.Suspense>
     </div>
@@ -158,7 +167,10 @@ export function AgentBubble({
   // message's text is the turn's final answer.
   if (withHistory && renderToolCall) {
     const earlierTurns: EarlierTurn[] = (earlier ?? []).map((m) => ({
-      thinking: (m.thinkingSegments ?? []).map((s) => ({ ...s, streaming: false })),
+      thinking: withoutRepeatedReply(
+        (m.thinkingSegments ?? []).map((s) => ({ ...s, streaming: false })),
+        m.content,
+      ),
       steps: visibleCalls(m.toolCalls).map((v) => ({
         ...v,
         card: !isStepCall?.(v.call),

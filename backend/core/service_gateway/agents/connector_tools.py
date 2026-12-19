@@ -8,7 +8,7 @@ here, through the same size and storage quota gate as the import dialogs. Its
 result carries a Data tab request, and the chat opens that dataset's Data tab
 as a preview.
 
-The ``save_as_dataset`` tool (SKY-1293) saves rows that the chat took from
+The ``save_as_dataset`` tool (SKY-1321) saves rows that the chat took from
 any MCP tool result. It uses the same save and quota gate.
 """
 

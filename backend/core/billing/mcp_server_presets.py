@@ -9,7 +9,7 @@ A preset can name the settings that hold a pre-registered OAuth client
 Otherwise it uses its client metadata document (CIMD) or dynamic client
 registration, whichever the authorization server supports.
 
-The data sources connect here too (SKY-1293): each one is the vendor's own
+The data sources connect here too (SKY-1321): each one is the vendor's own
 remote MCP server. A server with no dynamic client registration (GitHub,
 BigQuery, Google Drive) needs the deployment's own OAuth app, so its preset
 stays hidden until both client settings have a value.
@@ -71,7 +71,7 @@ PRESETS: dict[str, McpServerPreset] = {
         McpServerPreset("tavily", "Tavily", "https://mcp.tavily.com/mcp"),
         McpServerPreset("parallel", "Parallel", "https://search.parallel.ai/mcp"),
         McpServerPreset("firecrawl", "Firecrawl", "https://mcp.firecrawl.dev/v2/mcp-oauth"),
-        # Data sources (SKY-1293). Each URL is the vendor's documented remote
+        # Data sources (SKY-1321). Each URL is the vendor's documented remote
         # MCP server. These four register their client dynamically.
         McpServerPreset("kaggle", "Kaggle", "https://www.kaggle.com/mcp"),
         McpServerPreset("gitlab", "GitLab", "https://gitlab.com/api/v4/mcp"),

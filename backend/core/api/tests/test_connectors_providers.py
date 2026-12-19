@@ -1232,7 +1232,7 @@ def test_a_generic_link_adds_and_removes_the_dataset_connection(vault_key: str, 
 
 
 def test_a_repository_host_link_adds_no_dataset_connection(vault_key: str, generic_oauth_off: None) -> None:  # noqa: F811
-    """A GitHub token serves repositories only: its data comes through the GitHub MCP preset (SKY-1293)."""
+    """A GitHub token serves repositories only: its data comes through the GitHub MCP preset (SKY-1321)."""
     client, store = _make_client()
     with patch("core.connectors.transport.CLIENT.request", side_effect=_github_api):
         saved = client.put("/connectors/github/credentials", json={"fields": {"token": "ghp_secret"}})

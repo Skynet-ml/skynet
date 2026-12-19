@@ -156,10 +156,19 @@ function datasetProvider(connection: McpConnection): ConnectorProvider | null {
   return DATASET_PROVIDERS.find((id) => id === connection.name) ?? null;
 }
 
+/**
+ * An old dataset row of a provider that now connects only as a remote preset
+ * (SKY-1321). It serves no tools, so it is not connected, and its preset
+ * connects it again.
+ */
+function retiredDataset(connection: McpConnection): boolean {
+  return !connection.server_url && datasetProvider(connection) === null;
+}
+
 /** How a dataset connector signs in: OAuth on the web. */
 type DatasetSignIn = "oauth";
 
-// Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys (SKY-1293).
+// Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys (SKY-1321).
 // Every other data source connects as a built-in MCP server.
 const KEY_ONLY_PROVIDERS: readonly ConnectorProvider[] = ["langfuse"];
 
@@ -314,6 +323,7 @@ const STATUS_DOT: Record<StatusKind, string> = {
 function statusKind(connection: McpConnection): StatusKind {
   if (connection.legacy) return "sync";
   if (!connection.enabled) return "disabled";
+  if (retiredDataset(connection)) return "pending";
   if (
     connection.status === "connected" ||
     connection.status === "needs_auth" ||
@@ -390,7 +400,7 @@ function McpConnectionRow({
   const source = mcpConnectionSource(connection);
   // An old Mac row only connects again on the hosted account, or goes away.
   const legacy = connection.legacy === true;
-  const connected = !legacy && connection.status === "connected";
+  const connected = !legacy && !retiredDataset(connection) && connection.status === "connected";
   const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
   const error = errorKey ?? connection.last_error;
   const errorText = error
@@ -1056,9 +1066,14 @@ export function McpConnectionsList({
   const reconnect = (connection: McpConnection) =>
     connection.legacy
       ? connectAgain(connection)
-      : void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
+      : retiredDataset(connection)
+        ? void begin(connection.id, () =>
+            addMcpConnection({ preset: connection.name, client }, "hosted"),
+          )
+        : void begin(connection.id, () => reconnectMcpConnection(connection.id, client, "hosted"));
 
-  const names = new Set(connections.map((c) => c.name));
+  // A retired dataset row keeps its name, but its preset stays in the directory to connect it again.
+  const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
   const linksShown = links.connectors.length > 0 || !links.loading;
@@ -1163,7 +1178,11 @@ export function McpConnectionsList({
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
-                canReconnect={!connection.legacy || (remoteOpen && directoryLoaded)}
+                canReconnect={
+                  retiredDataset(connection)
+                    ? remoteOpen && directory.some((preset) => preset.name === connection.name)
+                    : !connection.legacy || (remoteOpen && directoryLoaded)
+                }
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {
