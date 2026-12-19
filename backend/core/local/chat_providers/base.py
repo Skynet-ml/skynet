@@ -136,6 +136,8 @@ class SessionConfig:
         attachments: The turn's files; providers without ``attachments`` get them as paths in the prompt.
         fork: Open a new session that copies ``resume_id``'s history, so the old session stays as it is.
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
+        title_message: The first message of a new chat, for a CLI that names its sessions; empty asks no title.
+        keep_alive: Keep the CLI up after the turn for the chat's next turn, where the provider can.
     """
 
     model: str
@@ -150,6 +152,8 @@ class SessionConfig:
     attachments: tuple[Attachment, ...] = ()
     fork: bool = False
     rollback_turns: int = 0
+    title_message: str = ""
+    keep_alive: bool = False
 
 
 @dataclass(frozen=True)
@@ -362,6 +366,14 @@ class PromptSuggestions:
 
 
 @dataclass(frozen=True)
+class SessionTitled:
+    """The title the CLI wrote for a new session (Claude ``generate_session_title``)."""
+
+    title: str
+    type: Literal["session_titled"] = "session_titled"
+
+
+@dataclass(frozen=True)
 class GoalUpdated:
     """The session's goal changed (Codex goals). ``status`` is the CLI's own word."""
 
@@ -400,6 +412,7 @@ ProviderEvent = (
     | ContextCompacted
     | Notice
     | PromptSuggestions
+    | SessionTitled
     | GoalUpdated
     | TurnCompleted
 )

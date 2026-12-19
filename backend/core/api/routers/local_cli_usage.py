@@ -26,16 +26,23 @@ Code has no list command, so its list is static (SKY-1190).
 use and cost of every local CLI from the CLIs' own transcripts and databases
 on this machine (:func:`read_token_usage`). It reads no credentials, and it
 sends nothing but a fetch of LiteLLM's public price table.
+
+``POST /local/cli-usage/prewarm`` starts a new chat's CLI while the user
+writes the first message, as Claude Desktop does for a draft. The body has
+the composer's ``model``, ``trust_mode``, ``reasoning_effort``, ``fast_mode``
+and ``interaction_mode``; the answer is ``{ready}``.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...config import settings
+from ...local.chat_providers.claude import stop_kept_clis
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
@@ -43,6 +50,8 @@ from ...local.cli_models import read_cli_models
 from ...local.cli_quota import read_cli_quotas, use_cli_reset
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_token_usage
 from ...local.cli_usage import local_cli_usage
+from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
+from ...service_gateway.agents.generalist import chat_mode_of
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
@@ -60,8 +69,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         ``GET /local/cli-usage/tokens``,
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
-        ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``
-        and ``GET /local/cli-usage/{cli}/models``.
+        ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``,
+        ``GET /local/cli-usage/{cli}/models`` and ``POST /local/cli-usage/prewarm``.
     """
     router = APIRouter()
 
@@ -148,14 +157,15 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return start_cli_login(cli, settings)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
+    async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
         """Sign the CLI out.
 
         No command runs for Claude Code: the host deletes its token files, and
         the token stays valid at Anthropic until the user revokes it there.
         Codex and Antigravity run their sign-out in a helper VM, and a status
         check in a separate helper VM decides the result. With no login
-        folder, the answer is ``error``.
+        folder, the answer is ``error``. A Claude Code sign-out also stops the
+        spare and the kept ``claude`` processes, because they hold the old login.
 
         Args:
             cli: The CLI to sign out.
@@ -165,7 +175,9 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             ``{status}`` from :func:`sign_out_cli`.
         """
         del user
-        return sign_out_cli(cli, settings)
+        if cli == "claude":
+            await stop_kept_clis()
+        return await asyncio.to_thread(sign_out_cli, cli, settings)
 
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
@@ -230,5 +242,38 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         """
         del user
         return read_cli_models(cli, settings)
+
+    @router.post("/local/cli-usage/prewarm", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def cli_prewarm(
+        user: AuthenticatedUserDep,
+        model: Annotated[str, Body(embed=True)],
+        trust_mode: Annotated[str, Body(embed=True)] = "supervised",
+        reasoning_effort: Annotated[str | None, Body(embed=True)] = None,
+        fast_mode: Annotated[bool, Body(embed=True)] = False,
+        interaction_mode: Annotated[Literal["default", "plan"], Body(embed=True)] = "default",
+    ) -> dict[str, bool]:
+        """Start the CLI of a new chat's draft, so its first message skips the CLI's start-up.
+
+        Args:
+            user: The signed-in local user.
+            model: The composer pick, ``<provider_id>/<model>``.
+            trust_mode: The chat mode.
+            reasoning_effort: The effort pick, or ``None``.
+            fast_mode: Whether fast mode is on.
+            interaction_mode: ``plan`` or ``default``.
+
+        Returns:
+            ``{ready}``: whether a CLI for these options waits for the first message.
+
+        Raises:
+            HTTPException: 422 when ``trust_mode`` names no chat mode.
+        """
+        del user
+        try:
+            mode = chat_mode_of(trust_mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Unknown chat mode.") from exc
+        turn = CliTurnSettings(effort=reasoning_effort, fast_mode=fast_mode, interaction_mode=interaction_mode)
+        return {"ready": await prewarm_host_cli(model, mode, turn)}
 
     return router

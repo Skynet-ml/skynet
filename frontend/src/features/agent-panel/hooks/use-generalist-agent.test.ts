@@ -36,7 +36,8 @@ const stubs: Record<string, string> = {
     " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
-    " return globalThis.subagentStopOk ?? true; };",
+    " return globalThis.subagentStopOk ?? true; };" +
+    "export const prewarmHostCli = async () => {};",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };

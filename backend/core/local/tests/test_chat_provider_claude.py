@@ -30,6 +30,7 @@ from core.local.chat_providers.base import (
     ProposedPlan,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -49,7 +50,8 @@ import json, os, sys, time
 log_path = os.environ["FAKE_LOG"]
 scenario = os.environ.get("FAKE_SCENARIO", "text")
 args = sys.argv[1:]
-mcp = json.load(open(args[args.index("--mcp-config") + 1]))
+spare = "--await-claim" in args
+mcp = None if spare else json.load(open(args[args.index("--mcp-config") + 1]))
 
 def log(kind, value):
     with open(log_path, "a") as handle:
@@ -68,10 +70,21 @@ def read():
     return message
 
 log("argv", args)
-log("mcp", mcp)
 log("pid", os.getpid())
+if spare:
+    # A spare waits, parked, for claim_session; then the MCP servers come over stdin.
+    claim = read()
+    out({"type": "system", "subtype": "status", "status": "parked"})
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": claim["request_id"],
+         "response": {"status": "ok", "cwd": claim["request"]["cwd"], "session_id": "sess-1"}}})
 init = read()
 out({"type": "control_response", "response": {"subtype": "success", "request_id": init["request_id"], "response": {}}})
+if spare:
+    servers = read()
+    mcp = {"mcpServers": servers["request"]["servers"]}
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": servers["request_id"],
+         "response": {}}})
+log("mcp", mcp)
 probe = read()
 scoped = json.loads(os.environ.get("FAKE_MODEL_SCOPED", "[]"))
 out({"type": "control_response", "response": {"subtype": "success", "request_id": probe["request_id"],
@@ -270,6 +283,27 @@ elif scenario == "tool":
     else:
         result()
         finish()
+elif scenario == "titled":
+    # The title request waits in stdin until the reply ends, as a slow title would.
+    out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": None,
+         "message": {"id": "msg_hook_1", "role": "assistant", "content": [{"type": "text", "text": "hook"}]}})
+    out({"type": "assistant", "session_id": "sess-1", "parent_tool_use_id": None,
+         "message": {"id": "msg_1", "model": "claude-opus-5-5", "role": "assistant",
+                     "content": [{"type": "text", "text": "Hi"}]}})
+    result()
+    out({"type": "prompt_suggestion", "suggestion": "Run the tests"})
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        message = json.loads(line)
+        log("stdin", message)
+        if message.get("type") == "control_request" and not os.environ.get("FAKE_NO_TITLE"):
+            out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+                 "response": {"title": "  Greeting  chat "}}})
+    log("stdin_closed", True)
+    # The real CLI can exit at stdin close before it answers a title request.
+    out({"type": "prompt_suggestion", "suggestion": "Check the logs"})
 elif scenario == "hang":
     delta("text_delta", "text", "working")
     while True:
@@ -279,6 +313,26 @@ elif scenario == "hang":
                  "request_id": message["request_id"], "response": {}}})
             result(subtype="error_during_execution", is_error=True, text="")
             break
+elif scenario == "multi":
+    # A kept CLI: it answers each next message on the same stdin; a ".mute" file silences mcp_set_servers.
+    turns = 1
+    delta("text_delta", "text", "turn 1")
+    result()
+    out({"type": "prompt_suggestion", "suggestion": "Next"})
+    while True:
+        message = read()
+        if message.get("type") == "user":
+            turns += 1
+            delta("text_delta", "text", "turn %d" % turns)
+            result()
+            out({"type": "prompt_suggestion", "suggestion": "Next"})
+        elif message.get("type") == "control_request":
+            if message["request"]["subtype"] == "mcp_set_servers":
+                if os.path.exists(log_path + ".mute"):
+                    continue
+                log("mcp", {"mcpServers": message["request"]["servers"]})
+            out({"type": "control_response", "response": {"subtype": "success",
+                 "request_id": message["request_id"], "response": {}}})
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
@@ -1201,3 +1255,413 @@ async def test_an_effort_claude_does_not_take_is_left_out(fake_cli: Path, tmp_pa
     await _collect(session, _config(tmp_path, "text", options=TurnOptions(effort="ultracode")))
     await session.close()
     assert "--effort" not in _log(fake_cli, "argv")[0]
+
+
+async def test_new_session_asks_the_cli_for_a_title(fake_cli: Path, tmp_path: Path) -> None:
+    """A new chat asks ``generate_session_title`` once, right after its first prompt.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    message = "  " + "a" * 1999 + "\U0001f600 rest"
+    events = await _collect(session, _config(tmp_path, "titled", title_message=message))
+    await session.close()
+    asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"][2:]
+    assert [ask["request"] for ask in asks] == [
+        {"subtype": "generate_session_title", "description": "a" * 1999, "persist": False}
+    ]
+    assert events[-3:] == [
+        SessionTitled(title="Greeting  chat"),
+        PromptSuggestions(suggestions=("Run the tests", "Check the logs")),
+        TurnCompleted(resume_id="sess-1", stop_reason="end_turn"),
+    ]
+    assert _log(fake_cli, "stdin_closed") == [True]
+
+
+async def test_resumed_session_asks_no_title(fake_cli: Path, tmp_path: Path) -> None:
+    """Without a first message the session asks the CLI for no title.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _config(tmp_path, "titled"))
+    await session.close()
+    asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"]
+    assert [ask["request"]["subtype"] for ask in asks] == ["initialize", "get_usage"]
+    assert not any(isinstance(event, SessionTitled) for event in events)
+
+
+def test_title_input_keeps_2000_utf16_units() -> None:
+    """The title input is trimmed and cut to 2000 UTF-16 units without a half surrogate pair."""
+    assert claude.title_input("  hi  ") == "hi"
+    assert claude.title_input("   ") == ""
+    assert claude.title_input("\U0001f600" * 1001) == "\U0001f600" * 1000
+    assert claude.title_input("a" + "\U0001f600" * 1000) == "a" + "\U0001f600" * 999
+
+
+async def test_an_unanswered_title_request_ends_after_its_wait(
+    fake_cli: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI that never answers the title request still gets stdin closed when the wait ends.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        monkeypatch: Shortens the title wait.
+    """
+    monkeypatch.setattr(claude, "_TITLE_WAIT_SECONDS", 0.2)
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "titled", title_message="hi", env={"FAKE_SCENARIO": "titled", "FAKE_NO_TITLE": "1"})
+    events = await _collect(session, config)
+    await session.close()
+    asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"]
+    assert asks[-1]["request"]["subtype"] == "generate_session_title"
+    assert not any(isinstance(event, SessionTitled) for event in events)
+    assert events[-2:] == [
+        PromptSuggestions(suggestions=("Run the tests", "Check the logs")),
+        TurnCompleted(resume_id="sess-1", stop_reason="end_turn"),
+    ]
+    assert _log(fake_cli, "stdin_closed") == [True]
+
+
+@pytest.fixture
+def no_spare(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Start each test with no parked spare and no recorded misses, and drop what it leaves.
+
+    Args:
+        monkeypatch: The pytest monkeypatch fixture.
+
+    Yields:
+        Nothing.
+    """
+    monkeypatch.setattr(claude, "_spare", None)
+    monkeypatch.setattr(claude, "_spare_misses", claude.deque())
+    yield
+    left = claude._spare
+    if left is not None:
+        os.killpg(left.proc.pid, 9)
+        left.home.cleanup()
+
+
+async def test_a_prewarmed_spare_runs_the_first_turn(fake_cli: Path, tmp_path: Path, no_spare: None) -> None:
+    """A turn claims the parked spare: the folder, system prompt and MCP servers go over stdin.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+    """
+    config = _config(tmp_path, "text", system_prompt="Be brief.")
+    assert await claude.prewarm(config)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, config)
+    await session.close()
+    assert claude._spare is None
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    [argv] = _log(fake_cli, "argv")
+    assert "--await-claim" in argv
+    assert "--mcp-config" not in argv
+    assert "--append-system-prompt" not in argv
+    stdin = _log(fake_cli, "stdin")
+    assert [m["request"]["subtype"] for m in stdin[:3]] == ["claim_session", "initialize", "mcp_set_servers"]
+    assert stdin[0]["request"]["cwd"] == str(tmp_path)
+    assert stdin[1]["request"]["appendSystemPrompt"] == "Be brief."
+    [mcp] = _log(fake_cli, "mcp")
+    assert mcp["mcpServers"]["skynet"]["headers"]["Authorization"] == "Bearer tok-secret"
+
+
+async def test_a_spare_with_other_options_stays_parked(fake_cli: Path, tmp_path: Path, no_spare: None) -> None:
+    """A turn whose start options differ from the spare's starts cold and leaves the spare.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+    """
+    assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5"))
+    spare = claude._spare
+    assert spare is not None
+    session = claude.PROVIDER.create()
+    await _collect(session, _config(tmp_path, "text"))
+    await session.close()
+    assert claude._spare is spare
+    cold = [argv for argv in _log(fake_cli, "argv") if "--mcp-config" in argv]
+    assert len(cold) == 1
+    await claude._drop_spare(spare)
+    claude._spare = None
+
+
+@pytest.fixture
+async def no_live() -> Any:
+    """Start each test with no kept CLI, and stop what it leaves before its loop closes.
+
+    Yields:
+        Nothing.
+    """
+    claude._live.clear()
+    yield
+    while claude._live:
+        await claude._end_live(claude._live.popitem()[1])
+    await asyncio.gather(*claude._live_ends)
+
+
+def _kept_config(tmp_path: Path, **changes: Any) -> SessionConfig:
+    """Build the config of a stored chat's turn, whose CLI stays up after the turn.
+
+    Args:
+        tmp_path: The working folder.
+        **changes: Fields to override.
+
+    Returns:
+        The config.
+    """
+    return _config(tmp_path, "multi", keep_alive=True, **changes)
+
+
+def _save_session(tmp_path: Path) -> None:
+    """Write a ``sess-1`` transcript, so a cold turn can resume the session.
+
+    Args:
+        tmp_path: The test's temp folder; it holds the config folder.
+    """
+    project = tmp_path / "cfg" / "projects" / claude.project_folder_name(tmp_path)
+    project.mkdir(parents=True, exist_ok=True)
+    (project / "sess-1.jsonl").write_text("\n".join(json.dumps(row) for row in _TRANSCRIPT) + "\n")
+
+
+async def _gone(pid: int) -> bool:
+    """Wait a moment for a process to end.
+
+    Args:
+        pid: The process id.
+
+    Returns:
+        Whether the process is gone.
+    """
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        await asyncio.sleep(0.05)
+    return False
+
+
+async def _first_turn(tmp_path: Path) -> int:
+    """Run a new chat's first turn, which keeps its CLI up.
+
+    Args:
+        tmp_path: The test's temporary folder.
+
+    Returns:
+        The kept CLI's process id.
+    """
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path))
+    await session.close()
+    assert events[-2:] == [
+        PromptSuggestions(suggestions=("Next",)),
+        TurnCompleted(resume_id="sess-1", stop_reason="end_turn"),
+    ]
+    assert list(claude._live) == ["sess-1"]
+    return claude._live["sess-1"].proc.pid
+
+
+async def test_a_kept_cli_runs_the_next_turn(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """The chat's next turn reuses the kept CLI: no new start, and the new MCP server goes over stdin.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    pid = await _first_turn(tmp_path)
+    mcp = McpEndpoint(name="skynet", url="http://127.0.0.1:10/mcp", token="tok-2")
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", mcp=mcp))
+    await session.close()
+    assert TextDelta(text="turn 2") in events
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert len(_log(fake_cli, "argv")) == 1
+    assert claude._live["sess-1"].proc.pid == pid
+    subtypes = [m["request"]["subtype"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_request"]
+    assert subtypes == ["initialize", "get_usage", "mcp_set_servers", "get_usage"]
+    assert _log(fake_cli, "mcp")[-1]["mcpServers"]["skynet"]["headers"] == {"Authorization": "Bearer tok-2"}
+    assert _log(fake_cli, "stdin_closed") == []
+
+
+async def test_a_turn_with_other_options_starts_cold(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """A changed model stops the kept CLI and resumes the session in a new one.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    pid = await _first_turn(tmp_path)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", model="claude-sonnet-5-5"))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    first, second = _log(fake_cli, "argv")
+    assert "--resume" not in first
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+@pytest.mark.parametrize("failure", ["died", "silent"])
+async def test_a_failed_kept_cli_falls_back_to_a_cold_start(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A kept CLI that died, or does not answer, gives way to a cold ``--resume``; the turn still ends well.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Shortens the reuse wait.
+        failure: How the kept CLI fails.
+    """
+    _save_session(tmp_path)
+    pid = await _first_turn(tmp_path)
+    if failure == "died":
+        proc = claude._live["sess-1"].proc
+        proc.kill()
+        await proc.wait()
+    else:
+        monkeypatch.setattr(claude, "_LIVE_REUSE_SECONDS", 0.3)
+        await asyncio.to_thread(Path(f"{fake_cli}.mute").touch)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1"))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert len(_log(fake_cli, "argv")) == 2
+    assert await _gone(pid)
+
+
+async def test_an_idle_kept_cli_closes(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kept CLI that no turn takes closes after its idle time.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Shortens the idle time.
+    """
+    monkeypatch.setattr(claude, "_LIVE_IDLE_SECONDS", 0.1)
+    pid = await _first_turn(tmp_path)
+    assert await _gone(pid)
+    assert not claude._live
+
+
+async def test_the_oldest_kept_cli_closes_over_the_cap(
+    fake_cli: Path, tmp_path: Path, no_live: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Over the cap, the least recently used kept CLI closes.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+        monkeypatch: Sets the cap to one.
+    """
+    monkeypatch.setattr(claude, "_LIVE_LIMIT", 1)
+    old = await _first_turn(tmp_path)
+    # The fake names every session sess-1; the first chat moves aside under another id.
+    claude._live["other"] = claude._live.pop("sess-1")
+    new = await _first_turn(tmp_path)
+    assert await _gone(old)
+    assert list(claude._live) == ["sess-1"]
+    assert claude._live["sess-1"].proc.pid == new
+
+
+async def test_a_stopped_turn_does_not_keep_its_cli(fake_cli: Path, tmp_path: Path, no_live: None) -> None:
+    """An interrupted turn stops its CLI, as a turn with no keep-alive does.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    session = claude.PROVIDER.create()
+    turn: Any = session.run_turn(_config(tmp_path, "hang", keep_alive=True), "hi")
+    assert await anext(turn) == TextDelta(text="working")
+    await session.interrupt()
+    events = [event async for event in turn]
+    await session.close()
+    assert events[-1].stop_reason == "interrupted"
+    assert not claude._live
+    assert await _gone(_log(fake_cli, "pid")[0])
+
+
+async def test_a_spare_that_no_turn_takes_stops_at_its_time_limit(
+    fake_cli: Path, tmp_path: Path, no_spare: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unclaimed spare stops after ``_SPARE_TTL_SECONDS``, so no idle ``claude`` stays up.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        monkeypatch: Shortens the time limit.
+    """
+    monkeypatch.setattr(claude, "_SPARE_TTL_SECONDS", 0.1)
+    assert await claude.prewarm(_config(tmp_path, "text"))
+    spare = claude._spare
+    assert spare is not None
+    await asyncio.sleep(0.3)
+    assert claude._spare is None
+    assert await _gone(spare.proc.pid)
+
+
+async def test_a_claude_sign_out_stops_the_spare_and_the_kept_clis(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """``stop_kept_clis`` (the Claude Code sign-out route) stops the spare and every kept CLI.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    kept = await _first_turn(tmp_path)
+    assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5"))
+    spare = claude._spare
+    assert spare is not None
+    await claude.stop_kept_clis()
+    assert claude._spare is None
+    assert not claude._live
+    assert await _gone(spare.proc.pid)
+    assert await _gone(kept)
+
+
+async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """The ``atexit`` hook kills the spare and every kept CLI when the backend process ends.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    kept = await _first_turn(tmp_path)
+    assert await claude.prewarm(_config(tmp_path, "text", model="claude-sonnet-5-5"))
+    spare = claude._spare
+    assert spare is not None
+    claude._kill_all_live()
+    # The hook runs at exit and leaves the spare's slot; the test clears it for the fixture.
+    claude._spare = None
+    spare.home.cleanup()
+    assert not claude._live
+    assert await _gone(spare.proc.pid)
+    assert await _gone(kept)

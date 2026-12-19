@@ -42,6 +42,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     TextDelta,
     ToolFinished,
     ToolOutputDelta,
@@ -1840,3 +1841,40 @@ def test_a_rewind_is_refused_only_when_the_no_rollback_session_would_resume(
     marker = {"resume_id": "s-1", "session": "k", "keep_turns": 3, "source": str(tmp_path / "source.json")}
     state_file.with_name(cli_turn.CLI_FORK_FILE).write_text(json.dumps(marker), encoding="utf-8")
     assert cli_turn.rollback_refused("fake/m1", state_file, ("k", 2)) is False
+
+
+async def test_the_cli_title_goes_to_on_title_and_not_to_the_chat(tmp_path: Path) -> None:
+    """A ``SessionTitled`` event reaches the turn's title callback and emits no chat event.
+
+    Args:
+        tmp_path: The working folder.
+    """
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Name the session, then end.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The title and the end.
+        """
+        yield SessionTitled(title="Fix the CSV upload")
+        yield TurnCompleted(resume_id="s1", stop_reason="end_turn")
+
+    titles: list[str] = []
+
+    async def on_title(title: str) -> None:
+        """Record the title.
+
+        Args:
+            title: The CLI's title.
+        """
+        titles.append(title)
+
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never, on_title=on_title)
+    assert titles == ["Fix the CSV upload"]
+    assert all(event["event"] != "session_titled" for event in events)
