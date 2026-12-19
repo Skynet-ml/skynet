@@ -1665,6 +1665,7 @@ def _media_turn(
         reasoning_efforts=None,
         supports_vision=vision,
         max_input_tokens=None,
+        max_output_tokens=None,
     )
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: SimpleNamespace(models=[entry]))
