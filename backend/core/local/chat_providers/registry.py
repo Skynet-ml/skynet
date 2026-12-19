@@ -26,7 +26,6 @@ _MODULES = (
     "codex",
     "acp",
     "antigravity",
-    "gemini",
     "kiro",
     "copilot",
     "opencode",

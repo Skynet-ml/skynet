@@ -3,6 +3,7 @@
 import * as React from "react";
 import {
   Amp,
+  Aws,
   Anthropic,
   Antigravity,
   Cerebras,
@@ -20,6 +21,7 @@ import {
   GeminiCLI,
   GithubCopilot,
   Goose,
+  IconAvatar,
   Grok,
   IBM,
   Groq,
@@ -57,6 +59,13 @@ import { Plug } from "@/shared/ui/icons";
 
 type LoadedLogo = { url: string; mono: boolean } | null;
 
+// A brand tile that is plain black or white melts into one theme and glares on
+// the other. Such a tile takes the theme's muted color, and a black or white
+// mark takes the text color, so both follow light and dark mode.
+const THEME_TILE = { background: "var(--muted)", color: "var(--foreground)" } as const;
+// For a tile whose mark has its own brand colors: only the tile follows the theme.
+const THEME_BACKGROUND = { background: "var(--muted)" } as const;
+
 // One fetch per slug for the whole page: every row that shows a lab shares it.
 const logoRequests = new Map<string, Promise<LoadedLogo>>();
 
@@ -90,6 +99,7 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
  * lab has one file for both themes: a full-color mark shows as is, and a
  * one-color mark is a mask painted in the text color. When the fetch fails,
  * the slug maps onto its bundled @lobehub/icons avatar or a local brand mark.
+ * A black or white avatar tile follows the theme (``THEME_TILE``).
  * An unknown slug (a custom endpoint) falls back to a neutral plug tile, so
  * the row still reads as a connection. `dir="ltr"` keeps the mark upright
  * under RTL.
@@ -175,7 +185,6 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
 // registry agents, which reach here as `acp:<registry id>`.
 const HOST_AGENTS = new Set([
   "antigravity",
-  "gemini-cli",
   "kiro",
   "copilot",
   "opencode",
@@ -195,56 +204,56 @@ function renderAgent(slug: string, size: number): React.ReactNode {
   switch (agentId(slug)) {
     case "antigravity":
     case "antigravity-acp":
-      return <Antigravity.Avatar size={size} />;
+      return <Antigravity.Avatar size={size} {...THEME_BACKGROUND} />;
     case "opencode":
     case "opencode-v2":
-      return <OpenCode.Avatar size={size} />;
-    case "gemini-cli":
+      return <OpenCode.Avatar size={size} {...THEME_TILE} />;
     case "gemini":
-      return <GeminiCLI.Avatar size={size} />;
+      return <GeminiCLI.Avatar size={size} {...THEME_BACKGROUND} />;
     case "kiro":
       return <Kiro.Avatar size={size} />;
     case "copilot":
     case "github-copilot-cli":
-      return <GithubCopilot.Avatar size={size} />;
+      return <GithubCopilot.Avatar size={size} {...THEME_TILE} />;
     // Claude Code and Codex show their company's mark, as their own CLIs do.
     case "claude-acp":
-      return <Anthropic.Avatar size={size} />;
+      return <Anthropic.Avatar size={size} {...THEME_TILE} />;
     case "codex-acp":
-      return <OpenAI.Avatar size={size} />;
+      return <OpenAI.Avatar size={size} {...THEME_TILE} />;
     case "amp-acp":
-      return <Amp.Avatar size={size} />;
+      return <Amp.Avatar size={size} {...THEME_BACKGROUND} />;
     case "cline":
-      return <Cline.Avatar size={size} />;
+      return <Cline.Avatar size={size} {...THEME_TILE} />;
     case "codebuddy-code":
       return <CodeBuddy.Avatar size={size} />;
     case "cortex-code":
       return <Snowflake.Avatar size={size} />;
     case "cursor":
-      return <Cursor.Avatar size={size} />;
+      return <Cursor.Avatar size={size} {...THEME_TILE} />;
     case "deepagents":
-      return <LangChain.Avatar size={size} />;
+      return <LangChain.Avatar size={size} {...THEME_BACKGROUND} />;
     case "devin":
-      return <Devin.Avatar size={size} />;
+      return <Devin.Avatar size={size} {...THEME_BACKGROUND} />;
     case "glm-acp-agent":
-      return <ZAI.Avatar size={size} />;
+      return <ZAI.Avatar size={size} {...THEME_TILE} />;
     case "goose":
-      return <Goose.Avatar size={size} />;
+      return <Goose.Avatar size={size} {...THEME_TILE} />;
     case "grok-build":
-      return <Grok.Avatar size={size} />;
+      return <Grok.Avatar size={size} {...THEME_TILE} />;
     case "junie":
-      return <Junie.Avatar size={size} />;
+      return <Junie.Avatar size={size} {...THEME_BACKGROUND} />;
     case "kilo":
       return <KiloCode.Avatar size={size} />;
     case "kimi":
     case "kimi-code":
-      return <Kimi.Avatar size={size} />;
+      // Kimi's color mark has a white K, so the theme tile uses its one-color mark.
+      return <IconAvatar Icon={Kimi} aria-label={Kimi.title} size={size} {...THEME_TILE} />;
     case "minimax-code":
       return <Minimax.Avatar size={size} />;
     case "mistral-vibe":
       return <Mistral.Avatar size={size} />;
     case "qoder":
-      return <Qoder.Avatar size={size} />;
+      return <Qoder.Avatar size={size} {...THEME_TILE} />;
     case "qwen-code":
       return <Qwen.Avatar size={size} />;
     case "fx":
@@ -266,15 +275,15 @@ function renderAgent(slug: string, size: number): React.ReactNode {
 function renderBrand(slug: string, size: number): React.ReactNode {
   switch (slug) {
     case "openai":
-      return <OpenAI.Avatar size={size} />;
+      return <OpenAI.Avatar size={size} {...THEME_TILE} />;
     case "anthropic":
-      return <Anthropic.Avatar size={size} />;
+      return <Anthropic.Avatar size={size} {...THEME_TILE} />;
     case "google":
-      return <Gemini.Avatar size={size} />;
+      return <Gemini.Avatar size={size} {...THEME_BACKGROUND} />;
     case "xai":
-      return <XAI.Avatar size={size} />;
+      return <XAI.Avatar size={size} {...THEME_TILE} />;
     case "zai":
-      return <ZAI.Avatar size={size} />;
+      return <ZAI.Avatar size={size} {...THEME_TILE} />;
     case "deepseek":
       return <DeepSeek.Avatar size={size} />;
     case "meta":
@@ -288,12 +297,12 @@ function renderBrand(slug: string, size: number): React.ReactNode {
     case "groq":
       return <Groq.Avatar size={size} />;
     case "xiaomi":
-      return <XiaomiMiMo.Avatar size={size} />;
+      return <XiaomiMiMo.Avatar size={size} {...THEME_TILE} />;
     case "moonshot":
     case "moonshotai":
-      return <Moonshot.Avatar size={size} />;
+      return <Moonshot.Avatar size={size} {...THEME_TILE} />;
     case "together":
-      return <Together.Avatar size={size} />;
+      return <Together.Avatar size={size} {...THEME_BACKGROUND} />;
     case "fireworks":
       return <Fireworks.Avatar size={size} />;
     case "cohere":
@@ -309,11 +318,11 @@ function renderBrand(slug: string, size: number): React.ReactNode {
     case "nebius":
       return <Nebius.Avatar size={size} />;
     case "crusoe":
-      return <Crusoe.Avatar size={size} />;
+      return <Crusoe.Avatar size={size} {...THEME_BACKGROUND} />;
     case "friendliai":
-      return <Friendli.Avatar size={size} />;
+      return <Friendli.Avatar size={size} {...THEME_TILE} />;
     case "morph":
-      return <Morph.Avatar size={size} />;
+      return <Morph.Avatar size={size} {...THEME_BACKGROUND} />;
     case "openrouter":
       return <OpenRouter.Avatar size={size} />;
     case "gmi":
@@ -322,6 +331,8 @@ function renderBrand(slug: string, size: number): React.ReactNode {
       return <Nvidia.Avatar size={size} />;
     case "stepfun":
       return <Stepfun.Avatar size={size} />;
+    case "amazon":
+      return <Aws.Avatar size={size} {...THEME_TILE} />;
     case "tencent":
       return <Tencent.Avatar size={size} />;
     case "upstage":

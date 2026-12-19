@@ -523,7 +523,6 @@ test("every local CLI's model ids count as host CLI ids, by provider id", () => 
     "claude-code",
     "codex-cli",
     "antigravity",
-    "gemini-cli",
     "kiro",
     "copilot",
     "opencode",
@@ -551,7 +550,7 @@ test("two CLIs that offer one model name their CLI; a unique label stays as is",
   const rows = hostCliCatalog([
     { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
     { value: "copilot/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
-    { value: "gemini-cli/gemini-4-pro", label: "Gemini 4 Pro", provider: "google", reasoning_efforts: [] },
+    { value: "antigravity/gemini-4-pro", label: "Gemini 4 Pro", provider: "google", reasoning_efforts: [] },
   ]);
   assert.deepEqual(
     rows.map((row) => row.display_name),

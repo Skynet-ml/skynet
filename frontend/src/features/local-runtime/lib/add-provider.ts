@@ -108,9 +108,6 @@ export function resolveWizardNavigation(
 /** The CLIs T3 always shows first, in its order: Claude, Codex, Antigravity. */
 export const FIRST_CLASS_PROVIDERS = ["claude-code", "codex-cli", "antigravity"] as const;
 
-/** How many CLIs the Provider step shows before "Show more". */
-export const FEATURED_PROVIDER_COUNT = 3;
-
 export type ProviderState = "install" | "disabled" | "ready";
 
 /**

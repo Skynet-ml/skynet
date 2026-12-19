@@ -87,7 +87,7 @@ test("the welcome groups keep T3's first-class order and show only found provide
     provider("antigravity", { installed: false }),
     provider("acp:goose", { kind: "acp", installed: false, added: true, name: "Goose" }),
     provider("claude-code"),
-    provider("gemini-cli"),
+    provider("copilot"),
   ]);
   assert.deepEqual(
     groups.firstClass.map((p) => p.id),
@@ -95,8 +95,8 @@ test("the welcome groups keep T3's first-class order and show only found provide
   );
   assert.deepEqual(
     groups.found.map((p) => p.id),
-    // Ready ones by name ("gemini-cli" before "Goose"), then the one turned off.
-    ["gemini-cli", "acp:goose", "opencode"],
+    // Ready ones by name ("copilot" before "Goose"), then the one turned off.
+    ["copilot", "acp:goose", "opencode"],
   );
   assert.deepEqual(
     groups.available.map((p) => p.id),

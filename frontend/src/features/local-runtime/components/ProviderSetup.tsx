@@ -12,24 +12,18 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ArrowSquareOut, CaretDown, Plus } from "@/shared/ui/icons";
+import { ArrowLeft, ArrowRight, ArrowSquareOut, Check, Plus, X } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Button } from "@/shared/ui/primitives/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/shared/ui/primitives/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
 import { searchRegistryAgents, useHostCliProviders } from "../hooks/use-host-cli-providers";
 import {
-  FEATURED_PROVIDER_COUNT,
   PROVIDERS_CHANGED_EVENT,
   IDENTITY_STEP,
   PROVIDER_STATE_LABELS,
@@ -92,17 +86,17 @@ export function AddProviderWizard({
 }) {
   const [selected, setSelected] = React.useState<HostCliProvider | null>(initial ?? null);
   const [step, setStep] = React.useState(initial ? IDENTITY_STEP : 0);
+  const rtl = getActiveDir() === "rtl";
+  const BackArrow = rtl ? ArrowRight : ArrowLeft;
+  const NextArrow = rtl ? ArrowLeft : ArrowRight;
   const [label, setLabel] = React.useState(initial?.label ?? "");
   const [attempted, setAttempted] = React.useState(false);
   const [error, setError] = React.useState<WizardNavigation | null>(null);
   const [saving, setSaving] = React.useState(false);
   const [added, setAdded] = React.useState(false);
-  const [showMore, setShowMore] = React.useState(false);
   const editing = initial !== undefined;
   const steps = wizardSteps(selected?.kind ?? "cli");
   const options = providerOptions(providers);
-  const featured = options.slice(0, FEATURED_PROVIDER_COUNT);
-  const more = options.slice(FEATURED_PROVIDER_COUNT);
   const currentLabelError = labelError(label);
   const isAcp = selected?.kind === "acp";
   const lastStep = steps.length - 1;
@@ -222,49 +216,21 @@ export function AddProviderWizard({
             aria-labelledby="add-provider-pick"
             className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2"
           >
-            {featured.map(radio)}
+            {options.map(radio)}
           </div>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="w-fit"
-            aria-expanded={showMore}
-            onClick={() => setShowMore((v) => !v)}
-          >
-            {msg(
-              showMore ? "local_providers.wizard.show_less" : "local_providers.wizard.show_more",
-            )}
-            <CaretDown
-              aria-hidden
-              className={cn("transition-transform", showMore && "rotate-180")}
-            />
-          </Button>
-          {showMore && (
-            <div className="flex flex-col gap-4">
-              {more.length > 0 && (
-                <div
-                  role="radiogroup"
-                  aria-label={msg("local_providers.wizard.more_providers")}
-                  className="grid grid-cols-[repeat(auto-fill,minmax(10rem,1fr))] gap-2"
-                >
-                  {more.map(radio)}
-                </div>
-              )}
-              <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                <div aria-hidden className="flex-1 border-t border-border/70" />
-                <span>{msg("local_providers.wizard.registry_divider")}</span>
-                <div aria-hidden className="flex-1 border-t border-border/70" />
-              </div>
-              <RegistrySearch
-                selectedId={selected?.id ?? null}
-                onAdd={(agent) => {
-                  // A listed agent's own row keeps the label the user saved.
-                  choose(providers.find((p) => p.id === agent.id) ?? agentProvider(agent));
-                  setStep(IDENTITY_STEP);
-                }}
-              />
-            </div>
-          )}
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <div aria-hidden className="flex-1 border-t border-border/70" />
+            <span>{msg("local_providers.wizard.registry_divider")}</span>
+            <div aria-hidden className="flex-1 border-t border-border/70" />
+          </div>
+          <RegistrySearch
+            selectedId={selected?.id ?? null}
+            onAdd={(agent) => {
+              // A listed agent's own row keeps the label the user saved.
+              choose(providers.find((p) => p.id === agent.id) ?? agentProvider(agent));
+              setStep(IDENTITY_STEP);
+            }}
+          />
           {stepError && (
             <p role="alert" className="text-xs text-destructive">
               {msg(stepError)}
@@ -325,40 +291,66 @@ export function AddProviderWizard({
         </p>
       )}
 
-      <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
+      <div className="flex items-center gap-2 border-t border-border/60 pt-3">
         {added ? (
-          <Button size="sm" onClick={onDone}>
+          <Button size="sm" className="ms-auto" onClick={onDone}>
             {msg("local_providers.wizard.done")}
           </Button>
         ) : (
           <>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={saving}
-              onClick={() =>
-                step === 0 || (editing && step === IDENTITY_STEP) ? onCancel() : navigate(step - 1)
-              }
-            >
-              {msg(
-                step === 0 || (editing && step === IDENTITY_STEP)
-                  ? "local_providers.wizard.cancel"
-                  : "local_providers.wizard.back",
-              )}
-            </Button>
+            {step === 0 || (editing && step === IDENTITY_STEP) ? (
+              <Button
+                variant="plain"
+                size="icon"
+                className="-ms-2"
+                aria-label={msg("local_providers.wizard.cancel")}
+                disabled={saving}
+                onClick={onCancel}
+              >
+                <X className="size-4 group-hover/btn:rotate-90" aria-hidden />
+              </Button>
+            ) : (
+              <Button
+                variant="plain"
+                size="icon"
+                aria-label={msg("local_providers.wizard.back")}
+                disabled={saving}
+                onClick={() => navigate(step - 1)}
+              >
+                <BackArrow
+                  className="size-4 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"
+                  aria-hidden
+                />
+              </Button>
+            )}
             {step >= saveStep ? (
-              <Button size="sm" disabled={saving} onClick={() => void submit()}>
-                {msg(
+              <Button
+                size="icon"
+                className="ms-auto"
+                aria-label={msg(
                   saving
                     ? "local_providers.wizard.adding"
                     : editing
                       ? "local_providers.wizard.save"
                       : "local_providers.wizard.add",
                 )}
+                disabled={saving}
+                onClick={() => void submit()}
+              >
+                {editing ? (
+                  <Check className="size-4" aria-hidden />
+                ) : (
+                  <Plus className="size-4" aria-hidden />
+                )}
               </Button>
             ) : (
-              <Button size="sm" onClick={() => navigate(step + 1)}>
-                {msg("local_providers.wizard.next")}
+              <Button
+                size="icon"
+                className="ms-auto"
+                aria-label={msg("local_providers.wizard.next")}
+                onClick={() => navigate(step + 1)}
+              >
+                <NextArrow className="size-4" aria-hidden />
               </Button>
             )}
           </>
@@ -510,10 +502,9 @@ export function AddProviderDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[min(36rem,92vw)]">
+      <DialogContent className="sm:max-w-[min(36rem,92vw)]" aria-describedby={undefined}>
         <DialogHeader>
-          <DialogTitle>{msg("local_providers.wizard.title")}</DialogTitle>
-          <DialogDescription>{msg("local_providers.wizard.description")}</DialogDescription>
+          <DialogTitle className="sr-only">{msg("local_providers.wizard.title")}</DialogTitle>
         </DialogHeader>
         {open && <AddProviderBody onClose={() => onOpenChange(false)} />}
       </DialogContent>

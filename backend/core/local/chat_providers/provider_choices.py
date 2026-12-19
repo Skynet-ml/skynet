@@ -31,7 +31,6 @@ INSTALL_URLS = {
     "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup",
     "codex-cli": "https://github.com/openai/codex",
     "antigravity": "https://antigravity.google",
-    "gemini-cli": "https://github.com/google-gemini/gemini-cli",
     "copilot": "https://github.com/github/copilot-cli",
     "opencode": "https://opencode.ai",
     "kiro": "https://kiro.dev",
