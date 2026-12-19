@@ -239,8 +239,8 @@ def _write_agent_dir(root: Path, base_url: str, context_window: int | None = Non
         "reasoning": False,
         "input": ["text"],
         "contextWindow": window,
-        # An output limit above the window would leave Pi no room for the prompt.
-        "maxTokens": min(_PI_MAX_OUTPUT_TOKENS, window),
+        # Half the window at most, so a small window still leaves Pi room for the prompt.
+        "maxTokens": min(_PI_MAX_OUTPUT_TOKENS, window // 2),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     models = {
@@ -412,6 +412,8 @@ class _BridgeApp:
             The handler's outcome.
         """
         _TURN_STOP.set(self._stops)
+        # A nested turn in this tool must not take this turn's window; its own caller sets one.
+        PI_CONTEXT_WINDOW.set(None)
         return await self._handlers.call_tool(name, args)
 
     def _stopped(self) -> bool:

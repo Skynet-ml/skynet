@@ -1183,6 +1183,8 @@ class _Live:
     stderr_tail: deque[str]
     loop: asyncio.AbstractEventLoop
     timer: asyncio.TimerHandle | None = None
+    # The CLI let one ``get_context_usage`` wait run out, so its later turns do not ask (SKY-1334).
+    context_silent: bool = False
 
 
 # The kept CLIs by session id, oldest use first.
@@ -1366,6 +1368,8 @@ class ClaudeCodeSession:
         # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
         self._context_request: str | None = None
         self._context_deadline = 0.0
+        # This CLI let one context wait run out; asking again would add the wait to each kept turn.
+        self._context_silent = False
         # A kept CLI wrote turn output while the context answer was awaited, so it must not be kept.
         self._stray = False
         # T3 ``ClaudeScopedLimitNames.overageIncluded``: the model the 7-day overage-included window counts.
@@ -1688,6 +1692,7 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir, self._stderr_task = entry.proc, entry.tmpdir, entry.stderr_task
         self._reader, self._stderr_tail = entry.reader, entry.stderr_tail
+        self._context_silent = entry.context_silent
 
     def _park(self) -> bool:
         """Keep the CLI up for the chat's next turn, and close the oldest kept CLI over the cap.
@@ -1704,6 +1709,7 @@ class ClaudeCodeSession:
             return False
         loop = asyncio.get_running_loop()
         entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
+        entry.context_silent = self._context_silent
         entry.timer = loop.call_later(_LIVE_IDLE_SECONDS, _expire_live, session_id, entry)
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)
@@ -1756,10 +1762,11 @@ class ClaudeCodeSession:
 
         The question goes out after the result, not during the stream, so it
         never delays a reply. The answer comes with the title and suggestion
-        lines, so no line of a later turn is read here.
+        lines, so no line of a later turn is read here. A CLI that let one
+        wait run out is not asked again, so it costs the wait only once.
         """
         proc = self._proc
-        if proc is None or proc.stdin is None or proc.stdin.is_closing():
+        if self._context_silent or proc is None or proc.stdin is None or proc.stdin.is_closing():
             return
         request_id = self._new_request_id()
         try:
@@ -1974,6 +1981,7 @@ class ClaudeCodeSession:
                     self._title_request = None
                 if self._context_request is not None and self._context_deadline <= now:
                     self._context_request = None
+                    self._context_silent = True
                 continue
             line = await self._read_line(remaining)
             if line is None:

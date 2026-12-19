@@ -43,7 +43,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -5524,12 +5524,13 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         Args:
             entry: The dspy history entry of one call.
         """
-        if isinstance(entry, dict):
+        # dspy passes a plain dict today; its typed history entry is a Mapping, not a dict.
+        if isinstance(entry, Mapping):
             kwargs = entry.get("kwargs")
             calls.append(
                 {
                     "messages": entry.get("messages"),
-                    "tools": kwargs.get("tools") if isinstance(kwargs, dict) else None,
+                    "tools": kwargs.get("tools") if isinstance(kwargs, Mapping) else None,
                     "usage": entry.get("usage"),
                     "cost": entry.get("cost"),
                 }

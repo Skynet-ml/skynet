@@ -57,6 +57,10 @@ KEEP_RECENT_TOKENS = 20000
 # Sizes a compaction that the user asks for when the catalog has no window for
 # the model. The automatic threshold never uses it: no window, no threshold.
 DEFAULT_CONTEXT_WINDOW = 128000
+# The system prompt and tool schemas of a chat with no measured split yet. The
+# router runs before the prompt and tools are built, so it cannot count them;
+# 0 would let an old chat near the limit skip a needed compaction.
+UNMEASURED_OVERHEAD_TOKENS = 12000
 TOOL_RESULT_MAX_CHARS = 2000
 _CHARS_PER_TOKEN = 4
 # Each non-ASCII character counts as this many ASCII characters: one token.
@@ -279,7 +283,8 @@ def compared_tokens(
             last one is the measured reply.
         user_message: The new user message.
         summary: The summary that stands in for older turns, if any.
-        overhead: The measured system prompt and tool tokens, for the estimate.
+        overhead: The system prompt and tool tokens for the estimate: measured, or
+            :data:`UNMEASURED_OVERHEAD_TOKENS` before the first measure.
         last: The chat's stored context state: ``total`` and ``output`` of the
             last reply's final model call, and ``messages_estimate``, the
             estimate of the messages that turn sent. ``None`` for no measure.

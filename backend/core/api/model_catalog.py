@@ -872,6 +872,19 @@ def _probe_item_max_output_tokens(item: dict) -> int | None:
     return None
 
 
+def _meta_max_input_tokens(meta: dict) -> int | None:
+    """Read LiteLLM's context window for a model.
+
+    Args:
+        meta: The model's LiteLLM ``model_cost`` entry.
+
+    Returns:
+        ``max_input_tokens`` when it is a positive ``int``, else ``None``.
+    """
+    val = meta.get("max_input_tokens")
+    return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else None
+
+
 def _meta_max_output_tokens(meta: dict) -> int | None:
     """Read LiteLLM's output-token limit for a model.
 
@@ -1626,8 +1639,9 @@ def get_catalog() -> ModelCatalogResponse:
                     **reasoning,
                     supports_vision=bool(meta.get("supports_vision")),
                     available=available,
-                    # The window is the live listing's (OpenRouter ``context_length``), never LiteLLM's table (SKY-1334).
-                    max_input_tokens=_probe_item_max_input_tokens(probe_item),
+                    # The live listing's window (OpenRouter ``context_length``) wins; LiteLLM's table only
+                    # fills a gap, so a model the probe misses still compacts (SKY-1334).
+                    max_input_tokens=_probe_item_max_input_tokens(probe_item) or _meta_max_input_tokens(meta),
                     max_output_tokens=_probe_item_max_output_tokens(probe_item) or _meta_max_output_tokens(meta),
                     default_temperature=_probe_item_default_temperature(probe_item),
                     takes_temperature=_probe_item_takes_temperature(probe_item),
@@ -2072,8 +2086,9 @@ def get_byok_catalog() -> ModelCatalogResponse:
                 supports_thinking=bool(meta.get("supports_reasoning")),
                 supports_vision=bool(meta.get("supports_vision")),
                 available=True,
-                # A BYOK window comes from the vendor's model API in narrow_models_to_served (SKY-1334).
-                max_input_tokens=None,
+                # LiteLLM's table is the fallback; narrow_models_to_served puts the vendor's window over it
+                # when the vendor's model API lists one (OpenAI and Gemini do not) (SKY-1334).
+                max_input_tokens=_meta_max_input_tokens(meta),
                 max_output_tokens=_meta_max_output_tokens(meta),
                 input_cost_per_token=_positive_cost(meta, "input_cost_per_token"),
                 output_cost_per_token=_positive_cost(meta, "output_cost_per_token"),

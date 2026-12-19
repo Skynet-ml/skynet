@@ -3003,7 +3003,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     else None
                 )
                 measured = last.get("system_and_tools") if last else None
-                overhead = measured if isinstance(measured, int) else 0
+                overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
                 # A new summary changes the messages, so the next call measures the context again.
                 context_state = last if last and last.get("summary") == _summary_key(summary) else None
                 limits = {"overhead": overhead, "max_output": max_output}

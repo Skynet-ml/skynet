@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
+import dspy
+import dspy.clients.lm as dspy_lm
+import litellm
 import pytest
+from litellm import ModelResponse
 
+from core.api import model_catalog
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import (
     ChatMode,
@@ -169,6 +175,47 @@ def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
     assert sum(_rows(next_data).values()) == 90_000
 
 
+def test_a_real_dspy_history_entry_is_recorded_and_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_record_model_calls`` reads dspy's own entry: messages, ``kwargs.tools`` and the LiteLLM usage.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM, with a fixed usage.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with 4,000 input and 50 output tokens.
+        """
+        return ModelResponse(
+            model="openai/m1",
+            choices=[{"message": {"role": "assistant", "content": "hi"}}],
+            usage={"prompt_tokens": 4_000, "completion_tokens": 50},
+        )
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    tools = [_tool("search_docs", 2_000)]
+    lm(messages=[{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * 4_000}], tools=tools)
+
+    assert len(calls) == 1
+    assert calls[0]["tools"] == tools
+    assert calls[0]["messages"][1]["content"] == "u" * 4_000
+    report = _usage(calls)
+    assert report is not None
+    data, state = report
+    assert (data["used_tokens"], data["output_tokens"]) == (4_000, 50)
+    assert 0 < state["system_and_tools"] < 4_000
+    assert _rows(data)["builtin_tools"] > 0
+
+
 @pytest.mark.parametrize(
     "change",
     [{"model": "openrouter/m2"}, {"skill_names": ["review", "deploy"]}, {"tools": [_tool("new_tool", 100)]}],
@@ -201,6 +248,64 @@ def test_an_unknown_window_sends_no_window_and_no_threshold() -> None:
     assert data["context_window"] is None
     assert data["auto_compact_threshold"] is None
     assert data["buffer_tokens"] is None
+
+
+def test_a_managed_model_with_no_probed_window_takes_litellms_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe item with no ``context_length`` falls back to LiteLLM's window and output cap; a probed one wins.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's table and the live probe.
+    """
+    text_only = {"input_modalities": ["text"], "output_modalities": ["text"]}
+    table = {"max_input_tokens": 131_072, "max_output_tokens": 8_192}
+    cost = {
+        "openrouter/acme/plain": {"mode": "chat", "litellm_provider": "openrouter", **table},
+        "openrouter/acme/probed": {"mode": "chat", "litellm_provider": "openrouter", **table},
+    }
+    probe = {
+        ("openrouter", None): {
+            "acme/plain": {"id": "acme/plain", "architecture": text_only},
+            "acme/probed": {"id": "acme/probed", "architecture": text_only, "context_length": 200_000},
+        }
+    }
+    monkeypatch.setattr(litellm, "model_cost", cost)
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    monkeypatch.setattr(model_catalog, "_probe_all_providers", lambda: probe)
+
+    by_value = {model.value: model for model in model_catalog.get_catalog().models}
+
+    plain = by_value["openrouter/acme/plain"]
+    assert (plain.max_input_tokens, plain.max_output_tokens) == (131_072, 8_192)
+    assert by_value["openrouter/acme/probed"].max_input_tokens == 200_000
+
+
+def test_an_openai_byok_model_takes_litellms_window_when_the_vendor_lists_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI's model API gives no window, so the BYOK model keeps LiteLLM's window and output cap.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's table.
+    """
+    cost = {
+        "gpt-test": {
+            "mode": "chat",
+            "litellm_provider": "openai",
+            "supports_reasoning": True,
+            "max_input_tokens": 400_000,
+            "max_output_tokens": 128_000,
+        }
+    }
+    monkeypatch.setattr(litellm, "model_cost", cost)
+
+    static = model_catalog.get_byok_catalog().models
+    served = model_catalog.narrow_models_to_served(
+        "openai", static, {"gpt-test": {"id": "gpt-test", "object": "model"}}, byok_provider="openai"
+    )
+
+    [model] = served
+    assert model.value == "openai/gpt-test"
+    assert (model.max_input_tokens, model.max_output_tokens) == (400_000, 128_000)
 
 
 def test_claude_categories_map_to_the_row_ids() -> None:
@@ -317,6 +422,56 @@ async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
     assert not session._early
 
 
+async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One unanswered ``get_context_usage`` costs its wait once; the CLI's later turns do not ask.
+
+    Args:
+        monkeypatch: Shortens the waits and replaces the session's process and writer.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    session = claude.ClaudeCodeSession()
+    sent: list[dict[str, Any]] = []
+
+    class _Stdin:
+        """A stdin that stays open."""
+
+        def is_closing(self) -> bool:
+            """Report an open pipe.
+
+            Returns:
+                ``False``.
+            """
+            return False
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request; the CLI never answers it.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    proc: Any = type("Proc", (), {"stdin": _Stdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    session._keep_key = ("kept",)
+
+    await session._ask_context_usage()
+    assert await session._read_after_result("Hi", False) == []
+    assert session._context_silent
+    await session._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+    if session._reader is not None:
+        session._reader.cancel()
+
+    kept = claude._Live(("kept",), proc, None, None, None, session._stderr_tail, asyncio.get_running_loop())
+    kept.context_silent = True
+    later = claude.ClaudeCodeSession()
+    later._adopt(kept)
+    assert later._context_silent
+
+
 class _Provider:
     """A provider session that plays fixed events."""
 
@@ -423,18 +578,133 @@ async def test_a_cli_turn_with_no_usage_sends_no_event(tmp_path: Path) -> None:
     assert not [event for event in events if event["event"] == "context_usage"]
 
 
+async def test_a_failed_cli_turn_sends_the_last_known_total(tmp_path: Path) -> None:
+    """A stream that ends with no ``TurnCompleted`` still sends the CLI's last report.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(tmp_path, [UsageUpdated(3_000, context_window=200_000), TextDelta(text="part")])
+    usage = [event["data"]["used_tokens"] for event in events if event["event"] == "context_usage"]
+    assert usage == [3_000]
+
+
+async def test_a_stopped_cli_turn_sends_the_last_known_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop after the CLI reported usage sends that report before the interrupt.
+
+    Args:
+        tmp_path: The working folder.
+        monkeypatch: Shortens the wait after the interrupt.
+    """
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.05)
+    reported = asyncio.Event()
+    interrupted: list[bool] = []
+
+    class _Hanging(_Provider):
+        """A provider that reports usage, then waits until the turn stops."""
+
+        async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+            """Send one usage snapshot, then wait.
+
+            Args:
+                config: Unused.
+                prompt: Unused.
+
+            Yields:
+                The usage snapshot.
+            """
+            yield UsageUpdated(4_000, context_window=200_000)
+            reported.set()
+            await asyncio.Event().wait()
+
+        async def interrupt(self) -> None:
+            """Record the interrupt."""
+            interrupted.append(True)
+
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Hanging([])
+    turn = asyncio.create_task(cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never))
+    await reported.wait()
+    await asyncio.sleep(0)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert [event["data"]["used_tokens"] for event in out if event["event"] == "context_usage"] == [4_000]
+    assert interrupted == [True]
+
+
 def test_pi_gets_the_model_window_and_a_large_default_when_unknown(tmp_path: Path) -> None:
     """Pi's model entry carries the turn model's window, not a fixed 1M window.
 
     Args:
         tmp_path: The turn's folder.
     """
-    (tmp_path / "a").mkdir()
-    (tmp_path / "b").mkdir()
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
     known = json.loads((pi_bridge._write_agent_dir(tmp_path / "a", "http://x/v1", 128_000) / "models.json").read_text())
     entry = known["providers"][pi_bridge.PI_PROVIDER]["models"][0]
     assert entry["contextWindow"] == 128_000
-    assert entry["maxTokens"] <= 128_000
+    assert entry["maxTokens"] == 64_000
+
+    small = json.loads((pi_bridge._write_agent_dir(tmp_path / "c", "http://x/v1", 32_000) / "models.json").read_text())
+    small_entry = small["providers"][pi_bridge.PI_PROVIDER]["models"][0]
+    assert small_entry["maxTokens"] == 16_000
 
     unknown = json.loads((pi_bridge._write_agent_dir(tmp_path / "b", "http://x/v1") / "models.json").read_text())
     assert unknown["providers"][pi_bridge.PI_PROVIDER]["models"][0]["contextWindow"] == 1_000_000
+
+
+async def test_a_pi_tool_does_not_take_the_turn_window() -> None:
+    """A tool call, where a nested turn can run, sees no window; the turn's own window stays set."""
+    seen: list[int | None] = []
+
+    class _Handlers:
+        """Handlers that record the window a tool sees."""
+
+        def tool_specs(self) -> list[dict[str, Any]]:
+            """Return no tools.
+
+            Returns:
+                An empty list.
+            """
+            return []
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> pi_bridge.ToolOutcome:
+            """Record the window in the tool's context.
+
+            Args:
+                name: Unused.
+                args: Unused.
+
+            Returns:
+                An empty outcome.
+            """
+            seen.append(pi_bridge.PI_CONTEXT_WINDOW.get())
+            return pi_bridge.ToolOutcome(text="")
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Answer nothing.
+
+            Args:
+                body: Unused.
+
+            Yields:
+                Nothing.
+            """
+            return
+            yield ""
+
+    token = pi_bridge.PI_CONTEXT_WINDOW.set(128_000)
+    try:
+        app = pi_bridge._BridgeApp(_Handlers(), "t")
+        await asyncio.ensure_future(app._run_tool("read", {}))
+        assert seen == [None]
+        assert pi_bridge.PI_CONTEXT_WINDOW.get() == 128_000
+    finally:
+        pi_bridge.PI_CONTEXT_WINDOW.reset(token)

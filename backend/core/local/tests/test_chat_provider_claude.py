@@ -353,6 +353,8 @@ elif scenario == "multi":
         # A self-started turn whose only line before the next mcp_set_servers answer is its init.
         time.sleep(0.3)
         out({"type": "system", "subtype": "init", "session_id": "sess-1"})
+    # A self-started turn that comes only after the context answer, once the CLI is kept.
+    stale_late = bool(os.environ.get("FAKE_STALE_LATE"))
     while True:
         message = read()
         if message.get("type") == "user":
@@ -369,6 +371,11 @@ elif scenario == "multi":
                  "request_id": message["request_id"], "response": {}}})
             if stale_after and message["request"]["subtype"] == "mcp_set_servers":
                 stale_after = False
+                delta("text_delta", "text", "stale")
+                result(text="stale")
+            if stale_late and message["request"]["subtype"] == "get_context_usage":
+                stale_late = False
+                time.sleep(0.3)
                 delta("text_delta", "text", "stale")
                 result(text="stale")
 elif scenario == "sleep":
@@ -1751,6 +1758,39 @@ async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
     await session.close()
     assert "sess-1" not in claude._live
     pid = _log(fake_cli, "pid")[0]
+    # The stale delta and result reach the pipe before the next turn starts.
+    await asyncio.sleep(0.6)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", env=env))
+    await session.close()
+    assert TextDelta(text="stale") not in events
+    assert TextDelta(text="turn 1") in events
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    _, second = _log(fake_cli, "argv")
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+async def test_a_kept_cli_that_wrote_a_turn_after_the_context_answer_starts_cold(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """Turn output after the context answer leaves the CLI kept; the reuse check then stops it.
+
+    The answer ends the wait after the result, so the later output is still in the pipe when
+    the next turn takes the kept CLI. The reuse check sees it and starts the turn cold.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    env = {"FAKE_SCENARIO": "multi", "FAKE_STALE_LATE": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env))
+    await session.close()
+    assert "sess-1" in claude._live
+    pid = claude._live["sess-1"].proc.pid
     # The stale delta and result reach the pipe before the next turn starts.
     await asyncio.sleep(0.6)
     session = claude.PROVIDER.create()
