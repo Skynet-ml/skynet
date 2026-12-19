@@ -62,7 +62,9 @@ function toolTitle(name: string): string {
  *   value: The tool's mode.
  *   onChange: Called with the mode the user picks.
  *   label: The accessible name of the group.
- *   disabled: Lock every mode while a save runs.
+ *   disabled: Lock every mode while a save runs. The group gets
+ *     ``aria-disabled`` and the handlers ignore input, so focus stays on the
+ *     selected radio (a ``disabled`` button would drop focus to the body).
  */
 function ModeSlider({
   value,
@@ -81,6 +83,7 @@ function ModeSlider({
   const segment = `((100% - ${2 * inset + inset * (MODES.length - 1)}px) / ${MODES.length})`;
 
   const move = (from: number, key: string, target: HTMLElement) => {
+    if (disabled) return false;
     const next = radioNavigationIndex(key, from, MODES.length, getActiveDir() === "rtl");
     const mode = next === null ? undefined : MODES[next];
     if (next === null || mode === undefined) return false;
@@ -93,6 +96,7 @@ function ModeSlider({
     <div
       role="radiogroup"
       aria-label={label}
+      aria-disabled={disabled || undefined}
       className="relative inline-grid shrink-0 grid-cols-3 gap-0.5 rounded-lg bg-muted p-0.5"
     >
       <motion.span
@@ -115,14 +119,16 @@ function ModeSlider({
                 role="radio"
                 aria-checked={selected}
                 aria-label={name}
-                disabled={disabled}
                 tabIndex={selected ? 0 : -1}
                 onKeyDown={(event) => {
                   if (move(i, event.key, event.currentTarget)) event.preventDefault();
                 }}
-                onClick={() => onChange(mode)}
+                onClick={() => {
+                  if (!disabled) onChange(mode);
+                }}
                 className={cn(
-                  "relative z-10 flex min-h-7 w-8 cursor-pointer items-center disabled:cursor-default justify-center rounded-md transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                  "relative z-10 flex min-h-7 w-8 items-center justify-center rounded-md transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                  disabled ? "cursor-default" : "cursor-pointer",
                   selected ? "text-primary-foreground" : "text-foreground/50 hover:text-foreground",
                 )}
               >

@@ -203,6 +203,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
 const { mergeMacConnections } = await import("../hooks/use-connectors");
+const { setClientLocale } = await import("@/shared/lib/runtime-locale");
 
 after(() => dom.window.close());
 
@@ -552,6 +553,97 @@ void test("a tool mode change calls PATCH with that tool only", async () => {
     tool_approvals: { create_issue: "approve" },
   });
   assert.equal(approve.getAttribute("aria-checked"), "true");
+});
+
+async function press(el: HTMLElement, key: string) {
+  await React.act(async () => {
+    el.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  });
+  await React.act(flush);
+}
+
+function radios(group: HTMLElement): HTMLElement[] {
+  return [...group.querySelectorAll<HTMLElement>('[role="radio"]')];
+}
+
+/** Mount one Linear tool on "Ask" whose PATCH answers echo the saved modes. */
+async function mountModeSlider(): Promise<HTMLElement> {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return { body: { tools: [{ name: "create_issue", description: null, approval: "prompt" }] } };
+    }
+    if (call.method === "PATCH") {
+      const approvals = (call.body as { tool_approvals: Record<string, McpToolApproval> })
+        .tool_approvals;
+      return { body: connection({ tool_approvals: approvals }) };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  return byLabel("How runs call create_issue");
+}
+
+function checkedLabel(group: HTMLElement): string | null {
+  return (
+    radios(group)
+      .find((r) => r.getAttribute("aria-checked") === "true")
+      ?.getAttribute("aria-label") ?? null
+  );
+}
+
+void test("the mode slider has one tab stop: the selected mode", async () => {
+  const group = await mountModeSlider();
+  assert.deepEqual(
+    radios(group).map((r) => [r.getAttribute("aria-label"), r.tabIndex]),
+    [
+      ["Auto", -1],
+      ["Ask", 0],
+      ["Approve", -1],
+    ],
+  );
+});
+
+void test("arrow keys move and select the mode, and focus follows", async () => {
+  const group = await mountModeSlider();
+  const ask = radios(group)[1]!;
+  ask.focus();
+  await press(ask, "ArrowRight");
+  assert.equal(checkedLabel(group), "Approve");
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Approve");
+  assert.equal((document.activeElement as HTMLElement).tabIndex, 0);
+  await press(document.activeElement as HTMLElement, "ArrowLeft");
+  await press(document.activeElement as HTMLElement, "ArrowLeft");
+  assert.equal(checkedLabel(group), "Auto");
+  assert.equal(document.activeElement?.getAttribute("aria-label"), "Auto");
+  assert.deepEqual(
+    calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+    [
+      { tool_approvals: { create_issue: "approve" } },
+      { tool_approvals: { create_issue: "prompt" } },
+      { tool_approvals: { create_issue: "auto" } },
+    ],
+  );
+});
+
+void test("in RTL, ArrowRight moves back and ArrowLeft moves forward", async () => {
+  const group = await mountModeSlider();
+  // Switch after mount so the labels stay English; the keys read the direction on each press.
+  setClientLocale("he");
+  try {
+    const ask = radios(group)[1]!;
+    ask.focus();
+    await press(ask, "ArrowRight");
+    assert.equal(checkedLabel(group), "Auto");
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Auto");
+    await press(document.activeElement as HTMLElement, "ArrowLeft");
+    await press(document.activeElement as HTMLElement, "ArrowLeft");
+    assert.equal(checkedLabel(group), "Approve");
+    assert.equal(document.activeElement?.getAttribute("aria-label"), "Approve");
+  } finally {
+    setClientLocale("en");
+  }
 });
 
 void test("screen readers read the tool totals of each mode", async () => {

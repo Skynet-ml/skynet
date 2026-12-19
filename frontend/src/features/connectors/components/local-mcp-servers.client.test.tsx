@@ -673,16 +673,59 @@ void test("the tool modes stay locked while one change saves", async () => {
   await mount();
   await click(byLabel("Tools of files"));
   await click(radio(byLabel("How runs call write_file"), "Approve"));
-  assert.ok(radio(byLabel("How runs call read_file"), "Auto").hasAttribute("disabled"));
+  assert.equal(byLabel("How runs call read_file").getAttribute("aria-disabled"), "true");
   await click(radio(byLabel("How runs call read_file"), "Auto"));
   assert.equal(calls.filter((c) => c.method === "PATCH").length, 1);
   held.resolve();
   await settle();
-  assert.ok(!radio(byLabel("How runs call read_file"), "Auto").hasAttribute("disabled"));
+  assert.ok(!byLabel("How runs call read_file").hasAttribute("aria-disabled"));
   await click(radio(byLabel("How runs call read_file"), "Auto"));
   assert.deepEqual(calls.filter((c) => c.method === "PATCH")[1]?.body, {
     tool_approvals: { write_file: "approve", read_file: "auto" },
   });
+});
+
+void test("focus stays on the selected mode while an arrow key change saves", async () => {
+  servers = [server()];
+  const held = deferred();
+  extra = (call) =>
+    call.method === "PATCH"
+      ? { body: server({ tool_approvals: { write_file: "approve" } }), wait: held.promise }
+      : undefined;
+  await mount();
+  await click(byLabel("Tools of files"));
+  const ask = radio(byLabel("How runs call write_file"), "Ask");
+  ask.focus();
+  await React.act(async () => {
+    ask.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+  });
+  await React.act(flush);
+  const approve = radio(byLabel("How runs call write_file"), "Approve");
+  assert.equal(byLabel("How runs call write_file").getAttribute("aria-disabled"), "true");
+  assert.equal(approve.getAttribute("aria-checked"), "true");
+  assert.equal(document.activeElement, approve);
+  assert.ok(!approve.hasAttribute("disabled"));
+  await React.act(async () => {
+    approve.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+    );
+  });
+  await React.act(flush);
+  assert.equal(document.activeElement, approve);
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 1);
+  held.resolve();
+  await settle();
+  assert.equal(document.activeElement, approve);
+  await React.act(async () => {
+    approve.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }),
+    );
+  });
+  await React.act(flush);
+  assert.equal(document.activeElement, radio(byLabel("How runs call write_file"), "Ask"));
+  assert.equal(calls.filter((c) => c.method === "PATCH").length, 2);
 });
 
 void test("the switch turns the server off with PATCH", async () => {
