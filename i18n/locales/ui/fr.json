@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "Clé supprimée.",
   "settings.keys.save": "Enregistrer la clé",
   "settings.keys.save_failed_toast": "Impossible d'enregistrer la clé. Réessayez.",
+  "settings.keys.saved_toast": "Clé enregistrée.",
   "settings.keys.unverified": "Non vérifiée",
   "settings.keys.checking_toast": "Vérification de votre clé…",
   "settings.keys.update_failed_toast": "Impossible de mettre à jour la clé. Réessayez.",

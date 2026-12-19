@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "Chiave rimossa.",
   "settings.keys.save": "Salva la chiave",
   "settings.keys.save_failed_toast": "Impossibile salvare la chiave. Riprova.",
+  "settings.keys.saved_toast": "Chiave salvata.",
   "settings.keys.unverified": "Non verificata",
   "settings.keys.checking_toast": "Verifica della chiave in corso…",
   "settings.keys.update_failed_toast": "Impossibile aggiornare la chiave. Riprova.",

@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "Anahtar kaldırıldı.",
   "settings.keys.save": "Anahtarı kaydet",
   "settings.keys.save_failed_toast": "Anahtar kaydedilemedi. Tekrar deneyin.",
+  "settings.keys.saved_toast": "Anahtar kaydedildi.",
   "settings.keys.unverified": "Doğrulanmadı",
   "settings.keys.checking_toast": "Anahtarınız kontrol ediliyor…",
   "settings.keys.update_failed_toast": "Anahtar güncellenemedi. Tekrar deneyin.",

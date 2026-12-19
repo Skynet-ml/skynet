@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "Schlüssel entfernt.",
   "settings.keys.save": "Schlüssel speichern",
   "settings.keys.save_failed_toast": "Der Schlüssel konnte nicht gespeichert werden. Versuche es erneut.",
+  "settings.keys.saved_toast": "Schlüssel gespeichert.",
   "settings.keys.unverified": "Nicht verifiziert",
   "settings.keys.checking_toast": "Dein Schlüssel wird geprüft…",
   "settings.keys.update_failed_toast": "Der Schlüssel konnte nicht aktualisiert werden. Versuche es erneut.",

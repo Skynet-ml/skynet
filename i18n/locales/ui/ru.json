@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "Ключ удалён.",
   "settings.keys.save": "Сохранить ключ",
   "settings.keys.save_failed_toast": "Не удалось сохранить ключ. Попробуйте ещё раз.",
+  "settings.keys.saved_toast": "Ключ сохранён.",
   "settings.keys.unverified": "Не проверен",
   "settings.keys.checking_toast": "Проверяем ваш ключ…",
   "settings.keys.update_failed_toast": "Не удалось обновить ключ. Попробуйте ещё раз.",

@@ -2863,6 +2863,7 @@
   "settings.keys.removed_toast": "キーを削除しました。",
   "settings.keys.save": "キーを保存",
   "settings.keys.save_failed_toast": "キーを保存できませんでした。もう一度お試しください。",
+  "settings.keys.saved_toast": "キーを保存しました。",
   "settings.keys.unverified": "未検証",
   "settings.keys.checking_toast": "キーを確認しています…",
   "settings.keys.update_failed_toast": "キーを更新できませんでした。もう一度お試しください。",

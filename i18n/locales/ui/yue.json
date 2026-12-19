@@ -2520,6 +2520,7 @@
   "settings.keys.removed_toast": "已移除金鑰。",
   "settings.keys.save": "儲存金鑰",
   "settings.keys.save_failed_toast": "儲存唔到金鑰。請再試一次。",
+  "settings.keys.saved_toast": "已經儲存金鑰。",
   "settings.keys.unverified": "未驗證",
   "settings.keys.checking_toast": "檢查緊你嘅金鑰…",
   "settings.keys.update_failed_toast": "更新唔到金鑰。請再試一次。",
