@@ -27,6 +27,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -162,6 +163,11 @@ _byok_entry_lock = threading.Lock()
 # How long a closed stream waits for its stopped turn's context report. A Pi turn reports in its
 # ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
 _STOPPED_REPORT_SECONDS = 5.0
+# How long a turn waits for its BYOK catalog entry before its stream starts. A cold entry asks the
+# vendor's /models; urlopen's 4 s limit does not cover a slow DNS lookup, and an offline Mac app would
+# wait on it at the start of each turn. The lookup ends in the background and fills the caches.
+_BYOK_LIMITS_WAIT_SECONDS = 1.5
+_byok_limits_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="byok-limits")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -2164,7 +2170,9 @@ def _turn_limits(engine: Any, username: str, model_config: ModelConfig) -> tuple
     """Read the context window and output limit of a turn's model.
 
     A BYOK turn takes them from the user's narrowed BYOK catalog first, then
-    from the static catalogs; other turns read the static catalogs only.
+    from the static catalogs; other turns read the static catalogs only. A
+    BYOK lookup that takes more than :data:`_BYOK_LIMITS_WAIT_SECONDS` gives
+    the static values, and a later turn reads the lookup's cached result.
 
     Args:
         engine: The database engine of the key vault, or ``None``.
@@ -2175,7 +2183,13 @@ def _turn_limits(engine: Any, username: str, model_config: ModelConfig) -> tuple
         ``(window, max_output)``; each is ``None`` when unknown.
     """
     name = model_config.name
-    entry = _byok_user_entry(engine, username, name) if model_config.token_source == TOKEN_SOURCE_BYOK else None
+    entry = None
+    if model_config.token_source == TOKEN_SOURCE_BYOK:
+        lookup = _byok_limits_pool.submit(_byok_user_entry, engine, username, name)
+        try:
+            entry = lookup.result(timeout=_BYOK_LIMITS_WAIT_SECONDS)
+        except TimeoutError:
+            logger.warning("The BYOK catalog of %s is slow; the turn uses the static limits", username)
     window = entry.max_input_tokens if entry and entry.max_input_tokens else _context_window(name)
     max_output = entry.max_output_tokens if entry and entry.max_output_tokens else _max_output_tokens(name)
     return window, max_output

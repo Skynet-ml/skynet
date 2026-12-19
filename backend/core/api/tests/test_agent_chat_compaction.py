@@ -1573,3 +1573,48 @@ def test_a_model_switch_drops_the_measure_of_the_other_model(
     plain = compaction.context_tokens(history, "go on", None, compaction.UNMEASURED_OVERHEAD_TOKENS)
     assert entry["tokens_before"] == plain
     assert received[-1] is None
+
+
+def test_a_slow_byok_catalog_does_not_hold_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BYOK lookup that hangs gives the static limits at once, and the next turn reads its cached result.
+
+    Args:
+        monkeypatch: Replaces the user's BYOK catalog, the wait limit and the static tables.
+    """
+    listed = ModelConfig(name="openai/gpt-test", token_source="byok", byok_provider="openai")
+    served = SimpleNamespace(
+        models=[SimpleNamespace(value="openai/gpt-test", max_input_tokens=60_000, max_output_tokens=4_096)]
+    )
+    release = threading.Event()
+
+    def hung_catalog(_vault: Any, _username: str) -> Any:
+        """Hold the lookup the way a vendor /models call holds it on a dead network.
+
+        Args:
+            _vault: Unused.
+            _username: Unused.
+
+        Returns:
+            A catalog that lists the vendor model, once the test releases it.
+        """
+        release.wait(5)
+        return served
+
+    cache: dict[tuple[str, str], tuple[float, Any]] = {}
+    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", hung_catalog)
+    monkeypatch.setattr(agent_mod, "_byok_entry_cache", cache)
+    monkeypatch.setattr(agent_mod, "_BYOK_LIMITS_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: None)
+    engine = object()
+
+    started = time.monotonic()
+    # No window here: compaction then uses DEFAULT_CONTEXT_WINDOW.
+    assert agent_mod._turn_limits(engine, "alice", listed) == (None, None)
+    assert time.monotonic() - started < 1.0
+
+    release.set()
+    deadline = time.monotonic() + 5
+    while ("alice", "openai/gpt-test") not in cache and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert agent_mod._turn_limits(engine, "alice", listed) == (60_000, 4_096)
