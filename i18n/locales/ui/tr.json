@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "Gizlilik ve veri",
   "settings.tab.notifications": "Bildirimler",
   "settings.tab.providers": "Sağlayıcılar",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "Kullanım",
   "settings.tab.wizard": "Optimizasyon",
   "settings.optimization.title": "Yeni çalıştırmalar için varsayılanlar",

@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "गोपनीयता और डेटा",
   "settings.tab.notifications": "सूचनाएँ",
   "settings.tab.providers": "प्रदाता",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "उपयोग",
   "settings.tab.wizard": "ऑप्टिमाइज़ेशन",
   "settings.optimization.title": "नए रन के डिफ़ॉल्ट",

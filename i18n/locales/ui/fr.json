@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "Confidentialité et données",
   "settings.tab.notifications": "Notifications",
   "settings.tab.providers": "Fournisseurs",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "Utilisation",
   "settings.tab.wizard": "Optimisation",
   "settings.optimization.title": "Valeurs par défaut des nouvelles exécutions",

@@ -1978,8 +1978,6 @@
   "settings.tab.privacy": "פרטיות ונתונים",
   "settings.tab.notifications": "התראות",
   "settings.tab.providers": "ספקים",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.security": "אבטחה",
   "settings.tab.usage": "שימוש",
   "settings.tab.wizard": "{term.optimization}",

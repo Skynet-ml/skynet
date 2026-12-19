@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "隐私与数据",
   "settings.tab.notifications": "通知",
   "settings.tab.providers": "提供商",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "用量",
   "settings.tab.wizard": "优化",
   "settings.optimization.title": "新运行的默认值",

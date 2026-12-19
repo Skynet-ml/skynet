@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "개인정보 및 데이터",
   "settings.tab.notifications": "알림",
   "settings.tab.providers": "공급자",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "사용량",
   "settings.tab.wizard": "최적화",
   "settings.optimization.title": "새 실행의 기본값",

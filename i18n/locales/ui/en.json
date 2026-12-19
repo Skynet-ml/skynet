@@ -1883,8 +1883,6 @@
   "settings.tab.privacy": "Privacy & data",
   "settings.tab.notifications": "Notifications",
   "settings.tab.providers": "Providers",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.security": "Security",
   "settings.tab.usage": "Usage",
   "settings.tab.wizard": "Optimization",

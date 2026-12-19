@@ -2385,8 +2385,10 @@ async def _compaction_events(
         previous_summary: The summary from the chat's latest compaction, if any.
         instructions: What the summary should focus on, if anything.
         window: The model's context window.
-        tokens_before: The estimated prompt tokens before the compaction.
-        kept_history: The history entries that stay after the cut.
+        tokens_before: The estimated prompt tokens before the compaction, after
+            old tool results are cleared, as the next turn would send them.
+        kept_history: The history entries that stay after the cut, with their
+            tool results in full: ``tokens_after`` clears them as the next turn does.
         user_message: The new user message, or ``""`` for no new turn.
         reason: ``"threshold"`` or ``"manual"``.
         result: Filled with ``summary`` and ``entry`` on success. A call that
@@ -2451,7 +2453,10 @@ async def _compaction_events(
         "summarized_turns": len(turns),
         "kept_turns": len(kept_history),
         "tokens_before": tokens_before,
-        "tokens_after": compaction.context_tokens(kept_history, user_message, summary),
+        # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
+        "tokens_after": compaction.context_tokens(
+            compaction.clear_tool_results(kept_history, user_message, summary, window), user_message, summary
+        ),
         "input_tokens": sum(pair[0] for pair in breakdown.values()) if breakdown else None,
         "output_tokens": sum(pair[1] for pair in breakdown.values()) if breakdown else None,
         "cents": cost(lm),
@@ -2932,7 +2937,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         instructions=None,
                         window=window,
                         tokens_before=tokens,
-                        kept_history=history[cut:],
+                        kept_history=full_history[cut:],
                         user_message=req.user_message,
                         reason="threshold",
                         result=result,
@@ -3156,7 +3161,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     previous_summary=req.compaction_summary,
                     instructions=req.instructions,
                     window=window,
-                    tokens_before=compaction.context_tokens(history, "", req.compaction_summary),
+                    tokens_before=compaction.context_tokens(
+                        compaction.clear_tool_results(history, "", req.compaction_summary, window),
+                        "",
+                        req.compaction_summary,
+                    ),
                     kept_history=history[cut:],
                     user_message="",
                     reason="manual",

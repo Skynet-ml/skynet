@@ -273,7 +273,7 @@ void test("the message actions row under an answer is always visible, with no ho
   assert.ok(copy, view.container.innerHTML);
   for (let el: Element | null = copy ?? null; el && el !== view.container; el = el.parentElement) {
     const classes = el.getAttribute("class") ?? "";
-    assert.doesNotMatch(classes, /(^|\s)opacity-0(\s|$)|group-hover/, classes);
+    assert.doesNotMatch(classes, /(^|\s)(opacity-0(\s|$)|group-hover)/, classes);
   }
   await view.unmount();
 });

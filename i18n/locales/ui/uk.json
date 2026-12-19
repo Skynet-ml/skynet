@@ -2799,8 +2799,6 @@
   "settings.tab.privacy": "Конфіденційність і дані",
   "settings.tab.notifications": "Сповіщення",
   "settings.tab.providers": "Провайдери",
-  "settings.providers.tab.byok": "BYOK",
-  "settings.providers.tab.cli": "CLI",
   "settings.tab.usage": "Використання",
   "settings.tab.wizard": "Оптимізація",
   "settings.optimization.title": "Типові значення для нових запусків",
