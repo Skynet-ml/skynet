@@ -130,6 +130,7 @@ async function mount(
   effort: string | null = null,
   models: CatalogModel[] | null = LISTED,
   allModels?: CatalogModel[],
+  onAddProvider?: () => void,
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
@@ -165,6 +166,7 @@ async function mount(
           }}
           models={models ?? undefined}
           allModels={allModels}
+          onAddProvider={onAddProvider}
         />
       </TooltipProvider>
     );
@@ -548,6 +550,22 @@ void test("an engine without supported models cannot open an empty slider", asyn
     assert.equal(m.trigger.disabled, true);
     assert.deepEqual(m.calls.model, [null]);
     assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a menu without models still opens its list to add a provider", async () => {
+  let added = 0;
+  const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }], undefined, () => added++);
+  try {
+    assert.equal(m.trigger.disabled, false);
+    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
+      row.textContent?.includes("Add provider"),
+    );
+    assert.ok(item !== undefined && item.closest("[inert]") === null);
+    await click(item);
+    assert.equal(added, 1);
   } finally {
     await m.unmount();
   }

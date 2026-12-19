@@ -112,7 +112,7 @@ def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         Whether it shows; a built-in CLI still needs its binary to list rows.
     """
     if isinstance(provider, acp_registry.RegistryProviderFactory):
-        return provider_choices.shows(choice, registry_agent=True, installed=provider.installed())
+        return provider_choices.shows(choice, registry_agent=True, installed=provider.installed_any_version())
     return provider_choices.shows(choice, registry_agent=False, installed=True)
 
 
@@ -194,7 +194,7 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         "kind": "acp" if registry_agent else "cli",
         "binary": None if registry_agent else provider.binary,
         "installed": installed,
-        "enabled": provider_choices.shows(choice, registry_agent=registry_agent, installed=installed),
+        "enabled": _shows(provider, choice),
         "added": choice is not None,
         "login_command": provider_choices.LOGIN_COMMANDS.get(provider.provider_id),
         "install_url": (agent or {}).get("website") or provider_choices.INSTALL_URLS.get(provider.provider_id),
@@ -221,11 +221,9 @@ async def provider_list() -> list[dict[str, Any]]:
         entries = []
         for provider in PROVIDERS.values():
             choice = choices.get(provider.provider_id)
-            # A registry agent the user never added (and Skynet never installed) waits in the search.
-            if (
-                isinstance(provider, acp_registry.RegistryProviderFactory)
-                and choice is None
-                and not provider.installed()
+            # A registry agent the user removed, or never added nor installed, waits in the search.
+            if isinstance(provider, acp_registry.RegistryProviderFactory) and (
+                choice.removed if choice else not provider.installed_any_version()
             ):
                 continue
             entries.append(_entry(provider, choice))
@@ -286,7 +284,9 @@ def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None
 
 
 def remove_provider(provider_id: str) -> None:
-    """Forget the user's choice for one provider, so it goes back to its default.
+    """Remove one provider: a built-in CLI goes back to its default, a registry agent goes away.
+
+    A registry agent keeps a removed mark, because an installed one shows without a choice.
 
     Args:
         provider_id: The provider.
@@ -297,4 +297,7 @@ def remove_provider(provider_id: str) -> None:
     path = _choices_path()
     if path is None:
         raise KeyError(provider_id)
-    provider_choices.remove_choice(path, provider_id)
+    if isinstance(PROVIDERS.get(provider_id), acp_registry.RegistryProviderFactory):
+        provider_choices.save_choice(path, provider_id, provider_choices.ProviderChoice(enabled=False, removed=True))
+    else:
+        provider_choices.remove_choice(path, provider_id)

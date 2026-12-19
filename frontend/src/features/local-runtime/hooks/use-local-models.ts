@@ -23,14 +23,20 @@ import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
+// Loads can overlap: an older answer must not replace a newer one.
+let hostCliLoads = 0;
+let hostCliRowsLoad = 0;
 
 /** Load the signed-in host CLI's models; empty when it is missing or signed out. */
 async function loadHostCliModels(): Promise<CatalogModel[]> {
+  const load = ++hostCliLoads;
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/host-cli/models`, {
     method: "GET",
   });
   if (!res.ok) throw new Error(`host CLI models: ${res.status}`);
   const body = (await res.json()) as { models: HostCliModel[] };
+  if (hostCliRows && load < hostCliRowsLoad) return hostCliRows;
+  hostCliRowsLoad = load;
   hostCliRows = hostCliCatalog(body.models);
   hostCliCaps = hostCliCapabilityMap(body.models);
   return hostCliRows;

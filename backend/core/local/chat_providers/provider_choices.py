@@ -12,12 +12,16 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import dataclass
+import threading
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 CHOICES_FILE = "providers.json"
 LABEL_MAX_LENGTH = 64
+
+# The routes save on worker threads, so two saves can overlap; each one rewrites the whole file.
+_write_lock = threading.Lock()
 
 # T3 offers a terminal sign-in only for Claude Code and Codex (resolveOnboardingProviderLoginCommand).
 LOGIN_COMMANDS = {"claude-code": "claude auth login", "codex-cli": "codex login"}
@@ -41,10 +45,13 @@ class ProviderChoice:
     Attributes:
         enabled: Whether the composer shows the provider.
         label: The user's name for it, or ``None`` for the provider's own name.
+        removed: Whether the user removed a registry agent. The mark keeps an installed agent
+            out of the composer, which would list it again without a choice.
     """
 
     enabled: bool = True
     label: str | None = None
+    removed: bool = False
 
 
 def choices_path(state_dir: str) -> Path:
@@ -85,6 +92,7 @@ def load(path: Path | None) -> dict[str, ProviderChoice]:
         found[str(provider_id)] = ProviderChoice(
             enabled=entry.get("enabled") is not False,
             label=label if isinstance(label, str) and label.strip() else None,
+            removed=entry.get("removed") is True,
         )
     return found
 
@@ -97,7 +105,7 @@ def _save(path: Path, choices: dict[str, ProviderChoice]) -> None:
         choices: The choices by provider id.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    body = {"providers": {key: {"enabled": c.enabled, "label": c.label} for key, c in choices.items()}}
+    body = {"providers": {key: asdict(choice) for key, choice in choices.items()}}
     handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     tmp = Path(name)
     try:
@@ -137,9 +145,10 @@ def save_choice(path: Path, provider_id: str, choice: ProviderChoice) -> dict[st
     Returns:
         All the choices after the write.
     """
-    choices = load(path)
-    choices[provider_id] = choice
-    _save(path, choices)
+    with _write_lock:
+        choices = load(path)
+        choices[provider_id] = choice
+        _save(path, choices)
     return choices
 
 
@@ -153,9 +162,10 @@ def remove_choice(path: Path, provider_id: str) -> dict[str, ProviderChoice]:
     Returns:
         All the choices after the write.
     """
-    choices = load(path)
-    if choices.pop(provider_id, None) is not None:
-        _save(path, choices)
+    with _write_lock:
+        choices = load(path)
+        if choices.pop(provider_id, None) is not None:
+            _save(path, choices)
     return choices
 
 
@@ -169,7 +179,7 @@ def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: boo
     Args:
         choice: The saved choice, or ``None``.
         registry_agent: Whether the provider is an ACP registry agent.
-        installed: Whether a registry agent is installed in Skynet's catalog.
+        installed: Whether Skynet installed a registry agent, in any version.
 
     Returns:
         Whether the provider shows.

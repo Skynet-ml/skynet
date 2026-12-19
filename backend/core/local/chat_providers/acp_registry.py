@@ -654,6 +654,23 @@ class Catalog:
             return segments is not None and root.joinpath(*segments).is_file()
         return self._installed_package(agent, distribution["kind"], distribution["package"]) is not None
 
+    def installed_any_version(self, agent: dict[str, Any]) -> bool:
+        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+
+        A failed package install leaves its folder without a command, so that does not count.
+
+        Args:
+            agent: The agent.
+
+        Returns:
+            Whether any version's install has files.
+        """
+        for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
+            files = root / "bin" if root.name in ("npm", "python") else root
+            if files.is_dir() and any(files.iterdir()):
+                return True
+        return False
+
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
 
@@ -1351,6 +1368,15 @@ class RegistryProviderFactory:
         """
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.installed(agent)
+
+    def installed_any_version(self) -> bool:
+        """Return whether Skynet installed this agent before, in any version.
+
+        Returns:
+            Whether the agent is in the index and has an install.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return agent is not None and self._catalog.installed_any_version(agent)
 
     def agent(self) -> dict[str, Any] | None:
         """Return the agent's registry entry.

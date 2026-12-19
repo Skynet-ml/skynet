@@ -275,19 +275,23 @@ export function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
+  // With no models, the list still opens when it can offer "Add provider".
+  const noModels = available.length === 0;
+  const blocked = disabled || (noModels && !onAddProvider);
+
   React.useImperativeHandle(
     openRef,
     () => ({
       open: (view) => {
-        if (disabled || available.length === 0) return;
+        if (blocked) return;
         setSearch("");
         setTab("suggested");
         setSlide(null);
-        setModelsOpen(view === "models");
+        setModelsOpen(view === "models" || noModels);
         setOpen(true);
       },
     }),
-    [disabled, available.length],
+    [blocked, noModels],
   );
 
   const pick = (model: string | null) => {
@@ -562,7 +566,7 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(false);
+          setModelsOpen(noModels);
           setSearch("");
           setTab("suggested");
           setSlide(null);
@@ -572,7 +576,7 @@ export function ComposerModelMenu({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          disabled={disabled || available.length === 0}
+          disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
             "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",

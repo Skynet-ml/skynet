@@ -258,7 +258,8 @@ export function AddProviderWizard({
               <RegistrySearch
                 selectedId={selected?.id ?? null}
                 onAdd={(agent) => {
-                  choose(agentProvider(agent));
+                  // A listed agent's own row keeps the label the user saved.
+                  choose(providers.find((p) => p.id === agent.id) ?? agentProvider(agent));
                   setStep(IDENTITY_STEP);
                 }}
               />
@@ -505,7 +506,6 @@ export function AddProviderDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
-  const { providers, error, reload, save } = useHostCliProviders();
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[min(36rem,92vw)]">
@@ -513,20 +513,21 @@ export function AddProviderDialog({
           <DialogTitle>{msg("local_providers.wizard.title")}</DialogTitle>
           <DialogDescription>{msg("local_providers.wizard.description")}</DialogDescription>
         </DialogHeader>
-        {open && (
-          <ProviderBody providers={providers} error={error} reload={reload}>
-            {(rows) => (
-              <AddProviderWizard
-                providers={rows}
-                save={save}
-                onDone={() => onOpenChange(false)}
-                onCancel={() => onOpenChange(false)}
-              />
-            )}
-          </ProviderBody>
-        )}
+        {open && <AddProviderBody onClose={() => onOpenChange(false)} />}
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** The dialog's content; it mounts on each open, so each open loads a fresh list. */
+function AddProviderBody({ onClose }: { onClose: () => void }) {
+  const { providers, error, reload, save } = useHostCliProviders();
+  return (
+    <ProviderBody providers={providers} error={error} reload={reload}>
+      {(rows) => (
+        <AddProviderWizard providers={rows} save={save} onDone={onClose} onCancel={onClose} />
+      )}
+    </ProviderBody>
   );
 }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +89,14 @@ class _FakeAgent(acp_registry.RegistryProviderFactory):
         """
         return self._installed
 
+    def installed_any_version(self) -> bool:
+        """Return the fixed install state.
+
+        Returns:
+            Whether Skynet installed it.
+        """
+        return self._installed
+
     def agent(self) -> dict[str, Any] | None:
         """Return a registry entry.
 
@@ -162,6 +171,40 @@ def test_load_and_save_round_trip(tmp_path: Path) -> None:
     assert provider_choices.load(None) == {}
 
 
+def test_overlapping_saves_keep_every_choice(tmp_path: Path) -> None:
+    """Saves on parallel worker threads do not drop each other's choice.
+
+    Args:
+        tmp_path: The test folder.
+    """
+    path = provider_choices.choices_path(str(tmp_path))
+    ids = [f"acp:agent-{n}" for n in range(40)]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lambda provider_id: provider_choices.save_choice(path, provider_id, ProviderChoice()), ids))
+    assert sorted(provider_choices.load(path)) == sorted(ids)
+
+
+def test_installed_any_version(tmp_path: Path) -> None:
+    """An older install still counts; a failed package install does not.
+
+    Args:
+        tmp_path: The test folder.
+    """
+    catalog = acp_registry.Catalog(tmp_path)
+    agent = {"id": "goose", "version": "2.0.0"}
+    assert not catalog.installed_any_version(agent)
+    (catalog.tools_dir / "goose" / "1.0.0" / "npm" / "lib").mkdir(parents=True)
+    assert not catalog.installed_any_version(agent)
+    command = catalog.tools_dir / "goose" / "1.0.0" / "npm" / "bin" / "goose"
+    command.parent.mkdir()
+    command.touch()
+    assert catalog.installed_any_version(agent)
+    binary = catalog.tools_dir / "devin" / "1.0.0" / "darwin-aarch64" / "devin"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    assert catalog.installed_any_version({"id": "devin", "version": "2.0.0"})
+
+
 def test_clean_label() -> None:
     """Labels are trimmed, blank means none, and a long one is refused."""
     assert provider_choices.clean_label("  Work ") == "Work"
@@ -214,6 +257,25 @@ async def test_provider_list_and_registry_search(state: Path) -> None:
     assert "acp:goose" in {entry["id"] for entry in await registry.provider_list()}
     registry.remove_provider("acp:goose")
     assert "acp:goose" not in {entry["id"] for entry in await registry.provider_list()}
+
+
+@pytest.mark.parametrize("enabled", [None, True, False])
+async def test_removed_agent_stays_away_while_installed(state: Path, enabled: bool | None) -> None:
+    """Remove hides an installed agent until the user adds it again.
+
+    Args:
+        state: The choices file.
+        enabled: The choice before the remove, or ``None`` for no choice.
+    """
+    if enabled is not None:
+        registry.save_provider("acp:devin", enabled=enabled, label=None)
+    registry.remove_provider("acp:devin")
+    assert "acp:devin" not in {entry["id"] for entry in await registry.provider_list()}
+    assert "acp:devin" not in {row["provider"] for row in await registry.host_cli_models()}
+    assert [(row["id"], row["added"]) for row in await registry.registry_agents("devin")] == [("acp:devin", False)]
+    registry.save_provider("acp:devin", enabled=True, label=None)
+    assert "acp:devin" in {entry["id"] for entry in await registry.provider_list()}
+    assert "acp:devin" in {row["provider"] for row in await registry.host_cli_models()}
 
 
 def test_save_refuses_unknown_provider(state: Path) -> None:
