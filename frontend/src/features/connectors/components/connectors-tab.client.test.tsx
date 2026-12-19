@@ -119,6 +119,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   // mcp-connections-list.client.test.tsx covers the list itself.
   else if (path === "/mcp/connections") answer.resolve({ connections });
   else if (path === "/mcp/connections/directory") answer.resolve({ presets: [] });
+  else if (path === "/local/mcp/servers") answer.resolve({ servers: [] });
   else throw new Error(`unexpected request ${init?.method ?? "GET"} ${path}`);
   return answer.promise;
 }) as typeof fetch;
@@ -238,4 +239,44 @@ void test("the import menu lists linked providers from the link status, and alwa
   assert.ok(
     !importProviders([{ ...GITHUB_ROW, status: "needs_auth" }], byProvider([linked])).has("github"),
   );
+});
+
+void test("the Mac app shows Local and Remote tabs; a deep link opens Remote", async () => {
+  const env = dom.window as unknown as { __APP_ENV__?: unknown };
+  env.__APP_ENV__ = { apiUrl: "https://api.example.test", localMode: true };
+  const selected = (container: HTMLElement) =>
+    container.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? "";
+  try {
+    for (const deepLink of [false, true]) {
+      gets.length = 0;
+      let settings: ReturnType<typeof useSettingsModal> | null = null;
+      function Probe() {
+        settings = useSettingsModal();
+        return null;
+      }
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      const tree = (showTab: boolean) => (
+        <SettingsModalProvider>
+          <Probe />
+          <TooltipProvider>{showTab && <ConnectorsTab />}</TooltipProvider>
+        </SettingsModalProvider>
+      );
+      try {
+        await React.act(async () => root.render(tree(false)));
+        if (deepLink) await React.act(async () => settings!.openTo("connectors", "github"));
+        await React.act(async () => root.render(tree(true)));
+        const tabs = [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
+        assert.deepEqual(tabs, ["Local servers", "Remote servers"]);
+        assert.equal(selected(container), deepLink ? "Remote servers" : "Local servers");
+        assert.ok(container.querySelector('[data-setup="connectors"]'), "the tour marker shows");
+      } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+      }
+    }
+  } finally {
+    delete env.__APP_ENV__;
+  }
 });

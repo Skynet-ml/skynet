@@ -1978,7 +1978,7 @@ def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
 def test_repository_issues_on_the_mac_reads_github_with_the_detected_sign_in(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no saved method, the Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
+    """The Mac check reads GitHub with the sign-in a run finds, not anonymously (SKY-1272).
 
     Args:
         tmp_path: An empty local state folder, so no method is saved.

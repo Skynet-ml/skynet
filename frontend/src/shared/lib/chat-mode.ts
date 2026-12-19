@@ -9,7 +9,7 @@ import { msg } from "@/shared/lib/messages";
 /** Permission mode — how much the agent must ask before acting (T3 Code's runtime modes). */
 export type ChatMode = "supervised" | "auto_accept_edits" | "auto" | "full_access";
 
-/** The modes from strict to free, in the order the menu lists them. */
+/** The modes from strict to free, in the order the permissions button steps through them. */
 export const CHAT_MODES: readonly ChatMode[] = ["supervised", "auto_accept_edits", "auto", "full_access"];
 
 const DEFAULT_CHAT_MODE: ChatMode = "supervised";

@@ -51,7 +51,7 @@ Destructive actions include:
 
 ## Permission modes
 
-The permission mode sets which actions need your approval. Click the permissions icon in the composer and choose a mode from the **Permissions** menu.
+The permission mode sets which actions need your approval. Click the permissions button in the composer to move to the next mode. Point to the button to see all four modes.
 
 | Mode                  | Description                                                 |
 | --------------------- | ----------------------------------------------------------- |

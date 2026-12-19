@@ -47,9 +47,6 @@ import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mod
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import {
   gitPickerPath,
-  rememberGitMethod,
-  savedGitMethod,
-  type GitMethod,
   // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
 } from "./local-git-picker.ts";
 
@@ -2220,7 +2217,7 @@ export interface GithubRepository {
 export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
   return request<{ repositories: GithubRepository[] }>(
-    `${await pickerPath("repos", host)}?${params}`,
+    `${pickerPath("repos", host)}?${params}`,
   );
 }
 
@@ -2256,37 +2253,13 @@ export function createGithubRepository(
 export async function listGithubBranches(repo: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ repo });
   return request<{ default_branch: string | null; branches: string[] }>(
-    `${await pickerPath("branches", host)}?${params}`,
+    `${pickerPath("branches", host)}?${params}`,
   );
 }
 
-/** Which git logins work on this Mac, and the one the pickers use (SKY-1249). Local-only route. */
-export interface LocalGitAccess {
-  methods: Record<GitMethod, boolean>;
-  selected: GitMethod | null;
-}
-
-/** Read this Mac's git access methods and the saved one. */
-export function getLocalGitAccess() {
-  return request<LocalGitAccess>("/local/git-access");
-}
-
-/** Save the git method the Mac app's pickers use; null goes back to the GitHub connector. */
-export async function saveLocalGitMethod(method: GitMethod | null) {
-  const saved = await request<{ selected: GitMethod | null }>("/local/git-access", {
-    method: "PUT",
-    body: JSON.stringify({ method }),
-  });
-  rememberGitMethod(saved.selected);
-  return saved;
-}
-
-/** The picker list path; only the Mac app reads its saved git method. */
-async function pickerPath(list: "repos" | "branches", host: RepoHost) {
-  const method = isLocalMode()
-    ? await savedGitMethod(async () => (await getLocalGitAccess()).selected)
-    : null;
-  return gitPickerPath(list, host, method);
+/** The picker list path; only the Mac app lists GitHub with its own git. */
+function pickerPath(list: "repos" | "branches", host: RepoHost) {
+  return gitPickerPath(list, host, isLocalMode());
 }
 
 /** One recent commit of a repository branch, for the commit picker. */

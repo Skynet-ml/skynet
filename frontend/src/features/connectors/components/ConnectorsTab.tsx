@@ -24,7 +24,6 @@ import { useSettingsModal } from "@/features/settings";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { LocalMcpServers } from "./LocalMcpServers";
 import { McpConnectionsList, announceWebFinish } from "./McpConnectionsList";
-import { LocalGitAccess } from "./LocalGitAccess";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -110,7 +109,6 @@ export function ConnectorsTab() {
     return (
       <div data-setup="connectors" className="space-y-4">
         {finishing ? <LoadingState /> : <McpConnectionsList focusProvider={focusProvider} />}
-        <LocalGitAccess />
       </div>
     );
   }
@@ -127,7 +125,6 @@ export function ConnectorsTab() {
           )
         }
       />
-      <LocalGitAccess />
     </div>
   );
 }
