@@ -17,7 +17,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import { ActivityGroup } from "./activity-steps";
-import { CLOSE_S, Reveal } from "./reveal";
+import { CLOSE_S, OPEN_S, Reveal } from "./reveal";
 import { RevealText } from "./reveal-text";
 import { formatSpan, lastLine, ThinkingSection } from "./thinking-section";
 import { deniedCount } from "./denied-count";
@@ -213,9 +213,16 @@ export function TurnActivity({
     steps.length > 0 ||
     earlier.length > 0 ||
     (!isLive && thinkingRows.length > 0);
-  const toolRunning = useSettled(steps.some(({ call }) => call.status === "running"));
+  const running = steps.some(({ call }) => call.status === "running");
+  const settled = useSettled(running);
+  // The settle wait keeps a line that shows from blinking out for a fast
+  // tool. A line that does not show (the live row just ended into the tool)
+  // stays off at once; else it would flash in for the wait.
+  const [lineShown, setLineShown] = React.useState(false);
+  const toolRunning = running && (settled || !lineShown);
   // The live row shows the reasoning, so the line steps aside for it.
   const showThinking = streaming && !answering && !toolRunning && !liveRow;
+  if (showThinking !== lineShown) setLineShown(showThinking);
   // Codex folds the history once the final answer starts; a click overrides.
   const [openChoice, setOpenChoice] = React.useState<boolean | null>(null);
   const foldable = !isLive || answering;
@@ -238,7 +245,9 @@ export function TurnActivity({
     const opened =
       openedGroups.has(groupKey) ||
       inner.some((t) => choiceFor(rowKeys(t.segment, turn, joined)) === true);
-    if (opened && !openedGroups.has(groupKey)) setOpenedGroups(new Set(openedGroups).add(groupKey));
+    // The updater form: two groups can open in one render.
+    if (opened && !openedGroups.has(groupKey))
+      setOpenedGroups((prev) => (prev.has(groupKey) ? prev : new Set(prev).add(groupKey)));
     return (
       <ActivityGroup
         key={`steps-${group[0]?.call.id}`}
@@ -538,9 +547,10 @@ function exploredTitle(kinds: readonly ActivityKind[]): string {
   });
 }
 
-// Reveal's disclosure close (its OPEN_S): how long a finished row takes to
-// fold shut before it joins the row or group around it.
-const ROW_CLOSE_MS = 300;
+// How long a finished row takes to fold shut before it joins the row or group
+// around it. Under a header, the row's own disclosure closes it in OPEN_S;
+// headerless, the history fold closes it in CLOSE_S. Wait for the longer one.
+const ROW_CLOSE_MS = Math.max(OPEN_S, CLOSE_S) * 1000;
 
 // Most wizard tools answer in tens of ms; swapping the "Thinking" line out
 // for each of them made it blink and the turn jump.

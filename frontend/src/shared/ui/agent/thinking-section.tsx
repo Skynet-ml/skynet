@@ -10,7 +10,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { thoughtSeconds } from "@/shared/lib/thinking-segments";
 
 import type { MessageMarkdown as MessageMarkdownComponent } from "./message-markdown";
-import { Reveal } from "./reveal";
+import { DISCLOSURE, Reveal } from "./reveal";
 import { ThinkingDots } from "./thinking-dots";
 import type { AgentThinking } from "./types";
 
@@ -29,9 +29,6 @@ const STICKY_BOTTOM_SLACK_PX = 48;
 // The live line shows at most this many of the newest characters. A long
 // paragraph streams with no line break; the tail keeps new tokens in view.
 const LIVE_TAIL_CHARS = 160;
-
-// Reveal's disclosure timing, so a height change reads as the same motion.
-const GROW = { duration: 0.3, ease: [0.19, 1, 0.22, 1] as const };
 
 interface ThinkingSectionProps {
   thinking: AgentThinking;
@@ -71,6 +68,8 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   // direction when the tail starts inside a word in another script.
   const liveRtl = rtlText(line);
   const open = choice ?? Boolean(live);
+  // A live row with no line to show stays shut, also when the reader opened it.
+  const expanded = open && (isThinking ? Boolean(live) : Boolean(reasoning));
 
   React.useEffect(() => {
     if (Markdown || !hasReasoning) return;
@@ -120,7 +119,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
           onOpenChange?.(!open);
         }}
         disabled={!reasoning}
-        aria-expanded={open}
+        aria-expanded={expanded}
         className={cn(
           "group relative flex w-full items-start gap-2 text-start text-[0.8125rem] leading-5 text-muted-foreground transition-colors enabled:cursor-pointer enabled:hover:text-foreground",
           // In a turn it is one of the activity rows, which sit 4px apart as in Codex.
@@ -152,7 +151,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
           <CaretRight
             className={cn(
               "mt-1 size-3 shrink-0 transition-[transform,opacity] duration-300",
-              open
+              expanded
                 ? "rotate-90"
                 : "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
             )}
@@ -160,7 +159,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
           />
         )}
       </button>
-      <Reveal open={open && (isThinking ? Boolean(live) : Boolean(reasoning))}>
+      <Reveal open={expanded}>
         <Grow>
           {isThinking ? (
             // One line, never the whole text: the reasoning is still moving.
@@ -227,25 +226,13 @@ function Grow({ children }: { children: React.ReactNode }) {
     <motion.div
       initial={false}
       animate={{ height }}
-      transition={growTransition(reduce)}
+      // Reveal's disclosure timing, so a height change reads as the same motion.
+      transition={reduce ? { duration: 0 } : DISCLOSURE}
       className="overflow-hidden"
     >
       <div ref={inner}>{children}</div>
     </motion.div>
   );
-}
-
-/**
- * The height motion for Grow.
- *
- * Args:
- *   reduce: Whether the reader asks for reduced motion.
- *
- * Returns:
- *   No motion when reduced; otherwise Reveal's timing.
- */
-export function growTransition(reduce: boolean | null) {
-  return reduce ? { duration: 0 } : GROW;
 }
 
 // The right-to-left blocks: Hebrew through Arabic Extended-A (Arabic,

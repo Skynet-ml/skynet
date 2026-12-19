@@ -43,7 +43,9 @@ const { createRoot } = await import("react-dom/client");
 const { MotionGlobalConfig, initPrefersReducedMotion, prefersReducedMotion } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
 const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
-const { growTransition, ThinkingSection, lastLine, liveLine, liveTail, rtlText } = await import("./thinking-section");
+const { ThinkingSection, lastLine, liveLine, liveTail, rtlText } = await import(
+  "./thinking-section"
+);
 
 function call(id: string, status: Call["status"] = "done"): Call {
   return { id, tool: id, reason: "", status, startedAt: 1_000, endedAt: 2_000 };
@@ -1154,11 +1156,6 @@ void it("cuts a long live line between characters, never inside a surrogate pair
   assert.ok(tail.endsWith("😀a"), tail);
 });
 
-void it("keeps the height motion off under reduced motion", () => {
-  assert.deepEqual(growTransition(true), { duration: 0 });
-  assert.ok(growTransition(false).duration > 0, "Reveal's timing otherwise");
-});
-
 void it("shows the thinking line, not a blank open row, while the reasoning has no text line", async () => {
   const { host, render, unmount } = liveTurn();
   try {
@@ -1502,6 +1499,93 @@ void it("hides a headerless turn's root unless a row button is in it", async () 
   }
 });
 
+/**
+ * Polls `done` until it is true or `ms` ends.
+ *
+ * Returns:
+ *   Whether `done` came true in time.
+ */
+async function waitFor(done: () => boolean, ms: number): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (!done()) {
+    if (Date.now() > end) return false;
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 25)));
+  }
+  return true;
+}
+
+// The live row hands over to the tool it ends into. The thinking line waits
+// out a fast tool before it steps aside, so it must not come back for that wait.
+void it("shows no thinking line when the live row ends into a running tool", async () => {
+  const { host, render, unmount } = liveTurn();
+  const lines = () => host.querySelectorAll('[aria-live="polite"]');
+  try {
+    await render({ thinking: [live("Check it.")] });
+    assert.equal(lines().length, 0, host.innerHTML);
+    const edit = { call: call("edit-a", "running"), isRetry: false, index: 0 };
+    await render({ thinking: [segment("Check it.", 0, { streaming: true })], steps: [edit] });
+    assert.equal(lines().length, 0, `no line right after the row ends: ${host.innerHTML}`);
+    await settle();
+    await settle();
+    assert.equal(lines().length, 0, `no line after the settle: ${host.innerHTML}`);
+  } finally {
+    await unmount();
+  }
+});
+
+void it("keeps a showing thinking line through a fast tool, and gives way to a slow one", async () => {
+  const { host, render, unmount } = liveTurn();
+  const lines = () => host.querySelectorAll('[aria-live="polite"]');
+  try {
+    await render({ thinking: [] });
+    assert.equal(lines().length, 1, host.innerHTML);
+    await render({
+      thinking: [],
+      steps: [{ call: call("edit-a", "running"), isRetry: false, index: 0 }],
+    });
+    assert.equal(lines().length, 1, `the line waits out a fast tool: ${host.innerHTML}`);
+    await settle();
+    assert.equal(lines().length, 0, `a slow tool takes the line's place: ${host.innerHTML}`);
+  } finally {
+    await unmount();
+  }
+});
+
+void it("reads a live row as closed when its text empties under the reader's open choice", async () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const show = (reasoning: string) =>
+    act(async () => {
+      root.render(
+        <ThinkingSection
+          compact
+          open
+          onOpenChange={() => {}}
+          thinking={{ reasoning, startedAt: 1_500, endedAt: null, streaming: true }}
+        />,
+      );
+    });
+  try {
+    await show("One.");
+    assert.equal(
+      host.querySelector("button")?.getAttribute("aria-expanded"),
+      "true",
+      host.innerHTML,
+    );
+    await show("");
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+    assert.equal(
+      host.querySelector("button")?.getAttribute("aria-expanded"),
+      "false",
+      "the closed panel reads as closed",
+    );
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 // The other tests skip motion, so a panel shuts at once. Here the motion runs,
 // so the closed panel must stay in the DOM for its exit before it unmounts.
 void it("runs the Reveal exit when the live row closes by itself", async () => {
@@ -1517,9 +1601,9 @@ void it("runs the Reveal exit when the live row closes by itself", async () => {
     await render({ thinking: [segment("Check it.", 0, { streaming: true })], steps: [edit] });
     assert.equal(thoughtRows(host)[0]?.getAttribute("aria-expanded"), "false", host.innerHTML);
     assert.ok(host.querySelector("[data-live-reasoning]"), "the line stays while the exit runs");
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 700)));
-    // assert.ok, not assert.equal: a failed equal on DOM nodes builds a diff that never ends.
-    assert.ok(host.querySelector("[data-live-reasoning]") === null, "the exit ends and the panel unmounts");
+    // Motion runs on real frames, which a loaded machine can slow down.
+    const gone = await waitFor(() => host.querySelector("[data-live-reasoning]") === null, 5_000);
+    assert.ok(gone, "the exit ends and the panel unmounts");
   } finally {
     MotionGlobalConfig.skipAnimations = true;
     prefersReducedMotion.current = reduced;
