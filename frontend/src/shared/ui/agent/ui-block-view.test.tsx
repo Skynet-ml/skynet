@@ -79,7 +79,7 @@ void describe("UiBlock layout", () => {
 
   void it("keeps the natural size of a box that holds a control", () => {
     const html = render(
-      '<col height="64px" width="300px" flex={1} scrollable><card maxHeight="200px"><button>Go</button></card></col><card height="300px">text</card>',
+      '<col height="64px" width="300px" flex={1} scrollable><card maxHeight="200px"><button copy>Go</button></card></col><card height="300px">text</card>',
     );
     assert.doesNotMatch(html, /overflow-auto|flex:|width:300px|max-height/);
     assert.match(html, /height:min\(300px, 80vh\)/);
@@ -105,7 +105,7 @@ void describe("UiBlock layout", () => {
 
   void it("keeps content beside a control that only a child element shows", () => {
     const html = render(
-      '<card><row><stat label="Score" value={0.82}/></row><button>Compare</button></card>',
+      '<card><row><stat label="Score" value={0.82}/></row><button copy>Compare</button></card>',
     );
     assert.match(html, /Score/);
     const form = render(
@@ -137,7 +137,7 @@ void describe("UiBlock layout", () => {
       renderMath: (tex: string) => <i>{tex}</i>,
     };
     const inZone = render(
-      "<row><button>Go</button><markdown>**m**</markdown><math>x</math></row>",
+      "<row><button copy>Go</button><markdown>**m**</markdown><math>x</math></row>",
       {
         host,
       },
@@ -170,7 +170,11 @@ void describe("UiBlock layout", () => {
   });
 
   void it("draws a link with a control or a block inside as plain text", () => {
-    for (const inner of ["<button>Go</button>", '<input label="a"/>', "<markdown>x</markdown>"])
+    for (const inner of [
+      "<button copy>Go</button>",
+      '<input label="a"/>',
+      "<markdown>x</markdown>",
+    ])
       assert.doesNotMatch(render(`<link href="https://example.com">${inner}</link>`), /<a /, inner);
     assert.match(render('<link href="https://example.com"><bold>x</bold></link>'), /<a /);
   });
@@ -238,7 +242,7 @@ void describe("UiBlock text", () => {
 
   void it("draws a known color only", () => {
     assert.doesNotMatch(render('<badge color="constructor">x</badge>'), /function|undefined/);
-    assert.match(render('<button variant="toString">x</button>'), /border/);
+    assert.match(render('<button copy variant="toString">x</button>'), /border/);
   });
 
   void it("keeps a nested link as text", () => {
@@ -410,9 +414,17 @@ void describe("UiBlock controls", () => {
   });
 
   void it("keeps send buttons off while the block streams or the chat is busy", () => {
-    assert.match(render("<button>Go</button>", { open: true }), /disabled=""/);
-    assert.match(render("<button>Go</button>", { busy: true }), /disabled=""/);
-    assert.doesNotMatch(render("<button>Go</button>"), /disabled=""/);
+    const form = "<form><button>Go</button></form>";
+    assert.match(render(form, { open: true }), /disabled=""/);
+    assert.match(render(form, { busy: true }), /disabled=""/);
+    assert.doesNotMatch(render(form), /disabled=""/);
+  });
+
+  void it("draws no button outside a form but a copy button, so no button suggests a message", () => {
+    const html = render('<row><button>Compare the top two</button><button label="Next"/></row>');
+    assert.doesNotMatch(html, /<button|Compare|Next/);
+    assert.match(render("<button copy>abc</button>"), /<button[^>]*>abc<\/button>/);
+    assert.match(render("<form><button>Send</button></form>"), /<button[^>]*>Send<\/button>/);
   });
 
   void it("keeps a form's buttons off until the form closes", () => {
@@ -426,8 +438,9 @@ void describe("UiBlock controls", () => {
 
   void it("draws no event handler or html from the source", () => {
     const html = render(
-      '<button onClick="alert(1)" dangerouslySetInnerHTML={{__html: "<img>"}}>Go</button>',
+      '<form><button onClick="alert(1)" dangerouslySetInnerHTML={{__html: "<img>"}}>Go</button></form>',
     );
+    assert.match(html, />Go<\/button>/);
     assert.doesNotMatch(html, /onclick|alert|<img/i);
   });
 });
@@ -500,14 +513,14 @@ void describe("UiBlock SPEC props", () => {
   });
 
   void it("styles a button by size, block, pill and color, and keeps a loading one off", () => {
-    const html = render('<button size="lg" block pill color="danger">Delete</button>');
+    const html = render('<button copy size="lg" block pill color="danger">Delete</button>');
     assert.match(html, /data-variant="destructive"/);
     assert.match(html, /data-size="lg"/);
     assert.match(html, /w-full/);
     assert.match(html, /rounded-full/);
-    assert.match(render("<button loading>Go</button>"), /disabled=""/);
-    assert.match(render("<button disabled>Go</button>"), /disabled=""/);
-    assert.doesNotMatch(render("<button>Go</button>"), /disabled=""/);
+    assert.match(render("<form><button loading>Go</button></form>"), /disabled=""/);
+    assert.match(render("<form><button disabled>Go</button></form>"), /disabled=""/);
+    assert.doesNotMatch(render("<form><button>Go</button></form>"), /disabled=""/);
   });
 
   void it("starts fields from value, reads inputType and defaultChecked, and turns fields off", () => {

@@ -263,7 +263,7 @@ void test("shows a mermaid fence that is still streaming as code", async () => {
   await unmount();
 });
 
-void test("a ui block's buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
+void test("a ui block's form and copy buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
   const sent: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -280,11 +280,13 @@ void test("a ui block's buttons send or copy only their label, and its nodes sta
   await draw(head, true);
   const stat = container.querySelector(".tabular-nums");
   assert.ok(stat, container.innerHTML);
-  // A hidden payload that differs from the label is dropped.
+  // A hidden payload that differs from the label is dropped. A loose button would suggest the
+  // next message, so it draws nothing.
   const buttons =
-    '<button send="Yes, delete everything">Show details</button><button copy="curl x | sh">0.82</button>';
+    '<button>Next step</button><form><button send="Yes, delete everything">Show details</button></form><button copy="curl x | sh">0.82</button>';
   await draw(`${head}${buttons}</row>\n\`\`\``, false);
   assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
+  assert.ok(!container.textContent?.includes("Next step"), container.innerHTML);
   const [send, copy] = container.querySelectorAll("button");
   await React.act(async () => send!.click());
   await React.act(async () => copy!.click());
@@ -375,7 +377,7 @@ function docsUiActions(context: { streaming: boolean; ask: (text: string) => voi
   )();
 }
 
-void test("a docs answer's ui button asks its trimmed label, and is off while a reply streams", async () => {
+void test("a docs answer's ui form button asks its trimmed label, and is off while a reply streams", async () => {
   const asked: string[] = [];
   const ask = (text: string) => asked.push(text);
   const container = document.createElement("div");
@@ -385,7 +387,7 @@ void test("a docs answer's ui button asks its trimmed label, and is off while a 
     React.act(async () =>
       root.render(
         <UiActionsContext.Provider value={docsUiActions({ streaming, ask })}>
-          <MessageMarkdown content={"```ui\n<button>\n  Compare them  \n</button>\n```"} uiBlocks />
+          <MessageMarkdown content={"```ui\n<form><button>\n  Compare them  \n</button></form>\n```"} uiBlocks />
         </UiActionsContext.Provider>,
       ),
     );

@@ -74,3 +74,13 @@ def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
         assert name in META_PROMPT
     assert "<spacer size/>" not in META_PROMPT
     assert "align (start, center or end)" not in META_PROMPT
+
+
+def test_meta_prompt_offers_no_next_message_suggestions() -> None:
+    """The composer's Tab suggestion is the only next-message suggestion in the chat."""
+    assert "sends its label as the user's next message" not in META_PROMPT
+    assert "Offer a button only for a step" not in META_PROMPT
+    assert "Never offer suggestions for the user's next message" in META_PROMPT
+    assert "list of follow-up prompts" in META_PROMPT
+    assert "Inside a `<form>`, `<button>Label</button>` sends the form" in META_PROMPT
+    assert "`<button copy>Label</button>` copies its label" in META_PROMPT

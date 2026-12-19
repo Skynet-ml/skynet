@@ -418,6 +418,24 @@ void describe("parseUiBlock", () => {
     assert.equal(uiText(el(deepLabel[0]!)), '<button label="Go">t</button>');
   });
 
+  void it("closes an unquoted label or value prop past the element limit", () => {
+    const fill = "<divider/>".repeat(MAX_ELEMENTS - 1);
+    for (const [name, prop] of [
+      ["button", "label"],
+      ["checkbox", "label"],
+      ["stat", "value"],
+    ] as const) {
+      // The inner tag past the limit closes at its prop, so the last close tag is the outer's.
+      const nodes = parseUiBlock(
+        `${fill}<${name}>Outer <${name} ${prop}=X><divider/> after</${name}>`,
+      );
+      const outer = el(nodes[nodes.length - 1]);
+      assert.equal(outer.tag, name);
+      assert.equal(outer.closed, true, name);
+      assert.equal(uiText(outer), `Outer <${name} ${prop}=X><divider/> after`);
+    }
+  });
+
   void it("ends an open list item when the next one starts", () => {
     const list = el(parseUiBlock("<list><li>a<li>b</list>")[0]);
     assert.deepEqual(
@@ -656,6 +674,23 @@ void describe("parseUiSource prop and text forms", () => {
       diagnostics.map((d) => d.code),
       ["unsupported_expression"],
     );
+  });
+
+  void it("keeps a stray brace or backtick as text, so the tags after it still draw", () => {
+    for (const mark of ["{", "`", '{"']) {
+      const nodes = parseUiBlock(
+        `<text>Pick ${mark}one</text><select label="x" options={["a","b"]}/><button label="Go"/>`,
+      );
+      assert.deepEqual(
+        nodes.map((node) => el(node).tag),
+        ["text", "select", "button"],
+        mark,
+      );
+      assert.equal(uiText(el(nodes[0])), `Pick ${mark}one`);
+      assert.deepEqual(el(nodes[1]).props.options, ["a", "b"]);
+    }
+    const streamed = parseUiBlock('<text>Pick {one</text><select label="x"/>', true);
+    assert.equal(el(streamed[1]).tag, "select");
   });
 
   void it("holds back an open expression while the block streams", () => {

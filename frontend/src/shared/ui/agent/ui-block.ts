@@ -484,9 +484,16 @@ class TextSkipper {
   private readonly unclosed = new Set<string>();
 
   private readonly source: string;
+  private readonly closes: NextMatch;
 
-  constructor(source: string) {
+  /**
+   * Args:
+   *   source: The block's text.
+   *   closes: Finds the next "</".
+   */
+  constructor(source: string, closes: NextMatch) {
     this.source = source;
+    this.closes = closes;
   }
 
   /**
@@ -494,11 +501,13 @@ class TextSkipper {
    *
    * Args:
    *   from: Where the search starts.
+   *   enclosing: The innermost open element, or null at the top level. A code span does not
+   *     run past its close tag.
    *
    * Returns:
    *   The offset, or -1 when the text has no more.
    */
-  next(from: number): number {
+  next(from: number, enclosing: UiTag | null): number {
     const source = this.source;
     const special = /[<{`~\\]/g;
     special.lastIndex = from;
@@ -526,7 +535,7 @@ class TextSkipper {
         continue;
       }
       if (c === "`") {
-        special.lastIndex = this.spanEnd(runEnd, run);
+        special.lastIndex = this.spanEnd(runEnd, run, enclosing);
         continue;
       }
       special.lastIndex = runEnd;
@@ -545,38 +554,152 @@ class TextSkipper {
     return found ? found.index + found[0].length : this.source.length;
   }
 
-  /** The end of a code span whose opening run of `run` backticks ends at `from`. */
-  private spanEnd(from: number, run: number): number {
+  /**
+   * The end of a code span whose opening run of `run` backticks ends at `from`.
+   *
+   * Args:
+   *   from: The offset after the opening run.
+   *   run: The length of the opening run.
+   *   enclosing: The innermost open element, or null at the top level.
+   *
+   * Returns:
+   *   The offset after the closing run, or `from` when the marks are text.
+   */
+  private spanEnd(from: number, run: number, enclosing: UiTag | null): number {
     if (this.unmatched.has(run)) return from;
     const runs = /`+/g;
     runs.lastIndex = from;
     for (let m = runs.exec(this.source); m; m = runs.exec(this.source))
-      if (m[0].length === run) return m.index + run;
+      if (m[0].length === run)
+        // A stray backtick must not take the close of its element and the tags after it.
+        return closesTag(this.source, this.closes, from, m.index, enclosing) ? from : m.index + run;
     this.unmatched.add(run);
     return from;
   }
 }
 
+/** Expression ends: not an expression; its "{" is text. */
+const NOT_EXPRESSION = -2;
+
+/** A "<" that can start a tag (or a fragment). */
+const TAG_START = /<[A-Za-z/>]/g;
+
+/** A close tag, or a fragment close. */
+const CLOSE_TAG = /<\/([A-Za-z][\w-]*)?\s*>/y;
+
 /**
- * The end of a `{...}` expression in text that opens at `start`, or -1 when nothing closes it.
+ * True when a close tag of `enclosing` lies in `source` between `from` and `to`.
+ *
+ * Args:
+ *   source: The block's text.
+ *   closes: Finds the next "</".
+ *   from: Where the search starts.
+ *   to: Where the search ends.
+ *   enclosing: The innermost open element, or null at the top level.
+ *
+ * Returns:
+ *   Whether text from `from` to `to` would run past the end of the enclosing element.
+ */
+function closesTag(
+  source: string,
+  closes: NextMatch,
+  from: number,
+  to: number,
+  enclosing: UiTag | null,
+): boolean {
+  if (enclosing === null) return false;
+  for (let at = closes.find(from); at >= 0 && at < to; at = closes.find(at + 1)) {
+    CLOSE_TAG.lastIndex = at;
+    const m = CLOSE_TAG.exec(source);
+    if (m && (m[1] ? canonicalTag(m[1]) : "fragment") === enclosing) return true;
+  }
+  return false;
+}
+
+/**
+ * Finds the next match of one pattern, and reuses the last answer while it still holds,
+ * so a run of stray "{" in text does not search the same text again each time.
+ */
+class NextMatch {
+  private from = Infinity;
+  private at = -1;
+
+  private readonly source: string;
+  private readonly pattern: RegExp;
+
+  constructor(source: string, pattern: RegExp) {
+    this.source = source;
+    this.pattern = new RegExp(pattern.source, "g");
+  }
+
+  /**
+   * The offset of the next match at or after `from`, or -1.
+   *
+   * Args:
+   *   from: Where the search starts.
+   *
+   * Returns:
+   *   The offset, or -1 when the text has no more.
+   */
+  find(from: number): number {
+    if (this.from <= from && (this.at < 0 || this.at >= from)) return this.at;
+    this.pattern.lastIndex = from;
+    this.from = from;
+    this.at = this.pattern.exec(this.source)?.index ?? -1;
+    return this.at;
+  }
+}
+
+/**
+ * The end of a `{...}` expression in text that opens at `start`.
  *
  * Only a string literal or a comment can hold a "}" that does not close it. Any other content
- * shows as typed, so its first "}" ends it.
+ * shows as typed, so its first "}" ends it. An expression stays in the text of its element: a
+ * "{" whose close lies past a tag (or past the close of `enclosing`) is a plain "{".
+ *
+ * Args:
+ *   source: The block's text.
+ *   start: The offset of the "{".
+ *   tags: Finds the next "<" that can start a tag.
+ *   braces: Finds the next "}".
+ *   closes: Finds the next "</".
+ *   enclosing: The innermost open element, or null at the top level.
+ *
+ * Returns:
+ *   The offset after the "}", -1 when nothing closes it yet, or NOT_EXPRESSION.
  */
-function expressionEnd(source: string, start: number): number {
+function expressionEnd(
+  source: string,
+  start: number,
+  tags: NextMatch,
+  braces: NextMatch,
+  closes: NextMatch,
+  enclosing: UiTag | null,
+): number {
   let i = start + 1;
   while (isSpace(source.charAt(i))) i++;
   const c = source.charAt(i);
+  let literalEnd = -1;
   if (c === '"' || c === "'") {
     const close = quoteEnd(source, i);
     if (close < 0) return -1;
-    i = close + 1;
+    literalEnd = close + 1;
   } else if (source.startsWith("/*", i)) {
     const close = source.indexOf("*/", i + 2);
     if (close < 0) return -1;
-    i = close + 2;
+    literalEnd = close + 2;
   }
-  const end = source.indexOf("}", i);
+  if (literalEnd >= 0) {
+    let j = literalEnd;
+    while (isSpace(source.charAt(j))) j++;
+    // A string or a comment may hold tags as text, but only when the "}" follows it.
+    if (source.charAt(j) === "}")
+      return closesTag(source, closes, start, j, enclosing) ? NOT_EXPRESSION : j + 1;
+    i = literalEnd;
+  }
+  const end = braces.find(i);
+  const tag = tags.find(start + 1);
+  if (tag >= 0 && (end < 0 || tag < end)) return NOT_EXPRESSION;
   return end < 0 ? -1 : end + 1;
 }
 
@@ -683,19 +806,29 @@ export function parseUiSource(
     }
     return { props, key };
   };
-  const skips = new TextSkipper(source);
+  const closes = new NextMatch(source, /<\//g);
+  const skips = new TextSkipper(source, closes);
+  const tagStarts = new NextMatch(source, TAG_START);
+  const braces = new NextMatch(source, /\}/g);
   // The first "{" in text that found no close: each later "{" is text without a search.
   let noExpression = Infinity;
   let i = 0;
   while (i < source.length) {
-    const lt = skips.next(i);
+    const enclosing = stack.length > 1 ? stack[stack.length - 1]!.tag : null;
+    const lt = skips.next(i, enclosing);
     if (lt < 0) {
       text += source.slice(i);
       break;
     }
     text += source.slice(i, lt);
     if (source.charAt(lt) === "{") {
-      const close = lt < noExpression ? expressionEnd(source, lt) : -1;
+      const close =
+        lt < noExpression ? expressionEnd(source, lt, tagStarts, braces, closes, enclosing) : -1;
+      if (close === NOT_EXPRESSION) {
+        text += "{";
+        i = lt + 1;
+        continue;
+      }
       if (close < 0) {
         if (streaming) break;
         // Nothing after this point closes an expression of this kind; a later "{" is text too.
@@ -764,6 +897,7 @@ export function parseUiSource(
       );
       const byProp =
         voidProp?.kind === "string" ||
+        voidProp?.kind === "token" ||
         (voidProp?.kind === "braced" && isTextValue(parseLiteral(voidProp.source)));
       const empty = scan.selfClosing || VOID_TAGS.has(tag) || byProp;
       if (!empty) textOpen.set(tag, (textOpen.get(tag) ?? 0) + 1);
