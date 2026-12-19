@@ -363,6 +363,10 @@ _FAKE = textwrap.dedent(
             ok(message, {"steering": [], "followUp": []})
         elif kind == "set_model":
             ok(message, {"provider": message["provider"], "id": message["modelId"]})
+        elif kind == "get_commands":
+            names = ["skynet-service-tier", "skynet-subagents"]
+            default = [{"name": name, "source": "extension"} for name in names]
+            ok(message, {"commands": json.loads(os.environ.get("FAKE_PI_COMMANDS", json.dumps(default)))})
         elif kind == "get_available_models":
             ok(message, {"models": [
                 {"provider": "anthropic", "id": "claude-x", "name": "Claude X", "reasoning": True,
@@ -433,9 +437,9 @@ def _is_offer(message: dict[str, Any]) -> bool:
         message: A logged line.
 
     Returns:
-        Whether it is ``get_available_models`` or the ``/skynet-subagents`` command.
+        Whether it is ``get_commands``, ``get_available_models`` or the ``/skynet-subagents`` command.
     """
-    if message.get("type") == "get_available_models":
+    if message.get("type") in {"get_commands", "get_available_models"}:
         return True
     return message.get("type") == "prompt" and message["message"].startswith(f"/{pi.SUBAGENT_COMMAND} ")
 
@@ -1716,6 +1720,78 @@ async def test_an_unhandled_offer_leaves_subagents_off(tmp_path: Path, fake_pi: 
     assert finished == [("Subagents are not available in this turn.", True)]
 
 
+@pytest.mark.parametrize(
+    "commands",
+    [
+        [{"name": "skynet-service-tier", "source": "extension"}],
+        [{"name": "skynet-service-tier", "source": "extension"}, {"name": "skynet-subagents", "source": "prompt"}],
+    ],
+)
+async def test_no_offer_when_the_extension_did_not_register_the_command(
+    tmp_path: Path, fake_pi: Path, commands: list[dict[str, str]]
+) -> None:
+    """Without the extension's ``skynet-subagents`` command, no offer goes to Pi, which would send it to the model.
+
+    A prompt template of the same name does not count: Pi would expand it into a user prompt.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+        commands: The commands the fake's Pi lists.
+    """
+    config = _delegate(tmp_path, "answer", [{"task": "a"}])
+    config = replace(config, env={**config.env, "FAKE_PI_COMMANDS": json.dumps(commands)})
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+        catalog = session._catalog
+    finally:
+        await session.close()
+    assert catalog is None
+    assert [m for m in _raw_log(tmp_path) if _is_offer(m) and m["type"] == "prompt"] == []
+    assert len(_starts(tmp_path)) == 1
+    finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert finished == [("Subagents are not available in this turn.", True)]
+
+
+async def test_the_offer_follows_the_registered_command(tmp_path: Path, fake_pi: Path) -> None:
+    """With the extension's command registered, Pi gets the command check, then the offer.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        await _run(session, _delegate(tmp_path, "answer", [{"task": "a"}]))
+    finally:
+        await session.close()
+    offer = [m["type"] for m in _raw_log(tmp_path) if _is_offer(m)]
+    assert offer[0] == "get_commands"
+    assert offer.count("prompt") == 1
+    assert len(_starts(tmp_path)) == 2
+
+
+async def test_a_plain_subagent_on_a_model_with_no_effort_control_runs(tmp_path: Path, fake_pi: Path) -> None:
+    """``subagent(task)`` runs when the parent's model has no thinking levels but the composer sent an effort.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _delegate(tmp_path, "answer", [{"task": "a"}], model="openai/gpt-y", options=TurnOptions(effort="medium"))
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        events = await _run(session, config)
+    finally:
+        await session.close()
+    assert len(_starts(tmp_path)) == 2
+    finished = [(e.output, e.is_error) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert [is_error for _, is_error in finished] == [False]
+    # Only the parent sets the effort; the subagent runs its model's default.
+    assert [m["level"] for m in _commands(tmp_path, "set_thinking_level")] == ["medium"]
+
+
 class _FakeChild:
     """A subagent session that asks once for approval and once for input, then ends its turn."""
 
@@ -1796,6 +1872,56 @@ async def test_a_subagent_request_after_the_parent_turn_is_denied(
     assert child.inputs == [("q1", {})]
     assert child.closed
     assert [json.loads(answer["value"]) for answer in replies] == [{"report": "done", "isError": False}]
+
+
+class _BrokenChild(_FakeChild):
+    """A subagent session whose turn fails with an unexpected error."""
+
+    async def run_turn(self, config: SessionConfig, task: str) -> Any:
+        """Fail after one line of text.
+
+        Args:
+            config: The subagent's config.
+            task: The subagent's task.
+
+        Yields:
+            The subagent's events.
+
+        Raises:
+            RuntimeError: Always, after the first event.
+        """
+        yield TextDelta("partial")
+        raise RuntimeError("pi exploded")
+
+
+async def test_a_failed_subagent_still_answers_the_dialog(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unexpected error in a subagent answers the parent's dialog as a failure, so the parent does not wait.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    session = pi.PiChatSession(str(tmp_path / "no-pi"))
+    replies: list[tuple[str, dict[str, Any]]] = []
+
+    async def reply(dialog_id: str, answer: dict[str, Any]) -> None:
+        """Record a dialog answer.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: The answer.
+        """
+        replies.append((dialog_id, answer))
+
+    monkeypatch.setattr(session, "_reply", reply)
+    child = _BrokenChild()
+
+    await session._run_subagent("sd0", "s0", cast(pi.PiChatSession, child), _config(tmp_path, "text"), "task")
+
+    assert child.closed
+    assert [(dialog_id, json.loads(answer["value"])) for dialog_id, answer in replies] == [
+        ("sd0", {"report": "The subagent failed: pi exploded", "isError": True})
+    ]
 
 
 async def test_a_subagent_does_not_inherit_fast_mode(tmp_path: Path, fake_pi: Path) -> None:

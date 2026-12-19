@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
@@ -130,6 +131,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
+from .billing import _byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -2038,19 +2040,40 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _subagent_catalog(model_config: ModelConfig) -> SubagentCatalog:
-    """Build the subagent catalogue of a chat turn.
+def _subagent_catalog(model_config: ModelConfig, vault: ProviderKeyVault | None, username: str) -> SubagentCatalog:
+    """Build the subagent catalogue of a chat turn: only models that bill like the parent.
+
+    A subagent is metered with its turn, under the parent's billing source,
+    so the catalogue lists only models that run under that source. In the
+    Mac app a BYOK registry model whose provider has no saved key is left
+    out, and a pick of it names the missing key.
 
     Args:
         model_config: The parent turn's model config.
+        vault: The encrypted key vault, or ``None`` with no job store.
+        username: The caller, who owns the keys.
 
     Returns:
-        The catalogue of the chat's composer menu: the BYOK catalogue in the
-        Mac app, the hosted catalogue on the server.
+        On the server, the hosted models a platform route serves. In the Mac
+        app, the models of the account's saved keys for a BYOK parent, or the
+        OpenRouter models of the linked account for a managed parent.
     """
-    entries = get_byok_catalog_cached().models if settings.local_mode else get_catalog_cached().models
     effort = model_config.extra.get("reasoning_effort")
-    return build_catalog(entries, model_config.name, effort if isinstance(effort, str) else None)
+    parent_effort = effort if isinstance(effort, str) else None
+    if not settings.local_mode or vault is None:
+        entries = [entry for entry in get_catalog_cached().models if entry.available]
+        return build_catalog(entries, model_config.name, parent_effort)
+    keyed = list(_byok_catalog_for_user(vault, username).models)
+    if metering_token_source(model_config) == TOKEN_SOURCE_MANAGED:
+        # The linked account serves OpenRouter ids only (route_local_byok_model).
+        entries = [entry for entry in get_byok_catalog_cached().models if entry.provider == "openrouter"]
+    else:
+        entries = keyed
+    providers = {entry.provider for entry in keyed}
+    missing = {
+        entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
+    }
+    return build_catalog(entries, model_config.name, parent_effort, missing)
 
 
 def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
@@ -2864,7 +2887,16 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
-            subagent_catalog = None if cli_turn else await asyncio.to_thread(_subagent_catalog, model_config)
+            subagent_catalog = (
+                None
+                if cli_turn
+                else await asyncio.to_thread(
+                    _subagent_catalog,
+                    model_config,
+                    None if engine is None else ProviderKeyVault(engine=engine),
+                    current_user.username,
+                )
+            )
             subagents = (
                 None
                 if subagent_catalog is None

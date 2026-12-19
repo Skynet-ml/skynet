@@ -1770,6 +1770,9 @@ class PiChatSession:
                     await child.respond(event.request_id, ApprovalDecision.DECLINE)
                 elif isinstance(event, UserInputRequested):
                     await child.respond_input(event.request_id, {})
+        except Exception as error:
+            # The parent's tool call waits on the dialog, so a failure must still answer it.
+            failed, report = True, f"The subagent failed: {error}"
         finally:
             self._children.pop(call_id, None)
             for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
@@ -1814,6 +1817,17 @@ class PiChatSession:
         self._catalog = None
         # Without Pi's model list the turn runs without subagents; the tool then refuses.
         with contextlib.suppress(PiRpcError):
+            # Pi sends an unregistered command to the model as a user prompt, a paid turn. A prompt
+            # template or skill of the same name would expand into one too, so only the extension counts.
+            listed = await self._request({"type": "get_commands"})
+            commands = listed.get("commands") if isinstance(listed, dict) else None
+            if not any(
+                isinstance(command, dict)
+                and command.get("name") == SUBAGENT_COMMAND
+                and command.get("source") == "extension"
+                for command in commands or []
+            ):
+                return
             data = await self._request({"type": "get_available_models"})
             rows = data.get("models") if isinstance(data, dict) else None
             effort = config.options.effort if config.options.effort in _THINKING_LEVELS else None

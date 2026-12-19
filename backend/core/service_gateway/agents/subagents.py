@@ -21,7 +21,7 @@ import threading
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import dspy
@@ -57,11 +57,15 @@ class SubagentCatalog:
             tuple means the model has no effort control.
         parent_model: The model the parent turn runs on.
         parent_effort: The effort the parent turn runs at, or ``None``.
+        missing_keys: Models the chat does not list because no key is
+            saved for their provider, each with that provider. A pick of one
+            gets a refusal that names the missing key.
     """
 
     efforts: Mapping[str, tuple[str, ...]]
     parent_model: str
     parent_effort: str | None
+    missing_keys: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -96,13 +100,20 @@ def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
     return tuple(level for level in REASONING_EFFORTS if level != "none" and level in listed)
 
 
-def build_catalog(entries: Iterable[CatalogModel], parent_model: str, parent_effort: str | None) -> SubagentCatalog:
+def build_catalog(
+    entries: Iterable[CatalogModel],
+    parent_model: str,
+    parent_effort: str | None,
+    missing_keys: Mapping[str, str] | None = None,
+) -> SubagentCatalog:
     """Build a chat's subagent catalogue from its model catalogue.
 
     Args:
         entries: The chat's catalogue rows.
         parent_model: The model the parent turn runs on.
         parent_effort: The effort the parent turn runs at, or ``None``.
+        missing_keys: Unlisted models that need a key the user did not save,
+            each with its provider.
 
     Returns:
         The catalogue. The parent's own model is always in it, also when the
@@ -112,7 +123,12 @@ def build_catalog(entries: Iterable[CatalogModel], parent_model: str, parent_eff
     efforts = {entry.value: model_efforts(entry) for entry in entries}
     if parent_model not in efforts:
         efforts[parent_model] = (parent_effort,) if parent_effort else ()
-    return SubagentCatalog(efforts=efforts, parent_model=parent_model, parent_effort=parent_effort)
+    return SubagentCatalog(
+        efforts=efforts,
+        parent_model=parent_model,
+        parent_effort=parent_effort,
+        missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
+    )
 
 
 def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
@@ -162,8 +178,9 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
 
     Returns:
         The model and effort to run. With no model, both are the parent's
-        unless an effort is picked. With another model and no effort, the
-        effort is ``None``: the model's catalogue default.
+        unless an effort is picked. With no effort, the effort is ``None``
+        (the model's catalogue default), except on the parent's model, which
+        keeps the parent's effort when the model accepts it.
 
     Raises:
         SubagentPickError: When the model is not in the catalogue, or the
@@ -171,12 +188,21 @@ def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None
     """
     picked = model or catalog.parent_model
     if picked not in catalog.efforts:
+        provider = catalog.missing_keys.get(picked)
+        if provider:
+            raise SubagentPickError(
+                f"No key for {provider}: model {picked!r} needs a saved {provider} key. "
+                "Save one in Settings, or pick one of the listed models."
+            )
         raise SubagentPickError(
             f"Model {picked!r} is not in this chat's model catalogue. Pick one of the listed models."
         )
     allowed = catalog.efforts[picked]
     if not effort:
-        return picked, catalog.parent_effort if picked == catalog.parent_model else None
+        # The composer sends an effort also for a model with no effort control, and
+        # ``none`` for thinking off: neither is a level the subagent can be asked to run.
+        inherited = catalog.parent_effort if picked == catalog.parent_model else None
+        return picked, inherited if inherited in allowed else None
     if effort not in allowed:
         if not allowed:
             raise SubagentPickError(f"Model {picked!r} has no effort control. Leave effort out.")

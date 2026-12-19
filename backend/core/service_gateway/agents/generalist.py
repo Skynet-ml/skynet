@@ -114,6 +114,7 @@ from .host_shell import (
     FOLDER_REQUEST_PROMPT,
     HOST_SHELL_PROMPT,
     NO_FOLDER_SHELL_PROMPT,
+    REQUEST_FOLDER_TOOL,
     SCRATCH_SHELL_ENABLED,
     SCRATCH_SHELL_PROMPT,
     USE_FOLDER_TOOL,
@@ -4768,8 +4769,18 @@ SHARE_PLAN_TOOL = "share_plan"
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL})
 # Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
 # ``set_environment`` change the turn's shared flag: a subagent's question would block the
-# parent's, and a subagent must not move the parent's chat.
-SUBAGENT_EXCLUDED_TOOLS = frozenset({SHARE_PLAN_TOOL, ASK_USER_TOOL, SET_ENVIRONMENT_TOOL})
+# parent's, and a subagent must not move the parent's chat. The folder and secret tools
+# ask the user through a card, and ``use_folder`` would also move the parent's chat.
+SUBAGENT_EXCLUDED_TOOLS = frozenset(
+    {
+        SHARE_PLAN_TOOL,
+        ASK_USER_TOOL,
+        SET_ENVIRONMENT_TOOL,
+        USE_FOLDER_TOOL,
+        REQUEST_FOLDER_TOOL,
+        SECRET_REQUEST_TOOL,
+    }
+)
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
@@ -6299,9 +6310,11 @@ async def run_generalist_agent(
             config: The subagent's routed model config.
 
         Returns:
-            The LM.
+            The LM, marked as a side call: its tokens are billed with the
+            turn but stay out of the reply's speed.
         """
         child = build_turn_lm(config)
+        child.side_call = True
         if usage_sink is not None:
             usage_sink.append(child)
         return child
