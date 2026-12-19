@@ -20,6 +20,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
 import { ChatShareDialog } from "./ChatShareDialog";
+import { RevealTitle } from "./RevealTitle";
 
 /**
  * Show the chat's title at the start, and the Share menu and the workspace toggle at the end.
@@ -78,14 +79,15 @@ export function ChatHeader({
           className="min-w-0 cursor-text truncate rounded-md px-1.5 py-1 text-start text-[13px] font-medium text-foreground transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none"
           dir="auto"
         >
-          {shown}
+          {/* Keyed by chat, so a switch shows the next title at once; only a new name writes in. */}
+          <RevealTitle key={conversationId ?? ""} text={shown} />
         </button>
       ) : (
         <span
           className="min-w-0 truncate px-1.5 py-1 text-[13px] font-medium text-foreground"
           dir="auto"
         >
-          {shown}
+          <RevealTitle key={conversationId ?? ""} text={shown} />
         </span>
       )}
       {/* Always in place, so the header does not change; an empty chat has nothing to share yet. */}

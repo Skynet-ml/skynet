@@ -10,6 +10,10 @@ import { canMorphPhrase } from "@/shared/ui/wordmark-alphabet";
 
 const WELCOME_CHAR_MS = 37;
 const WELCOME_START_MS = 150;
+// An unused empty chat loops its greeting: it types, morphs this long, fades out, then types
+// again, so the idle screen always moves. A sent message replaces the greeting.
+const MORPH_HOLD_MS = 10_000;
+const FADE_MS = 700;
 
 /** Type `text` one character at a time with a caret, then drop the caret. Shows all of it with reduced motion. */
 function TypedLine({ text }: { text: string }) {
@@ -94,10 +98,26 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  const [fading, setFading] = useState(false);
+  // The question types about one letter per WELCOME_CHAR_MS after the welcome line.
+  const cycleMs = welcomeEnd + [...question].length * WELCOME_CHAR_MS + MORPH_HOLD_MS;
+  useEffect(() => {
+    setFading(false);
+    if (run === 0 || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const fade = setTimeout(() => setFading(true), cycleMs);
+    const again = setTimeout(() => setSeen((n) => n + 1), cycleMs + FADE_MS);
+    return () => {
+      clearTimeout(fade);
+      clearTimeout(again);
+    };
+  }, [run, cycleMs]);
   return (
     // The thread's space-y gap would push this full-height block 20px past the scroller
     // (a hidden live region follows it), so an empty chat could scroll; mb-0 cancels it.
-    <div ref={rootRef} className="mb-0 flex h-full flex-col items-center justify-center px-6 pb-[6vh] motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-500">
+    <div
+      ref={rootRef}
+      className={`mb-0 flex h-full flex-col items-center justify-center px-6 pb-[6vh] transition-opacity duration-700 ease-out motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1 motion-safe:duration-500 ${fading ? "opacity-0" : ""}`}
+    >
       <p
         className="text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-foreground"
         dir="auto"
@@ -105,7 +125,14 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
         <TypedLine key={run} text={text} />
       </p>
       {run === 0 ? null : canMorphPhrase(question, getActiveLocale()) ? (
-        <MorphPhrase key={run} text={question} height={30} startMs={welcomeEnd} className="mt-4 text-foreground" />
+        <MorphPhrase
+          key={run}
+          text={question}
+          height={30}
+          startMs={welcomeEnd}
+          endless
+          className="mt-4 text-foreground"
+        />
       ) : (
         <p
           className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground"

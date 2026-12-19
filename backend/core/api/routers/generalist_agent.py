@@ -151,7 +151,9 @@ _SUGGEST_TIMEOUT_SECONDS = 30.0
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-TITLE_MAX_CHARS = 40
+# The title column's size. The UI cuts long titles on screen, so the stored title
+# keeps the whole first message and a wider sidebar shows more of it.
+TITLE_MAX_CHARS = 200
 # Composer blocks for attached files and long pastes (frontend
 # ``shared/ui/agent/pasted-text.ts``); their bodies are not the user's words.
 _COMPOSER_BLOCK_RE = re.compile(
@@ -630,8 +632,8 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
 def _derive_title(user_message: str, media_name: str = "") -> str:
     """Auto-title a fresh conversation from the user's opening message.
 
-    Truncates whitespace-collapsed text to ``TITLE_MAX_CHARS`` and appends an
-    ellipsis when truncation actually loses characters. Attached-file and
+    Keeps whitespace-collapsed text up to ``TITLE_MAX_CHARS``, with no
+    ellipsis: the UI marks a cut on screen. Attached-file and
     pasted-text blocks are left out; a message with only files is titled
     from the first file's name. A message with no text and only media files
     is titled from the first media file's name. A setup wizard kickoff gives
@@ -652,9 +654,7 @@ def _derive_title(user_message: str, media_name: str = "") -> str:
         files = [m.group(1) for m in _COMPOSER_BLOCK_RE.finditer(user_message) if m.group(1)]
         typed = files[0] if files else media_name
     collapsed = " ".join(typed.split())
-    if len(collapsed) <= TITLE_MAX_CHARS:
-        return collapsed
-    return collapsed[: TITLE_MAX_CHARS - 1].rstrip() + "…"
+    return collapsed[:TITLE_MAX_CHARS].rstrip()
 
 
 @contextmanager
@@ -1044,6 +1044,18 @@ def _save_ai_title(job_store, conversation_id: str, cut_title: str, title: str) 
     return saved == 1
 
 
+def _typed_words(user_message: str) -> str:
+    """Keep the words the user typed: no composer blocks and no setup wizard back mark.
+
+    Args:
+        user_message: The first user message.
+
+    Returns:
+        The typed words, whitespace collapsed.
+    """
+    return " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+
+
 def _ai_title(
     job_store, username: str, model: str | None, conversation_id: str, user_message: str, cut_title: str
 ) -> str:
@@ -1064,7 +1076,7 @@ def _ai_title(
     Returns:
         The saved title, or ``""`` when the cut title stays.
     """
-    typed = " ".join(_COMPOSER_BLOCK_RE.sub(" ", user_message.lstrip().removeprefix(_WIZARD_BACK_MARK)).split())
+    typed = _typed_words(user_message)
     if not typed:
         return ""
     try:
