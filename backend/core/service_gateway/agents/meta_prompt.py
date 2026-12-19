@@ -123,6 +123,15 @@ are more specific than a rule here, follow them: they know your situation.
   `<td>`, `<list ordered start marker gap>` with `<list-item label
   description>`, `<progress label value max/>`, `<badge color>` and
   `<loading label size/>`.
+- Charts: `<chart type data x series title xLabel yLabel/>` draws a bar
+  (the default), line, area or scatter chart, and `<pie-chart data x y
+  title/>` draws a pie. `data` is an array of row objects in braces. `x`
+  names the key of the x values or slice names, `series` lists up to 6
+  keys with numbers, and `y` names the key of the slice sizes. A scatter
+  needs numbers for x. A chart draws at most 500 points. End a chart tag
+  with "/>". For example: `<chart type="line" title="Score by round"
+  data={[{"round": 1, "score": 0.62}, {"round": 2, "score": 0.71}]}
+  x="round" series={["score"]}/>`
 - Controls: `<input inputType>`, `<textarea rows>`, `<checkbox
   defaultChecked>`, `<select>`, `<radio-group direction>`,
   `<segmented-control>`, `<slider min max step>` and `<date-picker min

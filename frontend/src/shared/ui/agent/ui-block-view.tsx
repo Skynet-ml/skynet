@@ -19,6 +19,7 @@ import {
   UiSlider,
   UiTextField,
 } from "./ui-controls";
+import { chartPending, ChartPlaceholder, UiChart } from "./ui-data";
 import { flag, num, str, withDefaults } from "./ui-registry";
 import {
   boxStyle,
@@ -195,7 +196,7 @@ const SIZE_PROPS = [
 const MAX_ZONE_SPACE = 4;
 
 // Elements that show their content through props, not through their children.
-const PROP_CONTENT = new Set(["stat", "progress", "loading", "divider"]);
+const PROP_CONTENT = new Set(["stat", "progress", "loading", "divider", "chart", "pie-chart"]);
 
 /** True when `node` or an element inside it shows content: a control, a prop or a character. */
 function showsSomething(node: UiElement): boolean {
@@ -321,6 +322,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
   const stacked = React.useContext(StackedTableContext);
   const zone = React.useContext(ControlZoneContext);
   const indented = React.useContext(ZoneIndentContext);
+  const open = React.useContext(OpenContext);
   if (node.kind === "text") return <span className="whitespace-pre-wrap">{node.text}</span>;
   if (zone && !KEEPS_PLACE.has(node.tag) && !showsSomething(node)) return null;
   const { children } = node;
@@ -621,8 +623,21 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       return options(props.options).length > 0 ? <UiChoice node={node} /> : null;
     case "slider":
       return <UiSlider node={node} />;
+    case "chart":
+    case "pie-chart":
+      return <UiChart node={node} open={open} />;
   }
   return null;
+}
+
+/** True when `nodes` hold a chart element whose closing tag has not come yet. */
+function hasOpenChart(nodes: readonly UiNode[]): boolean {
+  return nodes.some(
+    (node) =>
+      node.kind === "element" &&
+      (((node.tag === "chart" || node.tag === "pie-chart") && !node.closed) ||
+        hasOpenChart(node.children)),
+  );
 }
 
 /**
@@ -644,6 +659,8 @@ export function UiBlock({
 }) {
   const nodes = React.useMemo(() => parseUiBlock(source, open), [source, open]);
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
+  // An unclosed chart element draws its own placeholder; a half-typed chart tag has no node.
+  const pendingChart = open && !hasOpenChart(nodes) && chartPending(source);
   return (
     <HostContext.Provider value={host ?? NO_HOST}>
       <OpenContext.Provider value={open}>
@@ -653,6 +670,7 @@ export function UiBlock({
           className="my-3 flex max-w-full min-w-0 flex-col gap-2 overflow-x-auto rounded-xl border border-border p-3"
         >
           <Nodes nodes={nodes} />
+          {pendingChart && <ChartPlaceholder />}
         </div>
       </OpenContext.Provider>
     </HostContext.Provider>

@@ -146,6 +146,13 @@ export const UI_ELEMENTS = {
   "segmented-control": { props: [...FIELD, "options", "block"], defaults: { options: [] } },
   "date-picker": { props: [...FIELD, "min", "max", "placeholder"] },
   loading: { props: ["label", "size"] },
+  // `data` is a literal array of row objects; `x` and `series` name keys of those rows.
+  chart: {
+    props: ["type", "title", "data", "x", "series", "xLabel", "yLabel"],
+    defaults: { type: "bar" },
+  },
+  // `x` names the slice key and `y` the value key of each row.
+  "pie-chart": { props: ["title", "data", "x", "y"] },
 } as const satisfies Record<string, UiElementSpec>;
 
 export type UiTag = keyof typeof UI_ELEMENTS;

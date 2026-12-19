@@ -74,3 +74,14 @@ def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
         assert name in META_PROMPT
     assert "<spacer size/>" not in META_PROMPT
     assert "align (start, center or end)" not in META_PROMPT
+
+
+def test_meta_prompt_teaches_the_chart_tags() -> None:
+    """The ui block section teaches both chart tags, their props and the point limit."""
+    for text in (
+        "<chart type data x series title xLabel yLabel/>",
+        "<pie-chart data x y",
+        "line, area or scatter",
+        "at most 500 points",
+    ):
+        assert text in META_PROMPT
