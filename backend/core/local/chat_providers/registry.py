@@ -250,6 +250,9 @@ async def registry_agents(query: str = "") -> list[dict[str, Any]]:
         agent = provider.agent()
         if agent is None or not provider_choices.matches(agent, query):
             continue
+        # The runner lookup may start a login shell, so it stays off the event loop.
+        if not await asyncio.to_thread(provider.available):
+            continue
         choice = choices.get(provider.provider_id)
         rows.append(
             {

@@ -59,27 +59,29 @@ class _FakeCli:
 class _FakeAgent(acp_registry.RegistryProviderFactory):
     """A registry agent with a fixed install state and no catalog."""
 
-    def __init__(self, agent_id: str, installed: bool) -> None:
+    def __init__(self, agent_id: str, installed: bool, available: bool = True) -> None:
         """Build the fake.
 
         Args:
             agent_id: The registry id.
             installed: Whether Skynet installed it.
+            available: Whether its runner is on this host.
         """
         self.provider_id = f"acp:{agent_id}"
         self.label = agent_id.title()
         self.binary = agent_id
         self.capabilities = frozenset()
         self._installed = installed
+        self._available = available
         self._id = agent_id
 
     def available(self) -> bool:
-        """Return that the runner exists.
+        """Return the fixed runner state.
 
         Returns:
-            Always ``True``.
+            Whether the runner is found.
         """
-        return True
+        return self._available
 
     def installed(self) -> bool:
         """Return the fixed install state.
@@ -257,6 +259,17 @@ async def test_provider_list_and_registry_search(state: Path) -> None:
     assert "acp:goose" in {entry["id"] for entry in await registry.provider_list()}
     registry.remove_provider("acp:goose")
     assert "acp:goose" not in {entry["id"] for entry in await registry.provider_list()}
+
+
+async def test_registry_search_hides_agents_without_a_runner(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search offers only the agents whose runner is on this host.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+    """
+    monkeypatch.setitem(registry.PROVIDERS, "acp:norunner", _FakeAgent("norunner", False, available=False))
+    assert [row["id"] for row in await registry.registry_agents("")] == ["acp:goose", "acp:devin"]
 
 
 @pytest.mark.parametrize("enabled", [None, True, False])

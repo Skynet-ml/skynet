@@ -574,28 +574,31 @@ function ProviderBody({
 export function ProviderSetupList() {
   const { providers, error, reload, save, remove } = useHostCliProviders();
   const [wizard, setWizard] = React.useState<{ initial?: HostCliProvider } | null>(null);
-  const [busy, setBusy] = React.useState<string | null>(null);
+  // One row saves at a time: the wizard copies its row, so an open save would make that copy stale.
+  const [busy, setBusy] = React.useState(false);
 
   const toggle = async (provider: HostCliProvider, enabled: boolean) => {
-    setBusy(provider.id);
+    setBusy(true);
     try {
       await save(provider.id, { enabled, label: provider.label });
       announceChange();
     } catch {
       toast.error(msg("local_providers.wizard.save_failed"));
+    } finally {
+      setBusy(false);
     }
-    setBusy(null);
   };
 
   const drop = async (provider: HostCliProvider) => {
-    setBusy(provider.id);
+    setBusy(true);
     try {
       await remove(provider.id);
       announceChange();
     } catch {
       toast.error(msg("local_providers.wizard.save_failed"));
+    } finally {
+      setBusy(false);
     }
-    setBusy(null);
   };
 
   return (
@@ -639,6 +642,7 @@ export function ProviderSetupList() {
                     <Button
                       variant="ghost"
                       size="xs"
+                      disabled={busy}
                       aria-label={msg("local_providers.configure_named", {
                         name: providerName(provider),
                       })}
@@ -650,7 +654,7 @@ export function ProviderSetupList() {
                       <Button
                         variant="ghost"
                         size="xs"
-                        disabled={busy === provider.id}
+                        disabled={busy}
                         aria-label={msg("local_providers.remove_named", {
                           name: providerName(provider),
                         })}
@@ -662,7 +666,7 @@ export function ProviderSetupList() {
                     {state !== "install" && (
                       <Switch
                         checked={provider.enabled}
-                        disabled={busy === provider.id}
+                        disabled={busy}
                         aria-label={msg("local_providers.use_named", {
                           name: providerName(provider),
                         })}
