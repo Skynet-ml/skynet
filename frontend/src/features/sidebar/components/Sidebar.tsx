@@ -100,7 +100,7 @@ import {
   SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
 } from "@/shared/ui/sidebar-row";
 import { Input } from "@/shared/ui/primitives/input";
-import { NewChatButton, SidebarFilterMenu } from "./SidebarHeadingActions";
+import { NewChatButton, RailNewChatButton, SidebarFilterMenu } from "./SidebarHeadingActions";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
 import { useChatsOnExpand } from "../hooks/use-chats-on-expand";
 import {
@@ -686,12 +686,7 @@ export function Sidebar() {
               badge={item.href === "/" && activeCount > 0 ? activeCount : null}
             />
           ))}
-          {/* The lists, with their New chat button, are hidden in the rail. */}
-          {isCollapsed && chatsEnabled && (
-            <div className="flex justify-center">
-              <NewChatButton />
-            </div>
-          )}
+          <RailNewChatButton collapsed={isCollapsed} />
         </nav>
 
         <div

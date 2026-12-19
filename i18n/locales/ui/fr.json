@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "Chaque ligne est un type de mise à jour, chaque colonne un endroit où elle peut vous parvenir. Modifiez ce que vous voulez, puis continuez.",
   "experience.setup.start.title": "Lancez votre premier chat",
   "experience.setup.start.body": "Chaque nouvelle optimisation commence dans un chat. Continuez et nous en ouvrirons un pour vous.",
+  "experience.setup.start.no_agent_title": "Lancez votre première optimisation",
+  "experience.setup.start.no_agent_body": "Chaque nouvelle optimisation commence ici. Continuez et nous en ouvrirons une pour vous.",
   "submit.modelpicker.speed_label": "Détails de vitesse",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Inconnu",

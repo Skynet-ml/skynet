@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "Кожен рядок — вид оновлення, кожен стовпець — канал, яким воно може прийти. Змініть що треба й продовжуйте.",
   "experience.setup.start.title": "Почніть перший чат",
   "experience.setup.start.body": "Кожна нова оптимізація починається в чаті. Продовжте, і ми відкриємо його для вас.",
+  "experience.setup.start.no_agent_title": "Почніть першу оптимізацію",
+  "experience.setup.start.no_agent_body": "Кожна нова оптимізація починається тут. Продовжте, і ми відкриємо її для вас.",
   "submit.modelpicker.speed_label": "Подробиці швидкості",
   "submit.modelpicker.speed.seconds": "{s} с",
   "submit.modelpicker.speed.unknown": "Невідомо",

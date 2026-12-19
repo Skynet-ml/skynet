@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "كل صف نوع من التحديثات، وكل عمود مكان يمكن أن يصلك فيه. غيّر ما تشاء هنا، ثم تابع.",
   "experience.setup.start.title": "ابدأ أول محادثة لك",
   "experience.setup.start.body": "تبدأ كل عملية تحسين جديدة في محادثة. تابع وسنفتح لك واحدة.",
+  "experience.setup.start.no_agent_title": "ابدأ أول عملية تحسين لك",
+  "experience.setup.start.no_agent_body": "من هنا تبدأ كل عملية تحسين جديدة. تابع وسنفتح لك واحدة.",
   "submit.modelpicker.speed_label": "تفاصيل السرعة",
   "submit.modelpicker.speed.seconds": "{s} ث",
   "submit.modelpicker.speed.unknown": "غير معروف",

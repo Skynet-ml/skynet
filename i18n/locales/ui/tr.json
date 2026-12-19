@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "Her satır bir güncelleme türü, her sütun size ulaşabileceği bir yer. Burada istediğinizi değiştirin, sonra devam edin.",
   "experience.setup.start.title": "İlk sohbetinizi başlatın",
   "experience.setup.start.body": "Her yeni optimizasyon bir sohbette başlar. Devam edin, sizin için bir tane açalım.",
+  "experience.setup.start.no_agent_title": "İlk optimizasyonunuzu başlatın",
+  "experience.setup.start.no_agent_body": "Her yeni optimizasyon burada başlar. Devam edin, sizin için bir tane açalım.",
   "submit.modelpicker.speed_label": "Hız ayrıntıları",
   "submit.modelpicker.speed.seconds": "{s} sn",
   "submit.modelpicker.speed.unknown": "Bilinmiyor",

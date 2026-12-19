@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "每行係一類更新，每欄係可以送到你嘅地方。喺度改你想改嘅，然後繼續。",
   "experience.setup.start.title": "開始你嘅第一個對話",
   "experience.setup.start.body": "每個新優化都由對話開始。繼續，我哋就幫你開一個。",
+  "experience.setup.start.no_agent_title": "開始你嘅第一個優化",
+  "experience.setup.start.no_agent_body": "每個新優化都由呢度開始。繼續，我哋就幫你開一個。",
   "submit.modelpicker.speed_label": "速度詳情",
   "submit.modelpicker.speed.seconds": "{s} 秒",
   "submit.modelpicker.speed.unknown": "未知",

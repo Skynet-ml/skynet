@@ -366,7 +366,10 @@ function McpConnectionRow({
   /** An error from the last callback, shown before the stored one. */
   errorKey: string | null;
   busy: boolean;
-  /** False for an old Mac row while the Mac is not linked: it can connect again only on the hosted account. */
+  /**
+   * False for an old Mac row while the Mac is not linked (it can connect again
+   * only on the hosted account), or until the hosted directory loads.
+   */
   canReconnect: boolean;
   onReconnect: () => void;
   onChange: (connection: McpConnection) => void;
@@ -791,6 +794,9 @@ export function McpConnectionsList({
   const remoteOpen = !local || (account ? account.linked : wasLinked());
   const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
+  // An old Mac row connects again only after the read: with no presets known, a
+  // preset's name would go as a custom server, which hosted can refuse as reserved.
+  const [directoryLoaded, setDirectoryLoaded] = React.useState(false);
   const [customOpen, setCustomOpen] = React.useState(false);
   // The connection whose sign-in runs in a browser now.
   const [pending, setPending] = React.useState<string | null>(null);
@@ -816,17 +822,21 @@ export function McpConnectionsList({
   );
 
   React.useEffect(() => {
+    if (!remoteOpen) return;
     let cancelled = false;
     getMcpDirectory("hosted")
       .then((res) => {
-        if (!cancelled) setDirectory(res.presets);
+        if (cancelled) return;
+        setDirectory(res.presets);
+        setDirectoryLoaded(true);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
     // The presets are fixed; `available` below hides the ones that are already added.
-  }, []);
+    // A Mac that links while the list is open reads them then.
+  }, [remoteOpen]);
 
   // Show a finished or failed sign-in on its row. A failure with no connection
   // id changes no row: with two sign-ins open, a guess could pick the wrong one.
@@ -1148,7 +1158,7 @@ export function McpConnectionsList({
                 focused={provider !== null && provider === focusProvider}
                 errorKey={callbackErrors[connection.id] ?? null}
                 busy={starting === connection.id || (provider !== null && starting === provider)}
-                canReconnect={remoteOpen || !connection.legacy}
+                canReconnect={!connection.legacy || (remoteOpen && directoryLoaded)}
                 onReconnect={() => (dataset ? connectDataset(dataset) : reconnect(connection))}
                 onChange={(next) => replace(connection.id, next)}
                 onDeleted={() => {

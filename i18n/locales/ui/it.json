@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "Ogni riga è un tipo di aggiornamento, ogni colonna un canale con cui può raggiungerti. Modifica ciò che vuoi, poi continua.",
   "experience.setup.start.title": "Avvia la tua prima chat",
   "experience.setup.start.body": "Ogni nuova ottimizzazione inizia in una chat. Continua e ne apriremo una per te.",
+  "experience.setup.start.no_agent_title": "Avvia la tua prima ottimizzazione",
+  "experience.setup.start.no_agent_body": "Ogni nuova ottimizzazione inizia da qui. Continua e ne apriremo una per te.",
   "submit.modelpicker.speed_label": "Dettagli velocità",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Sconosciuto",

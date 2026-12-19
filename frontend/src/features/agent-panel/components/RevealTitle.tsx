@@ -12,10 +12,11 @@ const REVEAL_TAIL_STEPS = 4;
 const SWAP_OUT_MS = 200;
 // The longest chat title. Keep in sync with TITLE_MAX_CHARS in backend/core/api/routers/generalist_agent.py.
 export const TITLE_MAX_CHARS = 200;
-// Hebrew, Arabic and the other right-to-left scripts. Their letters join or take marks,
-// so a title in one of them, or any title in a right-to-left UI, shows word by word.
-const RTL_SCRIPT =
-  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+// Hebrew, Arabic and the other right-to-left scripts, and Devanagari, Bengali and Thai.
+// Their letters join, stack or take marks, so a title in one of them, or any title in a
+// right-to-left UI, shows word by word.
+const WORD_REVEAL_SCRIPT =
+  /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Thai}]/u;
 
 type Part = { text: string; slot: number };
 
@@ -37,8 +38,9 @@ type Phase = "idle" | "out" | "revealing";
  *
  * Returns:
  *   One part for each grapheme, or for each run of word or space graphemes when the
- *   title or the UI is right-to-left. A part's slot is the index of its first grapheme,
- *   so a word starts at the time its first letter would.
+ *   title has a joining or right-to-left script, or the UI is right-to-left. A part's
+ *   slot is the index of its first grapheme, so a word starts at the time its first
+ *   letter would.
  */
 function revealParts(text: string): Part[] {
   const graphemes =
@@ -48,7 +50,7 @@ function revealParts(text: string): Part[] {
           (s) => s.segment,
         )
       : Array.from(text);
-  if (getActiveDir() !== "rtl" && !RTL_SCRIPT.test(text)) {
+  if (getActiveDir() !== "rtl" && !WORD_REVEAL_SCRIPT.test(text)) {
     return graphemes.map((grapheme, slot) => ({ text: grapheme, slot }));
   }
   const parts: Part[] = [];
@@ -153,7 +155,7 @@ export function RevealTitle({ text, from = text }: { text: string; from?: string
  * toggle's settle curve when the title starts or stops overflowing.
  *
  * Args:
- *   title: The full title, for the hover tooltip.
+ *   title: The full title, for the hover tooltip when the title is clipped.
  *   children: The rendered title.
  */
 export function ClippedTitle({ title, children }: { title: string; children: React.ReactNode }) {
@@ -173,13 +175,16 @@ export function ClippedTitle({ title, children }: { title: string; children: Rea
     return () => observer.disconnect();
   }, []);
   return (
-    <span className="block min-w-0 flex-1" title={title}>
+    // Only a clipped title needs a tooltip; a fitting one keeps the parent's tip (the header's rename hint).
+    <span className="block min-w-0 flex-1" title={clipped ? title : undefined}>
       <span
         ref={boxRef}
+        // The fade follows the title's own direction, not the page's (`rtl:` matches any [dir=rtl] ancestor).
+        dir="auto"
         className={cn(
           "block overflow-hidden whitespace-nowrap font-medium leading-tight",
           "[mask-image:linear-gradient(to_right,#000_calc(100%-2em),transparent)] [mask-position:left] [mask-repeat:no-repeat]",
-          "rtl:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] rtl:[mask-position:right]",
+          "[&:dir(rtl)]:[mask-image:linear-gradient(to_left,#000_calc(100%-2em),transparent)] [&:dir(rtl)]:[mask-position:right]",
           "transition-[mask-size] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
           // A wider mask pushes the fade past the end, so a title that fits shows whole.
           clipped ? "[mask-size:100%_100%]" : "[mask-size:calc(100%+2em)_100%]",
@@ -192,5 +197,3 @@ export function ClippedTitle({ title, children }: { title: string; children: Rea
     </span>
   );
 }
-
-// Each live state's accessible name, read when the row renders so the locale is current.

@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "Jede Zeile ist eine Art von Update, jede Spalte ein Weg, auf dem es dich erreicht. Ändere hier, was du willst, dann geht es weiter.",
   "experience.setup.start.title": "Starten Sie Ihren ersten Chat",
   "experience.setup.start.body": "Jede neue Optimierung beginnt in einem Chat. Fahren Sie fort, und wir öffnen einen für Sie.",
+  "experience.setup.start.no_agent_title": "Starten Sie Ihre erste Optimierung",
+  "experience.setup.start.no_agent_body": "Hier beginnt jede neue Optimierung. Fahren Sie fort, und wir öffnen eine für Sie.",
   "submit.modelpicker.speed_label": "Geschwindigkeitsdetails",
   "submit.modelpicker.speed.seconds": "{s} s",
   "submit.modelpicker.speed.unknown": "Unbekannt",

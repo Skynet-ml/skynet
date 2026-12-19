@@ -92,7 +92,7 @@ export function startMcpDesktopFinish(
   const unsubscribe = bridge.onConnectorsChanged?.((change) => {
     void (async () => {
       if (change.status === "authorized" && change.connection && change.handle) {
-        // The finish can take longer than the list's "not finished" wait.
+        // Tell the list the finish runs, so it shows the pending row until the answer comes.
         publish({ finishing: change.connection });
         try {
           publish({ ok: true, connection: await finish(change.connection, change.handle) });

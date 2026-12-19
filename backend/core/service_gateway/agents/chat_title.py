@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -51,7 +52,9 @@ Rules:
 
 Answer only with JSON of this form: {"title": "<name>"}"""
 # The start of the JSON answer, also inside a code fence or after a lead-in
-# line. A brace with no quoted key ("Fix {x} parsing") is a plain title.
+# line. A brace with no quoted key ("Fix {x} parsing") is a plain title, and so
+# is a JSON object with no title field inside a line of text
+# ('Parse {"a": 1} payload').
 _JSON_START = re.compile(r'\{\s*"')
 # The title field of a JSON answer that does not parse ('{"title": "X",}').
 _TITLE_FIELD = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"')
@@ -74,6 +77,12 @@ _UNSPACED_SCRIPT = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\
 _QUOTE_PAIRS = {'"': '"', "'": "'", "“": "”", "‘": "’", "«": "»", "「": "」"}
 # Emphasis or code that wraps the whole title; an edge mark alone is content.
 _WRAPPER = re.compile(r"(\*\*|__|[*_`])((?:(?!\1).)+)\1")
+# Zero-width non-joiner and joiner shape Persian words and emoji sequences, and
+# tag characters build subdivision flags (England, Scotland, Wales); every other
+# control or format character (bidi overrides, NUL) is invisible noise that can
+# reorder or break the title on screen.
+_KEPT_FORMAT_CHARS = {"\u200c", "\u200d"}
+_FLAG_TAG_CHARS = range(0xE0020, 0xE0080)
 # A code fence, or a line with no letter or digit (a rule, a bare "#"), is
 # never the title.
 _NOISE = re.compile(r"^(?:```|~~~)|^[^\w]*$")
@@ -114,16 +123,23 @@ def read_title(raw: str) -> str:
     except ValueError:
         data = None
     if isinstance(data, dict) and isinstance(data.get("title"), str):
-        return data["title"]
-    # JSON syntax must never become the title: read the field by pattern,
-    # else give "" so the title cut from the message stays.
-    field = _TITLE_FIELD.search(raw, start.start())
-    if not field:
+        title = data["title"]
+    else:
+        # JSON syntax must never become the title: read the field by pattern,
+        # else give "" so the title cut from the message stays.
+        field = _TITLE_FIELD.search(raw, start.start())
+        if not field:
+            line_start = raw.rfind("\n", 0, start.start()) + 1
+            return raw if raw[line_start : start.start()].strip() else ""
+        try:
+            title = json.loads(f'"{field.group(1)}"')
+        except ValueError:
+            title = field.group(1)
+    # A title that holds a title field ('{"title": "{\"title\": ...}"}') is
+    # still a JSON answer, so it gives "" too. Other braces stay ('Fix {"a": 1}').
+    if _TITLE_FIELD.search(title):
         return ""
-    try:
-        return json.loads(f'"{field.group(1)}"')
-    except ValueError:
-        return field.group(1)
+    return title
 
 
 def clean_title(raw: str) -> str:
@@ -138,6 +154,15 @@ def clean_title(raw: str) -> str:
         title with no spaces), or ``""`` when the answer is empty.
     """
     raw = read_title(raw)
+    # Line breaks stay: the lines below are split on them.
+    raw = "".join(
+        ch
+        for ch in raw
+        if ch.isspace()
+        or ch in _KEPT_FORMAT_CHARS
+        or ord(ch) in _FLAG_TAG_CHARS
+        or unicodedata.category(ch) not in ("Cc", "Cf")
+    )
     # Through a CLI the system prompt arrives as plain text, and a small model
     # sometimes puts a Markdown heading marker or a preamble line first.
     lines = [_HEADING.sub("", line.strip()).strip() for line in raw.strip().splitlines()]

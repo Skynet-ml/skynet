@@ -621,26 +621,6 @@ async function openApp(): Promise<void> {
   if (client) stopLinkWatch = watchLink(() => client.verified(), (result) => void linkLost(result));
   // The app opens on the chat, as Claude Code and Codex do.
   await loadAppUrl(new URL("/chat", frontendUrl).toString());
-  if (!app.isPackaged) warmRoutes(frontendUrl);
-}
-
-/**
- * next dev compiles each route on its first visit (5-7 s). Request the main
- * screens once, one at a time, with the window's sign-in cookies: a request
- * without them is redirected to sign-in and compiles nothing.
- */
-function warmRoutes(origin: string): void {
-  const session = win?.webContents.session;
-  if (!session) return;
-  void (async () => {
-    for (const route of ["/", "/explore", "/datasets", "/submit", "/docs"]) {
-      if (quitting) return;
-      await session.fetch(new URL(route, origin).toString(), { credentials: "include" }).then(
-        (r) => r.arrayBuffer(),
-        () => undefined,
-      );
-    }
-  })();
 }
 
 /**

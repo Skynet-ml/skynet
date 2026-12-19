@@ -81,3 +81,10 @@ void it("the row menu gates its Pause item on canPauseRun (SKY-827)", () => {
   ].map((match) => match[1]);
   assert.deepEqual(guards, ["canPauseRun(canEdit, job.status, job.pausable)"]);
 });
+
+void it("the collapsed rail shows its new-run button in every agent flag state", () => {
+  const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
+  // The rail entry decides by the collapsed state alone; the button picks its own label.
+  assert.match(source, /\n\s*<RailNewChatButton collapsed=\{isCollapsed\} \/>\n/);
+  assert.doesNotMatch(source, /chatsEnabled && \(?\s*<RailNewChatButton/);
+});

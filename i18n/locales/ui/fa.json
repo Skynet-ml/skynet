@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "هر ردیف یک نوع به‌روزرسانی است و هر ستون جایی که می‌تواند به شما برسد. هرچه می‌خواهید اینجا تغییر دهید، سپس ادامه دهید.",
   "experience.setup.start.title": "اولین گفتگوی خود را شروع کنید",
   "experience.setup.start.body": "هر بهینه‌سازی جدید در یک گفتگو شروع می‌شود. ادامه دهید تا یکی برایتان باز کنیم.",
+  "experience.setup.start.no_agent_title": "اولین بهینه‌سازی خود را شروع کنید",
+  "experience.setup.start.no_agent_body": "هر بهینه‌سازی جدید از اینجا شروع می‌شود. ادامه دهید تا یکی برایتان باز کنیم.",
   "submit.modelpicker.speed_label": "جزئیات سرعت",
   "submit.modelpicker.speed.seconds": "{s} ثانیه",
   "submit.modelpicker.speed.unknown": "نامشخص",

@@ -3643,6 +3643,8 @@
   "experience.setup.notifications.body": "हर पंक्ति एक तरह का अपडेट है, हर कॉलम एक जगह जहाँ वह आप तक पहुँच सकता है। यहाँ जो चाहें बदलें, फिर आगे बढ़ें।",
   "experience.setup.start.title": "अपनी पहली चैट शुरू करें",
   "experience.setup.start.body": "हर नया ऑप्टिमाइज़ेशन एक चैट में शुरू होता है। आगे बढ़ें, हम आपके लिए एक खोल देंगे।",
+  "experience.setup.start.no_agent_title": "अपना पहला ऑप्टिमाइज़ेशन शुरू करें",
+  "experience.setup.start.no_agent_body": "हर नया ऑप्टिमाइज़ेशन यहीं से शुरू होता है। आगे बढ़ें, हम आपके लिए एक खोल देंगे।",
   "submit.modelpicker.speed_label": "गति विवरण",
   "submit.modelpicker.speed.seconds": "{s} से.",
   "submit.modelpicker.speed.unknown": "अज्ञात",

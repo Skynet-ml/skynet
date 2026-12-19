@@ -32,7 +32,10 @@ export type AppPage = {
   keywordsKey: string;
   /** Rendered in the sidebar nav, in registry order. */
   sidebar?: boolean;
-  /** No sidebar or search entry: a new optimization starts in a chat, which opens the page. */
+  /**
+   * No search entry while the agent ships: a new optimization starts in a
+   * chat, which opens the page. Without the agent, search lists it.
+   */
   unlisted?: boolean;
   /** Route prefixes that mark the sidebar item active (defaults to `href`). */
   match?: readonly string[];
@@ -110,9 +113,21 @@ export const APP_PAGES: readonly AppPage[] = [
  * Return the pages that global search lists. The Mac app is the download
  * target, and its own data has no storage budget (SKY-1187), so Storage shows
  * there only while a linked Mac works on the web account.
+ *
+ * Args:
+ *   localMode: Whether this is the Mac app.
+ *   webData: Whether a linked Mac works on the web account.
+ *   agent: Whether this build ships the generalist agent.
+ *
+ * Returns:
+ *   The searchable pages, in registry order.
  */
-export function searchablePages(localMode: boolean, webData: boolean): readonly AppPage[] {
-  const listed = APP_PAGES.filter((page) => !page.unlisted);
+export function searchablePages(
+  localMode: boolean,
+  webData: boolean,
+  agent: boolean,
+): readonly AppPage[] {
+  const listed = APP_PAGES.filter((page) => !(agent && page.unlisted));
   if (!localMode) return listed;
   return listed.filter((page) => page.id !== "download" && (webData || page.id !== "storage"));
 }

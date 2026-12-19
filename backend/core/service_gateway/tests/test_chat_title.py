@@ -143,6 +143,10 @@ def test_prompt_asks_for_a_title_in_the_user_turn() -> None:
         ('{"title": "Say \\"hi\\""', 'Say "hi"'),
         ('{"title": null}', ""),
         ('{"name": "x"}', ""),
+        ('{"title": "{\\"title\\": \\"x y\\"}"}', ""),
+        ('{"title": "Fix \\"title\\": \\"x\\" bug"}', ""),
+        ('{"title": "Fix {\\"a\\": 1}"}', 'Fix {"a": 1}'),
+        ('Parse {"a": 1} payload', 'Parse {"a": 1} payload'),
         ("{not json", "{not json"),
         ("Fix {x} parsing", "Fix {x} parsing"),
         ("CSV upload encoding", "CSV upload encoding"),
@@ -150,6 +154,30 @@ def test_prompt_asks_for_a_title_in_the_user_turn() -> None:
 )
 def test_clean_title_reads_the_json_answer(raw: str, expected: str) -> None:
     """The ``title`` field of the JSON answer is the title; JSON syntax never is; plain text stays."""
+    assert clean_title(raw) == expected
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ('{"title": "Fix \\u202eupload"}', "Fix upload"),
+        ('{"title": "Fix\\u0000 the upload"}', "Fix the upload"),
+        (
+            "Family \U0001f468\u200d\U0001f469\u200d\U0001f467 trip",
+            "Family \U0001f468\u200d\U0001f469\u200d\U0001f467 trip",
+        ),
+        (
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u0645\u06a9",
+            "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u06a9\u0645\u06a9",
+        ),
+        (
+            "Trip to \U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+            "Trip to \U0001f3f4\U000e0067\U000e0062\U000e0065\U000e006e\U000e0067\U000e007f",
+        ),
+    ],
+)
+def test_clean_title_drops_control_and_format_characters(raw: str, expected: str) -> None:
+    """A bidi override or NUL never reaches the title; the joiners and flag tags that shape emoji and Persian stay."""
     assert clean_title(raw) == expected
 
 
