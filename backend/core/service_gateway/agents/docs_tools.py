@@ -1,8 +1,8 @@
 """Docs search for the generalist agent.
 
 The tool reuses the docs agent's BM25 index (:mod:`.docs_retrieval`), so a
-search costs no model call. Like the web tools, it is a plain async callable
-handed to the ReAct loop next to the MCP roster, not a route on ``/mcp``.
+search costs no model call. It is a plain async callable handed to the ReAct
+loop next to the MCP roster, not a route on ``/mcp``.
 The docs agent route runs the same search through :func:`search_corpus`.
 """
 

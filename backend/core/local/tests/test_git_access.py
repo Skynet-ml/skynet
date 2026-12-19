@@ -1,4 +1,4 @@
-"""Tests for the Mac's own git access: method detection, the saved choice, and the clone settings."""
+"""Tests for the Mac's own git access: method detection and the clone settings."""
 
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ from .. import git_access
 _SHA = "b" * 40
 # The real sign-in checks; the backend conftest replaces them in every test.
 _REAL_CHECKS = {
-    "available_methods": git_access.available_methods,
     "gh_signed_in": git_access.gh_signed_in,
     "ssh_signed_in": git_access.ssh_signed_in,
 }
@@ -297,28 +296,23 @@ def test_a_github_url_on_the_other_transport_uses_the_picked_one(
 
 
 @pytest.mark.parametrize(
-    ("method", "rule", "pick"),
+    ("method", "rule"),
     [
-        ("gh", '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
-        ("credential_helper", '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
-        ("credential_helper", '[url "github:"]\n\tinsteadOf = https://github.com/\n', "the SSH key"),
-        (
-            "ssh",
-            '[url "https://someone:not-a-real-secret@github.com/"]\n\tinsteadOf = git@github.com:\n',
-            "the GitHub CLI (gh) login",
-        ),
-        ("ssh", '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n', "the GitHub CLI (gh) login"),
+        ("gh", '[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n'),
+        ("credential_helper", '[url "ssh://git@github.com/"]\n\tinsteadOf = https://github.com/\n'),
+        ("credential_helper", '[url "github:"]\n\tinsteadOf = https://github.com/\n'),
+        ("ssh", '[url "https://someone:not-a-real-secret@github.com/"]\n\tinsteadOf = git@github.com:\n'),
+        ("ssh", '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n'),
     ],
 )
-def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_pick_another_method(
-    method: git_access.GitMethod, rule: str, pick: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_remove_it(
+    method: git_access.GitMethod, rule: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A global insteadOf rule that sends the run's remote to the other transport stops with clear advice.
 
     Args:
         method: The git access method.
         rule: The user's global git config.
-        pick: The method the error tells the user to pick.
         tmp_path: The isolated home folder.
         monkeypatch: Pytest monkeypatch.
     """
@@ -331,64 +325,15 @@ def test_a_user_rule_that_moves_the_remote_to_the_other_transport_says_to_pick_a
     with pytest.raises(RepoFetchError, match="insteadOf") as caught:
         git_access.remote_and_env(method, "acme/app")
 
-    assert pick in str(caught.value)
+    assert "Remove that rule" in str(caught.value)
     assert git_access.NO_ACCESS_ADVICE not in str(caught.value)
     # A rewritten URL may carry a password or token, so the message never shows it.
     assert "github.com/acme" not in str(caught.value)
     assert "not-a-real-secret" not in str(caught.value)
 
 
-def test_the_choice_is_saved_cleared_and_ignored_when_unreadable(tmp_path: Path) -> None:
-    """The saved method survives a reread, ``None`` clears it, and a bad file reads as no choice.
-
-    Args:
-        tmp_path: The local state folder.
-    """
-    assert git_access.saved_method(str(tmp_path)) is None
-    git_access.save_method(str(tmp_path), "ssh")
-    assert git_access.saved_method(str(tmp_path)) == "ssh"
-    git_access.save_method(str(tmp_path), None)
-    assert git_access.saved_method(str(tmp_path)) is None
-    (tmp_path / git_access.GIT_ACCESS_FILE).write_text('{"method": "token"}', encoding="utf-8")
-    assert git_access.saved_method(str(tmp_path)) is None
-    (tmp_path / git_access.GIT_ACCESS_FILE).write_text("not json", encoding="utf-8")
-    assert git_access.saved_method(str(tmp_path)) is None
-    assert git_access.saved_method("") is None
-    assert sorted(path.name for path in tmp_path.iterdir()) == [git_access.GIT_ACCESS_FILE]
-
-
-def test_a_failed_save_leaves_no_temporary_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A save that fails before the rename removes its temporary file and keeps the old choice.
-
-    Args:
-        tmp_path: The local state folder.
-        monkeypatch: Pytest monkeypatch.
-    """
-    git_access.save_method(str(tmp_path), "ssh")
-
-    def fail(self: Path, target: Path) -> Path:
-        """Fail the rename the way a full disk would.
-
-        Args:
-            self: The temporary file.
-            target: The saved file.
-
-        Raises:
-            OSError: Always.
-        """
-        raise OSError("No space left on device")
-
-    monkeypatch.setattr(Path, "replace", fail)
-
-    with pytest.raises(OSError):
-        git_access.save_method(str(tmp_path), "gh")
-
-    assert sorted(path.name for path in tmp_path.iterdir()) == [git_access.GIT_ACCESS_FILE]
-    assert git_access.saved_method(str(tmp_path)) == "ssh"
-
-
 @pytest.mark.usefixtures("real_checks")
-def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_detection_checks_gh_and_ssh_without_prompts(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each check runs with a time limit and no prompt, and reads the standard command's answer.
 
     Args:
@@ -397,7 +342,6 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
     fake = _FakeRun(
         {
             "gh": _done(0),
-            "git": _done(0, stdout="osxkeychain\n"),
             "ssh": _done(
                 1, stderr="Hi alice! You've successfully authenticated, but GitHub does not provide shell access."
             ),
@@ -406,7 +350,8 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
     monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
     monkeypatch.setattr(git_access.subprocess, "run", fake)
 
-    assert git_access.available_methods() == {"gh": True, "credential_helper": True, "ssh": True}
+    assert git_access.gh_signed_in() is True
+    assert git_access.ssh_signed_in() is True
     assert all(call["timeout"] for call in fake.calls)
     assert all(call["env"]["GIT_TERMINAL_PROMPT"] == "0" for call in fake.calls)
     assert all(call["env"]["GIT_ASKPASS"] == call["env"]["SSH_ASKPASS"] == "" for call in fake.calls)
@@ -417,8 +362,8 @@ def test_detection_reports_each_method_without_prompts(monkeypatch: pytest.Monke
 
 
 @pytest.mark.usefixtures("real_checks")
-def test_detection_reports_missing_and_stuck_methods(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A signed-out gh, no helper and a stuck ssh all read as not available.
+def test_detection_reports_a_signed_out_gh_and_a_stuck_ssh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A signed-out gh and a stuck ssh both read as not signed in.
 
     Args:
         monkeypatch: Pytest monkeypatch.
@@ -426,56 +371,30 @@ def test_detection_reports_missing_and_stuck_methods(monkeypatch: pytest.MonkeyP
     fake = _FakeRun(
         {
             "gh": _done(1, stderr="You are not logged into any GitHub hosts."),
-            "git": _done(1),
             "ssh": subprocess.TimeoutExpired("ssh", 10),
         }
     )
     monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
     monkeypatch.setattr(git_access.subprocess, "run", fake)
 
-    assert git_access.available_methods() == {"gh": False, "credential_helper": False, "ssh": False}
+    assert git_access.gh_signed_in() is False
+    assert git_access.ssh_signed_in() is False
 
 
 @pytest.mark.usefixtures("real_checks")
 def test_detection_without_gh_skips_the_gh_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no gh binary, the gh method is not available and gh never runs.
+    """With no gh binary, gh is not signed in and gh never runs.
 
     Args:
         monkeypatch: Pytest monkeypatch.
     """
-    fake = _FakeRun({"git": _done(0, stdout="osxkeychain\n"), "ssh": FileNotFoundError("ssh")})
+    fake = _FakeRun({"ssh": FileNotFoundError("ssh")})
     monkeypatch.setattr(git_access, "_gh_path", lambda: None)
     monkeypatch.setattr(git_access.subprocess, "run", fake)
 
-    assert git_access.available_methods() == {"gh": False, "credential_helper": True, "ssh": False}
-
-
-@pytest.mark.usefixtures("real_checks")
-def test_detection_runs_the_checks_at_the_same_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The three checks run in parallel, so the slowest check, not their sum, sets the wait.
-
-    Args:
-        monkeypatch: Pytest monkeypatch.
-    """
-    started = threading.Barrier(3, timeout=5)
-
-    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        """Wait until all three checks have started, then succeed.
-
-        Args:
-            argv: The command line.
-            **kwargs: The ``subprocess.run`` options.
-
-        Returns:
-            A result that every check reads as a success.
-        """
-        started.wait()
-        return _done(0, stdout="osxkeychain\nsuccessfully authenticated")
-
-    monkeypatch.setattr(git_access, "_gh_path", lambda: "/opt/homebrew/bin/gh")
-    monkeypatch.setattr(git_access.subprocess, "run", run)
-
-    assert list(git_access.available_methods().items()) == [("gh", True), ("credential_helper", True), ("ssh", True)]
+    assert git_access.gh_signed_in() is False
+    assert git_access.ssh_signed_in() is False
+    assert [call["argv"][0] for call in fake.calls] == ["ssh"]
 
 
 def test_resolve_commit_reads_the_branch_with_ls_remote(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -890,10 +809,9 @@ def mac_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, str]
     return commit, "main"
 
 
-def test_method_for_is_only_the_mac_apps_github_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return the saved method only in local mode and only for GitHub."""
-    git_access.save_method(str(tmp_path), "ssh")
-    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
+def test_method_for_is_only_the_mac_apps_github_choice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return the detected method only in local mode and only for GitHub."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(git_access.settings, "local_mode", False)
     assert git_access.method_for("github") is None
     monkeypatch.setattr(git_access.settings, "local_mode", True)
@@ -909,15 +827,14 @@ def test_method_for_is_only_the_mac_apps_github_choice(tmp_path: Path, monkeypat
         (False, False, "credential_helper", ["gh", "ssh"]),
     ],
 )
-def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
+def test_the_mac_uses_its_own_git_sign_in(
     gh: bool,
     ssh: bool,
     method: git_access.GitMethod,
     checks: list[str],
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With no saved method, the Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1272).
+    """The Mac uses its own gh login, else SSH, else plain git, as Claude Code does (SKY-1272).
 
     A passed check stops the search, so a gh login does not wait for the SSH check.
 
@@ -926,11 +843,9 @@ def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
         ssh: Whether github.com accepts the SSH key.
         method: The method the Mac must use.
         checks: The checks that must run, in order.
-        tmp_path: An empty local state folder.
         monkeypatch: Pytest monkeypatch.
     """
     monkeypatch.setattr(git_access.settings, "local_mode", True)
-    monkeypatch.setattr(git_access.settings, "local_state_dir", str(tmp_path))
     ran: list[str] = []
 
     def check(name: str, result: bool) -> Callable[[], bool]:
@@ -962,8 +877,6 @@ def test_a_mac_with_no_saved_git_method_uses_its_own_sign_in(
     assert git_access.method_for("github") == method
     assert ran == checks
     assert git_access.method_for("gitlab") is None
-    git_access.save_method(str(tmp_path), "ssh")
-    assert git_access.method_for("github") == "ssh"
     monkeypatch.setattr(git_access.settings, "local_mode", False)
     assert git_access.method_for("github") is None
 

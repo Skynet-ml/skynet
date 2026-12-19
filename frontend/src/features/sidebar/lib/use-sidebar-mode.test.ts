@@ -70,6 +70,25 @@ test("the setup tour shows Optimizations and keeps the saved choice", async () =
   }
 });
 
+test("the setup tour's chats stop shows Chats over a saved Optimizations choice", async () => {
+  const { state, unmount } = await mount(true, "optimizations");
+  try {
+    await React.act(async () => {
+      document.documentElement.setAttribute("data-setup-tour", "chats");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(state.current![0], "chats");
+    await React.act(async () => {
+      document.documentElement.removeAttribute("data-setup-tour");
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    assert.equal(state.current![0], "optimizations");
+    assert.equal(window.localStorage.getItem(SIDEBAR_MODE_STORAGE_KEY), "optimizations");
+  } finally {
+    await unmount();
+  }
+});
+
 test("with the agent off the mode is Optimizations, also with a saved Chats choice", async () => {
   const { state, unmount } = await mount(false, "chats");
   try {

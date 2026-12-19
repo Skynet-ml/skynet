@@ -31,8 +31,7 @@ from ...billing.budget_amounts import CENT_SCALE, MAX_CENTS
 from ...billing.budgets import BudgetError, BudgetService
 from ...billing.byok_bridge import byok_upstream_routable
 from ...billing.byok_upstreams import UPSTREAMS, byok_model_prefix, resolve_upstream, validate_byok_novelty
-from ...billing.byok_vault import ProviderKeyView, account_byok_only, safe_connection_params
-from ...billing.model_gateway import SHINKA_EMBEDDING_MODEL
+from ...billing.byok_vault import ProviderKeyView, safe_connection_params
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.protected_credentials import ProtectedCredentialVault, protect_execution_credentials
 from ...config import settings
@@ -59,7 +58,6 @@ from ...constants import (
     PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL,
     PAYLOAD_OVERVIEW_USERNAME,
     TOKEN_SOURCE_BYOK,
-    TOKEN_SOURCE_MANAGED,
 )
 from ...exceptions import ServiceError
 from ...i18n_keys import I18nKey
@@ -606,7 +604,7 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     connection for a model's provider, the run would have nothing to authenticate
     with, so reject it at submit with a clear, translated error rather than
     letting the job fail mid-run. Managed runs are exempt (they spend the
-    account balance), unless the account turned on BYOK only (SKY-960).
+    account balance).
     Models without a resolvable provider are rejected. Connection checks are
     skipped when the store exposes no SQL engine.
 
@@ -622,10 +620,7 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
         DomainError: 400 ``billing.byok_missing_connection`` listing the providers
             the account has no saved connection for, or
             ``billing.byok_model_not_served`` when a model's prefix names a
-            provider its chosen connection cannot route to, or
-            ``billing.byok_model_not_allowed`` when no verified key of the
-            provider serves the model, or ``billing.byok_only_managed_model``
-            when the account turned on BYOK only and a model is managed.
+            provider its chosen connection cannot route to.
     """
     # A model id carries a LiteLLM prefix (``gemini``, ``together_ai``) but the
     # key is saved under the vault slug (``google``, ``together``); bridge the two
@@ -647,28 +642,18 @@ def _enforce_byok_connections(job_store, username: str, model_configs: list[Mode
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return {}
-    managed = [
-        config.normalized_identifier() for config in model_configs if config.token_source == TOKEN_SOURCE_MANAGED
-    ]
-    if managed and account_byok_only(engine, username):
-        raise DomainError("billing.byok_only_managed_model", status=400, model=", ".join(managed))
     vault = ProviderKeyVault(engine=engine)
     missing = sorted(provider for provider in providers if not vault.has_verified_connection(username, provider))
     if missing:
         raise DomainError("billing.byok_missing_connection", status=400, provider=", ".join(missing))
     # Upstream resolution must see the endpoint of the key the run uses, not of
-    # another (later or disabled) key of the same provider (SKY-958). A key may
-    # serve only some models (SKY-960), so each model reads its own key.
+    # another (later or disabled) key of the same provider (SKY-958).
+    model_bases = {view.provider: view.api_base for view in vault.run_keys(username, verified_only=True)}
     api_bases: dict[str, str | None] = {}
     for config, name, prefix, provider in routes:
-        model_bases = {
-            view.provider: view.api_base for view in vault.run_keys(username, verified_only=True, model=name)
-        }
         if provider not in model_bases:
-            # An unverified key that serves the model needs a verify step, not another key.
-            if any(view.provider == provider for view in vault.run_keys(username, model=name)):
-                raise DomainError("billing.byok_missing_connection", status=400, provider=provider)
-            raise DomainError("billing.byok_model_not_allowed", status=400, model=name, provider=provider)
+            # The key changed between the two reads; it needs a new verify step.
+            raise DomainError("billing.byok_missing_connection", status=400, provider=provider)
         try:
             upstream = resolve_upstream(
                 {
@@ -727,9 +712,7 @@ def _admit_byok_models(
         Verified provider endpoint bases.
 
     Raises:
-        DomainError: When a connection or novelty route is unsupported, or
-            400 ``billing.byok_novelty_model_not_allowed`` when the reflection
-            key's allowed models exclude the novelty embedding model.
+        DomainError: When a connection or novelty route is unsupported.
     """
     bases = _enforce_byok_connections(job_store, username, configs)
     if reflection is not None:
@@ -737,15 +720,6 @@ def _admit_byok_models(
         # The novelty check needs the endpoint of the reflection model's own key.
         novelty_bases = {key.provider: key.api_base} if key is not None else {}
         validate_byok_novelty(reflection.model_dump(), novelty, api_bases=novelty_bases)
-        # The gateway sends novelty embeddings on the reflection model's key, so
-        # that key must also serve the embedding model. Ids keep the reflection's
-        # ``openrouter/`` prefix, as allowed models store them.
-        name = reflection.normalized_identifier()
-        embedding = f"openrouter/{SHINKA_EMBEDDING_MODEL}" if name.startswith("openrouter/") else SHINKA_EMBEDDING_MODEL
-        if key is not None and key.allowed_models is not None and embedding not in key.allowed_models:
-            raise DomainError(
-                "billing.byok_novelty_model_not_allowed", status=400, model=embedding, provider=key.provider
-            )
     return bases
 
 

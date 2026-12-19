@@ -17,7 +17,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, Desktop, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
+import { ArrowsClockwise, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
@@ -661,18 +661,7 @@ export function LocalMcpServers() {
   if (!local) return null;
 
   return (
-    <section aria-labelledby="local-mcp-heading" className="flex flex-col gap-2.5">
-      <div className="flex flex-col gap-0.5">
-        <h4
-          id="local-mcp-heading"
-          className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground"
-        >
-          <Desktop className="size-3.5 shrink-0" aria-hidden="true" />
-          {msg("connectors.local_mcp.heading")}
-        </h4>
-        <p className="text-xs text-muted-foreground">{msg("connectors.local_mcp.subtitle")}</p>
-      </div>
-
+    <section className="flex flex-col gap-2.5">
       {loading && servers.length === 0 ? (
         <LoadingState className="py-4" />
       ) : error && servers.length === 0 ? (
@@ -680,9 +669,7 @@ export function LocalMcpServers() {
           <p className="text-sm text-muted-foreground">{msg("connectors.local_mcp.error")}</p>
           <RetryIconButton label={msg("connectors.retry")} onClick={() => void load()} />
         </div>
-      ) : servers.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{msg("connectors.local_mcp.empty")}</p>
-      ) : (
+      ) : servers.length === 0 ? null : (
         <ul className="flex flex-col gap-2.5">
           {servers.map((server) => (
             <LocalServerRow
@@ -703,21 +690,26 @@ export function LocalMcpServers() {
         </ul>
       )}
 
-      {adding ? (
-        <AddLocalServerForm
-          busy={submitting}
-          taken={servers.map((server) => server.name)}
-          onSubmit={(body) => void add(body)}
-          onCancel={() => setAdding(false)}
-        />
-      ) : (
-        <div>
-          <Button variant="ghost" size="sm" onClick={() => setAdding(true)}>
-            <Plus className="size-4" aria-hidden="true" />
+      {(servers.length > 0 || (!loading && !error)) &&
+        (adding ? (
+          <AddLocalServerForm
+            busy={submitting}
+            taken={servers.map((server) => server.name)}
+            onSubmit={(body) => void add(body)}
+            onCancel={() => setAdding(false)}
+          />
+        ) : (
+          // Matches the Secrets section's add button.
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setAdding(true)}
+            className="w-full"
+          >
+            <Plus aria-hidden="true" />
             {msg("connectors.local_mcp.add")}
           </Button>
-        </div>
-      )}
+        ))}
     </section>
   );
 }

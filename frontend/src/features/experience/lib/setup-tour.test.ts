@@ -5,27 +5,26 @@ import { registerHooks } from "node:module";
 import { join } from "node:path";
 
 import { COLOR_THEMES } from "../../../shared/lib/color-theme.ts";
-import {
-  SETUP_STOPS,
-  THEME_OPTIONS,
-  arrowStep,
-  billingChoices,
-  resumeStopIndex,
-  setupStops,
-} from "./setup-tour.ts";
 
 // intake.ts reads chat modes through the "@/" alias, which node cannot resolve alone.
 const chatModeUrl = new URL("../../../shared/lib/chat-mode.ts", import.meta.url).href;
+const generalistFlagUrl = new URL("../../../shared/lib/generalist-flag.ts", import.meta.url).href;
 const messagesStub = `data:text/javascript,${encodeURIComponent("export const msg = (k) => k;")}`;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === "@/shared/lib/chat-mode") return { shortCircuit: true, url: chatModeUrl };
+    if (specifier === "@/shared/lib/generalist-flag") {
+      return { shortCircuit: true, url: generalistFlagUrl };
+    }
     if (specifier === "@/shared/lib/messages") return { shortCircuit: true, url: messagesStub };
     return nextResolve(specifier, context);
   },
 });
 
 const { INTAKE_LLM_PHASES } = await import("./intake.ts");
+// setup-tour.ts reads the agent flag through the "@/" alias, so it loads after the hooks.
+const { SETUP_STOPS, THEME_OPTIONS, arrowStep, billingChoices, resumeStopIndex, setupStops } =
+  await import("./setup-tour.ts");
 
 const SRC = join(import.meta.dirname, "../../..");
 const CATALOG_DIR = join(SRC, "../../i18n/locales/ui");
@@ -61,8 +60,48 @@ test("the theme comes first and every settings question is asked once", () => {
   assert.deepEqual([...asked].sort(), ["theme", ...INTAKE_LLM_PHASES].sort());
 });
 
-test("the last stop is the new-optimization entry finishing opens", () => {
-  assert.equal(SETUP_STOPS[SETUP_STOPS.length - 1]!.anchor, "new-optimization");
+test("the last stop is the New chat button finishing opens", () => {
+  assert.equal(SETUP_STOPS[SETUP_STOPS.length - 1]!.anchor, "new-chat");
+});
+
+test("with the agent on, the tour shows the chats and ends on starting a chat", () => {
+  for (const local of [false, true]) {
+    const stops = setupStops("platform", local, true);
+    assert.ok(
+      stops.some((s) => s.id === "chats"),
+      `local=${local}`,
+    );
+    const last = stops[stops.length - 1]!;
+    assert.equal(last.anchor, "new-chat");
+    assert.equal(last.title, "experience.setup.start.title");
+    assert.equal(last.body, "experience.setup.start.body");
+  }
+});
+
+test("with the agent off, the tour skips the chats and ends on a new optimization", () => {
+  for (const local of [false, true]) {
+    const stops = setupStops("platform", local, false);
+    assert.ok(!stops.some((s) => s.id === "chats" || s.sidebar === "chats"), `local=${local}`);
+    // The same New chat button is there without the agent; it opens the submit page.
+    const last = stops[stops.length - 1]!;
+    assert.equal(last.anchor, "new-chat");
+    assert.equal(last.title, "experience.setup.start.no_agent_title");
+    assert.equal(last.body, "experience.setup.start.no_agent_body");
+  }
+});
+
+test("the New chat anchor does not depend on the agent flag", () => {
+  const actions = readFileSync(
+    join(SRC, "features/sidebar/components/SidebarHeadingActions.tsx"),
+    "utf8",
+  );
+  const sidebar = readFileSync(join(SRC, "features/sidebar/components/Sidebar.tsx"), "utf8");
+  assert.ok(actions.includes('data-setup="new-chat"'));
+  // The optimizations heading renders it with no flag guard.
+  assert.match(
+    sidebar,
+    /<SidebarFilterMenu view=\{view\} onChange=\{updateView\} \/>\s*<NewChatButton \/>/,
+  );
 });
 
 test("every stop's anchor is on a real part of the app", () => {
@@ -233,6 +272,9 @@ test("every stop's copy exists in the base and English catalogs", () => {
       assert.ok(catalog[stop.title], `${locale}: missing ${stop.title}`);
       if (stop.body) assert.ok(catalog[stop.body], `${locale}: missing ${stop.body}`);
       if (stop.localBody) assert.ok(catalog[stop.localBody], `${locale}: missing ${stop.localBody}`);
+      for (const key of [stop.noAgentTitle, stop.noAgentBody]) {
+        if (key) assert.ok(catalog[key], `${locale}: missing ${key}`);
+      }
     }
   }
 });
@@ -244,6 +286,7 @@ test("side arrows step the setup in the reading direction, unless a control owns
     ctrlKey: false,
     metaKey: false,
     shiftKey: false,
+    defaultPrevented: false,
     target: { closest: () => (owned ? {} : null) } as unknown as EventTarget,
     ...extra,
   });
@@ -255,4 +298,19 @@ test("side arrows step the setup in the reading direction, unless a control owns
   assert.equal(arrowStep(press("ArrowRight", { metaKey: true }), false), 0);
   assert.equal(arrowStep(press("ArrowRight", {}, true), false), 0);
   assert.equal(arrowStep({ ...press("ArrowRight"), target: null }, false), 1);
+});
+
+test("an arrow key that a control already took does not move the setup", () => {
+  const press = {
+    key: "ArrowRight",
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    target: null,
+  };
+  // A terminal or editor calls preventDefault when it handles the key itself.
+  assert.equal(arrowStep({ ...press, defaultPrevented: true }, false), 0);
+  assert.equal(arrowStep({ ...press, defaultPrevented: true }, true), 0);
+  assert.equal(arrowStep({ ...press, defaultPrevented: false }, false), 1);
 });

@@ -573,8 +573,8 @@ class ModelPrivacyPreferenceModel(Base):
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     data_policy: Mapped[str] = mapped_column(String(16), nullable=False, default="deny")
-    # SKY-960: the account's BYOK only switch. When on, no model call uses
-    # Skynet's managed route, and fallback keys act like the other keys.
+    # SKY-960: the retired account BYOK only switch. The app no longer reads or
+    # writes it; the column stays so old rows need no migration.
     byok_only: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -1022,7 +1022,8 @@ class BillingProviderKeyModel(Base):
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # SKY-959 routing modes. With every flag off (prefer), a run tries the
     # provider's keys first and then the managed route. ``is_required``,
-    # ``is_byok_only`` and ``is_exclusive`` forbid the managed route; a
+    # ``is_byok_only`` and ``is_exclusive`` forbid the managed route. Settings
+    # no longer sets ``is_byok_only``; old rows keep it and act as required. A
     # fallback key is tried only after the managed route, so it cannot also
     # be BYOK only or exclusive.
     is_fallback: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())

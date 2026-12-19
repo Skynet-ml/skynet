@@ -47,9 +47,6 @@ import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mod
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
 import {
   gitPickerPath,
-  rememberGitMethod,
-  savedGitMethod,
-  type GitMethod,
   // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
 } from "./local-git-picker.ts";
 
@@ -1443,44 +1440,30 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
 }
 
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
-export type ByokKeyMode = "prefer" | "required" | "byok_only" | "exclusive";
+export type ByokKeyMode = "prefer" | "required" | "exclusive";
 
-/** One stored key's routing. `allowed_models: null` means the key serves every model. */
+/** One stored key's routing. */
 export interface ByokKeyRouting {
   id: string;
   mode: ByokKeyMode;
-  is_fallback: boolean;
-  allowed_models: string[] | null;
 }
 
-/** The account's BYOK only switch and the routing of each stored key. */
+/** The routing of each stored key. */
 export interface ByokRouting {
-  byok_only: boolean;
   keys: ByokKeyRouting[];
 }
 
 /** A change to one key's routing; a field that is not sent stays as it is. */
 export interface ByokKeyRoutingChanges {
   mode?: ByokKeyMode;
-  is_fallback?: boolean;
-  /** `null` lets the key serve every model again. */
-  allowed_models?: string[] | null;
 }
 
-/** Read the caller's BYOK only switch and the routing of each key. */
+/** Read the routing of each of the caller's keys. */
 export function getByokRouting() {
   return request<ByokRouting>("/account/byok-routing");
 }
 
-/** Turn the caller's BYOK only switch on or off. */
-export function updateByokOnly(byokOnly: boolean) {
-  return request<ByokRouting>("/account/byok-routing", {
-    method: "PUT",
-    body: JSON.stringify({ byok_only: byokOnly }),
-  });
-}
-
-/** Change one key's mode, fallback flag or allowed models. */
+/** Change one key's routing mode. */
 export function updateByokKeyRouting(id: string, changes: ByokKeyRoutingChanges) {
   return request<ByokKeyRouting>(`/billing/byok/keys/${encodeURIComponent(id)}/routing`, {
     method: "PATCH",
@@ -1892,14 +1875,6 @@ export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges)
   });
 }
 
-/** Put the caller's BYOK keys in a new order; returns the keys in that order. */
-export function reorderProviderKeys(ids: string[]) {
-  return request<ProviderKeysResponse>("/billing/byok/keys/reorder", {
-    method: "POST",
-    body: JSON.stringify({ ids }),
-  });
-}
-
 /** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
 export function verifyProviderKey(id: string) {
   return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
@@ -2220,7 +2195,7 @@ export interface GithubRepository {
 export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
   return request<{ repositories: GithubRepository[] }>(
-    `${await pickerPath("repos", host)}?${params}`,
+    `${pickerPath("repos", host)}?${params}`,
   );
 }
 
@@ -2256,37 +2231,13 @@ export function createGithubRepository(
 export async function listGithubBranches(repo: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ repo });
   return request<{ default_branch: string | null; branches: string[] }>(
-    `${await pickerPath("branches", host)}?${params}`,
+    `${pickerPath("branches", host)}?${params}`,
   );
 }
 
-/** Which git logins work on this Mac, and the one the pickers use (SKY-1249). Local-only route. */
-export interface LocalGitAccess {
-  methods: Record<GitMethod, boolean>;
-  selected: GitMethod | null;
-}
-
-/** Read this Mac's git access methods and the saved one. */
-export function getLocalGitAccess() {
-  return request<LocalGitAccess>("/local/git-access");
-}
-
-/** Save the git method the Mac app's pickers use; null goes back to the GitHub connector. */
-export async function saveLocalGitMethod(method: GitMethod | null) {
-  const saved = await request<{ selected: GitMethod | null }>("/local/git-access", {
-    method: "PUT",
-    body: JSON.stringify({ method }),
-  });
-  rememberGitMethod(saved.selected);
-  return saved;
-}
-
-/** The picker list path; only the Mac app reads its saved git method. */
-async function pickerPath(list: "repos" | "branches", host: RepoHost) {
-  const method = isLocalMode()
-    ? await savedGitMethod(async () => (await getLocalGitAccess()).selected)
-    : null;
-  return gitPickerPath(list, host, method);
+/** The picker list path; only the Mac app lists GitHub with its own git. */
+function pickerPath(list: "repos" | "branches", host: RepoHost) {
+  return gitPickerPath(list, host, isLocalMode());
 }
 
 /** One recent commit of a repository branch, for the commit picker. */
@@ -3657,6 +3608,17 @@ export interface McpConnection {
   /** An i18n error key, or null. */
   last_error: string | null;
   tool_approvals: Record<string, McpToolApproval>;
+  /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
+  legacy?: boolean;
+}
+
+/**
+ * The backend that owns a connection. On the Mac a remote server lives on the
+ * linked hosted account; dataset links and old remote rows stay on the Mac.
+ * The web app always resolves to its own API.
+ */
+export function mcpConnectionSource(connection: McpConnection): ApiSource {
+  return connection.server_url && !connection.legacy ? "hosted" : "local";
 }
 
 /** One preset of the connectors directory. */
@@ -3681,63 +3643,75 @@ export interface McpConnectionStart {
 }
 
 /** List the caller's MCP server connections. */
-export function listMcpConnections() {
-  return request<{ connections: McpConnection[] }>("/mcp/connections");
+export function listMcpConnections(source?: ApiSource) {
+  return request<{ connections: McpConnection[] }>("/mcp/connections", undefined, source);
 }
 
 /** List the MCP server presets, each marked connected or not. */
-export function getMcpDirectory() {
-  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory");
+export function getMcpDirectory(source?: ApiSource) {
+  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory", undefined, source);
 }
 
 /** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
 export function addMcpConnection(
-  body: { preset: string; client: McpClientApp } | { name: string; url: string; client: McpClientApp },
+  body:
+    | { preset: string; client: McpClientApp }
+    | { name: string; url: string; client: McpClientApp },
+  source?: ApiSource,
 ) {
-  return request<McpConnectionStart>("/mcp/connections", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<McpConnectionStart>(
+    "/mcp/connections",
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /** Start a new sign-in for one connection. */
-export function reconnectMcpConnection(id: string, client: McpClientApp) {
-  return request<McpConnectionStart>(`/mcp/connections/${encodeURIComponent(id)}/reconnect`, {
-    method: "POST",
-    body: JSON.stringify({ client }),
-  });
+export function reconnectMcpConnection(id: string, client: McpClientApp, source?: ApiSource) {
+  return request<McpConnectionStart>(
+    `/mcp/connections/${encodeURIComponent(id)}/reconnect`,
+    { method: "POST", body: JSON.stringify({ client }) },
+    source,
+  );
 }
 
 /**
  * Finish a sign-in with the one-time handle from the callback. The handle goes
  * only in the body, never in the URL, so no server log keeps it.
  */
-export function finishMcpConnection(id: string, handle: string) {
-  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}/finish`, {
-    method: "POST",
-    body: JSON.stringify({ handle }),
-  });
+export function finishMcpConnection(id: string, handle: string, source?: ApiSource) {
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}/finish`,
+    { method: "POST", body: JSON.stringify({ handle }) },
+    source,
+  );
 }
 
 /** Turn a connection on or off, or set the approval mode of some tools. */
 export function updateMcpConnection(
   id: string,
   patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+  source?: ApiSource,
 ) {
-  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+    source,
+  );
 }
 
 /** Ask the server for its tools, each with its approval mode. */
-export function listMcpTools(id: string) {
-  return request<{ tools: McpTool[] }>(`/mcp/connections/${encodeURIComponent(id)}/tools`);
+export function listMcpTools(id: string, source?: ApiSource) {
+  return request<{ tools: McpTool[] }>(
+    `/mcp/connections/${encodeURIComponent(id)}/tools`,
+    undefined,
+    source,
+  );
 }
 
 /** Revoke the tokens when the server allows it, and delete the connection. */
-export function deleteMcpConnection(id: string) {
-  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteMcpConnection(id: string, source?: ApiSource) {
+  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
 
 /** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */

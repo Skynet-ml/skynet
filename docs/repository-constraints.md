@@ -1611,8 +1611,8 @@ budget pays for them. Only the parent can call the watch route.
 The watch model defaults to the model catalog's best-value model. A run can
 name its own model, and operators can set `RULE_WATCH_MODEL`,
 `RULE_WATCH_ENABLED` and `RULE_WATCH_THRESHOLD` to change the server
-defaults. When the watch is on and the server has no managed model key, or
-the account allows only its own keys (BYOK only), the setup check fails.
+defaults. When the watch is on and the server has no managed model key, the
+setup check fails.
 
 Limits:
 

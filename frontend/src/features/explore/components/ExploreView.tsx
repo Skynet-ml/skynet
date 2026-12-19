@@ -15,6 +15,7 @@ import {
   Warning,
 } from "@/shared/ui/icons";
 import { logSearchQuery } from "@/shared/lib/api";
+import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -236,7 +237,7 @@ export function ExploreView() {
             iconWrap="tile"
             title={msg("explore.empty.title")}
             description={msg("explore.empty.hint")}
-            action={{ label: msg("explore.empty.cta"), href: "/submit", icon: Plus }}
+            action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
             className="mt-3.5"
           />
         ) : (
@@ -338,7 +339,7 @@ function ListPane({
           icon={PaperPlaneTilt}
           iconWrap="tile"
           title={msg("explore.corpus.mine.empty")}
-          action={{ label: msg("explore.empty.cta"), href: "/submit", icon: Plus }}
+          action={{ label: msg("explore.empty.cta"), href: newRunHref(), icon: Plus }}
           className="mt-3.5"
         />
       );

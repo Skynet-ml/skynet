@@ -86,6 +86,7 @@ from ...local.chat_providers.base import (
     ProviderFactory,
     ReasoningDelta,
     SessionConfig,
+    SessionTitled,
     SubagentOutcome,
     SubagentStopper,
     TextDelta,
@@ -97,6 +98,7 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from ...local.chat_providers.claude import login_generation
 from ...local.cli_login_folders import claude_login_token
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import path_name
@@ -178,6 +180,8 @@ class CliTurnSettings:
             provider turns, and a steer runs inside its turn). ``None`` replays the kept history
             in a new session, because the kept turns cannot be found in the session.
         files: The turn's attached files.
+        title_message: The first message of a new chat, for a CLI that names its sessions; empty asks no title.
+        on_title: Saves the title the CLI wrote, or ``None`` when the turn asks no title.
     """
 
     effort: str | None = None
@@ -186,6 +190,8 @@ class CliTurnSettings:
     rewind: bool = False
     keep: tuple[str, int] | None = None
     files: tuple[AttachedFile, ...] = ()
+    title_message: str = ""
+    on_title: Callable[[str], Awaitable[None]] | None = None
 
 
 class _ToolServer:
@@ -1020,6 +1026,7 @@ async def _stream_turn(
     stop_owner: str | None = None,
     on_event: Callable[[], None] | None = None,
     allowed: set[str] | None = None,
+    on_title: Callable[[str], Awaitable[None]] | None = None,
 ) -> tuple[str, TurnCompleted | None]:
     """Run the provider's turn and map its events to the chat's stream events.
 
@@ -1035,6 +1042,7 @@ async def _stream_turn(
         stop_owner: The user who can stop the turn's subagents, or ``None`` when the provider cannot.
         on_event: Called on each event the CLI sends, before it is handled.
         allowed: The actions the user allowed for the chat's session, or ``None`` for this turn only.
+        on_title: Saves the session title the CLI writes, or ``None``.
 
     Returns:
         The reply text and the provider's last event, or ``None`` when it sent none.
@@ -1138,6 +1146,9 @@ async def _stream_turn(
                 start(_answer(provider, event, tools, approve, waiting, session_allowed))
             elif isinstance(event, UserInputRequested):
                 start(_answer_input(provider, event, ask_input))
+            elif isinstance(event, SessionTitled):
+                if on_title is not None:
+                    await on_title(event.title)
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break
@@ -1218,6 +1229,47 @@ def _files_note(attachments: tuple[Attachment, ...]) -> str:
         return ""
     lines = "\n".join(f"- {item.path} ({item.mime_type})" for item in attachments)
     return f"<attached_files>\nThe user attached these files. Read them from disk.\n{lines}\n</attached_files>"
+
+
+async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) -> bool:
+    """Start a new chat's CLI ahead of its first message, for a CLI that can park a spare.
+
+    Claude Desktop does this when a draft opens: the CLI's start-up then runs before the send.
+
+    Args:
+        model: The composer pick, ``<provider_id>/<model>``.
+        mode: The chat mode.
+        turn: The composer's per-turn options; files and title do not count.
+
+    Returns:
+        Whether a spare that fits the pick is ready.
+    """
+    resolved = registry.resolve(model)
+    if resolved is None:
+        return False
+    factory, local_model = resolved
+    prewarm = getattr(factory, "prewarm", None)
+    if prewarm is None or not await asyncio.to_thread(factory.available):
+        return False
+    env: dict[str, str] = {}
+    # Read before the token: a sign-out between the two reads then keeps no spare with the old token.
+    generation = login_generation()
+    # The same account as the turn: the spare's environment is part of its key.
+    if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
+    capabilities = factory.capabilities
+    config = SessionConfig(
+        model=local_model,
+        cwd=Path.home(),
+        mode=mode,
+        mcp=McpEndpoint(MCP_SERVER_NAME, "", ""),
+        system_prompt="",
+        env=env,
+        options=_options(capabilities, turn),
+        interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+        login_generation=generation,
+    )
+    return await prewarm(config)
 
 
 async def run_host_cli_turn(
@@ -1452,6 +1504,8 @@ async def _run_host_cli_turn(
         if "fork" not in capabilities or (rollback and "rollback" not in capabilities):
             resume_id = None
     env: dict[str, str] = {}
+    # Read before the token: a sign-out between the two reads then keeps no CLI with the old token.
+    generation = login_generation()
     # The plan-use read uses the Claude Code account signed in to Skynet; the chat must use the same one.
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
@@ -1507,6 +1561,10 @@ async def _run_host_cli_turn(
                     attachments=attachments,
                     fork=resume is not None and start.fork_rollback is not None,
                     rollback_turns=rollback if resume else 0,
+                    title_message=turn.title_message if turn.on_title is not None else "",
+                    # Only a stored chat resumes its session, so only its CLI is worth keeping up.
+                    keep_alive=state_file is not None,
+                    login_generation=generation,
                 )
                 provider = factory.create()
                 try:
@@ -1524,6 +1582,7 @@ async def _run_host_cli_turn(
                         allowed=_SESSION_ALLOWED.setdefault(json.dumps([str(state_file), str(cwd), mode]), set())
                         if state_file
                         else None,
+                        on_title=turn.on_title,
                     )
                 except asyncio.CancelledError:
                     await asyncio.shield(

@@ -41,8 +41,8 @@ from ..billing import (
     payload_uses_token_source,
 )
 from ..billing.budgets import BudgetService
-from ..billing.byok_bridge import managed_model_names, provider_slug_for_model
-from ..billing.byok_vault import account_byok_only, byok_provider_for_litellm
+from ..billing.byok_bridge import provider_slug_for_model
+from ..billing.byok_vault import byok_provider_for_litellm
 from ..billing.data_policy import data_policy_for
 from ..billing.model_gateway import ModelGateway, SandboxControl
 from ..billing.protected_credentials import (
@@ -942,17 +942,6 @@ class BackgroundWorker:
                         )
                     except DomainError as error:
                         raise domain_service_error(error) from error
-                # The switch may turn on after the submit, so a queued, resumed
-                # or recovered run checks it again before any managed call (SKY-960).
-                managed_models = managed_model_names(payload_dict, default_token_source=token_source)
-                if (
-                    managed_models
-                    and byok_engine is not None
-                    and account_byok_only(byok_engine, execution_payload.username)
-                ):
-                    raise domain_service_error(
-                        DomainError("billing.byok_only_managed_model", status=400, model=", ".join(managed_models))
-                    )
                 # Managed-run mirror of the BYOK seam: when key provisioning is
                 # configured, dispatch under a per-user OpenRouter runtime key
                 # whose spend limit was just synced to the account's balance —
@@ -1120,11 +1109,6 @@ class BackgroundWorker:
                                 settings.openrouter_api_key.get_secret_value()
                                 if settings.openrouter_api_key is not None
                                 else ""
-                            ),
-                            byok_only=partial(
-                                account_byok_only,
-                                getattr(self._job_store, "engine", None),
-                                execution_payload.username,
                             ),
                         )
                         recorded = self._record_repo_environment(

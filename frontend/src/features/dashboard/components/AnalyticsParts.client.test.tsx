@@ -54,7 +54,7 @@ async function click(el: Element) {
   });
 }
 
-void test("the calendar button opens the presets and a click picks that range", async () => {
+void test("the presets show inline and a click picks that range", async () => {
   const calls: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -67,10 +67,6 @@ void test("the calendar button opens the presets and a click picks that range", 
     );
   });
   try {
-    assert.equal(document.querySelector('[role="radiogroup"]'), null);
-    const trigger = container.querySelector("button")!;
-    await click(trigger);
-    assert.equal(trigger.getAttribute("aria-expanded"), "true");
     const radios = [...document.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
     assert.equal(radios.length, 4);
     assert.equal(radios[1]!.getAttribute("aria-checked"), "true");
@@ -108,7 +104,6 @@ void test("a picked day sets a custom range in the filters and a preset clears i
     );
   });
   try {
-    await click(container.querySelector("button")!);
     await React.act(async () => {
       document.querySelector<HTMLButtonElement>('[role="radio"]')!.click();
     });

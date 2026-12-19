@@ -167,6 +167,39 @@ def test_discover_models_happy_path_returns_model_list(models_client: TestClient
     assert "mistral-7b" in body["models"]
 
 
+def test_discover_models_names_the_models_that_declare_reasoning(models_client: TestClient) -> None:
+    """Discovery reports the ids whose listing names ``reasoning_effort``, so only they get a slider.
+
+    A listing that names only the ``reasoning`` object may refuse the
+    top-level ``reasoning_effort`` that the slider sends.
+    """
+    fake_response_body = (
+        b'{"data": [{"id": "thinker", "supported_parameters": ["tools", "reasoning"]},'
+        b' {"id": "effort", "supported_parameters": ["reasoning_effort"]},'
+        b' {"id": "plain", "supported_parameters": ["tools"]}, {"id": "bare"}]}'
+    )
+
+    class _FakeResp:
+        """Context-manager stand-in for ``urllib.request.urlopen``."""
+
+        @staticmethod
+        def read():
+            """Return the canned response body."""
+            return fake_response_body
+
+        def __enter__(self):
+            """Enter the context manager."""
+            return self
+
+        def __exit__(self, *args):
+            """Exit the context manager."""
+
+    with patch("core.api.routers.models._open_pinned", return_value=_FakeResp()):
+        resp = models_client.post("/models/discover", json={"base_url": "http://localhost:11434"})
+
+    assert resp.json()["reasoning_models"] == ["effort"]
+
+
 def test_discover_models_invalid_body_returns_422(models_client: TestClient) -> None:
     """The discover endpoint requires ``base_url`` in the body."""
     resp = models_client.post("/models/discover", json={})

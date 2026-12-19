@@ -32,7 +32,6 @@ import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/shared/ui/primitives/tabs";
 import { PingDot } from "@/shared/ui/ping-dot";
-import { markRecentSession } from "@/shared/lib/recent-session";
 import { FadeIn } from "@/shared/ui/motion";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton, useCopyToClipboard } from "@/shared/ui/copy-button";
@@ -540,17 +539,6 @@ export function OptimizationDetailView({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Stamp this run as recent only while it's actually in progress, so the
-  // sidebar's Optimize button resumes ongoing work — never a finished run the
-  // user merely opened to look at. Share views aren't the caller's to resume.
-  useEffect(() => {
-    // The recent-session resume link opens local runs only.
-    if (skipNetwork || source === "hosted" || !id || !job || !ACTIVE_STATUSES.has(job.status)) {
-      return;
-    }
-    markRecentSession("optimization", id);
-    return () => markRecentSession("optimization", id);
-  }, [id, source, skipNetwork, job?.status]);
   // Funnel milestone: the user has seen a finished run's results. Once per
   // run per mount — the poll re-renders, and a run that finishes while open
   // counts the moment it flips to success.

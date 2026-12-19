@@ -1,0 +1,703 @@
+"use client";
+
+/*
+ * The cost and token parts of the selected CLI on the Local usage page, under
+ * its limits: the two totals, one timeline that switches between cost and tokens, the share bars,
+ * the models and the cache totals. Ported from T3 Code's usage page
+ * (apps/web/src/components/usage/), MIT License, Copyright (c) T3 Tools Inc.
+ * T3 Code switches cost, tokens and limits with a toggle; here the selected
+ * CLI shows all of them at once.
+ */
+
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { useReducedMotion } from "motion/react";
+
+import { msg, type MessageKey } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
+import {
+  ChartBar,
+  ChartLineUp,
+  Coins,
+  Database,
+  DownloadSimple,
+  UploadSimple,
+  type Icon,
+} from "@/shared/ui/icons";
+import { Segmented } from "@/shared/ui/segmented";
+import {
+  ink,
+  linePath,
+  niceScale,
+  PLOT_TOP,
+  TICK_COUNT,
+  valueToY,
+  VIEW_HEIGHT,
+  VIEW_WIDTH,
+} from "../lib/usage-chart";
+import {
+  formatDayShort,
+  formatHourShort,
+  formatPercent,
+  formatTokens,
+  formatUsd,
+} from "../lib/usage-format";
+import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
+
+type Metric = "cost" | "tokens";
+
+/** Exponential ease-out: fast at first, then a long, soft settle. */
+const easeOut = (t: number) => (t >= 1 ? 1 : 1 - 2 ** (-10 * t));
+
+/**
+ * A figure that rolls from its old value to a new one when the period changes. An interrupted
+ * roll starts again from the figure on screen, so a fast switch never jumps.
+ */
+function Rolling({ value, format }: { value: number; format: (value: number) => string }) {
+  const reduce = useReducedMotion();
+  const [shown, setShown] = useState(value);
+  const from = useRef(value);
+  useEffect(() => {
+    // A test DOM has no animation frames; it shows the final figure.
+    if (reduce || from.current === value || typeof requestAnimationFrame !== "function") {
+      from.current = value;
+      return;
+    }
+    const start = performance.now();
+    const origin = from.current;
+    let frame = requestAnimationFrame(function step(now) {
+      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
+      const t = (now - start) / 700;
+      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
+      from.current = current;
+      setShown(current);
+      if (t < 1) frame = requestAnimationFrame(step);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [value, reduce]);
+  return <>{format(reduce || typeof requestAnimationFrame !== "function" ? value : shown)}</>;
+}
+
+/** A metric value as text. */
+function formatValue(value: number, metric: Metric, locale: string): string {
+  return metric === "cost" ? formatUsd(value, locale) : formatTokens(value, locale);
+}
+
+/** The label of a period point: a short day, or an hour in the report's zone. */
+function periodLabel(key: string, report: TokenReport, locale: string): string {
+  return report.resolution === "hour"
+    ? formatHourShort(key, report.time_zone, locale)
+    : formatDayShort(key, locale);
+}
+
+/**
+ * The timeline of the period, for one metric at a time: the cost as a smooth line, or the tokens
+ * as one bar for each day or hour. Its switch picks the metric for the whole section. A tooltip
+ * under the pointer gives both figures, and a hidden table gives screen readers the same.
+ */
+function Timeline({
+  usage,
+  report,
+  color,
+  name,
+  locale,
+  metric,
+  setMetric,
+}: {
+  usage: ProviderUsage;
+  report: TokenReport;
+  color: string;
+  name: string;
+  locale: string;
+  metric: Metric;
+  setMetric: (metric: Metric) => void;
+}) {
+  const plot = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<{ index: number; x: number; y: number; width: number } | null>(
+    null,
+  );
+  const series = usage.series;
+  const count = series.length;
+  const valueOf = (point: (typeof series)[number]) =>
+    metric === "cost" ? point.cost : point.tokens;
+  const scale = niceScale(
+    Math.max(0, ...series.map(valueOf)),
+    TICK_COUNT,
+    metric === "cost" ? 0.01 : 1,
+  );
+  const band = count === 0 ? 0 : VIEW_WIDTH / count;
+  const centerX = (index: number) => index * band + band / 2;
+  const line =
+    metric === "cost"
+      ? linePath(
+          series.map((point, index) => ({ x: centerX(index), y: valueToY(point.cost, scale.max) })),
+        )
+      : null;
+  const top = (y: number) => `${(y / VIEW_HEIGHT) * 100}%`;
+  const labels = count === 0 ? [] : [...new Set([0, Math.floor(count / 2), count - 1])];
+  const title = msg(
+    report.resolution === "hour" ? "localUsage.chart.hourly" : "localUsage.chart.daily",
+  );
+  const period = `${report.since_day}:${report.until_day}:${report.resolution}`;
+  // A new period or metric remounts the marks, so the bars grow and the line draws again.
+  const view = `${period}:${metric}`;
+  const onMove = (event: PointerEvent<HTMLDivElement>) => {
+    const box = plot.current?.getBoundingClientRect();
+    if (!box || box.width === 0 || count === 0) return;
+    const fraction = (event.clientX - box.left) / box.width;
+    const index = Math.min(count - 1, Math.max(0, Math.floor(fraction * count)));
+    setHover({ index, x: event.clientX - box.left, y: event.clientY - box.top, width: box.width });
+  };
+  const point = hover ? series[hover.index] : undefined;
+  const costLabel = msg("localUsage.cost");
+  const tokensLabel = msg("localUsage.tokens");
+  return (
+    <figure className="flex min-w-0 flex-col gap-3">
+      <figcaption className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <span key={title} className="usage-swap text-sm font-medium">
+          {title}
+        </span>
+        <Segmented
+          size="sm"
+          label={title}
+          value={metric}
+          onChange={setMetric}
+          segmentClassName="px-3"
+          options={[
+            { value: "cost", label: costLabel, icon: <ChartLineUp className="size-3.5" /> },
+            { value: "tokens", label: tokensLabel, icon: <ChartBar className="size-3.5" /> },
+          ]}
+        />
+      </figcaption>
+      {/* Time runs left to right in every language, as on a clock face or a calendar axis. */}
+      <div dir="ltr" className="flex gap-3">
+        <div
+          aria-hidden="true"
+          className="relative h-52 w-12 shrink-0 text-end text-[11px] text-muted-foreground tabular-nums"
+        >
+          {scale.ticks.map((tick) => (
+            <span
+              key={`${metric}:${tick}`}
+              className="usage-swap absolute end-0 -translate-y-1/2"
+              style={{ top: top(valueToY(tick, scale.max)) }}
+            >
+              {tick === 0 ? "0" : formatValue(tick, metric, locale)}
+            </span>
+          ))}
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          <div
+            ref={plot}
+            aria-hidden="true"
+            className="relative h-52"
+            onPointerMove={onMove}
+            onPointerLeave={() => setHover(null)}
+          >
+            {scale.ticks.map((tick) => (
+              <span
+                key={tick}
+                className="absolute inset-x-0 h-px bg-border/70"
+                style={{ top: top(valueToY(tick, scale.max)) }}
+              />
+            ))}
+            {metric === "tokens" && (
+              <div key={view} className="absolute inset-0 flex items-end">
+                {series.map((item, index) => {
+                  const height =
+                    scale.max === 0
+                      ? 0
+                      : (item.tokens / scale.max) * (1 - PLOT_TOP / VIEW_HEIGHT) * 100;
+                  const lit = hover === null || hover.index === index;
+                  return (
+                    <div
+                      key={item.key}
+                      className="flex h-full min-w-0 flex-1 items-end justify-center"
+                    >
+                      <span
+                        className="usage-bar-grow block w-[64%] max-w-6 rounded-t-[3px] transition-[background-color] duration-150 ease-out"
+                        style={{
+                          height: `${height}%`,
+                          minHeight: item.tokens > 0 ? 2 : 0,
+                          background: `color-mix(in oklab, ${color} ${lit && hover ? 80 : lit ? 56 : 22}%, transparent)`,
+                          animationDelay: `${Math.min(index * 14, 360)}ms`,
+                        }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <svg
+              key={`line:${view}`}
+              viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+              preserveAspectRatio="none"
+              className="usage-chart-draw pointer-events-none absolute inset-0 size-full overflow-visible"
+            >
+              {line && (
+                <path
+                  d={line}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
+            </svg>
+            {hover && point && (
+              <>
+                <span
+                  className="pointer-events-none absolute inset-y-0 w-px bg-foreground/25"
+                  style={{ left: `${(centerX(hover.index) / VIEW_WIDTH) * 100}%` }}
+                />
+                {line && (
+                  <span
+                    className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-background"
+                    style={{
+                      left: `${(centerX(hover.index) / VIEW_WIDTH) * 100}%`,
+                      top: top(valueToY(point.cost, scale.max)),
+                      background: color,
+                    }}
+                  />
+                )}
+                <div
+                  className="pointer-events-none absolute z-10 min-w-40 rounded-xl border border-border/50 bg-popover px-2.5 py-2 text-xs shadow-lg"
+                  style={{
+                    top: Math.max(0, hover.y - 24),
+                    ...(hover.x > hover.width / 2
+                      ? { right: hover.width - hover.x + 12 }
+                      : { left: hover.x + 12 }),
+                  }}
+                >
+                  <p className="flex items-center justify-between gap-3 text-muted-foreground">
+                    <span>{periodLabel(point.key, report, locale)}</span>
+                    <span>{name}</span>
+                  </p>
+                  <p className="mt-1.5 flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <ChartLineUp className="size-3" />
+                      {costLabel}
+                    </span>
+                    <span className={cn("tabular-nums", metric === "cost" && "font-medium")}>
+                      {formatUsd(point.cost, locale)}
+                    </span>
+                  </p>
+                  <p className="mt-1 flex items-center justify-between gap-3">
+                    <span className="flex items-center gap-1.5 text-muted-foreground">
+                      <ChartBar className="size-3" />
+                      {tokensLabel}
+                    </span>
+                    <span className={cn("tabular-nums", metric === "tokens" && "font-medium")}>
+                      {formatTokens(point.tokens, locale)}
+                    </span>
+                  </p>
+                </div>
+              </>
+            )}
+          </div>
+          <div
+            aria-hidden="true"
+            className="relative h-4 text-[11px] uppercase text-muted-foreground"
+          >
+            {labels.map((index) => (
+              <span
+                key={`${period}:${index}`}
+                className={cn(
+                  "usage-swap absolute whitespace-nowrap",
+                  index === 0 ? "left-0" : index === count - 1 ? "right-0" : "-translate-x-1/2",
+                )}
+                style={
+                  index === 0 || index === count - 1
+                    ? undefined
+                    : { left: `${(centerX(index) / VIEW_WIDTH) * 100}%` }
+                }
+              >
+                {periodLabel(series[index]!.key, report, locale)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+      <table className="sr-only">
+        <caption>{title}</caption>
+        <thead>
+          <tr>
+            <td />
+            <th scope="col">{costLabel}</th>
+            <th scope="col">{tokensLabel}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {series.map((item) => (
+            <tr key={item.key}>
+              <th scope="row">{periodLabel(item.key, report, locale)}</th>
+              <td>{formatUsd(item.cost, locale)}</td>
+              <td>{formatTokens(item.tokens, locale)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </figure>
+  );
+}
+
+interface Segment {
+  key: MessageKey;
+  value: number;
+  color: string;
+}
+
+/** One bar split into parts, with a legend; it shows nothing when the whole is zero. */
+function ShareBar({
+  title,
+  aside,
+  segments,
+  metric,
+  locale,
+}: {
+  title: string;
+  aside?: string;
+  segments: Segment[];
+  metric: Metric;
+  locale: string;
+}) {
+  const shown = segments.filter((segment) => segment.value > 0);
+  const total = shown.reduce((sum, segment) => sum + segment.value, 0);
+  if (total <= 0) return null;
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div className="flex items-baseline justify-between gap-3">
+        <h5 className="text-sm font-medium">{title}</h5>
+        {aside && <span className="text-xs text-muted-foreground tabular-nums">{aside}</span>}
+      </div>
+      <div className="flex h-2 gap-0.5">
+        {shown.map((segment) => (
+          <span
+            key={segment.key}
+            className="min-w-1 transition-[flex-grow] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] first:rounded-s-full last:rounded-e-full motion-reduce:transition-none"
+            style={{ flex: `${segment.value / total} 1 0`, background: segment.color }}
+            title={`${msg(segment.key)} · ${formatValue(segment.value, metric, locale)} · ${formatPercent(segment.value / total, locale)}`}
+          />
+        ))}
+      </div>
+      <ul className="flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs">
+        {shown.map((segment) => (
+          <li key={segment.key} className="usage-swap flex items-center gap-1.5">
+            <span
+              aria-hidden="true"
+              className="size-2 rounded-sm"
+              style={{ background: segment.color }}
+            />
+            <span className="text-muted-foreground">{msg(segment.key)}</span>
+            <span className="tabular-nums">
+              <Rolling
+                value={segment.value}
+                format={(value) => formatValue(value, metric, locale)}
+              />
+            </span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The models of the period, most used first: their cost, a bar of their share, and their tokens.
+ * The share is of the cost; with no priced record it is of the tokens.
+ */
+function ModelTable({
+  usage,
+  color,
+  locale,
+}: {
+  usage: ProviderUsage;
+  color: string;
+  locale: string;
+}) {
+  const byCost = usage.cost > 0;
+  const total = byCost ? usage.cost : usage.tokens;
+  return (
+    <table className="w-full text-sm">
+      <caption className="mb-2 text-start text-sm font-medium">
+        {msg("localUsage.breakdown.models")}
+      </caption>
+      <thead className="text-xs text-muted-foreground">
+        <tr className="border-b border-border/60">
+          <th scope="col" className="w-8 py-1.5 text-start font-normal">
+            #
+          </th>
+          <th scope="col" className="py-1.5 text-start font-normal">
+            {msg("localUsage.col.model")}
+          </th>
+          <th scope="col" className="py-1.5 text-end font-normal">
+            {msg("localUsage.cost")}
+          </th>
+          <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @sm:table-cell">
+            {msg("localUsage.col.share")}
+          </th>
+          <th scope="col" className="py-1.5 text-end font-normal">
+            {msg("localUsage.tokens")}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {usage.models.map((row, index) => {
+          const value = byCost ? row.cost : row.tokens;
+          const share = (byCost && row.unpriced) || total <= 0 ? null : value / total;
+          return (
+            <tr
+              key={row.model}
+              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40"
+            >
+              <td className="py-2 align-middle text-muted-foreground tabular-nums">{index + 1}</td>
+              <td className="py-2">
+                <span className="block truncate" dir="ltr">
+                  {row.model}
+                </span>
+              </td>
+              <td className="py-2 text-end align-middle tabular-nums">
+                {row.unpriced ? (
+                  <span className="text-muted-foreground">{msg("localUsage.unpriced")}</span>
+                ) : (
+                  <Rolling value={row.cost} format={(value) => formatUsd(value, locale)} />
+                )}
+              </td>
+              <td className="hidden py-2 ps-4 align-middle @sm:table-cell">
+                {share !== null && (
+                  <span className="flex items-center gap-2">
+                    <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
+                      <span
+                        className="block h-full rounded-full transition-[width] duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                        style={{ width: `${Math.max(share * 100, 2)}%`, background: color }}
+                      />
+                    </span>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      <Rolling value={share} format={(value) => formatPercent(value, locale)} />
+                    </span>
+                  </span>
+                )}
+              </td>
+              <td className="py-2 text-end align-middle tabular-nums">
+                <Rolling value={row.tokens} format={(value) => formatTokens(value, locale)} />
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/**
+ * The cost and token parts of one CLI's section: the two totals, the timeline, the split by
+ * type for the timeline's metric, the split by speed, the models and the cache totals. With no record in the period it says so;
+ * the CLI may still have limits above.
+ */
+export function TokenUsageBlocks({
+  usage,
+  report,
+  color,
+  name,
+  locale,
+  loading,
+}: {
+  usage: ProviderUsage | null;
+  report: TokenReport;
+  color: string;
+  name: string;
+  locale: string;
+  loading: boolean;
+}) {
+  const [metric, setMetric] = useState<Metric>("cost");
+  if (!usage) return <p className="text-sm text-muted-foreground">{msg("localUsage.empty")}</p>;
+  const usd = (value: number) => formatUsd(value, locale);
+  const tokens = (value: number) => formatTokens(value, locale);
+  // The same icons as the chart's Cost and Tokens switch.
+  const figures: Array<{
+    key: MessageKey;
+    value: number;
+    format: (value: number) => string;
+    icon: Icon;
+  }> = [
+    { key: "localUsage.cost", value: usage.cost, format: usd, icon: ChartLineUp },
+    { key: "localUsage.tokens", value: usage.tokens, format: tokens, icon: ChartBar },
+  ];
+  const tokenTotal = usage.cached + usage.uncached + usage.output;
+  const fullPrice = usage.cost + usage.cacheSavings;
+  // Each token tile's meter is its share of cached input, uncached input and output tokens (cache
+  // writes are left out); the savings meter is the share of the full, uncached price that the
+  // cache saved.
+  const totals: Array<{
+    key: MessageKey;
+    value: number;
+    format: (value: number) => string;
+    icon: Icon;
+    share: number;
+  }> = [
+    {
+      key: "localUsage.totals.cached",
+      value: usage.cached,
+      format: tokens,
+      icon: Database,
+      share: tokenTotal ? usage.cached / tokenTotal : 0,
+    },
+    {
+      key: "localUsage.totals.uncached",
+      value: usage.uncached,
+      format: tokens,
+      icon: DownloadSimple,
+      share: tokenTotal ? usage.uncached / tokenTotal : 0,
+    },
+    {
+      key: "localUsage.totals.output",
+      value: usage.output,
+      format: tokens,
+      icon: UploadSimple,
+      share: tokenTotal ? usage.output / tokenTotal : 0,
+    },
+    {
+      key: "localUsage.totals.savings",
+      value: usage.cacheSavings,
+      format: usd,
+      icon: Coins,
+      share: fullPrice ? usage.cacheSavings / fullPrice : 0,
+    },
+  ];
+  const types = tokenTypes(usage);
+  const speed = usage.costBySpeed;
+  return (
+    // The old period dims while the new one loads; then its figures roll to the new values.
+    // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
+    <div
+      className={cn(
+        "@container flex flex-col gap-10 transition-opacity duration-200 ease-out motion-reduce:transition-none",
+        loading && "opacity-50",
+      )}
+      aria-busy={loading}
+    >
+      <div className="flex flex-col gap-2">
+        <dl className="grid gap-x-8 gap-y-3 @md:grid-cols-2">
+          {figures.map(({ key, value, format, icon: FigureIcon }) => (
+            <div
+              key={key}
+              className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+            >
+              <dt className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
+                <FigureIcon aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
+                {msg(key)}
+              </dt>
+              <dd className="text-3xl font-semibold tracking-tight tabular-nums">
+                <Rolling value={value} format={format} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+        {usage.unpricedShare > 0 && (
+          <p className="text-xs text-muted-foreground">
+            {msg("localUsage.unpricedNote", {
+              percent: formatPercent(usage.unpricedShare, locale),
+            })}
+          </p>
+        )}
+      </div>
+      <Timeline
+        usage={usage}
+        report={report}
+        color={color}
+        name={name}
+        locale={locale}
+        metric={metric}
+        setMetric={setMetric}
+      />
+      <div className="grid gap-x-8 gap-y-6 @2xl:grid-cols-2">
+        {/* The timeline's switch also picks this split; the key remounts it so it swaps in. */}
+        {metric === "cost" ? (
+          <ShareBar
+            key="cost"
+            title={msg("localUsage.share.costByType")}
+            metric="cost"
+            locale={locale}
+            segments={[
+              { key: "localUsage.type.input", value: usage.costByType.input, color: ink(60) },
+              {
+                key: "localUsage.type.cacheRead",
+                value: usage.costByType.cacheRead,
+                color: ink(30),
+              },
+              {
+                key: "localUsage.type.cacheWrite",
+                value: usage.costByType.cacheWrite,
+                color: ink(72),
+              },
+              { key: "localUsage.type.output", value: usage.costByType.output, color: ink(100) },
+              // A cost the CLI reports as one sum has no split; a tiny one is rounding noise.
+              {
+                key: "localUsage.type.other",
+                value: usage.costByType.other >= 0.005 ? usage.costByType.other : 0,
+                color: ink(44),
+              },
+            ]}
+          />
+        ) : (
+          <ShareBar
+            key="tokens"
+            title={msg("localUsage.share.tokensByType")}
+            metric="tokens"
+            locale={locale}
+            segments={[
+              { key: "localUsage.type.input", value: types.input, color: ink(60) },
+              { key: "localUsage.type.cacheRead", value: types.cacheRead, color: ink(30) },
+              { key: "localUsage.type.cacheWrite", value: types.cacheWrite, color: ink(72) },
+              { key: "localUsage.type.thinking", value: types.thinking, color: ink(44) },
+              {
+                key: types.thinking > 0 ? "localUsage.type.otherOutput" : "localUsage.type.output",
+                value: types.output,
+                color: ink(100),
+              },
+            ]}
+          />
+        )}
+        {speed.fast + speed.ultrafast > 0 && (
+          <ShareBar
+            title={msg("localUsage.share.costBySpeed")}
+            aside={msg("localUsage.premium", { usd: formatUsd(speed.premium, locale) })}
+            metric="cost"
+            locale={locale}
+            segments={[
+              { key: "localUsage.speed.standard", value: speed.standard, color: ink(34) },
+              { key: "localUsage.speed.fast", value: speed.fast, color: ink(66) },
+              { key: "localUsage.speed.ultrafast", value: speed.ultrafast, color: ink(100) },
+            ]}
+          />
+        )}
+      </div>
+      <ModelTable usage={usage} color={color} locale={locale} />
+      <section className="flex flex-col gap-3">
+        <h4 className="text-sm font-medium">{msg("localUsage.totals")}</h4>
+        <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
+          {totals.map(({ key, value, format, icon: TotalIcon, share }, index) => (
+            <div
+              key={key}
+              className="usage-swap flex flex-col gap-3 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
+              style={{ animationDelay: `${index * 40}ms` }}
+            >
+              <TotalIcon aria-hidden="true" className="size-4 text-primary" />
+              <div className="flex flex-col gap-0.5">
+                <dt className="text-xs text-muted-foreground">{msg(key)}</dt>
+                <dd className="text-xl font-semibold tracking-tight tabular-nums">
+                  <Rolling value={value} format={format} />
+                </dd>
+              </div>
+              <span aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-muted">
+                <span
+                  className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                  style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
+                />
+              </span>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
+  );
+}

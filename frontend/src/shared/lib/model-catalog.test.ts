@@ -25,7 +25,13 @@ registerHooks({
   },
 });
 
-const { getHostedByokModelCatalog, rankModels } = await import("./model-catalog.ts");
+const {
+  getByokModelCatalog,
+  getHostedByokModelCatalog,
+  invalidateByokModelCatalog,
+  onByokModelCatalogChange,
+  rankModels,
+} = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
   return {
@@ -164,6 +170,63 @@ test("the web BYOK catalog fetches again on each open, so a key added on the web
     assert.deepEqual(values((await getHostedByokModelCatalog()).models), ["openrouter/openai/gpt-5"]);
     assert.equal(replies.length, 0);
   } finally {
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "__byokReplies");
+  }
+});
+
+test("the Mac's BYOK catalog keeps custom-endpoint rows out of the run picker", async () => {
+  // A run refuses a custom endpoint's keyed row, so only the chat menu lists it.
+  const thinker = model("openai/gpt-5", { provider: "openai", reasoning_efforts: ["low", "medium", "high"] });
+  const plain = { supports_thinking: false, reasoning_efforts: [] };
+  const silk = model("silk::openai/silk-large", { provider: "silk", byok_provider: "silk", ...plain });
+  const silkThinker = model("silk::openai/silk-think", {
+    provider: "silk",
+    byok_provider: "silk",
+    supports_thinking: true,
+    reasoning_efforts: ["low", "medium", "high"],
+  });
+  const vendorPlain = model("openai/gpt-4o-mini", { provider: "openai", ...plain });
+  const reply = {
+    providers: [
+      { slug: "openai", label: "OpenAI", has_env_key: true },
+      { slug: "silk", label: "Silk", default_base_url: "https://api.silk.example/v1", has_env_key: true },
+    ],
+    models: [thinker, silk, silkThinker, vendorPlain],
+  };
+  Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply] } });
+  try {
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5"]);
+  } finally {
+    invalidateByokModelCatalog();
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "__byokReplies");
+  }
+});
+
+test("a key change drops the cached BYOK catalog and tells each listener until it unsubscribes", async () => {
+  const reply = (slug: string) => ({
+    providers: [{ slug, label: slug, has_env_key: true }],
+    models: [model(`openai/${slug}-large`, { provider: slug, byok_provider: slug })],
+  });
+  Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply("first"), reply("second")] } });
+  let calls = 0;
+  const unsubscribe = onByokModelCatalogChange(() => {
+    calls += 1;
+  });
+  try {
+    invalidateByokModelCatalog();
+    assert.equal(calls, 1);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/first-large"]);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/first-large"]);
+    invalidateByokModelCatalog();
+    assert.equal(calls, 2);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/second-large"]);
+    unsubscribe();
+    invalidateByokModelCatalog();
+    assert.equal(calls, 2);
+  } finally {
+    unsubscribe();
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");
   }
