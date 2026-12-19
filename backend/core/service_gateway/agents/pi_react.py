@@ -1461,11 +1461,14 @@ class ReactOnPi:
             call_messages = _with_user_text(messages, _format_nudge(str(field)))
         if cut:
             # Only a cut attempt with thinking shows that the thinking took the room.
-            blame = " Its thinking used up the room for the answer." if cut_thought else ""
+            advice = (
+                " Its thinking used up the room for the answer. Choose a lower thinking effort or another model."
+                if cut_thought
+                else " Choose another model."
+            )
             raise AgentReplyFormatError(
                 f"The model reached its output limit{_tokens(limit)} before it finished its answer, "
-                f"on {cut_attempts} of {attempts} attempts.{blame} "
-                "Choose a lower thinking effort or another model."
+                f"on {cut_attempts} of {attempts} attempts.{advice}"
             )
         raise AgentReplyFormatError(
             f"The model did not answer in the tool-call text protocol after {attempts} attempts: {problem}"

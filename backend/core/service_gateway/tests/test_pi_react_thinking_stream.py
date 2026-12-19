@@ -270,6 +270,7 @@ async def test_text_reply_cut_off_every_time_with_thinking_blames_the_thinking()
 
     assert "on 3 of 3 attempts" in str(error.value)
     assert "Its thinking used up the room" in str(error.value)
+    assert str(error.value).endswith("Choose a lower thinking effort or another model.")
 
 
 async def test_text_reply_cut_off_only_on_the_last_attempt_counts_one_and_does_not_blame_thinking() -> None:
@@ -285,6 +286,7 @@ async def test_text_reply_cut_off_only_on_the_last_attempt_counts_one_and_does_n
 
     assert "on 1 of 3 attempts" in str(error.value)
     assert "thinking used up" not in str(error.value)
+    assert str(error.value).endswith("attempts. Choose another model.")
 
 
 async def test_text_resample_after_shown_thinking_shows_no_more_thinking() -> None:
