@@ -149,10 +149,11 @@ async def test_inline_think_goes_back_to_the_model_in_front_of_the_reply() -> No
 
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+    assert "reasoning_content" not in replayed[-1]
 
 
-async def test_native_reasoning_is_not_replayed() -> None:
-    """Thinking that came in the native channel stays out of the next call's content."""
+async def test_native_reasoning_goes_back_in_its_own_field() -> None:
+    """Thinking that came in the native channel goes back as ``reasoning_content``, not in the content."""
     lm = _DeltaNativeLM([Delta(reasoning_content="I need a.")])
     lm._script.append("Done")
     handlers, _ = _handlers(lm)
@@ -167,10 +168,11 @@ async def test_native_reasoning_is_not_replayed() -> None:
 
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert "<think>" not in (replayed[-1]["content"] or "")
+    assert replayed[-1]["reasoning_content"] == "I need a."
 
 
 async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
-    """Pi returns native and inline thinking in one field; only the inline part goes back inline."""
+    """Pi returns native and inline thinking in one field; each part goes back in its own place."""
     lm = _DeltaNativeLM([Delta(reasoning_content="Native plan. "), Delta(content="<think>I need a.</think>Looking")])
     lm._script.append("Done")
     handlers, _ = _handlers(lm)
@@ -185,6 +187,7 @@ async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
 
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+    assert replayed[-1]["reasoning_content"] == "Native plan."
 
 
 class _NativeAndInlineLM(_ScriptedLM):
@@ -206,8 +209,8 @@ class _NativeAndInlineLM(_ScriptedLM):
         return response
 
 
-async def test_unstreamed_reply_sends_back_only_its_inline_part() -> None:
-    """A reply that did not stream (a cache hit) goes back like a streamed one: only the inline part, inline."""
+async def test_unstreamed_reply_splits_its_thinking_like_a_streamed_one() -> None:
+    """A reply that did not stream (a cache hit) goes back like a streamed one: native and inline parts apart."""
     lm = _NativeAndInlineLM([("<think>I need a.</think>Looking", [("_lookup", {"name": "a"})]), "Done"])
     handlers, _ = _handlers(lm)
     relayed = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
@@ -223,6 +226,7 @@ async def test_unstreamed_reply_sends_back_only_its_inline_part() -> None:
     assert thought == "Native plan.\nI need a."
     replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
     assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+    assert replayed[-1]["reasoning_content"] == "Native plan."
 
 
 async def test_native_route_keeps_a_plain_reply_unchanged() -> None:

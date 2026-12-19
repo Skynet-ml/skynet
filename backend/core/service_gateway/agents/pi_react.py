@@ -129,9 +129,11 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     ``reasoning_content`` so that Pi shows it as thinking, and Pi sends it
     back in that field. The block goes back in front of the content, as the
     model wrote it: hosts that send inline thinking expect it in the
-    history (SKY-1330). Native reasoning is not replayed. A reply with
-    native and inline thinking comes back with both in one field, the
-    inline part last, so only that part goes back.
+    history (SKY-1330). Native reasoning goes back in ``reasoning_content``:
+    hosts such as Moonshot reject a tool-call message without it, and
+    LiteLLM drops or converts the field for hosts that do not take it. A
+    reply with native and inline thinking comes back with both in one
+    field, the inline part last, so the two parts are split.
 
     Args:
         message: A message from Pi's request.
@@ -145,11 +147,16 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     if role == "assistant":
         content = message.get("content") or None
         thought = message.get("reasoning_content")
+        native = None
         if isinstance(thought, str) and (content is None or isinstance(content, str)):
-            inline = max((part for part in inline_thoughts if thought.strip().endswith(part)), key=len, default="")
+            stripped = thought.strip()
+            inline = max((part for part in inline_thoughts if stripped.endswith(part)), key=len, default="")
             if inline:
                 content = f"<think>{inline}</think>\n" + (content or "")
+            native = stripped[: len(stripped) - len(inline)].rstrip() or None
         kept: dict[str, Any] = {"role": "assistant", "content": content}
+        if native:
+            kept["reasoning_content"] = native
         if message.get("tool_calls"):
             kept["tool_calls"] = message["tool_calls"]
         return kept
