@@ -8,6 +8,8 @@ import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { Key } from "@/shared/ui/icons";
+
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { SettingsHeading } = await import("./settings-row");
@@ -22,5 +24,17 @@ void describe("SettingsHeading", () => {
     const heading = /<p [^>]*role="heading"[^>]*>Billing profile<\/p>/.exec(html)?.[0] ?? "";
     assert.match(heading, /aria-level="3"/);
     assert.match(heading, /id="billing-profile-heading"/);
+  });
+
+  // The icon is decoration: hidden from assistive tech and outside the heading's name.
+  void it("renders the icon hidden and outside the heading element", () => {
+    const html = renderToStaticMarkup(
+      <SettingsHeading icon={Key}>{"Saved secrets"}</SettingsHeading>,
+    );
+    const heading = /<p [^>]*role="heading"[^>]*>(.*?)<\/p>/.exec(html);
+    assert.ok(heading, html);
+    assert.equal(heading[1], "Saved secrets");
+    const beforeHeading = html.slice(0, heading.index);
+    assert.match(beforeHeading, /<svg[^>]*aria-hidden="true"/);
   });
 });
