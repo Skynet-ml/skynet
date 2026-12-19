@@ -100,6 +100,11 @@ def test_every_fast_model_is_a_cli_model() -> None:
         assert slugs <= set(CLI_MODELS[cli])
 
 
+def test_opus_5_5_is_the_claude_cli_default() -> None:
+    """Opus 5.5 is the first Claude CLI model, so it is the default (SKY-1323)."""
+    assert next(iter(CLI_MODELS["claude"])) == "anthropic/claude-opus-5.5"
+
+
 @pytest.mark.parametrize("slug", ["anthropic/claude-sonnet-4.5", "anthropic/claude-haiku-4.5"])
 def test_a_removed_cli_model_runs_the_default(slug: str) -> None:
     """A stored pick of a removed Claude slug runs the CLI's default model."""
