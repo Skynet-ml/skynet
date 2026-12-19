@@ -158,6 +158,21 @@ void describe("parseUiBlock", () => {
     assert.equal(parseUiBlock("<text>Hi</text>\n```", false).length, 2);
   });
 
+  void it("marks an element closed only when the source closes it", () => {
+    const [done, self, cut] = [
+      parseUiBlock("<button>Delete the draft</button>"),
+      parseUiBlock('<stat label="A" value="1"/>'),
+      parseUiBlock("<button>Delete the"),
+    ];
+    assert.equal(el(done[0]).closed, true);
+    assert.equal(el(self[0]).closed, true);
+    assert.equal(el(cut[0]).closed, false);
+    // An outer closing tag ends the button, but the button itself was never closed.
+    const row = el(parseUiBlock("<row><button>Delete the</row>")[0]);
+    assert.equal(row.closed, true);
+    assert.equal(el(row.children[0]).closed, false);
+  });
+
   void it("checks a long unclosed quote in linear time", () => {
     const input = `<stat a="${"w ".repeat(8000)}" !`;
     const start = performance.now();

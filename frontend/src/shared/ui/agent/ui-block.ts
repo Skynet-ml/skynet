@@ -32,6 +32,8 @@ export interface UiElement {
   tag: UiTag;
   attrs: Record<string, string>;
   children: UiNode[];
+  /** The source closed this element: by its own closing tag, or as a self-closing tag. */
+  closed: boolean;
 }
 
 export interface UiText {
@@ -100,7 +102,7 @@ function mayBecomeTag(rest: string): boolean {
 export function parseUiBlock(source: string, streaming = false): UiNode[] {
   // The fence's closing ``` arrives one mark at a time; its first marks are not text.
   if (streaming) source = source.replace(HALF_FENCE, "");
-  const root: UiElement = { kind: "element", tag: "stack", attrs: {}, children: [] };
+  const root: UiElement = { kind: "element", tag: "stack", attrs: {}, children: [], closed: false };
   const stack: UiElement[] = [root];
   let elements = 0;
   // Opening tags past the limits that showed as text, so their closing tags show as text too.
@@ -147,7 +149,10 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
     flush();
     if (closing) {
       const at = stack.findLastIndex((el, index) => index > 0 && el.tag === name);
-      if (at > 0) stack.length = at;
+      if (at > 0) {
+        stack[at]!.closed = true;
+        stack.length = at;
+      }
       continue;
     }
     const element: UiElement = {
@@ -155,6 +160,7 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
       tag: name,
       attrs: readAttrs(name, rawAttrs ?? ""),
       children: [],
+      closed: Boolean(selfClosing),
     };
     elements += 1;
     stack[stack.length - 1]?.children.push(element);

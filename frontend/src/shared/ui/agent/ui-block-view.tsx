@@ -52,10 +52,14 @@ function Nodes({ nodes, only }: { nodes: readonly UiNode[]; only?: readonly stri
   );
 }
 
+// A long label wraps, so the whole text that the button sends or copies stays in view.
+const BUTTON_CLASS = "h-auto min-h-8 max-w-full whitespace-normal break-words text-start";
+
 // A button sends or copies only its visible label, so model text cannot hide a different payload.
+// A button that the source never closed may hold half its label, also after the reply stops.
 function UiButton({ node }: { node: UiElement }) {
   const actions = React.useContext(UiActionsContext);
-  const open = React.useContext(OpenContext);
+  const open = React.useContext(OpenContext) || !node.closed;
   const { copied, copy } = useCopyToClipboard();
   const label = uiText(node);
   if (node.attrs.copy !== undefined) {
@@ -64,6 +68,8 @@ function UiButton({ node }: { node: UiElement }) {
         type="button"
         variant="outline"
         size="sm"
+        dir="auto"
+        className={BUTTON_CLASS}
         disabled={open || !label}
         onClick={() => void copy(label)}
       >
@@ -76,6 +82,8 @@ function UiButton({ node }: { node: UiElement }) {
       type="button"
       variant="outline"
       size="sm"
+      dir="auto"
+      className={BUTTON_CLASS}
       disabled={open || !actions || actions.busy || !label}
       onClick={() => actions?.send(label)}
     >
@@ -113,12 +121,18 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     case "stat":
       return (
         <div className="min-w-28 flex-1 rounded-lg border border-border px-3 py-2">
-          {attrs.label && <div className="text-xs text-muted-foreground">{attrs.label}</div>}
+          {attrs.label && (
+            <div dir="auto" className="text-xs text-muted-foreground">
+              {attrs.label}
+            </div>
+          )}
           <div dir="auto" className="text-lg font-semibold tabular-nums">
             {attrs.value ?? <Nodes nodes={children} />}
           </div>
           {attrs.delta && (
-            <div className="text-xs text-muted-foreground tabular-nums">{attrs.delta}</div>
+            <div dir="auto" className="text-xs text-muted-foreground tabular-nums">
+              {attrs.delta}
+            </div>
           )}
         </div>
       );
@@ -170,7 +184,7 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       return (
         <div className="flex min-w-40 flex-1 flex-col gap-1">
           <div className="flex justify-between gap-2 text-xs text-muted-foreground">
-            <span>{attrs.label}</span>
+            <span dir="auto">{attrs.label}</span>
             <span className="tabular-nums">{attrs.value}</span>
           </div>
           <ProgressBar value={value} max={max} aria-label={attrs.label} />
@@ -180,7 +194,11 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     case "badge":
       return (
         // A badge is inline, so it shows only its text.
-        <Badge variant="outline" className={TONE_CLASS[attrs.tone ?? ""]}>
+        <Badge
+          variant="outline"
+          dir="auto"
+          className={cn("max-w-full whitespace-normal break-words", TONE_CLASS[attrs.tone ?? ""])}
+        >
           {uiText(node)}
         </Badge>
       );

@@ -318,4 +318,49 @@ void describe("MessageMarkdown", () => {
     assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
     assert.ok(block.includes('<ul dir="auto"'), block);
   });
+
+  void it("lets ui labels, badges and buttons find their direction and wrap a long label", () => {
+    const html = renderInChat(
+      '```ui\n<stat label="Score" value="0.82" delta="+0.05"/><progress label="Done" value="3"/>' +
+        "<badge>best</badge><button>Compare them</button><button copy>0.82</button>\n```",
+    );
+    const block = html.slice(html.indexOf("</style>"));
+    assert.ok(block.includes('<div dir="auto" class="text-xs text-muted-foreground">Score'), block);
+    assert.ok(
+      block.includes('<div dir="auto" class="text-xs text-muted-foreground tabular-nums">+0.05'),
+      block,
+    );
+    assert.ok(block.includes('<span dir="auto">Done</span>'), block);
+    // jsdom and the server have no layout, so the wrap classes stand in for a wrapped label.
+    const badge = block.match(/<span[^>]*data-slot="badge"[^>]*>/)?.[0] ?? "";
+    assert.ok(badge.includes('dir="auto"'), badge);
+    for (const cls of ["max-w-full", "whitespace-normal", "break-words"])
+      assert.ok(badge.includes(cls), badge);
+    assert.ok(!badge.includes("whitespace-nowrap"), badge);
+    const buttons = block.match(/<button[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 2, block);
+    for (const button of buttons) {
+      assert.ok(button.includes('dir="auto"'), button);
+      for (const cls of [
+        "h-auto",
+        "min-h-8",
+        "max-w-full",
+        "whitespace-normal",
+        "break-words",
+        "text-start",
+      ])
+        assert.ok(button.includes(cls), button);
+      assert.ok(!button.includes("whitespace-nowrap") && !button.includes(" h-8 "), button);
+    }
+  });
+
+  void it("keeps a ui button off after the reply ends when the source never closed it", () => {
+    const closed = renderInChat("```ui\n<button>Delete the draft</button>\n```");
+    const button = (html: string) => html.slice(html.lastIndexOf("<button"));
+    assert.ok(!button(closed).includes('disabled=""'), closed);
+    for (const cut of ["```ui\n<button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
+      const html = renderInChat(cut);
+      assert.ok(button(html).includes('disabled=""'), html);
+    }
+  });
 });
