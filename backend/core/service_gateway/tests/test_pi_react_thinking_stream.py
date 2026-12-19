@@ -340,19 +340,35 @@ async def test_text_resample_after_shown_thinking_shows_no_more_thinking() -> No
 
     relayed = await _deltas(lm)
 
-    # The first attempt's next_thought is held until a call shows, and no call does.
-    assert "".join(_thinking(relayed)) == "Raw thought."
+    assert "".join(_thinking(relayed)) == "Raw thought.I need a."
     assert any(delta.get("tool_calls") for delta in relayed)
 
 
-async def test_thought_only_reply_before_the_limit_never_shows_as_thinking() -> None:
-    """A thought with no call becomes the reply after the last attempt, so it never also shows as thinking."""
+async def test_text_thought_streams_word_by_word_before_its_call() -> None:
+    """A thought before a call reaches Pi in several pieces while the model writes, before the call."""
+    text = f"[[ ## next_thought ## ]]\nI will look up the name first.\n\n{_CALL}"
+    lm = _DeltaTextLM([Delta(content=text[at : at + 6]) for at in range(0, len(text), 6)], text)
+
+    relayed = await _deltas(lm)
+
+    pieces = [i for i, delta in enumerate(relayed) if delta.get("reasoning_content")]
+    first_call = next(i for i, delta in enumerate(relayed) if delta.get("tool_calls"))
+    assert len(pieces) > 3
+    assert pieces[-1] < first_call
+    assert "".join(_thinking(relayed)) == "I will look up the name first."
+
+
+async def test_thought_only_reply_before_the_limit_streams_live_and_is_the_reply() -> None:
+    """Before the limit a thought streams live as thinking; with no call it is also the reply.
+
+    The chat hides a last thinking row that repeats the reply (SKY-1313).
+    """
     text = "[[ ## next_thought ## ]]\nThe answer is 42."
     lm = _ResampledTextLM([([Delta(content=text)], text, None)] * (PARSE_RETRY_ATTEMPTS + 1))
 
     relayed = await _deltas(lm)
 
-    assert _thinking(relayed) == []
+    assert "".join(_thinking(relayed)) == "The answer is 42."
     assert "".join(delta.get("content") or "" for delta in relayed) == "The answer is 42."
 
 

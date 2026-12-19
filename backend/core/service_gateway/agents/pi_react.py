@@ -723,11 +723,11 @@ class _LiveTextReply:
         self._text += piece
         deltas = self._thought_deltas()
         if self._hold:
-            # A reply with no tool call can end the turn with its thought as
-            # plain text: at the step limit (the fallback reply if a forced
-            # submit fails, SKY-1165) and as the last attempt's prose before
-            # it (SKY-1313). So the thought must not also show as thinking
-            # before a call shows that it is not the reply.
+            # At the step limit a reply with no submit ends the turn with
+            # its thought as plain text (the fallback reply if a forced
+            # submit fails), so the thought must not also show as thinking
+            # (SKY-1165). Before the limit the thought streams live; the
+            # chat hides a last thinking row that repeats the reply (SKY-1313).
             self.held += "".join(delta["reasoning_content"] for delta in deltas)
             deltas = []
         if self._scan is None and (at := self._text.find(_CALLS_MARKER)) >= 0:
@@ -1403,7 +1403,7 @@ class ReactOnPi:
             live = _LiveTextReply(
                 lambda index: f"call_{self._calls}_{index}",
                 lambda name: not self._forcing or name == SUBMIT_TOOL,
-                hold_thought=True,
+                hold_thought=self._forcing,
             )
             inline = _InlineThinking()
             thought_chars = 0

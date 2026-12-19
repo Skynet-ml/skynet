@@ -373,6 +373,30 @@ function finishedThinking(thinking: readonly TurnThinking[]): Row[] {
   );
 }
 
+/**
+ * Hide the turn's last thinking when it only repeats the reply. A
+ * text-protocol model's thought streams live as thinking, and with no tool
+ * call that same thought ends the turn as the reply (SKY-1313).
+ *
+ * Args:
+ *   thinking: The turn's segments, oldest first.
+ *   reply: The turn's final answer.
+ *
+ * Returns:
+ *   The segments, with the last one that has reasoning emptied when the
+ *   reply equals it or starts with it; the same array otherwise.
+ */
+export function withoutRepeatedReply<T extends { reasoning: string }>(
+  thinking: readonly T[],
+  reply: string,
+): readonly T[] {
+  const answer = reply.trim();
+  const at = thinking.findLastIndex((t) => t.reasoning.trim());
+  if (!answer || at < 0 || !answer.startsWith(thinking[at]!.reasoning.trim())) return thinking;
+  // Emptied, not removed: the segment's start still counts for the turn's clock.
+  return thinking.map((t, i) => (i === at ? { ...t, reasoning: "" } : t));
+}
+
 /** The reasoning of the segment still being thought, which streams in under the thinking line. */
 function liveReasoning(thinking: readonly TurnThinking[]): string {
   const last = thinking.at(-1);

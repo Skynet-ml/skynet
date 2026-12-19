@@ -1610,7 +1610,7 @@ class _ContentStreamingLM(_TextLM):
 
 
 async def test_cli_reply_streams_its_thought_and_call_arguments_while_the_model_writes() -> None:
-    """The thought reaches Pi before the call, and the call's arguments in pieces before the reply ends."""
+    """The thought and the call's arguments reach Pi in pieces, before the reply ends, as in Claude Code."""
     args = {"name": "a" * 60}
     lm = _ContentStreamingLM(["[[ ## next_thought ## ]]\nI will look it up.\n\n" + _text_calls(("_lookup", args))])
     handlers, _ = _handlers(lm)
@@ -1651,8 +1651,7 @@ async def test_streamed_call_closed_early_leaves_no_unretrieved_error() -> None:
     loop = asyncio.get_running_loop()
     reports: list[dict[str, Any]] = []
     loop.set_exception_handler(lambda _loop, context: reports.append(context))
-    # A call streams before the reply ends; a thought alone is held until a call shows.
-    handlers, _ = _handlers(_ContentStreamingLM([_text_calls(("_lookup", {"name": "a" * 200}))]))
+    handlers, _ = _handlers(_ContentStreamingLM(["[[ ## next_thought ## ]]\nI will look it up at length."]))
 
     stream = cast(AsyncGenerator[str], handlers.complete({"messages": [], "tools": []}))
     await anext(stream)

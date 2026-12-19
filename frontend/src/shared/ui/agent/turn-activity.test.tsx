@@ -36,7 +36,7 @@ const { createRoot } = await import("react-dom/client");
 // Animations finish at once, so a panel that would collapse reads as height 0 at once.
 const { MotionGlobalConfig } = await import("motion/react");
 MotionGlobalConfig.skipAnimations = true;
-const { TurnActivity } = await import("./turn-activity");
+const { TurnActivity, withoutRepeatedReply } = await import("./turn-activity");
 
 function call(id: string, status: Call["status"] = "done"): Call {
   return { id, tool: id, reason: "", status, startedAt: 1_000, endedAt: 2_000 };
@@ -508,6 +508,41 @@ void it("shows a finished thinking segment as a folded row between the tools it 
   await act(async () => (row as HTMLButtonElement).click());
   assert.ok(host.textContent?.includes("Check the config first."), "the row opens to the reasoning");
   await unmount();
+});
+
+// SKY-1313: a text-protocol thought streams live, and with no call it is also the reply.
+for (const reply of ["The answer is 42.", "The answer is 42.\n\nSix times seven."]) {
+  void it(`shows no thinking row that repeats the reply: ${JSON.stringify(reply)}`, async () => {
+    const thinking = [segment("Check the config first.", 0), segment("  The answer is 42.\n", 1)];
+    const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+      thinking: withoutRepeatedReply(thinking, reply),
+    });
+    await openTurn(host);
+    const rows = thoughtRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    await act(async () => (rows[0] as HTMLButtonElement).click());
+    assert.ok(host.textContent?.includes("Check the config first."), "the earlier reasoning stays");
+    assert.ok(!host.textContent?.includes("The answer is 42."), "the repeated thought shows no row");
+    await unmount();
+  });
+}
+
+void it("keeps a last thinking row that differs from the reply", async () => {
+  for (const thought of ["Six times seven is 42.", "The answer is 42, since six times seven is 42."]) {
+    const thinking = [segment(thought, 1)];
+    assert.equal(withoutRepeatedReply(thinking, "The answer is 42."), thinking, thought);
+    const { host, unmount } = await mount([{ call: call("read-a"), isRetry: false, index: 0 }], {
+      thinking: withoutRepeatedReply(thinking, "The answer is 42."),
+    });
+    await openTurn(host);
+    const rows = thoughtRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    await act(async () => (rows[0] as HTMLButtonElement).click());
+    assert.ok(host.textContent?.includes(thought), "the real reasoning shows");
+    await unmount();
+  }
+  const thinking = [segment("The answer is 42.", 0)];
+  assert.equal(withoutRepeatedReply(thinking, "  "), thinking, "a turn with no reply hides nothing");
 });
 
 void it("shows no row for the segment still being thought, only the thinking line", async () => {
