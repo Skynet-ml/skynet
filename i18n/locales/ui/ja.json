@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "変更を色または +/− 記号で表示します。",
   "settings.code.markers.color": "色",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "デフォルトに戻す",
   "agent.approval.choices": "回答",
   "agent.approval.allow_chat": "はい、このチャットの残りの間はこの操作を許可します",
   "agent.approval.allow_session": "このセッションでは常に許可",

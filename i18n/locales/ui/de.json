@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "Zeige Änderungen mit Farben oder mit +/−-Zeichen.",
   "settings.code.markers.color": "Farbe",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Auf Standard zurücksetzen",
   "agent.approval.choices": "Antworten",
   "agent.approval.allow_chat": "Ja, und diese Aktion für den Rest dieses Chats erlauben",
   "agent.approval.allow_session": "In dieser Sitzung immer erlauben",

@@ -198,14 +198,11 @@ function LegalRows() {
     <div className="space-y-1">
       {rows.map(({ kind, icon, label }) => (
         <SettingsRow key={kind} icon={icon} label={label}>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            onClick={() => setLegal(kind)}
-            autoTooltip={false}
-            aria-label={label}
-          >
-            <ArrowUpRight className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+          <Button variant="plain" size="icon-sm" onClick={() => setLegal(kind)} aria-label={label}>
+            <ArrowUpRight
+              className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
+              aria-hidden="true"
+            />
           </Button>
         </SettingsRow>
       ))}
@@ -234,9 +231,17 @@ function HelpRow({
   const Trail = external ? ArrowUpRight : CaretRight;
   return (
     <SettingsRow icon={icon} label={label}>
-      <Button variant="outline" size="icon-sm" autoTooltip={false} aria-label={label} asChild>
+      <Button variant="plain" size="icon-sm" aria-label={label} asChild>
         <Link href={href} target={target} rel={rel} onClick={external ? undefined : onLeave}>
-          <Trail className="size-3.5 rtl:-scale-x-100" aria-hidden="true" />
+          <Trail
+            className={cn(
+              "size-3.5 rtl:-scale-x-100",
+              external
+                ? "group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
+                : "group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5",
+            )}
+            aria-hidden="true"
+          />
           {external && <span className="sr-only">{msg("agent.tool.new_tab")}</span>}
         </Link>
       </Button>
@@ -1048,27 +1053,26 @@ function ApiTab() {
           (info ? (
             <Button
               size="icon-sm"
-              variant="outline"
+              variant="plain"
               disabled={busy}
               onClick={handleRevoke}
               className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-              autoTooltip={false}
               aria-label={msg("settings.api.revoke")}
             >
-              <Trash className="size-3.5" />
+              <Trash className="size-3.5 group-hover/btn:-rotate-12" />
             </Button>
           ) : (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  variant="outline"
+                  variant="plain"
                   size="icon-sm"
                   disabled={busy}
                   onClick={handleGenerate}
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.api.generate")}
                 >
-                  <Key className="size-3.5" />
+                  <Key className="size-3.5 group-hover/btn:-rotate-45" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
@@ -1132,21 +1136,20 @@ function ApiTab() {
         description={msg("settings.api.docs_description")}
       >
         <Button
-          variant="outline"
+          variant="plain"
           size="icon-sm"
           asChild
           className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-          autoTooltip={false}
           aria-label={msg("settings.api.docs_action")}
           onClick={local ? () => setReferenceOpen(true) : undefined}
         >
           {local ? (
             <button type="button">
-              <ArrowSquareOut className="size-3.5" />
+              <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </button>
           ) : (
             <a href={docsUrl} target="_blank" rel="noopener noreferrer">
-              <ArrowSquareOut className="size-3.5" />
+              <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </a>
           )}
         </Button>
@@ -1172,11 +1175,10 @@ function ApiTab() {
         description={msg("settings.api.guide_description")}
       >
         <Button
-          variant="outline"
+          variant="plain"
           size="icon-sm"
           asChild
           className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-          autoTooltip={false}
           aria-label={msg("settings.api.guide_action")}
         >
           <a
@@ -1184,7 +1186,7 @@ function ApiTab() {
             target="_blank"
             rel="noopener noreferrer"
           >
-            <ArrowSquareOut className="size-3.5" />
+            <ArrowSquareOut className="size-3.5 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
           </a>
         </Button>
       </SettingsRow>

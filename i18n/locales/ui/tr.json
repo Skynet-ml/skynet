@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "Değişiklikleri renklerle veya +/− işaretleriyle gösterin.",
   "settings.code.markers.color": "Renk",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Varsayılana sıfırla",
   "agent.approval.choices": "Yanıtlar",
   "agent.approval.allow_chat": "Evet, ve bu sohbetin geri kalanı için bu işleme izin ver",
   "agent.approval.allow_session": "Bu oturumda her zaman izin ver",

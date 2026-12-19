@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "تغییرات را با رنگ یا با نشانه‌های +/− نشان دهید.",
   "settings.code.markers.color": "رنگ",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "بازنشانی به پیش‌فرض",
   "agent.approval.choices": "پاسخ‌ها",
   "agent.approval.allow_chat": "بله، و این اقدام را برای بقیه این گفتگو مجاز کن",
   "agent.approval.allow_session": "همیشه در این نشست مجاز باشد",

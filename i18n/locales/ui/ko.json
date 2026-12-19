@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "변경 사항을 색상 또는 +/− 기호로 표시합니다.",
   "settings.code.markers.color": "색상",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "기본값으로 재설정",
   "agent.approval.choices": "답변",
   "agent.approval.allow_chat": "예, 이 채팅의 나머지 동안 이 작업을 허용합니다",
   "agent.approval.allow_session": "이 세션에서 항상 허용",

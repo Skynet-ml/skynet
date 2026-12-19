@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "बदलाव रंगों से या +/− चिह्नों से दिखाएँ।",
   "settings.code.markers.color": "रंग",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "डिफ़ॉल्ट पर रीसेट करें",
   "agent.approval.choices": "जवाब",
   "agent.approval.allow_chat": "हाँ, और इस चैट के बाकी समय के लिए यह कार्रवाई अनुमति दें",
   "agent.approval.allow_session": "इस सत्र में हमेशा अनुमति दें",

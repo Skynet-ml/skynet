@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "Mostre as alterações com cores ou com sinais +/−.",
   "settings.code.markers.color": "Cor",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Repor predefinições",
   "agent.approval.choices": "Respostas",
   "agent.approval.allow_chat": "Sim, e permitir esta ação no resto desta conversa",
   "agent.approval.allow_session": "Sempre permitir nesta sessão",

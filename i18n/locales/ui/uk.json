@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "Показувати зміни кольором або знаками +/−.",
   "settings.code.markers.color": "Колір",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Скинути до типових",
   "agent.approval.choices": "Відповіді",
   "agent.approval.allow_chat": "Так, і дозволити цю дію до кінця цього чату",
   "agent.approval.allow_session": "Завжди дозволяти в цьому сеансі",

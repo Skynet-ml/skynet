@@ -4204,7 +4204,6 @@
   "settings.code.markers.description": "用顏色定係 +/− 符號顯示改動。",
   "settings.code.markers.color": "顏色",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "重設為預設",
   "agent.approval.choices": "答案",
   "agent.approval.allow_chat": "係，而且喺呢個傾偈餘下嘅時間都容許呢個動作",
   "agent.approval.allow_session": "呢個工作階段一律允許",
