@@ -781,6 +781,30 @@ def _utf16_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def context_usage_payload(usage: UsageUpdated) -> dict[str, Any]:
+    """Map a CLI's last usage of the turn to the turn's one ``context_usage`` event (SKY-1334).
+
+    Args:
+        usage: The last usage snapshot the CLI sent in the turn.
+
+    Returns:
+        The ``{event, data}`` dict. ``rows`` is empty when the CLI reports only a total.
+    """
+    data = {
+        "used_tokens": usage.used_tokens,
+        "context_window": usage.context_window,
+        "auto_compact_threshold": usage.auto_compact_threshold,
+        "buffer_tokens": usage.buffer_tokens,
+        "rows": [{"id": row_id, "tokens": tokens} for row_id, tokens in usage.rows],
+        "input_tokens": usage.input_tokens,
+        "cached_input_tokens": usage.cached_input_tokens,
+        "output_tokens": usage.output_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+        "cost_usd": usage.cost_usd,
+    }
+    return {"event": "context_usage", "data": data}
+
+
 def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """Map a provider event that needs no turn state to its chat stream event.
 
@@ -799,17 +823,6 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
         return {"event": "todo_update", "data": plan}
     if isinstance(event, ProposedPlan):
         return {"event": "plan", "data": {"text": event.markdown}}
-    if isinstance(event, UsageUpdated):
-        usage = {
-            "used_tokens": event.used_tokens,
-            "context_window": event.context_window,
-            "input_tokens": event.input_tokens,
-            "cached_input_tokens": event.cached_input_tokens,
-            "output_tokens": event.output_tokens,
-            "reasoning_tokens": event.reasoning_tokens,
-            "cost_usd": event.cost_usd,
-        }
-        return {"event": "context_usage", "data": usage}
     if isinstance(event, ContextCompacted):
         return {"event": "compaction", "data": {"source": "cli", "trigger": event.trigger, "summary": event.summary}}
     if isinstance(event, Notice):
@@ -1059,6 +1072,8 @@ async def _stream_turn(
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
+    # The CLI can send many usage snapshots in a turn; the chat gets only the last one.
+    usage: UsageUpdated | None = None
     waiting: set[str] = set()
     subagents: set[str] = set()
     text = _TextCoalescer(emit)
@@ -1149,6 +1164,8 @@ async def _stream_turn(
             elif isinstance(event, SessionTitled):
                 if on_title is not None:
                     await on_title(event.title)
+            elif isinstance(event, UsageUpdated):
+                usage = event
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break
@@ -1158,6 +1175,8 @@ async def _stream_turn(
                 if (payload := _event_payload(event)) is not None:
                     emit(payload)
         text.flush()
+        if completed is not None and usage is not None:
+            emit(context_usage_payload(usage))
     except asyncio.CancelledError:
         text.flush()
         await _interrupt(provider, pump)

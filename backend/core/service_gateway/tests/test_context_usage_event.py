@@ -1,0 +1,440 @@
+"""Tests for the chat turn's ``context_usage`` event and its context rows (SKY-1334)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.local.chat_providers import claude
+from core.local.chat_providers.base import (
+    ChatMode,
+    McpEndpoint,
+    ProviderEvent,
+    SessionConfig,
+    TextDelta,
+    TurnCompleted,
+    UsageUpdated,
+)
+from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
+
+_PARTS = [*compaction.CONTEXT_PARTS, compaction.MESSAGES_ROW]
+
+
+def _call(
+    prompt_tokens: int,
+    *,
+    system: str = "",
+    chat: str = "",
+    tools: list[dict[str, Any]] | None = None,
+    output: int = 0,
+    cost: float | None = None,
+) -> dict[str, Any]:
+    """Build one recorded model call, as ``_record_model_calls`` keeps it.
+
+    Args:
+        prompt_tokens: The call's input tokens.
+        system: The system message text.
+        chat: The text of the one chat message.
+        tools: The call's tool schemas.
+        output: The call's output tokens.
+        cost: The call's cost in USD.
+
+    Returns:
+        The ``{messages, tools, usage, cost}`` dict.
+    """
+    return {
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": chat}],
+        "tools": tools or [],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": output},
+        "cost": cost,
+    }
+
+
+def _tool(name: str, size: int) -> dict[str, Any]:
+    """Build an OpenAI tool schema whose description has ``size`` characters.
+
+    Args:
+        name: The tool name.
+        size: The description length.
+
+    Returns:
+        The schema.
+    """
+    return {"type": "function", "function": {"name": name, "description": "d" * size, "parameters": {}}}
+
+
+def _usage(calls: list[dict[str, Any]], previous: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+    """Run :func:`generalist.turn_context_usage` with fixed connector and skill names.
+
+    Args:
+        calls: The turn's recorded calls.
+        previous: The chat's stored state.
+        **kwargs: Overrides of the default keyword arguments.
+
+    Returns:
+        What ``turn_context_usage`` returns.
+    """
+    options: dict[str, Any] = {
+        "model": "openrouter/m1",
+        "connector_names": {"linear_search"},
+        "skill_names": ["review"],
+        "skill_chars": 1_000,
+        "window": 200_000,
+        "max_output": 8_192,
+    }
+    return generalist.turn_context_usage(calls, previous=previous, **{**options, **kwargs})
+
+
+def _rows(data: dict[str, Any]) -> dict[str, int]:
+    """Read an event's rows as ``{id: tokens}``.
+
+    Args:
+        data: The event data.
+
+    Returns:
+        The rows.
+    """
+    return {row["id"]: row["tokens"] for row in data["rows"]}
+
+
+def test_the_threshold_for_an_8192_output_limit_is_the_window_minus_21192() -> None:
+    """The reserve is 8,192 + 13,000, and compaction starts exactly at the threshold."""
+    assert compaction.compact_reserve(8_192) == 21_192
+    threshold = compaction.compact_threshold(200_000, 8_192)
+    assert threshold == 178_808
+    assert not compaction.should_compact(178_807, 200_000, 8_192)
+    assert compaction.should_compact(178_808, 200_000, 8_192)
+
+
+def test_the_inner_parts_sum_exactly_with_largest_remainders() -> None:
+    """Rounded shares sum to the total, and a part with 0 characters gets 0 tokens."""
+    assert compaction.largest_remainder([1, 1, 1], 10) == [4, 3, 3]
+    assert compaction.largest_remainder([3, 0, 7, 0], 1_001) == [300, 0, 701, 0]
+    assert sum(compaction.largest_remainder([13, 7, 29, 1], 997)) == 997
+    assert compaction.largest_remainder([0, 0], 50) == [0, 0]
+
+
+def test_the_first_turn_prices_the_messages_by_the_call_ratio() -> None:
+    """Input tokens / request characters prices the messages; the rest is the system prompt and the tools."""
+    system_and_tools, parts = compaction.split_system_and_tools(
+        10_000, 40_000, 8_000, {"system_prompt": 20_000, "builtin_tools": 12_000}
+    )
+    assert system_and_tools == 10_000 - 2_000
+    assert parts == {
+        "system_prompt": 5_000,
+        "builtin_tools": 3_000,
+        "connector_tools": 0,
+        "connector_instructions": 0,
+        "skills": 0,
+        "memory_files": 0,
+    }
+
+
+def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
+    """Turn 1 measures System and tools from its first call; turn 2 shows Messages = total - System and tools."""
+    tools = [_tool("search_docs", 3_960), _tool("linear_search", 1_960)]
+    tool_chars = sum(len(json.dumps(spec)) for spec in tools)
+    first = _call(5_000, system="s" * 5_000, chat="u" * 2_000, tools=tools, cost=0.01)
+    second = _call(7_000, system="s" * 5_000, chat="u" * 9_000, tools=tools, output=300, cost=0.02)
+
+    report = _usage([first, second])
+    assert report is not None
+    data, state = report
+    ratio = 5_000 / (5_000 + 2_000 + tool_chars)
+    assert state["system_and_tools"] == 5_000 - round(2_000 * ratio)
+    rows = _rows(data)
+    assert list(rows) == _PARTS
+    assert sum(rows[part] for part in compaction.CONTEXT_PARTS) == state["system_and_tools"]
+    assert rows["messages"] == 7_000 - state["system_and_tools"]
+    assert all(rows[part] > 0 for part in ("skills", "builtin_tools", "connector_tools"))
+    assert rows["connector_instructions"] == rows["memory_files"] == 0
+    assert data["used_tokens"] == 7_000
+    assert data["context_window"] == 200_000
+    assert data["auto_compact_threshold"] == 200_000 - 21_192
+    assert data["buffer_tokens"] == 21_192
+    assert data["input_tokens"] == 12_000
+    assert data["output_tokens"] == 300
+    assert data["cost_usd"] == pytest.approx(0.03)
+
+    later = _call(90_000, system="s" * 5_000, chat="u" * 300_000, tools=tools)
+    next_report = _usage([later], previous=state)
+    assert next_report is not None
+    next_data, next_state = next_report
+    assert next_state["system_and_tools"] == state["system_and_tools"]
+    assert _rows(next_data)["messages"] == 90_000 - state["system_and_tools"]
+    assert sum(_rows(next_data).values()) == 90_000
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"model": "openrouter/m2"}, {"skill_names": ["review", "deploy"]}, {"tools": [_tool("new_tool", 100)]}],
+)
+def test_a_tool_skill_or_model_change_measures_the_split_again(change: dict[str, Any]) -> None:
+    """A changed tool set, skill set or model makes the turn measure System and tools again.
+
+    Args:
+        change: What changes between the two turns.
+    """
+    tools = change.pop("tools", [_tool("search_docs", 1_000)])
+    _, state = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=[_tool("search_docs", 1_000)])])
+    stale = {**state, "system_and_tools": 1}
+    report = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)], previous=stale, **change)
+    assert report is not None
+    assert report[1]["system_and_tools"] != 1
+
+
+def test_a_turn_with_no_usage_sends_no_event() -> None:
+    """Cache hits and calls with no usage give no report."""
+    assert _usage([]) is None
+    assert _usage([{"messages": [], "tools": [], "usage": {}, "cost": None}]) is None
+
+
+def test_an_unknown_window_sends_no_window_and_no_threshold() -> None:
+    """A model with no known window gets a total and rows, but no window, threshold or buffer."""
+    report = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)], window=None)
+    assert report is not None
+    data, _ = report
+    assert data["context_window"] is None
+    assert data["auto_compact_threshold"] is None
+    assert data["buffer_tokens"] is None
+
+
+def test_claude_categories_map_to_the_row_ids() -> None:
+    """Matching categories get Skynet's ids; free space and deferred go; the buffer is apart; others stay snake_case."""
+    rows, buffer_tokens = claude._context_rows(
+        [
+            {"name": "System prompt", "tokens": 3_000},
+            {"name": "System tools", "tokens": 14_000},
+            {"name": "MCP tools", "tokens": 2_000},
+            {"name": "MCP tools", "tokens": 500, "isDeferred": True},
+            {"name": "Custom agents", "tokens": 700},
+            {"name": "Memory files", "tokens": 900},
+            {"name": "Skills", "tokens": 400},
+            {"name": "Messages", "tokens": 20_000},
+            {"name": "Free space", "tokens": 120_000},
+            {"name": "Autocompact buffer", "tokens": 33_000},
+        ]
+    )
+    assert dict(rows) == {
+        "system_prompt": 3_000,
+        "builtin_tools": 14_000,
+        "connector_tools": 2_000,
+        "custom_agents": 700,
+        "memory_files": 900,
+        "skills": 400,
+        "messages": 20_000,
+    }
+    assert buffer_tokens == 33_000
+
+
+async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI's context report, read after the result, becomes the usage's total, window, threshold, buffer and rows.
+
+    Args:
+        monkeypatch: Replaces the session's process and writer.
+    """
+    session = claude.ClaudeCodeSession()
+    sent: list[dict[str, Any]] = []
+
+    class _Stdin:
+        """A stdin that stays open."""
+
+        def is_closing(self) -> bool:
+            """Report an open pipe.
+
+            Returns:
+                ``False``.
+            """
+            return False
+
+        def close(self) -> None:
+            """Accept the close at the end of the turn."""
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request and queue the CLI's lines, then EOF.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+        answer = {
+            "totalTokens": 41_000,
+            "maxTokens": 200_000,
+            "rawMaxTokens": 1_000_000,
+            "autoCompactThreshold": 167_000,
+            "categories": [
+                {"name": "System prompt", "tokens": 3_000},
+                {"name": "System tools", "tokens": 14_000},
+                {"name": "Messages", "tokens": 24_000},
+                {"name": "Free space", "tokens": 126_000},
+                {"name": "Autocompact buffer", "tokens": 33_000},
+            ],
+        }
+        other = {"type": "prompt_suggestion", "suggestion": "Next"}
+        response = {"subtype": "success", "request_id": message["request_id"], "response": answer}
+        session._early.extend(
+            [json.dumps(other).encode(), json.dumps({"type": "control_response", "response": response}).encode(), b""]
+        )
+
+    monkeypatch.setattr(session, "_proc", type("Proc", (), {"stdin": _Stdin(), "returncode": None})())
+    monkeypatch.setattr(session, "_send", send)
+    session._usage = UsageUpdated(used_tokens=40_000, input_tokens=39_000, output_tokens=1_000, cost_usd=0.5)
+
+    await session._ask_context_usage()
+    events = await session._read_after_result("Hi", False)
+
+    assert sent[0]["request"] == {"subtype": "get_context_usage"}
+    usage = events[0]
+    assert isinstance(usage, UsageUpdated)
+    assert session._usage is usage
+    assert events[1:] == [claude.PromptSuggestions(suggestions=("Next",))]
+    payload = cli_turn.context_usage_payload(usage)
+    assert payload == {
+        "event": "context_usage",
+        "data": {
+            "used_tokens": 41_000,
+            "context_window": 200_000,
+            "auto_compact_threshold": 167_000,
+            "buffer_tokens": 33_000,
+            "rows": [
+                {"id": "system_prompt", "tokens": 3_000},
+                {"id": "builtin_tools", "tokens": 14_000},
+                {"id": "messages", "tokens": 24_000},
+            ],
+            "input_tokens": 39_000,
+            "cached_input_tokens": None,
+            "output_tokens": 1_000,
+            "reasoning_tokens": None,
+            "cost_usd": 0.5,
+        },
+    }
+    assert not session._early
+
+
+class _Provider:
+    """A provider session that plays fixed events."""
+
+    provider_id = "fake"
+
+    def __init__(self, events: list[ProviderEvent]) -> None:
+        """Keep the events.
+
+        Args:
+            events: The turn's events.
+        """
+        self.events = events
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Play the events.
+
+        Args:
+            config: Unused.
+            prompt: Unused.
+
+        Yields:
+            The events.
+        """
+        for event in self.events:
+            yield event
+
+
+async def _never(_pending: dict[str, Any]) -> tuple[bool, str]:
+    """Fail like an approval that must not happen.
+
+    Args:
+        _pending: Unused.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("no approval expected")
+
+
+async def _stream(tmp_path: Path, events: list[ProviderEvent]) -> list[dict[str, Any]]:
+    """Run one CLI turn over fixed provider events and collect the chat events.
+
+    Args:
+        tmp_path: The working folder.
+        events: The provider's events.
+
+    Returns:
+        The chat stream events.
+    """
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider(events)
+    await cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never)
+    return out
+
+
+async def test_a_codex_or_antigravity_usage_gives_one_total_with_no_rows(tmp_path: Path) -> None:
+    """A CLI with only a total sends one event at the turn's end, from its last snapshot, with no rows.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(
+        tmp_path,
+        [
+            UsageUpdated(1_000, context_window=258_000, input_tokens=900, output_tokens=100),
+            TextDelta(text="done"),
+            UsageUpdated(2_000, context_window=258_000, input_tokens=1_800, cached_input_tokens=500, output_tokens=200),
+            TurnCompleted(resume_id=None, stop_reason="end_turn"),
+        ],
+    )
+    usage = [event for event in events if event["event"] == "context_usage"]
+    assert usage == [
+        {
+            "event": "context_usage",
+            "data": {
+                "used_tokens": 2_000,
+                "context_window": 258_000,
+                "auto_compact_threshold": None,
+                "buffer_tokens": None,
+                "rows": [],
+                "input_tokens": 1_800,
+                "cached_input_tokens": 500,
+                "output_tokens": 200,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        }
+    ]
+
+
+async def test_a_cli_turn_with_no_usage_sends_no_event(tmp_path: Path) -> None:
+    """A turn whose CLI reports no usage sends no ``context_usage`` event.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(tmp_path, [TextDelta(text="done"), TurnCompleted(resume_id=None, stop_reason="end_turn")])
+    assert not [event for event in events if event["event"] == "context_usage"]
+
+
+def test_pi_gets_the_model_window_and_a_large_default_when_unknown(tmp_path: Path) -> None:
+    """Pi's model entry carries the turn model's window, not a fixed 1M window.
+
+    Args:
+        tmp_path: The turn's folder.
+    """
+    (tmp_path / "a").mkdir()
+    (tmp_path / "b").mkdir()
+    known = json.loads((pi_bridge._write_agent_dir(tmp_path / "a", "http://x/v1", 128_000) / "models.json").read_text())
+    entry = known["providers"][pi_bridge.PI_PROVIDER]["models"][0]
+    assert entry["contextWindow"] == 128_000
+    assert entry["maxTokens"] <= 128_000
+
+    unknown = json.loads((pi_bridge._write_agent_dir(tmp_path / "b", "http://x/v1") / "models.json").read_text())
+    assert unknown["providers"][pi_bridge.PI_PROVIDER]["models"][0]["contextWindow"] == 1_000_000

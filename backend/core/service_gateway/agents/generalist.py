@@ -44,7 +44,7 @@ import threading
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -103,6 +103,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
+from .compaction import compact_reserve, compact_threshold, context_rows, split_system_and_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
@@ -124,7 +125,7 @@ from .host_shell import (
     use_folder_tool,
 )
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
-from .pi_bridge import turn_stopped
+from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
 from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
@@ -5499,6 +5500,191 @@ def _thinking_summaries(
     return ThinkingSummaries(summarize, out_queue.put_nowait)
 
 
+def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
+    """Record each model call of the turn's LM: its request, usage and cost (SKY-1334).
+
+    The metered LM folds each call into its totals and drops the entry, so the
+    turn reads the entries on their way in. The original method still runs.
+
+    Args:
+        lm: The turn's language model.
+
+    Returns:
+        The list that gets one ``{messages, tools, usage, cost}`` dict per
+        call; it stays empty for an LM with no history hook.
+    """
+    calls: list[dict[str, Any]] = []
+    original = getattr(lm, "update_history", None)
+    if not callable(original):
+        return calls
+
+    def record(entry: Any) -> None:
+        """Keep the call's request and usage, then let the LM handle the entry.
+
+        Args:
+            entry: The dspy history entry of one call.
+        """
+        if isinstance(entry, dict):
+            kwargs = entry.get("kwargs")
+            calls.append(
+                {
+                    "messages": entry.get("messages"),
+                    "tools": kwargs.get("tools") if isinstance(kwargs, dict) else None,
+                    "usage": entry.get("usage"),
+                    "cost": entry.get("cost"),
+                }
+            )
+        original(entry)
+
+    lm.update_history = record
+    return calls
+
+
+def _usage_field(usage: Any, *path: str) -> int:
+    """Read a token count from a LiteLLM usage block, a dict or an object at each level.
+
+    Args:
+        usage: The usage block.
+        *path: The field names, outermost first.
+
+    Returns:
+        The count, or ``0`` when a field is missing or not an integer.
+    """
+    value = usage
+    for name in path:
+        value = value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _content_chars(content: Any) -> int:
+    """Count the text characters of a chat message's content.
+
+    Args:
+        content: A string, or a list of content parts.
+
+    Returns:
+        The characters of the text; image parts count as none.
+    """
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(_content_chars(part.get("text")) for part in content if isinstance(part, dict))
+    return 0
+
+
+def _tool_name(spec: Any) -> str:
+    """Read the name of a tool schema as sent to the model.
+
+    Args:
+        spec: One LiteLLM ``tools`` item.
+
+    Returns:
+        The function name, or ``""``.
+    """
+    function = spec.get("function") if isinstance(spec, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def turn_context_usage(
+    calls: list[dict[str, Any]],
+    *,
+    previous: dict[str, Any] | None,
+    model: str,
+    connector_names: Collection[str],
+    skill_names: Collection[str],
+    skill_chars: int,
+    window: int | None,
+    max_output: int | None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
+
+    The total is the last call's input tokens: LiteLLM's ``prompt_tokens``
+    already holds the cache reads and writes. The system and tool tokens come
+    from ``previous`` while the tools, skills and model stay the same.
+    Otherwise this turn's first call measures them: its tokens for each
+    request character price the chat messages, and the rest of its input is
+    the system prompt and the tools.
+
+    Args:
+        calls: The turn's recorded model calls, from :func:`_record_model_calls`.
+        previous: The state the chat stored after its last turn, or ``None``
+            to measure again (a new chat, or the first call after a compaction).
+        model: The turn's model id.
+        connector_names: The names of the account's connector tools.
+        skill_names: The names of the listed skills.
+        skill_chars: The characters of the skill listing and the picked skills
+            in the system prompt.
+        window: The model's context window, or ``None`` when unknown.
+        max_output: The model's output limit, or ``None`` when unknown.
+
+    Returns:
+        The event data and the new state, or ``None`` when no call reported usage.
+    """
+    measured = [call for call in calls if _usage_field(call.get("usage"), "prompt_tokens") > 0]
+    if not measured:
+        return None
+    first, last = measured[0], measured[-1]
+    tools = [spec for spec in first.get("tools") or [] if isinstance(spec, dict)]
+    key = json.dumps([sorted(_tool_name(spec) for spec in tools), sorted(skill_names), model])
+    fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
+    stored_parts = previous.get("parts") if previous else None
+    stored_total = previous.get("system_and_tools") if previous else None
+    if (
+        previous
+        and previous.get("fingerprint") == fingerprint
+        and isinstance(stored_total, int)
+        and isinstance(stored_parts, dict)
+    ):
+        system_and_tools, parts = stored_total, stored_parts
+    else:
+        messages = [message for message in first.get("messages") or [] if isinstance(message, dict)]
+        system_chars = sum(_content_chars(m.get("content")) for m in messages if m.get("role") == "system")
+        message_chars = sum(_content_chars(m.get("content")) for m in messages if m.get("role") != "system")
+        tool_chars = {"builtin_tools": 0, "connector_tools": 0}
+        for spec in tools:
+            part = "connector_tools" if _tool_name(spec) in connector_names else "builtin_tools"
+            tool_chars[part] += len(json.dumps(spec, ensure_ascii=False))
+        skills = min(skill_chars, system_chars)
+        part_chars = {"system_prompt": system_chars - skills, "skills": skills, **tool_chars}
+        system_and_tools, parts = split_system_and_tools(
+            _usage_field(first["usage"], "prompt_tokens"),
+            system_chars + message_chars + sum(tool_chars.values()),
+            message_chars,
+            part_chars,
+        )
+    total = _usage_field(last["usage"], "prompt_tokens")
+    costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
+    threshold = compact_threshold(window, max_output)
+    data = {
+        "used_tokens": total,
+        "context_window": window,
+        "auto_compact_threshold": threshold,
+        "buffer_tokens": compact_reserve(max_output) if threshold is not None else None,
+        "rows": context_rows(total, system_and_tools, parts),
+        "input_tokens": sum(_usage_field(call["usage"], "prompt_tokens") for call in measured),
+        "cached_input_tokens": sum(
+            _usage_field(call["usage"], "prompt_tokens_details", "cached_tokens")
+            or _usage_field(call["usage"], "cache_read_input_tokens")
+            for call in measured
+        ),
+        "output_tokens": sum(_usage_field(call["usage"], "completion_tokens") for call in measured),
+        "reasoning_tokens": sum(
+            _usage_field(call["usage"], "completion_tokens_details", "reasoning_tokens") for call in measured
+        ),
+        "cost_usd": sum(costs) if costs else None,
+    }
+    state = {
+        "system_and_tools": system_and_tools,
+        "parts": parts,
+        "fingerprint": fingerprint,
+        "model": model,
+        "total": total,
+        "output": _usage_field(last["usage"], "completion_tokens"),
+    }
+    return data, state
+
+
 async def _drive_generalist_agent(
     *,
     mcp_url: str,
@@ -5523,6 +5709,9 @@ async def _drive_generalist_agent(
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_model: str | None = None,
     cli_settings: CliTurnSettings | None = None,
+    context_window: int | None = None,
+    max_output_tokens: int | None = None,
+    context_state: dict[str, Any] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5569,6 +5758,10 @@ async def _drive_generalist_agent(
         cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
             user's own coding CLI instead of Pi, and ``lm`` is unused.
         cli_settings: The composer's options and files for a host CLI turn, or ``None``.
+        context_window: The model's context window, or ``None`` when unknown.
+        max_output_tokens: The model's output limit, or ``None`` when unknown.
+        context_state: The context state the chat stored after its last turn,
+            or ``None`` to measure the system prompt and tools again.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -5982,17 +6175,38 @@ async def _drive_generalist_agent(
                     turn_settings=cli_settings,
                 )
             else:
-                reply_text = await run_react_turn_on_pi(
-                    react,
-                    inputs,
-                    lm,
-                    emit=emit,
-                    output_field="assistant_message",
-                    input_field="user_message",
-                    binary=settings.pi_binary,
-                    pending_skip=_PENDING_SKIP,
-                    steer_inbox=inbox,
-                )
+                calls = _record_model_calls(lm)
+                window_token = PI_CONTEXT_WINDOW.set(context_window)
+                try:
+                    reply_text = await run_react_turn_on_pi(
+                        react,
+                        inputs,
+                        lm,
+                        emit=emit,
+                        output_field="assistant_message",
+                        input_field="user_message",
+                        binary=settings.pi_binary,
+                        pending_skip=_PENDING_SKIP,
+                        steer_inbox=inbox,
+                    )
+                finally:
+                    PI_CONTEXT_WINDOW.reset(window_token)
+                    with suppress(TypeError):
+                        vars(lm).pop("update_history", None)
+                    # A stopped turn still used its context, so it reports it too.
+                    report = turn_context_usage(
+                        calls,
+                        previous=context_state,
+                        model=str(getattr(lm, "model", "")),
+                        connector_names={tool.name for tool in account_connectors.tools if tool.name},
+                        skill_names=[skill.name for skill in skills],
+                        skill_chars=len(listing_text or "") + len(picked_text or ""),
+                        window=context_window,
+                        max_output=max_output_tokens,
+                    )
+                    if report is not None:
+                        emit({"event": "context_usage", "data": report[0]})
+                        emit({"event": "context_state", "data": report[1]})
         except asyncio.CancelledError:
             # Stop ends the turn; a command that still runs in the folder copy must end with it.
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):
@@ -6167,6 +6381,9 @@ async def run_generalist_agent(
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_settings: CliTurnSettings | None = None,
+    context_window: int | None = None,
+    max_output_tokens: int | None = None,
+    context_state: dict[str, Any] | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6188,6 +6405,11 @@ async def run_generalist_agent(
     * ``message_patch`` — per-token assistant reply
     * ``message_reset`` — ``{}``, take back the reply streamed so far (its
       submit was written beside another tool call and is dropped)
+    * ``context_usage`` — once per turn, before ``done``: the context the
+      last model call used, with its rows (SKY-1334); none when no call
+      reported usage
+    * ``context_state`` — private, before ``done``: the measured system and
+      tool tokens the router stores for the next turn; never sent to the client
     * ``done`` — terminal event with the final assistant message and the model id used
     * ``error`` — terminal event carrying a user-facing error string
 
@@ -6238,6 +6460,10 @@ async def run_generalist_agent(
             ``set_environment``, or ``None``.
         cli_settings: The composer's options and files for a host CLI turn;
             other turns ignore it.
+        context_window: The model's context window, or ``None`` when unknown.
+        max_output_tokens: The model's output limit, or ``None`` when unknown.
+        context_state: The context state the chat stored after its last turn,
+            or ``None`` to measure the system prompt and tools again.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -6298,6 +6524,9 @@ async def run_generalist_agent(
             change_environment=change_environment,
             cli_model=cli_model,
             cli_settings=cli_settings,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            context_state=context_state,
         )
     )
     try:

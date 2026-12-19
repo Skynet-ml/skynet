@@ -21,6 +21,7 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import logging
 import re
 import threading
@@ -1598,7 +1599,8 @@ async def _wrap_with_persistence(
     ``turn_metadata`` event, and ``wizard_state_after`` by merging each
     tool's ``result.wizard_state`` patch onto the running snapshot. Drops
     the ``turn_metadata`` event before forwarding so the frontend doesn't
-    have to learn a new SSE schema.
+    have to learn a new SSE schema. The private ``context_state`` event is
+    dropped the same way and stored as ``router_metadata["context"]``.
 
     Args:
         source: Upstream async event stream from ``run_generalist_agent``.
@@ -1635,6 +1637,7 @@ async def _wrap_with_persistence(
     served_model_used: str | None = None
     turn_stats: dict[str, Any] | None = None
     plan: str | None = None
+    context_state: dict[str, Any] | None = None
     thinking = ThinkingTrail()
     # T3 stores each notice as a turn item, so a reload keeps its place among the calls.
     notices: list[dict[str, Any]] = []
@@ -1813,6 +1816,7 @@ async def _wrap_with_persistence(
                         ("todos", todos),
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
+                        ("context", context_state),
                     )
                     if value
                 }
@@ -1864,6 +1868,10 @@ async def _wrap_with_persistence(
                 raw_plan = data.get("text")
                 if isinstance(raw_plan, str) and raw_plan.strip():
                     plan = raw_plan.strip()
+            elif name == "context_state":
+                # The next turn reads the measured system and tool tokens from the reply's row (SKY-1334).
+                context_state = dict(data) if isinstance(data, dict) else None
+                continue
             elif name == "turn_metadata":
                 raw_allowed = data.get("allowed_tools")
                 if isinstance(raw_allowed, list):
@@ -2031,19 +2039,81 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _context_window(model_name: str) -> int:
-    """Read a model's context window from the model catalog.
+def _catalog_entry(model_name: str) -> Any:
+    """Find a model in the model catalog.
 
     Args:
         model_name: The LiteLLM id the turn runs on.
 
     Returns:
-        The catalog's ``max_input_tokens``, or ``DEFAULT_CONTEXT_WINDOW`` when
-        the catalog is not built yet or does not list a window for the model.
+        The catalog entry, or ``None`` when the catalog is not built yet or
+        does not list the model.
     """
     catalog = catalog_snapshot()
-    entry = next((m for m in catalog.models if m.value == model_name), None) if catalog else None
-    return entry.max_input_tokens if entry and entry.max_input_tokens else compaction.DEFAULT_CONTEXT_WINDOW
+    return next((m for m in catalog.models if m.value == model_name), None) if catalog else None
+
+
+def _context_window(model_name: str) -> int | None:
+    """Read a model's context window from the model catalog.
+
+    Managed models get it from OpenRouter, BYOK models from the vendor's model
+    API (SKY-1334).
+
+    Args:
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog's ``max_input_tokens``, or ``None`` when the window is
+        unknown: such a chat never compacts by itself.
+    """
+    entry = _catalog_entry(model_name)
+    return entry.max_input_tokens if entry and entry.max_input_tokens else None
+
+
+def _max_output_tokens(model_name: str) -> int | None:
+    """Read a model's output limit from the model catalog.
+
+    Args:
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog's ``max_output_tokens``, or ``None`` when unknown.
+    """
+    entry = _catalog_entry(model_name)
+    return entry.max_output_tokens if entry and entry.max_output_tokens else None
+
+
+def _summary_key(summary: str | None) -> str | None:
+    """Fingerprint the chat's compaction summary, so a new summary forces a new context measure.
+
+    Args:
+        summary: The summary that stands in for older turns, if any.
+
+    Returns:
+        A short hash, or ``None`` with no summary.
+    """
+    return hashlib.sha256(summary.encode()).hexdigest()[:16] if summary else None
+
+
+def _last_context_state(job_store, conversation_id: str) -> dict[str, Any] | None:
+    """Read the context state that the chat's latest reply stored (SKY-1334).
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The saved conversation.
+
+    Returns:
+        The latest assistant row's ``router_metadata["context"]``, or ``None``.
+    """
+    with Session(job_store.engine) as session:
+        meta = session.scalars(
+            select(AgentMessageModel.router_metadata)
+            .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+            .limit(1)
+        ).first()
+    state = meta.get("context") if isinstance(meta, dict) else None
+    return state if isinstance(state, dict) else None
 
 
 def _sees_images(model_config: ModelConfig) -> bool:
@@ -2364,13 +2434,14 @@ async def _compaction_events(
     turns: list[ChatTurn],
     previous_summary: str | None,
     instructions: str | None,
-    window: int,
+    window: int | None,
     tokens_before: int,
     kept_history: list[dict[str, Any]],
     user_message: str,
     reason: str,
     result: dict[str, Any],
     save: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    overhead: int = 0,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run one compaction and stream its ``compaction_start`` and ``compaction`` events.
 
@@ -2384,7 +2455,7 @@ async def _compaction_events(
         turns: The chat turns to summarize, oldest first.
         previous_summary: The summary from the chat's latest compaction, if any.
         instructions: What the summary should focus on, if anything.
-        window: The model's context window.
+        window: The model's context window, or ``None`` when unknown.
         tokens_before: The estimated prompt tokens before the compaction, after
             old tool results are cleared, as the next turn would send them.
         kept_history: The history entries that stay after the cut, with their
@@ -2396,6 +2467,8 @@ async def _compaction_events(
             ``lost_cents`` to its cost instead.
         save: Stores the entry before the ``compaction`` event goes out, so a
             stop after that event keeps the summary and its cost.
+        overhead: The measured system prompt and tool tokens, which
+            ``tokens_after`` adds as ``tokens_before`` does.
 
     Yields:
         ``compaction_start``, then ``compaction`` with the entry, or
@@ -2455,7 +2528,10 @@ async def _compaction_events(
         "tokens_before": tokens_before,
         # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
         "tokens_after": compaction.context_tokens(
-            compaction.clear_tool_results(kept_history, user_message, summary, window), user_message, summary
+            compaction.clear_tool_results(kept_history, user_message, summary, window, overhead=overhead),
+            user_message,
+            summary,
+            overhead,
         ),
         # The chat counts the notice's numbers with the window that applied then (SKY-1330).
         "context_window": window,
@@ -2787,6 +2863,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
+            max_output = await asyncio.to_thread(_max_output_tokens, model_config.name)
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (
@@ -2916,59 +2993,83 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             nonlocal compaction_cents
             full_history = history_for_agent(req.chat_history)
             summary = req.compaction_summary
-            history = compaction.clear_tool_results(full_history, req.user_message, summary, window)
-            tokens = compaction.context_tokens(history, req.user_message, summary)
-            cut = 0
-            if compaction.should_compact(tokens, window):
-                cut = compaction.manual_cut(history, compaction.keep_tokens(window))
-                # A summary that frees almost nothing would run again on every
-                # turn of a small window; fit_history below drops turns instead.
-                if not compaction.shrinks_prompt(history, cut):
-                    cut = 0
-            # A host CLI turn makes no paid summary call; fit_history below drops the oldest turns instead.
-            if cut > 0 and not cli_turn:
-                result: dict[str, Any] = {}
-                anchor_id = req.chat_history[cut].id
-                by_text = _anchor_by_text(req.chat_history, cut, user_message_id) if anchor_id is None else None
-                try:
-                    async for event in _compaction_events(
-                        model_config=model_config,
-                        usage_sink=usage_sink,
-                        turns=req.chat_history[:cut],
-                        previous_summary=summary,
-                        instructions=None,
-                        window=window,
-                        tokens_before=tokens,
-                        kept_history=full_history[cut:],
-                        user_message=req.user_message,
-                        reason="threshold",
-                        result=result,
-                        save=(
-                            partial(
-                                _save_compaction_safely,
-                                conversation_id,
-                                anchor_id,
-                                username=current_user.username,
-                                by_text=by_text,
-                            )
-                            if conversation_id and job_store is not None
-                            else None
-                        ),
-                    ):
-                        yield event
-                finally:
-                    # The turn's stats include a failed call too; the chat counts it from side_cents.
-                    compaction_cents = result.get("lost_cents")
-                    await _save_side_cents_safely(conversation_id, result, current_user.username, user_message_id)
-                if "summary" in result:
-                    compaction_cents = result["entry"]["cents"]
-                    summary = result["summary"]
-                    # The summary frees room, so the kept turns may get their cleared results back.
-                    history = compaction.clear_tool_results(full_history[cut:], req.user_message, summary, window)
-            if compaction.should_compact(compaction.context_tokens(history, req.user_message, summary), window):
-                # A failed summary, or one large recent turn, would still
-                # overflow the window; the oldest turns go so the turn can run.
-                history = compaction.fit_history(history, req.user_message, summary, window)
+            history = full_history
+            context_state: dict[str, Any] | None = None
+            # A host CLI keeps its own context and compacts it itself (SKY-1334).
+            if not cli_turn:
+                last = (
+                    await asyncio.to_thread(_last_context_state, job_store, conversation_id)
+                    if conversation_id and job_store is not None
+                    else None
+                )
+                measured = last.get("system_and_tools") if last else None
+                overhead = measured if isinstance(measured, int) else 0
+                # A new summary changes the messages, so the next call measures the context again.
+                context_state = last if last and last.get("summary") == _summary_key(summary) else None
+                limits = {"overhead": overhead, "max_output": max_output}
+                history = compaction.clear_tool_results(full_history, req.user_message, summary, window, **limits)
+                tokens = compaction.compared_tokens(history, req.user_message, summary, overhead=overhead, last=last)
+                cut = 0
+                if compaction.should_compact(tokens, window, max_output):
+                    cut = compaction.manual_cut(history, compaction.keep_tokens(window or 0))
+                    # A summary that frees almost nothing would run again on every
+                    # turn of a small window; fit_history below drops turns instead.
+                    if not compaction.shrinks_prompt(history, cut):
+                        cut = 0
+                if cut > 0:
+                    result: dict[str, Any] = {}
+                    anchor_id = req.chat_history[cut].id
+                    by_text = _anchor_by_text(req.chat_history, cut, user_message_id) if anchor_id is None else None
+                    try:
+                        async for event in _compaction_events(
+                            model_config=model_config,
+                            usage_sink=usage_sink,
+                            turns=req.chat_history[:cut],
+                            previous_summary=summary,
+                            instructions=None,
+                            window=window,
+                            tokens_before=tokens,
+                            kept_history=full_history[cut:],
+                            user_message=req.user_message,
+                            reason="threshold",
+                            result=result,
+                            save=(
+                                partial(
+                                    _save_compaction_safely,
+                                    conversation_id,
+                                    anchor_id,
+                                    username=current_user.username,
+                                    by_text=by_text,
+                                )
+                                if conversation_id and job_store is not None
+                                else None
+                            ),
+                            overhead=overhead,
+                        ):
+                            yield event
+                    finally:
+                        # The turn's stats include a failed call too; the chat counts it from side_cents.
+                        compaction_cents = result.get("lost_cents")
+                        await _save_side_cents_safely(conversation_id, result, current_user.username, user_message_id)
+                    if "summary" in result:
+                        compaction_cents = result["entry"]["cents"]
+                        summary = result["summary"]
+                        context_state = None
+                        # The summary frees room, so the kept turns may get their cleared results back.
+                        history = compaction.clear_tool_results(
+                            full_history[cut:], req.user_message, summary, window, **limits
+                        )
+                if compaction.should_compact(
+                    compaction.context_tokens(history, req.user_message, summary, overhead), window, max_output
+                ):
+                    # A failed summary, or one large recent turn, would still
+                    # overflow the window; the oldest turns go so the turn can run.
+                    history = compaction.fit_history(history, req.user_message, summary, window, **limits)
+            # The next turn's compaction check corrects the measured total by how these messages change.
+            sent_state = {
+                "messages_estimate": compaction.context_tokens(history, req.user_message, summary),
+                "summary": _summary_key(summary),
+            }
             if media_references:
                 reference_ids = [held_media.get(row.id, row.id) for row in media_references]
                 yield {"event": "media_notice", "data": {"reference_ids": reference_ids}}
@@ -2996,7 +3097,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     else None
                 ),
                 cli_settings=cli_settings,
+                context_window=window,
+                max_output_tokens=max_output,
+                context_state=context_state,
             ):
+                if event.get("event") == "context_state" and isinstance(event.get("data"), dict):
+                    event = {"event": "context_state", "data": {**event["data"], **sent_state}}
                 yield event
 
         async def _charge_sandbox() -> int:
@@ -3150,7 +3256,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 The compaction events, then ``done``.
             """
             history = history_for_agent(req.chat_history)
-            cut = compaction.manual_cut(history, compaction.keep_tokens(window))
+            cut = compaction.manual_cut(history, compaction.keep_tokens(window or compaction.DEFAULT_CONTEXT_WINDOW))
             if cut == 0:
                 yield {"event": "error", "data": {"code": "nothing_to_compact"}}
                 return

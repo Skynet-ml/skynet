@@ -1454,7 +1454,12 @@ def _fetch_native_models_index(provider_slug: str, api_key: str) -> dict[str, di
             return None
         for item in raw:
             if isinstance(item, dict) and isinstance(item.get("id"), str):
-                items[item["id"]] = {"type": "chat"}
+                # The model API's limits are the window and output cap a BYOK chat uses (SKY-1334).
+                limits = {"max_input_tokens": item.get("max_input_tokens"), "max_output_tokens": item.get("max_tokens")}
+                items[item["id"]] = {
+                    "type": "chat",
+                    **{key: value for key, value in limits.items() if isinstance(value, int) and value > 0},
+                }
         return items
     if provider_slug == "gemini":
         data = _fetch_json(
@@ -1621,7 +1626,8 @@ def get_catalog() -> ModelCatalogResponse:
                     **reasoning,
                     supports_vision=bool(meta.get("supports_vision")),
                     available=available,
-                    max_input_tokens=meta.get("max_input_tokens"),
+                    # The window is the live listing's (OpenRouter ``context_length``), never LiteLLM's table (SKY-1334).
+                    max_input_tokens=_probe_item_max_input_tokens(probe_item),
                     max_output_tokens=_probe_item_max_output_tokens(probe_item) or _meta_max_output_tokens(meta),
                     default_temperature=_probe_item_default_temperature(probe_item),
                     takes_temperature=_probe_item_takes_temperature(probe_item),
@@ -2066,7 +2072,8 @@ def get_byok_catalog() -> ModelCatalogResponse:
                 supports_thinking=bool(meta.get("supports_reasoning")),
                 supports_vision=bool(meta.get("supports_vision")),
                 available=True,
-                max_input_tokens=meta.get("max_input_tokens"),
+                # A BYOK window comes from the vendor's model API in narrow_models_to_served (SKY-1334).
+                max_input_tokens=None,
                 max_output_tokens=_meta_max_output_tokens(meta),
                 input_cost_per_token=_positive_cost(meta, "input_cost_per_token"),
                 output_cost_per_token=_positive_cost(meta, "output_cost_per_token"),
@@ -2184,7 +2191,16 @@ def narrow_models_to_served(
         if bare in deployed or model.value in deployed:
             item = deployed.get(bare, deployed.get(model.value, {}))
             reasoning = _probe_item_reasoning(item) if "reasoning" in item else {}
-            kept.append(model.model_copy(update={"byok_provider": byok_provider, **reasoning}))
+            # The vendor's model API gives the window and output cap, when it lists them (SKY-1334).
+            limits = {
+                key: value
+                for key, value in (
+                    ("max_input_tokens", _probe_item_max_input_tokens(item)),
+                    ("max_output_tokens", _probe_item_max_output_tokens(item)),
+                )
+                if value
+            }
+            kept.append(model.model_copy(update={"byok_provider": byok_provider, **reasoning, **limits}))
             seen.add(bare)
     for model_id, item in deployed.items():
         bare = model_id.removeprefix(f"{provider_slug}/")

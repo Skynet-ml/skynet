@@ -51,11 +51,52 @@ class _FakeLM:
         return [self.answer]
 
 
-def test_threshold_triggers_at_80_percent_of_the_window() -> None:
-    """Clearing and compaction start when the prompt reaches 80% of the window, for any window size."""
-    for window in (20_000, 100_000, 1_000_000):
-        assert not compaction.should_compact(int(window * 0.8) - 1, window)
-        assert compaction.should_compact(int(window * 0.8), window)
+def test_threshold_is_the_window_minus_the_reply_room_and_the_buffer() -> None:
+    """The reserve is the output limit, capped at 20,000, plus 13,000; compaction starts exactly at the threshold."""
+    assert compaction.compact_reserve(8_192) == 21_192
+    assert compaction.compact_reserve(64_000) == 33_000
+    assert compaction.compact_reserve(None) == 33_000
+    assert compaction.compact_threshold(200_000, 8_192) == 200_000 - 21_192
+    for window, max_output in ((200_000, 8_192), (128_000, None), (1_000_000, 64_000)):
+        threshold = compaction.compact_threshold(window, max_output)
+        assert threshold is not None
+        assert not compaction.should_compact(threshold - 1, window, max_output)
+        assert compaction.should_compact(threshold, window, max_output)
+
+
+def test_an_unknown_window_has_no_threshold() -> None:
+    """A model with no known window never compacts, and its history is never cleared or cut."""
+    history = _turn("user", 400_000), _turn("assistant", 400_000, tools=4)
+    assert compaction.compact_threshold(None) is None
+    assert not compaction.should_compact(10_000_000, None)
+    assert compaction.clear_tool_results(list(history), "hi", None, None) == list(history)
+    assert compaction.fit_history(list(history), "hi", None, None) == list(history)
+
+
+def test_the_compared_total_is_the_last_usage_plus_the_padded_tail() -> None:
+    """With a stored measure the check uses its input and output plus 4/3 of the new message's estimate."""
+    history = [_turn("user", 400), _turn("assistant", 800)]
+    sent = compaction.context_tokens(history[:-1], "", None)
+    last = {"total": 50_000, "output": 1_000, "messages_estimate": sent}
+    tokens = compaction.compared_tokens(history, "x" * 300, None, overhead=9_000, last=last)
+    assert compaction.tail_tokens("x" * 300) == 100
+    assert tokens == 50_000 + 1_000 + 100
+    # No measure, or a history that does not end with the measured reply: the plain estimate.
+    assert compaction.compared_tokens(history, "hi", None, overhead=9_000, last=None) == compaction.context_tokens(
+        history, "hi", None, 9_000
+    )
+    assert compaction.compared_tokens(history[:1], "hi", None, last=last) == compaction.context_tokens(
+        history[:1], "hi", None
+    )
+
+
+def test_the_compared_total_follows_messages_cleared_since_the_measure() -> None:
+    """Older messages that got smaller since the last reply lower the measured total by the same estimate."""
+    history = [_turn("user", 4_000), _turn("assistant", 800)]
+    sent = compaction.context_tokens(history[:-1], "", None)
+    last = {"total": 50_000, "output": 0, "messages_estimate": sent}
+    shorter = [_turn("user", 400), history[1]]
+    assert compaction.compared_tokens(shorter, "", None, last=last) == 50_000 - 900
 
 
 def _results_chat(results: int, chars: int = 4000) -> list[dict[str, Any]]:
@@ -96,12 +137,12 @@ def _results(history: list[dict[str, Any]]) -> list[str]:
     return [call["result"] for entry in history for call in entry.get("tools") or []]
 
 
-def test_clearing_starts_at_40_percent_or_60k_tokens_and_compaction_stays_at_80() -> None:
+def test_clearing_starts_at_40_percent_or_60k_tokens_before_compaction() -> None:
     """Clearing starts long before compaction: at 40% of the window, capped at 60k tokens for a large window."""
     assert compaction.clear_at(100_000) == 40_000
     assert compaction.clear_at(1_000_000) == 60_000
-    assert not compaction.should_compact(79_999, 100_000)
-    assert compaction.should_compact(80_000, 100_000)
+    assert not compaction.should_compact(66_999, 100_000)
+    assert compaction.should_compact(67_000, 100_000)
 
 
 def test_clearing_leaves_a_history_below_the_trigger_as_it_is_across_turns() -> None:
@@ -148,8 +189,9 @@ def test_next_turn_just_above_the_trigger_keeps_the_cleared_prefix() -> None:
 
 def test_clearing_waits_for_a_full_batch() -> None:
     """Fewer old results than one batch stay in full below the compaction threshold, so each turn does not change the prefix."""
-    history = _results_chat(7)
+    history = _results_chat(7, chars=40_000)
     window = _window_clearing_at(compaction.context_tokens(history, "hi", None))
+    assert not compaction.should_compact(compaction.context_tokens(history, "hi", None), window)
 
     assert compaction.clear_tool_results(history, "hi", None, window) is history
 
@@ -167,10 +209,11 @@ def test_clearing_never_clears_the_newest_three_results() -> None:
 
 
 def test_context_tokens_counts_overhead_summary_and_history() -> None:
-    """The estimate adds the fixed prompt overhead, the summary turn and each entry."""
+    """The estimate adds the measured prompt overhead, the summary turn and each entry."""
     history = [_turn("user", 400), _turn("assistant", 800)]
     base = compaction.context_tokens(history, "", None)
-    assert base == compaction.PROMPT_OVERHEAD_TOKENS + 100 + 200
+    assert base == 100 + 200
+    assert compaction.context_tokens(history, "", None, 9_000) == base + 9_000
     assert compaction.context_tokens(history, "y" * 40, "s" * 400) > base + 10 + 100
 
 
@@ -368,18 +411,18 @@ def test_large_windows_keep_pi_budgets() -> None:
 
 def test_small_window_compaction_frees_room_for_the_next_turn() -> None:
     """At a 32k window the kept turns and the summary fit, so the next turn does not compact again."""
-    window = 32_000
+    window, max_output = 32_000, 4_096
     history = []
     for _ in range(8):
         history += [_turn("user", 4000), _turn("assistant", 4000)]
-    assert compaction.should_compact(compaction.context_tokens(history, "hi", None), window)
+    assert compaction.should_compact(compaction.context_tokens(history, "hi", None), window, max_output)
 
     cut = compaction.manual_cut(history, compaction.keep_tokens(window))
 
     assert 0 < cut < len(history)
     assert compaction.shrinks_prompt(history, cut)
     summary = "s" * 4000
-    assert not compaction.should_compact(compaction.context_tokens(history[cut:], "hi", summary), window)
+    assert not compaction.should_compact(compaction.context_tokens(history[cut:], "hi", summary), window, max_output)
 
 
 def test_folding_a_short_exchange_does_not_shrink_the_prompt() -> None:

@@ -114,6 +114,21 @@ _LIVE_MCP_PATH = Path("mcp.json")
 _TAIL_POLL_SECONDS = 0.25
 _TAIL_FIND_ATTEMPTS = 40
 _TAIL_MAX_BYTES = 256 * 1024
+# How long a finished turn waits for the ``get_context_usage`` answer (SKY-1334).
+_CONTEXT_USAGE_WAIT_SECONDS = 3.0
+# Claude Code's context categories that match Skynet's row ids; any other
+# category keeps its own snake_case name.
+_CONTEXT_ROW_IDS = {
+    "system prompt": "system_prompt",
+    "system tools": "builtin_tools",
+    "mcp tools": "connector_tools",
+    "skills": "skills",
+    "memory files": "memory_files",
+    "messages": "messages",
+}
+# The room left in the window, not a part of the context.
+_CONTEXT_FREE_SPACE = "free space"
+_CONTEXT_BUFFER = "autocompact buffer"
 # T3 sends PDFs as document blocks only up to the API's request size.
 _PDF_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
@@ -461,6 +476,48 @@ def _int(value: Any) -> int:
         The integer, or 0.
     """
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _optional_int(value: Any) -> int | None:
+    """Read a count that may be missing.
+
+    Args:
+        value: A CLI field.
+
+    Returns:
+        The integer, or ``None`` when the field is not an integer.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | None]:
+    """Map the categories of a ``get_context_usage`` answer to context rows.
+
+    Args:
+        categories: The answer's ``categories``: ``{name, tokens, isDeferred?}`` items.
+
+    Returns:
+        The ``(id, tokens)`` rows in the CLI's order, one row for each id,
+        and the autocompact buffer's tokens, or ``None`` when absent.
+    """
+    rows: dict[str, int] = {}
+    buffer_tokens = None
+    for category in categories if isinstance(categories, list) else []:
+        if not isinstance(category, dict) or category.get("isDeferred"):
+            continue
+        name, tokens = category.get("name"), _optional_int(category.get("tokens"))
+        if not isinstance(name, str) or tokens is None:
+            continue
+        key = name.strip().lower()
+        if key == _CONTEXT_FREE_SPACE:
+            continue
+        if key == _CONTEXT_BUFFER:
+            buffer_tokens = tokens
+            continue
+        row_id = _CONTEXT_ROW_IDS.get(key) or re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+        if row_id:
+            rows[row_id] = rows.get(row_id, 0) + tokens
+    return tuple(rows.items()), buffer_tokens
 
 
 def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
@@ -1306,6 +1363,11 @@ class ClaudeCodeSession:
         self._title_message = ""
         self._title_request: str | None = None
         self._title_deadline = 0.0
+        # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
+        self._context_request: str | None = None
+        self._context_deadline = 0.0
+        # A kept CLI wrote turn output while the context answer was awaited, so it must not be kept.
+        self._stray = False
         # T3 ``ClaudeScopedLimitNames.overageIncluded``: the model the 7-day overage-included window counts.
         self._overage_included: str | None = None
         self._usage: UsageUpdated | None = None
@@ -1438,6 +1500,7 @@ class ClaudeCodeSession:
             yield event
         self._tails.clear()
         if final.stop_reason == "end_turn":
+            await self._ask_context_usage()
             for event in await self._read_after_result(prompt, bool(config.attachments)):
                 yield event
         self._keep = (
@@ -1448,6 +1511,7 @@ class ClaudeCodeSession:
             and not self._pending
             and not self._inputs
             and not self._open_tasks
+            and not self._stray
         )
         yield final
 
@@ -1687,6 +1751,67 @@ class ClaudeCodeSession:
             early.append(line)
         return False
 
+    async def _ask_context_usage(self) -> None:
+        """Ask the CLI for its context report once the turn ends; :meth:`_read_after_result` reads the answer.
+
+        The question goes out after the result, not during the stream, so it
+        never delays a reply. The answer comes with the title and suggestion
+        lines, so no line of a later turn is read here.
+        """
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.stdin.is_closing():
+            return
+        request_id = self._new_request_id()
+        try:
+            await self._send(
+                {"type": "control_request", "request_id": request_id, "request": {"subtype": "get_context_usage"}}
+            )
+        except (OSError, RuntimeError):
+            return
+        self._context_request = request_id
+        self._context_deadline = time.monotonic() + _CONTEXT_USAGE_WAIT_SECONDS
+
+    def _context_response(self, record: dict[str, Any]) -> list[ProviderEvent]:
+        """Read the CLI's answer to ``get_context_usage`` and merge it into the last usage.
+
+        Args:
+            record: A ``control_response`` message; only the context answer is read.
+
+        Returns:
+            The last usage with the report's total, window, threshold, buffer
+            and rows, or nothing when the answer has no total.
+        """
+        body = record.get("response")
+        if (
+            self._context_request is None
+            or not isinstance(body, dict)
+            or body.get("request_id") != self._context_request
+        ):
+            return []
+        self._context_request = None
+        answer = body.get("response")
+        if body.get("subtype") != "success" or not isinstance(answer, dict):
+            return []
+        total = _optional_int(answer.get("totalTokens"))
+        if total is None:
+            return []
+        rows, buffer_tokens = _context_rows(answer.get("categories"))
+        window = _optional_int(answer.get("maxTokens")) or _optional_int(answer.get("rawMaxTokens"))
+        last = self._usage
+        self._usage = UsageUpdated(
+            used_tokens=total,
+            context_window=window or self._context_window,
+            input_tokens=last.input_tokens if last else None,
+            cached_input_tokens=last.cached_input_tokens if last else None,
+            output_tokens=last.output_tokens if last else None,
+            reasoning_tokens=last.reasoning_tokens if last else None,
+            cost_usd=last.cost_usd if last else None,
+            auto_compact_threshold=_optional_int(answer.get("autoCompactThreshold")),
+            buffer_tokens=buffer_tokens,
+            rows=rows,
+        )
+        return [self._usage]
+
     async def _stop_process(self) -> None:
         """Stop the CLI's process group, and remove its folder, so a cold start can follow."""
         proc = self._proc
@@ -1796,18 +1921,20 @@ class ClaudeCodeSession:
         )
 
     async def _read_after_result(self, prompt: str, attachments: bool) -> list[ProviderEvent]:
-        """Read the session title and the ``prompt_suggestion`` the CLI sends after its result.
+        """Read the session title, the context report and the ``prompt_suggestion`` after the result.
 
-        The CLI can exit at stdin close before it answers ``generate_session_title``, so stdin
-        stays open until the title comes or its wait ends. A CLI that stays up for the next turn
-        keeps stdin open and never reaches EOF, so the turn waits only briefly for its suggestion.
+        The CLI can exit at stdin close before it answers ``generate_session_title`` or
+        ``get_context_usage``, so stdin stays open until both answers come or their waits end.
+        A CLI that stays up for the next turn keeps stdin open and never reaches EOF, so the
+        turn waits only briefly for its suggestion.
 
         Args:
             prompt: The turn's prompt.
             attachments: Whether the turn had attachments.
 
         Returns:
-            The session title, if one came, then the suggestions worth offering.
+            The session title and the context report, if they came, then the
+            suggestions worth offering.
         """
         proc = self._proc
         if proc is None or proc.stdin is None:
@@ -1815,12 +1942,13 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         suggestions: list[str] = []
         keep = self._keep_key is not None
+        self._stray = False
         started = time.monotonic()
         # Zero while the title wait runs; then the end of the suggestion wait.
         deadline = 0.0
         suggested = False
         while True:
-            if not deadline and self._title_request is None:
+            if not deadline and self._title_request is None and self._context_request is None:
                 if keep:
                     deadline = started + _LIVE_SUGGESTION_SECONDS
                 else:
@@ -1829,16 +1957,32 @@ class ClaudeCodeSession:
                     deadline = time.monotonic() + _SUGGESTION_WAIT_SECONDS
             if deadline and keep and suggested:
                 break
-            remaining = (deadline or self._title_deadline) - time.monotonic()
+            waits = [
+                end
+                for request, end in (
+                    (self._title_request, self._title_deadline),
+                    (self._context_request, self._context_deadline),
+                )
+                if request is not None
+            ]
+            remaining = (deadline or min(waits)) - time.monotonic()
             if remaining <= 0:
                 if deadline:
                     break
-                self._title_request = None
+                now = time.monotonic()
+                if self._title_request is not None and self._title_deadline <= now:
+                    self._title_request = None
+                if self._context_request is not None and self._context_deadline <= now:
+                    self._context_request = None
                 continue
             line = await self._read_line(remaining)
             if line is None:
                 continue
             if not line:
+                break
+            if keep and not _is_idle_output(line):
+                # A turn the CLI started by itself; reading on would hide it from the next turn's check.
+                self._stray = True
                 break
             with contextlib.suppress(ValueError):
                 record = json.loads(line)
@@ -1848,7 +1992,7 @@ class ClaudeCodeSession:
                     if text is not None and text not in suggestions:
                         suggestions.append(text)
                 elif isinstance(record, dict) and record.get("type") == "control_response":
-                    events += self._title_response(record)
+                    events += self._title_response(record) + self._context_response(record)
         if suggestions:
             events.append(PromptSuggestions(suggestions=tuple(suggestions)))
         return events
