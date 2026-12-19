@@ -4167,7 +4167,6 @@
   "settings.code.markers.description": "Mostra le modifiche con colori o con segni +/−.",
   "settings.code.markers.color": "Colore",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Ripristina predefiniti",
   "agent.approval.choices": "Risposte",
   "agent.approval.allow_chat": "Sì, e consenti questa azione per il resto di questa chat",
   "agent.approval.allow_session": "Consenti sempre in questa sessione",

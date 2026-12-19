@@ -138,8 +138,10 @@ import { GitCommit as GitCommitBase } from "@phosphor-icons/react/dist/ssr/GitCo
 import { GitDiff as GitDiffBase } from "@phosphor-icons/react/dist/ssr/GitDiff";
 import { GitMerge as GitMergeBase } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GithubLogo as GithubLogoBase } from "@phosphor-icons/react/dist/ssr/GithubLogo";
+import { GitlabLogo as GitlabLogoBase } from "@phosphor-icons/react/dist/ssr/GitlabLogo";
 import { GitPullRequest as GitPullRequestBase } from "@phosphor-icons/react/dist/ssr/GitPullRequest";
 import { LinkSimple as LinkSimpleBase } from "@phosphor-icons/react/dist/ssr/LinkSimple";
+import { Palette as PaletteBase } from "@phosphor-icons/react/dist/ssr/Palette";
 import { TextB as TextBBase } from "@phosphor-icons/react/dist/ssr/TextB";
 import { TextItalic as TextItalicBase } from "@phosphor-icons/react/dist/ssr/TextItalic";
 import { LinkBreak as LinkBreakBase } from "@phosphor-icons/react/dist/ssr/LinkBreak";
@@ -285,7 +287,7 @@ export const ChartLineUp = /* @__PURE__ */ bold(ChartLineUpBase);
 export const ChatCenteredDots = /* @__PURE__ */ bold(ChatCenteredDotsBase);
 export const ChatText = /* @__PURE__ */ bold(ChatTextBase);
 export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
-// The Feather check, Skynet's own mark for "done"; the Mac app's startup timeline draws the same one.
+// The Hairline check, Skynet's own mark for "done": one thin stroke. The Mac app's startup timeline keeps the older Feather check.
 export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
   { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
   ref,
@@ -304,8 +306,7 @@ export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(
       strokeLinejoin: "round",
       ...props,
     },
-    createElement("path", { d: "M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", strokeWidth: 2.65 }),
-    createElement("path", { d: "M14.8 17.8Q17 14.1 20.4 12", strokeWidth: 2, opacity: 0.72 }),
+    createElement("path", { d: "M4.75 12.5L9.5 17.25L19.25 6.75", strokeWidth: 1.75 }),
   );
 });
 export const CheckCircle = /* @__PURE__ */ bold(CheckCircleBase);
@@ -402,8 +403,10 @@ export const GitFork: Icon = /* @__PURE__ */ (() => {
 export const GitDiff = /* @__PURE__ */ bold(GitDiffBase);
 export const GitMerge = /* @__PURE__ */ bold(GitMergeBase);
 export const GithubLogo = /* @__PURE__ */ bold(GithubLogoBase);
+export const GitlabLogo = /* @__PURE__ */ bold(GitlabLogoBase);
 export const GitPullRequest = /* @__PURE__ */ bold(GitPullRequestBase);
 export const LinkSimple = /* @__PURE__ */ bold(LinkSimpleBase);
+export const Palette = /* @__PURE__ */ bold(PaletteBase);
 export const TextB = /* @__PURE__ */ bold(TextBBase);
 export const TextItalic = /* @__PURE__ */ bold(TextItalicBase);
 export const LinkBreak = /* @__PURE__ */ bold(LinkBreakBase);

@@ -4167,7 +4167,6 @@
   "settings.code.markers.description": "用颜色或 +/− 符号显示更改。",
   "settings.code.markers.color": "颜色",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "恢复默认设置",
   "agent.approval.choices": "回答",
   "agent.approval.allow_chat": "是，并在此聊天的剩余时间内允许此操作",
   "agent.approval.allow_session": "在此会话中始终允许",

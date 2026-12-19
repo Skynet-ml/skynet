@@ -279,7 +279,7 @@ export function LegalDocumentBody({
                 className="scroll-mt-24 border-b border-border/60 py-10 first:pt-0 last:border-b-0 last:pb-0 print:break-inside-avoid"
               >
                 <div className="grid grid-cols-[2.75rem_minmax(0,1fr)] items-start gap-4 sm:grid-cols-[3rem_minmax(0,1fr)] sm:gap-5">
-                  <span className="grid size-11 place-items-center rounded-xl border border-border bg-muted text-[var(--text-2)] sm:size-12">
+                  <span className="grid size-11 place-items-center text-[var(--text-2)] sm:size-12">
                     <SectionIcon className="size-5" aria-hidden="true" />
                   </span>
                   <div className="pt-0.5">
