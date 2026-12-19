@@ -502,6 +502,7 @@ def test_start_drops_the_old_mac_tokens_of_every_user(engine: Engine, hosted: Fa
     )
     vault.save("other@skynet.local", "github", access_token="ghp_pasted", auth_method="token", account_label="o")
     vault.save(_USER, "gitlab", access_token="glpat_pasted", auth_method="token", account_label="g")
+    vault.save(_USER, "bitbucket", access_token="bb_oauth", auth_method="oauth", account_label="b")
     vault.save(_USER, "notion", access_token="secret_fake", auth_method="token", account_label="n")
     connections = [
         _connection(_USER, "github", "dataset"),
@@ -514,12 +515,13 @@ def test_start_drops_the_old_mac_tokens_of_every_user(engine: Engine, hosted: Fa
         session.add_all(connections)
         session.commit()
 
-    assert hosted_link.drop_old_mac_tokens(engine) == 4
+    assert hosted_link.drop_old_mac_tokens(engine) == 5
 
     assert vault.get(_USER, "github") is None
     assert vault.get("other@skynet.local", "google_drive") is None
     assert vault.get("other@skynet.local", "github") is None
     assert vault.get(_USER, "gitlab") is None
+    assert vault.get(_USER, "bitbucket") is None
     assert vault.get(_USER, "notion") is not None
     assert hosted_link.link_status(engine, _USER) is not None
     with Session(engine) as session:

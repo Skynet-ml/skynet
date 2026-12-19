@@ -1271,3 +1271,24 @@ def test_a_chat_bound_to_a_retired_host_reads_as_unbound() -> None:
     row = AgentConversationModel(id="c-old", username="alice", title="", repo_provider="bitbucket", repository="a/b")
 
     assert row_workspace(row) is None
+
+
+def test_a_turn_on_a_retired_host_gets_no_repository() -> None:
+    """A Bitbucket chat gives the agent no binding; GitHub, GitLab and local chats still give theirs."""
+    _, store = _client(_ALICE)
+    rows = {
+        "c-bb": {"repo_provider": "bitbucket", "repository": "a/b"},
+        "c-gh": {"repo_provider": "github", "repository": "octo/app"},
+        "c-gl": {"repo_provider": "gitlab", "repository": "group/app"},
+        "c-lo": {"repo_provider": "local", "repo_path": "/tmp/app"},
+    }
+    with store._session_factory() as session:
+        session.add_all(
+            AgentConversationModel(id=cid, username="alice", title=cid, **fields) for cid, fields in rows.items()
+        )
+        session.commit()
+
+    assert _chat_environment(store, "c-bb") == {}
+    assert _chat_environment(store, "c-gh") == {"repo_provider": "github", "repository": "octo/app"}
+    assert _chat_environment(store, "c-gl") == {"repo_provider": "gitlab", "repository": "group/app"}
+    assert _chat_environment(store, "c-lo") == {"repo_provider": "local", "repo_path": "/tmp/app"}
