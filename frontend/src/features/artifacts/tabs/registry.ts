@@ -87,29 +87,18 @@ const TAB_TOOLS: ReadonlySet<string> = new Set([
 
 // Each connector the backend gives a `<provider>_import` chat tool (SKY-1151). The
 // Record type makes typecheck fail when `ConnectorProvider` gains a provider that this lacks.
-const CONNECTOR_IMPORT_PROVIDERS: Record<ConnectorProvider, true> = {
+// GitHub and GitLab serve data through their MCP presets now, so they have no import tool (SKY-1293).
+const CONNECTOR_IMPORT_PROVIDERS: Record<Exclude<ConnectorProvider, "github" | "gitlab">, true> = {
   huggingface: true,
-  kaggle: true,
-  google_sheets: true,
-  google_drive: true,
-  github: true,
-  gitlab: true,
   bitbucket: true,
-  gcs: true,
-  postgres: true,
-  mysql: true,
-  supabase: true,
-  bigquery: true,
-  snowflake: true,
-  foundry: true,
   langfuse: true,
-  langsmith: true,
-  braintrust: true,
   notion: true,
 };
-const CONNECTOR_IMPORT_TOOLS: ReadonlySet<string> = new Set(
-  Object.keys(CONNECTOR_IMPORT_PROVIDERS).map((provider) => `${provider}_import`),
-);
+// `save_as_dataset` saves rows from any MCP tool result and opens the Data tab too (SKY-1293).
+const CONNECTOR_IMPORT_TOOLS: ReadonlySet<string> = new Set([
+  ...Object.keys(CONNECTOR_IMPORT_PROVIDERS).map((provider) => `${provider}_import`),
+  "save_as_dataset",
+]);
 
 /**
  * Check that a value names a tab kind.
@@ -135,7 +124,8 @@ function isTabKind(value: unknown): value is TabKind {
  *   The kind for a fixed tab and Setup, `<kind>:<ref>` for the others.
  */
 export function tabId(kind: TabKind, ref: string | null): string {
-  if (kind === "data" || kind === "artifact" || kind === "file") return ref ? `${kind}:${ref}` : kind;
+  if (kind === "data" || kind === "artifact" || kind === "file")
+    return ref ? `${kind}:${ref}` : kind;
   return kind;
 }
 

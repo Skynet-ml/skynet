@@ -1423,12 +1423,14 @@ def test_creating_a_repository_needs_approval() -> None:
 def test_connector_import_asks_only_in_ask_mode_and_browse_never_asks() -> None:
     """A connector import saves a dataset, so it asks as a safe mutation does; browse only reads (SKY-1151)."""
     assert _needs_approval("huggingface_import", "supervised") is True
-    assert _needs_approval("google_drive_import", "supervised") is True
+    assert _needs_approval("notion_import", "supervised") is True
+    assert _needs_approval("save_as_dataset", "supervised") is True
     assert _needs_approval("huggingface_import", "auto") is False
     assert _needs_approval("huggingface_import", "full_access") is False
     for mode in ("supervised", "auto", "full_access"):
         assert _needs_approval("huggingface_browse", mode) is False
-        assert _needs_approval("google_drive_browse", mode) is False
+        assert _needs_approval("notion_browse", mode) is False
+    assert _needs_approval("save_as_dataset", "auto") is False
 
 
 def test_prompts_offer_no_dspy_targets_or_optimizers() -> None:

@@ -150,9 +150,11 @@ test("a connector import opens its dataset as a preview Data tab", () => {
   assert.deepEqual(action, { type: "open", tab: { kind: "data", ref: DS1, preview: true } });
   assert.equal(action?.type === "open" && tabId(action.tab.kind, action.tab.ref), `data:${DS1}`);
   assert.deepEqual(
-    paneTabAction("google_drive_import", "ok", JSON.stringify(result), true)?.type,
+    paneTabAction("notion_import", "ok", JSON.stringify(result), true)?.type,
     "open",
   );
+  // The chat's save of an MCP tool result opens its dataset the same way.
+  assert.deepEqual(paneTabAction("save_as_dataset", "ok", result, true)?.type, "open");
 });
 
 test("a connector browse, an import error or another tab kind opens nothing", () => {
@@ -175,6 +177,8 @@ test("a connector browse, an import error or another tab kind opens nothing", ()
     null,
   );
   assert.equal(paneTabAction("not_a_provider_import", "ok", queued, true), null);
+  // A removed provider's import tool opens nothing (SKY-1293).
+  assert.equal(paneTabAction("google_drive_import", "ok", queued, true), null);
 });
 
 test("a Data tab with no ref is the dataset list, with its own fixed id", () => {

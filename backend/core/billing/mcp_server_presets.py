@@ -8,6 +8,11 @@ A preset can name the settings that hold a pre-registered OAuth client
 (SKY-1231). When the client id setting has a value, Skynet uses that client.
 Otherwise it uses its client metadata document (CIMD) or dynamic client
 registration, whichever the authorization server supports.
+
+The data sources connect here too (SKY-1293): each one is the vendor's own
+remote MCP server. A server with no dynamic client registration (GitHub,
+BigQuery, Google Drive) needs the deployment's own OAuth app, so its preset
+stays hidden until both client settings have a value.
 """
 
 from __future__ import annotations
@@ -21,6 +26,7 @@ class McpServerPreset:
 
     ``client_id_setting`` and ``client_secret_setting`` are attribute names
     on ``core.config.settings``, never the values themselves.
+    ``requires_client`` marks a server that offers no other OAuth client.
     """
 
     name: str
@@ -28,20 +34,24 @@ class McpServerPreset:
     url: str
     client_id_setting: str | None = None
     client_secret_setting: str | None = None
+    requires_client: bool = False
 
 
-def _preset(name: str, title: str, url: str) -> McpServerPreset:
+def _preset(name: str, title: str, url: str, *, requires_client: bool = False) -> McpServerPreset:
     """Build a preset whose pre-registered client lives in ``mcp_<name>_client_id`` and ``_secret``.
 
     Args:
         name: Preset and connector name.
         title: Name shown in the picker.
         url: MCP endpoint.
+        requires_client: Whether the server works only with that pre-registered client.
 
     Returns:
         The preset.
     """
-    return McpServerPreset(name, title, url, f"mcp_{name}_client_id", f"mcp_{name}_client_secret")
+    return McpServerPreset(
+        name, title, url, f"mcp_{name}_client_id", f"mcp_{name}_client_secret", requires_client=requires_client
+    )
 
 
 PRESETS: dict[str, McpServerPreset] = {
@@ -61,6 +71,17 @@ PRESETS: dict[str, McpServerPreset] = {
         McpServerPreset("tavily", "Tavily", "https://mcp.tavily.com/mcp"),
         McpServerPreset("parallel", "Parallel", "https://search.parallel.ai/mcp"),
         McpServerPreset("firecrawl", "Firecrawl", "https://mcp.firecrawl.dev/v2/mcp-oauth"),
+        # Data sources (SKY-1293). Each URL is the vendor's documented remote
+        # MCP server. These four register their client dynamically.
+        McpServerPreset("kaggle", "Kaggle", "https://www.kaggle.com/mcp"),
+        McpServerPreset("gitlab", "GitLab", "https://gitlab.com/api/v4/mcp"),
+        McpServerPreset("supabase", "Supabase", "https://mcp.supabase.com/mcp"),
+        McpServerPreset("langsmith", "LangSmith", "https://api.smith.langchain.com/mcp"),
+        # GitHub and Google offer no dynamic client registration, so these
+        # need the deployment's own OAuth apps.
+        _preset("github", "GitHub", "https://api.githubcopilot.com/mcp/", requires_client=True),
+        _preset("bigquery", "BigQuery", "https://bigquery.googleapis.com/mcp", requires_client=True),
+        _preset("google_drive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1", requires_client=True),
     )
 }
 

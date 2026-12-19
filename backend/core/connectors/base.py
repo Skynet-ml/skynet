@@ -2,7 +2,7 @@
 
 Every provider registered in :mod:`core.connectors.registry` exposes the same
 few functions; this module holds the value types they exchange and the
-file-oriented helpers the object-store style providers (GitHub, GCS) build
+file-oriented helpers the repository-style providers (GitHub, GitLab) build
 on.
 """
 

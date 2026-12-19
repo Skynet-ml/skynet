@@ -127,8 +127,6 @@
     "connectors.oauth_state_invalid": "Der Anmeldelink ist ungültig oder abgelaufen. Bitte beginnen Sie erneut.",
     "connectors.provider_error": "{provider} hat einen unerwarteten Fehler zurückgegeben (HTTP {status_code}). Versuchen Sie es in Kürze erneut.",
     "connectors.rejected": "{provider} hat die Anfrage abgelehnt. Ihre Anmeldedaten haben möglicherweise keinen Zugriff auf dieses Element.",
-    "connectors.picker_unavailable": "Die Dateiauswahl aus Google ist in dieser Installation nicht eingerichtet.",
-    "connectors.picker_needs_oauth": "Für die Dateiauswahl muss ein {provider}-Konto über die Google-Anmeldung verknüpft sein.",
     "connectors.unknown_provider": "Unbekannter Connector: {provider}.",
     "connectors.unreachable": "{provider} war nicht erreichbar. Versuchen Sie es in Kürze erneut.",
     "connectors.import_too_many_rows": "Dieses Element hat mehr als {max_rows} Zeilen. Importiere einen kleineren Teil davon.",

@@ -7,6 +7,9 @@ the whole item once, with the reader of ``dataset_read``, and saves the rows
 here, through the same size and storage quota gate as the import dialogs. Its
 result carries a Data tab request, and the chat opens that dataset's Data tab
 as a preview.
+
+The ``save_as_dataset`` tool (SKY-1293) saves rows that the chat took from
+any MCP tool result. It uses the same save and quota gate.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ from ...connectors.dataset_mcp import (
     load_item,
     mark_needs_auth,
 )
+from ...connectors.records import cell, import_payload, row_cap
 from ...connectors.transport import label
 from ...connectors.vault import ConnectorVault
 from ...i18n import t_locale
@@ -39,9 +43,12 @@ from ...storage.shard_map import ShardMap
 logger = logging.getLogger(__name__)
 
 IMPORT_SUFFIX = "_import"
+SAVE_TOOL = "save_as_dataset"
+# The dataset source of rows that the chat saves from an MCP tool result.
+SAVE_SOURCE = "mcp"
 # Import saves a dataset, so it asks in Ask mode, like a safe mutation. The
 # frontend opens the Data tab for the result of each of these names.
-DATASET_IMPORT_TOOLS: frozenset[str] = frozenset(provider + IMPORT_SUFFIX for provider in PROVIDERS)
+DATASET_IMPORT_TOOLS: frozenset[str] = frozenset({*(provider + IMPORT_SUFFIX for provider in PROVIDERS), SAVE_TOOL})
 # The library keeps a dataset name in a 255-character column.
 NAME_MAX_CHARS = 255
 
@@ -232,3 +239,25 @@ def import_item(engine: Engine, username: str, provider: str, ref: str, name: st
         fault = DomainError("connectors.unreachable", status=502, provider=label(provider))
         return import_error(provider, fault.code, failure_message(provider, fault)[0])
     return save_import(engine, username, provider, name or default_name, rows, column_schema)
+
+
+def save_rows(engine: Engine, username: str, name: str, rows: Any) -> dict[str, Any]:
+    """Save rows that the chat took from an MCP tool result as a library dataset.
+
+    Args:
+        engine: The app database engine.
+        username: The user.
+        name: The dataset name; empty for a default name.
+        rows: The rows the model sent: a list of JSON objects.
+
+    Returns:
+        The queued result of :func:`save_import`, or a typed error for rows of a bad shape or count.
+    """
+    if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+        return import_error(SAVE_SOURCE, "connectors.invalid_rows", "Send rows as a non-empty list of JSON objects.")
+    if len(rows) > row_cap():
+        return import_error(
+            SAVE_SOURCE, "connectors.too_many_rows", f"Send at most {row_cap()} rows in one save_as_dataset call."
+        )
+    clean = [{str(key): cell(value) for key, value in row.items()} for row in rows]
+    return save_import(engine, username, SAVE_SOURCE, name or "MCP result", clean, import_payload(clean))

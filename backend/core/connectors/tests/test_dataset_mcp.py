@@ -58,6 +58,16 @@ def _fake_provider(calls: list[tuple[str, Any]]) -> SimpleNamespace:
     )
 
 
+@pytest.fixture(autouse=True)
+def _fake_kaggle_is_a_dataset_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve the fake ``kaggle`` slug as a dataset provider; the real Kaggle is an MCP preset now (SKY-1293).
+
+    Args:
+        monkeypatch: Pytest fixture.
+    """
+    monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {"kaggle"})
+
+
 @pytest.fixture
 def linked(connections: Any, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[tuple[str, Any]]]:  # noqa: F811
     """Link a fake Kaggle account for alice.
@@ -106,6 +116,8 @@ def test_dataset_provider_names_dataset_rows_and_the_shared_presets() -> None:
     assert dataset_mcp.dataset_provider("remote", "linear") is None
     assert dataset_mcp.dataset_provider("remote", None) is None
     assert dataset_mcp.dataset_provider("dataset", "unknown") is None
+    assert dataset_mcp.dataset_provider("dataset", "github") is None
+    assert dataset_mcp.dataset_provider("dataset", "gitlab") is None
 
 
 def test_a_dataset_broker_lists_browses_previews_and_reads(linked: Any) -> None:

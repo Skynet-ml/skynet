@@ -11,9 +11,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, mcp_oauth_client
+from core.billing.mcp_oauth_client import preset_ready
 from core.billing.mcp_server_presets import PRESETS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -255,10 +257,11 @@ def test_directory_marks_connected_presets(
     oauth_server: OAuthServerState,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """List every preset, and mark one connected only after its sign-in finishes."""
+    """List every ready preset, and mark one connected only after its sign-in finishes."""
     _tracker_preset(monkeypatch, oauth_server)
+    ready = [name for name, preset in PRESETS.items() if preset_ready(preset)]
     before = api.get("/mcp/connections/directory").json()["presets"]
-    assert [preset["name"] for preset in before] == list(PRESETS)
+    assert [preset["name"] for preset in before] == ready
     assert not any(preset["connected"] for preset in before)
 
     added = api.post("/mcp/connections", json={"preset": "tracker", "title": "My tracker"})
@@ -271,7 +274,42 @@ def test_directory_marks_connected_presets(
 
     _sign_in(api, added.json()["authorize_url"])
     after = {preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]}
-    assert after == {name: name == "tracker" for name in PRESETS}
+    assert after == {name: name == "tracker" for name in ready}
+
+
+@pytest.mark.parametrize("name", ["github", "bigquery", "google_drive"])
+def test_a_preset_without_its_required_client_is_hidden_and_refused(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Hide and refuse a preset with no dynamic registration until both its client settings hold a value (SKY-1293)."""
+    monkeypatch.setattr(settings, f"mcp_{name}_client_id", "client-id")
+    monkeypatch.setattr(settings, f"mcp_{name}_client_secret", None)
+
+    listed = [preset["name"] for preset in api.get("/mcp/connections/directory").json()["presets"]]
+    added = api.post("/mcp/connections", json={"preset": name})
+
+    assert name not in listed
+    assert (added.status_code, added.json()["code"]) == (422, "mcp_connection.invalid_preset")
+
+    monkeypatch.setattr(settings, f"mcp_{name}_client_secret", SecretStr("client-secret"))
+    assert name in [preset["name"] for preset in api.get("/mcp/connections/directory").json()["presets"]]
+
+
+def test_the_data_source_presets_use_the_vendor_servers() -> None:
+    """Keep each data source preset on the vendor's documented remote MCP URL (SKY-1293)."""
+    urls = {name: PRESETS[name].url for name in ("kaggle", "gitlab", "supabase", "langsmith", "github")}
+    assert urls == {
+        "kaggle": "https://www.kaggle.com/mcp",
+        "gitlab": "https://gitlab.com/api/v4/mcp",
+        "supabase": "https://mcp.supabase.com/mcp",
+        "langsmith": "https://api.smith.langchain.com/mcp",
+        "github": "https://api.githubcopilot.com/mcp/",
+    }
+    assert {name for name, preset in PRESETS.items() if preset.requires_client} == {
+        "github",
+        "bigquery",
+        "google_drive",
+    }
 
 
 def test_add_passes_the_preset_and_title(

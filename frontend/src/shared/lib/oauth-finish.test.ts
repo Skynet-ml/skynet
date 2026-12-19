@@ -44,7 +44,7 @@ test("oauthFinishPath routes each flow to its finish endpoint", () => {
   assert.equal(oauthFinishPath("openrouter"), "/billing/byok/openrouter/oauth/finish");
   assert.equal(oauthFinishPath("connector:github"), "/connectors/github/oauth/finish");
   assert.equal(oauthFinishPath("connector:huggingface"), "/connectors/huggingface/oauth/finish");
-  assert.equal(oauthFinishPath("connector:google_sheets"), "/connectors/google_sheets/oauth/finish");
+  assert.equal(oauthFinishPath("connector:notion"), "/connectors/notion/oauth/finish");
 });
 
 test("oauthFinishPath refuses slugs that could change the path", () => {

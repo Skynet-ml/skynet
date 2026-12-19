@@ -55,6 +55,7 @@ from ...billing.mcp_oauth_client import (
     list_connections,
     mark_needs_auth,
     pending_connection_id,
+    preset_ready,
     redeem_handle,
     retry_without_scope,
     set_enabled,
@@ -629,6 +630,7 @@ def create_mcp_connections_router() -> APIRouter:
             presets=[
                 McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
                 for p in PRESETS.values()
+                if preset_ready(p)
             ]
         )
 
@@ -652,10 +654,11 @@ def create_mcp_connections_router() -> APIRouter:
             connection and no URL when the server needs no sign-in.
 
         Raises:
-            DomainError: 422 for an unknown preset, a bad name or URL, or a URL
+            DomainError: 422 for an unknown preset, a preset whose required
+                OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client, ``connectors.mac_uses_git``
-                for a repository host's dataset link on the Mac, or
+                server needs a pre-registered client,
+                ``connectors.mac_uses_git`` for a repository host's dataset link on the Mac, or
                 ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
                 502 when discovery fails.
         """
@@ -916,8 +919,9 @@ def create_mcp_connections_router() -> APIRouter:
         provider = dataset_provider(view.kind, view.preset)
         engine = connections_engine()
         if view.kind == KIND_DATASET:
-            if provider is not None and provider not in REPOSITORY_HOSTS:
-                ConnectorVault(engine).remove(user.username, provider)
+            # Read the preset, not the provider: an old row of a removed provider (SKY-1293) also drops its stale credential.
+            if view.preset is not None and view.preset not in REPOSITORY_HOSTS:
+                ConnectorVault(engine).remove(user.username, view.preset)
         elif provider is not None:
             if is_linked(engine, user.username, provider):
                 # Read each mode through the row default: a saved mode equal to it has no key of its own.

@@ -93,7 +93,6 @@ _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/connectors/huggingface/token",
     "/connectors/{provider}/credentials",
     "/connectors/{provider}/oauth",
-    "/connectors/{provider}/picker",
     "/notifications/slack/oauth",
 )
 

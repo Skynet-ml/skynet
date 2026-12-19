@@ -149,8 +149,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "connectors.oauth_not_configured": "Sign-in with {provider} isn't set up on this deployment. Paste credentials instead.",
     "connectors.oauth_state_invalid": "The sign-in link is invalid or expired. Start again.",
     "connectors.other_repo_host": "{host} is not {expected}. Skynet connects gitlab.com and Bitbucket Cloud only, not self-managed servers. Use the repository's {expected} address, or move the repository to {expected}.",
-    "connectors.picker_needs_oauth": "Choosing files needs a {provider} account linked with Google sign-in.",
-    "connectors.picker_unavailable": "Choosing files from Google isn't set up on this deployment.",
     "connectors.provider_error": "{provider} returned an unexpected error (HTTP {status_code}). Try again in a moment.",
     "connectors.query_failed": "{provider} could not run the query: {reason}",
     "connectors.rate_limited": "{provider}'s rate limit is reached. Try again later.",

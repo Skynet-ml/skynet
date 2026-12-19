@@ -127,8 +127,6 @@
     "connectors.oauth_state_invalid": "پیوند ورود نامعتبر یا منقضی شده است. دوباره شروع کنید.",
     "connectors.provider_error": "{provider} خطایی غیرمنتظره برگرداند (HTTP {status_code}). کمی بعد دوباره امتحان کنید.",
     "connectors.rejected": "{provider} درخواست را رد کرد. ممکن است اطلاعات ورود شما به این مورد دسترسی نداشته باشد.",
-    "connectors.picker_unavailable": "انتخاب فایل از Google در این استقرار تنظیم نشده است.",
-    "connectors.picker_needs_oauth": "برای انتخاب فایل، باید حساب {provider} با ورود از طریق Google متصل باشد.",
     "connectors.unknown_provider": "کانکتور ناشناخته: {provider}.",
     "connectors.unreachable": "امکان برقراری ارتباط با {provider} نبود. کمی بعد دوباره امتحان کنید.",
     "connectors.import_too_many_rows": "این مورد بیش از {max_rows} ردیف دارد. بخش کوچک‌تری از آن را وارد کنید.",

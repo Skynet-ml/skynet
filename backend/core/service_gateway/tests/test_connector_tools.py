@@ -22,9 +22,11 @@ from core.service_gateway.agents import connector_tools as tools_module
 from core.service_gateway.agents.connector_tools import (
     DATASET_IMPORT_TOOLS,
     NAME_MAX_CHARS,
+    SAVE_TOOL,
     import_item,
     linked_providers,
     save_import,
+    save_rows,
 )
 from core.storage import JobStore
 from core.storage.models import Base, McpServerConnectionModel, UserConnectorModel
@@ -152,27 +154,60 @@ def test_default_quota_store_reads_the_chat_engine(monkeypatch: pytest.MonkeyPat
 
 
 def test_frontend_opens_the_data_tab_for_every_backend_import_tool() -> None:
-    """The frontend's import provider map names exactly the providers that can get an import tool."""
+    """The frontend's import provider map names exactly the providers that can get an import tool, plus the save tool."""
     source = _FRONTEND_REGISTRY.read_text(encoding="utf-8")
     match = _FRONTEND_PROVIDERS.search(source)
     assert match, f"CONNECTOR_IMPORT_PROVIDERS not found in {_FRONTEND_REGISTRY}"
     frontend = set(re.findall(r"^\s*\"?(\w+)\"?\s*:", match["body"], flags=re.MULTILINE))
     assert frontend, f"CONNECTOR_IMPORT_PROVIDERS in {_FRONTEND_REGISTRY} names no provider"
-    assert {f"{provider}_import" for provider in frontend} == DATASET_IMPORT_TOOLS
+    assert {f"{provider}_import" for provider in frontend} == DATASET_IMPORT_TOOLS - {SAVE_TOOL}
     assert frontend == set(PROVIDERS)
+    assert f'"{SAVE_TOOL}"' in source
 
 
 def test_linked_providers_lists_only_the_user_dataset_providers() -> None:
     """The local credential table decides which providers this process serves, per user."""
     engine = _engine()
     with Session(engine) as session:
-        for username, provider in [("bob", "kaggle"), ("bob", "not-a-provider"), ("ann", "notion")]:
+        for username, provider in [("bob", "langfuse"), ("bob", "kaggle"), ("bob", "github"), ("ann", "notion")]:
             session.add(
                 UserConnectorModel(username=username, provider=provider, auth_method="key", secret_ciphertext=b"x")
             )
         session.commit()
 
-    assert linked_providers(engine, "bob") == frozenset({"kaggle"})
+    # Kaggle and GitHub data now come from their MCP presets (SKY-1293), so an old credential serves no dataset tools.
+    assert linked_providers(engine, "bob") == frozenset({"langfuse"})
+
+
+def test_save_rows_saves_mcp_rows_through_the_gated_save(saved: list[dict]) -> None:
+    """Rows from an MCP tool result go through the same gated save, with nested values kept as JSON text."""
+    rows = [{"q": "a", "meta": {"k": 1}}, {"q": "b", "meta": [1, 2]}]
+
+    result = save_rows(_engine(), "bob", "", rows)
+
+    assert [(call["source"], call["name"], call["rows"]) for call in saved] == [
+        ("mcp", "MCP result", [{"q": "a", "meta": '{"k": 1}'}, {"q": "b", "meta": "[1, 2]"}])
+    ]
+    assert (result["status"], result["provider"], result["row_count"]) == ("queued", "MCP", 2)
+
+
+@pytest.mark.parametrize("rows", [[], "rows", [{"q": 1}, "row"], None])
+def test_save_rows_refuses_rows_of_a_bad_shape(saved: list[dict], rows: Any) -> None:
+    """Refuse anything but a non-empty list of objects, and save nothing."""
+    result = save_rows(_engine(), "bob", "x", rows)
+
+    assert (result["status"], result["code"]) == ("error", "connectors.invalid_rows")
+    assert saved == []
+
+
+def test_save_rows_refuses_more_rows_than_the_import_cap(saved: list[dict], monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the import row cap for rows the chat sends."""
+    monkeypatch.setattr(settings, "connector_import_max_rows", 2)
+
+    result = save_rows(_engine(), "bob", "x", [{"q": 1}, {"q": 2}, {"q": 3}])
+
+    assert (result["status"], result["code"]) == ("error", "connectors.too_many_rows")
+    assert saved == []
 
 
 @pytest.fixture

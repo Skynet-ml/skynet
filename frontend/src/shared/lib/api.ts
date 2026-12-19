@@ -1905,8 +1905,6 @@ export interface ConnectorStatus {
   auth_method: "oauth" | "token" | "service_account" | "credentials" | null;
   /** Whether the deployment can offer "Continue with <provider>" (OAuth app configured). */
   oauth_available: boolean;
-  /** Whether the Google Picker can choose the files this OAuth link may read. */
-  picker_available: boolean;
   connected_at: string | null;
 }
 
@@ -2100,22 +2098,10 @@ export function importHuggingFaceDataset(body: {
 /** Every connector the backend knows, in the order ``GET /connectors`` lists them. */
 export type ConnectorProvider =
   | "huggingface"
-  | "kaggle"
-  | "google_sheets"
-  | "google_drive"
   | "github"
   | "gitlab"
   | "bitbucket"
-  | "gcs"
-  | "postgres"
-  | "mysql"
-  | "supabase"
-  | "bigquery"
-  | "snowflake"
-  | "foundry"
   | "langfuse"
-  | "langsmith"
-  | "braintrust"
   | "notion";
 
 /** A host that Skynet can read, clone and publish a repository on. */
@@ -2297,13 +2283,6 @@ export function localFolderTree(folder: string) {
 export function localFolderFile(folder: string, path: string) {
   const params = new URLSearchParams({ path: folder, file: path });
   return request<GithubFileResponse>(`/connectors/local/file?${params}`);
-}
-
-/** A short-lived token, API key and app id for opening the Google Picker as the caller. */
-export function getConnectorPicker(provider: ConnectorProvider) {
-  return request<{ access_token: string; developer_key: string; app_id: string }>(
-    `/connectors/${provider}/picker`,
-  );
 }
 
 /** Decode the first rows of one browse entry. */

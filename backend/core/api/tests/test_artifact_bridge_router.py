@@ -835,6 +835,8 @@ def connector(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> _Connector:
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     fake = _Connector()
     monkeypatch.setitem(registry.PROVIDERS, "kaggle", fake)
+    # Kaggle left the dataset providers (SKY-1293); the fake keeps its slug only as a test name.
+    monkeypatch.setattr(dataset_mcp, "PROVIDERS", dataset_mcp.PROVIDERS | {"kaggle"})
     vault = ConnectorVault(harness.store.engine)
     vault.save("alice", "kaggle", access_token="alice-key", auth_method="token", account_label=None)
     vault.save("bob", "kaggle", access_token="bob-key", auth_method="token", account_label=None)

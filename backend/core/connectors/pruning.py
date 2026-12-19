@@ -8,8 +8,8 @@ is dropped only when the probe proves it empty; a probe that runs out of
 budget, time or luck (a rate limit, a permission error) keeps the folder, so
 pruning never hides something the user could have imported.
 
-A provider that can answer for every folder at once (Google Drive indexes the
-whole drive in two queries) exposes ``importable_folders(secret)``. Building
+A provider that can answer for every folder at once (for example one that
+indexes a whole drive in a few queries) exposes ``importable_folders(secret)``. Building
 that index takes seconds on a large drive, so it is built on a background
 thread and never holds up a listing: the probes answer until it is ready.
 
