@@ -1280,7 +1280,14 @@ def test_the_web_search_presets_name_no_client_settings() -> None:
 def test_a_preset_with_no_client_settings_connects(
     oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, no_auth: bool
 ) -> None:
-    """Connect a preset with no client settings: at once with no sign-in, or through dynamic registration."""
+    """Connect a preset with no client settings: at once with no sign-in, or through dynamic registration.
+
+    Args:
+        oauth_server: The fake OAuth server.
+        connections: The stored connections fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+        no_auth: True when the server needs no sign-in.
+    """
     oauth_server.no_auth = no_auth
     monkeypatch.setattr(settings, "app_public_url", "http://localhost:3000")
     monkeypatch.setitem(client.PRESETS, "search", McpServerPreset("search", "Search", f"{oauth_server.base}/mcp"))
