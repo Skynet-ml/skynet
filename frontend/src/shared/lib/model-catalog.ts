@@ -1,5 +1,10 @@
 import type { CatalogModel, ModelCatalogResponse } from "@/shared/types/api";
-import { fetchWithAuthRetry, getByokModels, getHostedModels } from "@/shared/lib/api";
+import {
+  fetchWithAuthRetry,
+  getByokModels,
+  getHostedModels,
+  hostedRunsAvailable,
+} from "@/shared/lib/api";
 import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 
@@ -19,6 +24,21 @@ function isModelCatalogResponse(value: unknown): value is ModelCatalogResponse {
 /** Exclude retired model choices from both fresh responses and old browser caches. */
 function supportedCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
   return { ...catalog, models: catalog.models.filter(supportsEffortSlider) };
+}
+
+/**
+ * The supported catalog without the Mac's custom-endpoint rows. Their ids
+ * name their key (`<provider>::<model>`), and only the chat menu runs them;
+ * a run refuses them, so the run picker must not offer them.
+ */
+function supportedByokCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
+  const supported = supportedCatalog(catalog);
+  return {
+    ...supported,
+    models: supported.models.filter(
+      (m) => !m.byok_provider || !m.value.startsWith(`${m.byok_provider}::`),
+    ),
+  };
 }
 
 // Stale-while-revalidate: serve whatever the last load stored — no TTL. An
@@ -90,6 +110,8 @@ let _hostedReady: Promise<ModelCatalogResponse> | null = null;
 export function getHostedModelCatalog(): Promise<ModelCatalogResponse> {
   if (_hostedReady) return _hostedReady;
   if (typeof window === "undefined") return Promise.resolve(EMPTY_CATALOG);
+  // Without a link a hosted request goes to this Mac, whose list is empty.
+  if (!hostedRunsAvailable()) return Promise.reject(new Error("No linked web account"));
   _hostedReady = (async () => {
     try {
       const data: unknown = await getHostedModels();
@@ -124,8 +146,8 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
     try {
       const data: unknown = await getByokModels();
       if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
-      _byokCache = supportedCatalog(data);
-      return supportedCatalog(data);
+      _byokCache = supportedByokCatalog(data);
+      return supportedByokCatalog(data);
     } catch {
       // Reset so a transient failure can retry on the next BYOK switch.
       _byokReady = null;
@@ -135,10 +157,21 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
   return _byokReady;
 }
 
+const _byokListeners = new Set<() => void>();
+
+/** Call `listener` after each provider connection change; returns the unsubscribe. */
+export function onByokModelCatalogChange(listener: () => void): () => void {
+  _byokListeners.add(listener);
+  return () => {
+    _byokListeners.delete(listener);
+  };
+}
+
 /** Drop the account-scoped BYOK catalog after a provider connection changes. */
 export function invalidateByokModelCatalog(): void {
   _byokCache = null;
   _byokReady = null;
+  for (const listener of [..._byokListeners]) listener();
 }
 
 /** Synchronously inspect the cached BYOK catalog (null before its first fetch resolves). */

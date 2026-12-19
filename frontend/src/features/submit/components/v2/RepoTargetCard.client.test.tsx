@@ -73,7 +73,7 @@ globalThis.fetch = (async (input: RequestInfo | URL) =>
     : new Response("{}", { status: 500 })) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
-const { RepoTargetCard, continueRepoHost, unlinkedRepoHost } = await import("./RepoTargetCard");
+const { RepoTargetCard, unlinkedRepoHost } = await import("./RepoTargetCard");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { SettingsModalProvider, useSettingsModal } = await import("@/features/settings");
 const { toast } = await import("react-toastify");
@@ -576,7 +576,7 @@ void test("an empty draft picks the source, then the host, with nothing preselec
     assert.equal(container.querySelectorAll("button[aria-pressed]").length, 2);
     assert.equal(cards[0]!.getAttribute("aria-pressed"), "true");
     const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    assert.equal(hosts.length, 3);
+    assert.equal(hosts.length, 2);
     assert.ok(hosts.every((h) => h.getAttribute("aria-checked") === "false"));
     // GitHub is linked, so the pick sets the host and starts no sign-in.
     await React.act(async () => hosts[0]!.click());
@@ -612,11 +612,11 @@ void test("Create new offers every host, starts no sign-in, and signs in to an u
       [],
     );
     const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    assert.equal(hosts.length, 3);
+    assert.equal(hosts.length, 2);
     assert.ok(hosts.every((h) => h.getAttribute("aria-checked") === "false"));
     assert.deepEqual(
       hosts.map((h) => h.disabled),
-      [false, false, false],
+      [false, false],
     );
     assert.equal(container.querySelector("#v2-repo-new-name"), null);
     // GitLab is not linked, so picking it starts its sign-in.
@@ -663,7 +663,7 @@ void test("Create new reopens on the host the user signed in to", async () => {
       const hosts = [...back.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
       assert.deepEqual(
         hosts.map((h) => h.getAttribute("aria-checked")),
-        ["false", "true", "false"],
+        ["false", "true"],
       );
       assert.equal(dom.window.sessionStorage.getItem("skynet.submit.repo-new-host.v1"), null);
     } finally {
@@ -675,7 +675,7 @@ void test("Create new reopens on the host the user signed in to", async () => {
   }
 });
 
-for (const host of ["gitlab", "bitbucket"] as const) {
+for (const host of ["gitlab"] as const) {
   void test(`a linked ${host} account creates the new repository on ${host}`, async () => {
     const linkedFetch = globalThis.fetch;
     const posts: Array<{ url: string; body: unknown }> = [];
@@ -896,6 +896,41 @@ void test("only a draft's secrets with no repository keep the field, until a rep
     await render({ ...repo, secrets: [] });
     await render({ ...repo, repository: "", secrets: [] });
     assert.ok(!field(), "the field stayed after a repository was picked");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a repository the agent writes after the card opened selects its source card", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  const render = (draft: RepoDraft) =>
+    React.act(async () =>
+      root.render(
+        <SettingsModalProvider>
+          <TooltipProvider>
+            <RepoTargetCard
+              repo={draft}
+              onChange={() => {}}
+              issue={null}
+              guided={false}
+              seed={{ objective: "", scorerCode: "", cases: [] }}
+              localFolders={false}
+            />
+          </TooltipProvider>
+        </SettingsModalProvider>,
+      ),
+    );
+  const pressed = () =>
+    sourceCards(container).filter((card) => card.getAttribute("aria-pressed") === "true");
+  try {
+    const { provider: _host, ...empty } = { ...repo, repository: "" };
+    await render(empty);
+    assert.equal(pressed().length, 0, "a blank draft selected a source");
+    await render(repo);
+    assert.equal(pressed().length, 1, "the agent's repository selected no source");
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
@@ -1312,7 +1347,6 @@ void test("the Continue toast names only a picked host that has no linked accoun
   };
   const draft = (next: Partial<RepoDraft>): RepoDraft => ({ ...repo, repository: "", ...next });
   assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), accounts), "gitlab");
-  assert.equal(unlinkedRepoHost(issue, draft({ provider: "bitbucket" }), accounts), "bitbucket");
   assert.equal(unlinkedRepoHost(issue, draft({ provider: "github" }), accounts), null);
   // No host picked yet: the toast asks for a repository, and names no host.
   assert.equal(unlinkedRepoHost(issue, draft({ provider: undefined }), accounts), null);
@@ -1323,7 +1357,7 @@ void test("the Continue toast names only a picked host that has no linked accoun
     assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), { ...accounts, ...state }), null);
 });
 
-void test("with a saved Mac git method the Continue toast does not ask to connect GitHub (SKY-1258)", () => {
+void test("in the Mac app the Continue toast does not ask to connect GitHub (SKY-1258)", () => {
   const issue = "submit.v2.repo.issue.repository";
   const accounts = { byProvider: () => null, loading: false, error: false };
   const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
@@ -1332,25 +1366,6 @@ void test("with a saved Mac git method the Continue toast does not ask to connec
   // The Mac's git covers only GitHub: another host still needs its link.
   assert.equal(unlinkedRepoHost(issue, draft("gitlab"), accounts, true), "gitlab");
   assert.equal(unlinkedRepoHost(issue, draft("github"), accounts, false), "github");
-});
-
-void test("Continue reads the Mac git method before it names GitHub, and only for GitHub (SKY-1258)", async () => {
-  const issue = "submit.v2.repo.issue.repository";
-  const accounts = { byProvider: () => null, loading: false, error: false };
-  const draft = (provider: RepoDraft["provider"]): RepoDraft => ({ ...repo, repository: "", provider });
-  let reads = 0;
-  const reader = (saved: boolean) => async () => {
-    reads += 1;
-    return saved;
-  };
-  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(true)), null);
-  assert.equal(reads, 1);
-  assert.equal(await continueRepoHost(issue, draft("github"), accounts, reader(false)), "github");
-  // The web has no reader, and another host needs no read.
-  assert.equal(await continueRepoHost(issue, draft("github"), accounts, null), "github");
-  reads = 0;
-  assert.equal(await continueRepoHost(issue, draft("gitlab"), accounts, reader(true)), "gitlab");
-  assert.equal(reads, 0);
 });
 
 void test("a host pick under Create new goes into the draft", async () => {
@@ -1438,16 +1453,15 @@ void test("a Mac GitHub pick with no git login shows the gh advice and takes a p
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
-    if (url.includes("/connectors/github/repos"))
-      return new Response(JSON.stringify({ detail: "GitHub is not connected." }), {
-        status: 409,
+    if (url.includes("/local/git-access/repos"))
+      return new Response(JSON.stringify({ detail: "gh is not signed in." }), {
+        status: 502,
         headers: { "Content-Type": "application/json" },
       });
     return new Response("{}", { status: 500 });
   }) as typeof fetch;
   const sent: RepoDraft[] = [];
   try {
-    // The method read fails, so no method is saved and none is kept for later tests.
     await asDesktop(undefined, true, async () => {
       const { container, unmount } = await mount({ ...repo, provider: undefined, repository: "" }, (next) =>
         sent.push(next),
@@ -1481,11 +1495,10 @@ void test("a Mac GitHub pick with no git login shows the gh advice and takes a p
   }
 });
 
-// SKY-1258: in the Mac app a saved git method lists GitHub with the Mac's own
-// git, so the pickers show with no GitHub connector link.
-void test("a saved Mac git method shows the GitHub pickers with no connector link", async () => {
+// SKY-1258: the Mac app lists GitHub with the Mac's own git, so the pickers
+// show with no GitHub connector link.
+void test("the Mac app shows the GitHub pickers with no connector link", async () => {
   const plain = globalThis.fetch;
-  const { rememberGitMethod } = await import("@/shared/lib/local-git-picker");
   const calls: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -1496,8 +1509,6 @@ void test("a saved Mac git method shows the GitHub pickers with no connector lin
         headers: { "Content-Type": "application/json" },
       });
     if (url.endsWith("/connectors")) return json({ connectors: [] });
-    if (url.endsWith("/local/git-access"))
-      return json({ methods: { gh: true, credential_helper: false, ssh: false }, selected: "gh" });
     if (url.includes("/local/git-access/branches"))
       return json({ default_branch: "main", branches: ["main", "dev"] });
     if (url.includes("/local/git-access/repos")) return json({ repositories: [] });
@@ -1548,7 +1559,6 @@ void test("a saved Mac git method shows the GitHub pickers with no connector lin
       }
     });
   } finally {
-    rememberGitMethod(null);
     globalThis.fetch = plain;
   }
 });

@@ -17,7 +17,6 @@ import httpx
 import litellm
 
 from ..api.model_catalog import default_effort_for
-from ..billing.byok_bridge import BYOK_ALLOWED_MODELS_KEY
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
 from ..billing.pricing import ModelUsage
 from ..billing.runtime import UsagePendingError
@@ -235,6 +234,8 @@ def _translate_gateway_reasoning(lm_kwargs: dict[str, object]) -> None:
     ``Reasoning`` signature field injects ``reasoning_effort="low"`` at call
     time whenever the LM carries no effort of its own, and OpenRouter rejects
     requests whose ``reasoning_effort`` and ``reasoning.effort`` disagree.
+    A ``max`` kwarg stays here so dspy makes ``Reasoning`` fields native;
+    ``MeteredLM`` removes it from the wire (SKY-1324).
 
     Args:
         lm_kwargs: The ``dspy.LM`` kwargs assembled so far, mutated in place.
@@ -422,6 +423,8 @@ class MeteredLM(dspy.LM):
         self.usage_totals = LmUsageTotals()
         self.last_request_model: str | None = None
         self.last_response_model: str | None = None
+        self.last_messages: object = None
+        self.last_finish_reason: str | None = None
         registry = _job_lm_registry
         if registry is not None:
             with _USAGE_LOCK:
@@ -442,6 +445,29 @@ class MeteredLM(dspy.LM):
             return bool(litellm.supports_function_calling(model=f"openrouter/{canonical_model_id(self.model)}"))
         return super().supports_function_calling
 
+    def _one_wire_effort(self, kwargs: dict[str, object]) -> dict[str, object]:
+        """Drop a top-level ``max`` effort when ``reasoning.effort`` carries it.
+
+        LiteLLM's OpenRouter config rewrites a top-level ``max`` to ``xhigh`` (in
+        the proxy and on a direct ``openrouter/`` call) but leaves
+        ``reasoning.effort`` alone, so OpenRouter got two efforts and answered
+        400 (SKY-1324). ``lm.kwargs`` keeps ``max`` so dspy still treats
+        ``Reasoning`` fields as native; only the wire loses the copy. A per-call
+        ``None`` overrides ``self.kwargs``, and LiteLLM drops it.
+
+        Args:
+            kwargs: The per-call kwargs for ``dspy.LM.forward``.
+
+        Returns:
+            The kwargs, with ``reasoning_effort=None`` when the effort is ``max``.
+        """
+        effort = kwargs.get("reasoning_effort", self.kwargs.get("reasoning_effort"))
+        extra_body = kwargs.get("extra_body", self.kwargs.get("extra_body"))
+        reasoning = extra_body.get("reasoning") if isinstance(extra_body, Mapping) else None
+        if effort == "max" and isinstance(reasoning, Mapping) and reasoning.get("effort"):
+            return {**kwargs, "reasoning_effort": None}
+        return kwargs
+
     def forward(self, *args: object, **kwargs: object) -> object:
         """Run the LM call, honouring the job-child LM concurrency budget.
 
@@ -452,6 +478,7 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.forward`` result.
         """
+        kwargs = self._one_wire_effort(kwargs)
         try:
             gate = _job_lm_gate
             if gate is None:
@@ -471,12 +498,24 @@ class MeteredLM(dspy.LM):
                     raise InfrastructureInterruptionError("The model provider transport was interrupted.") from error
             raise
 
+    async def aforward(self, *args: Any, **kwargs: Any) -> object:
+        """Run the async LM call with one reasoning effort on the wire.
+
+        Args:
+            *args: Positional arguments forwarded to ``dspy.LM.aforward``.
+            **kwargs: Keyword arguments forwarded to ``dspy.LM.aforward``.
+
+        Returns:
+            The upstream ``dspy.LM.aforward`` result.
+        """
+        return await super().aforward(*args, **self._one_wire_effort(kwargs))
+
     def update_history(self, entry: object) -> None:
         """Fold one call's usage into the running totals and discard the entry.
 
         Args:
             entry: The history dict stock dspy would have appended; only its
-                ``usage`` block and model ids are read.
+                ``usage`` block, model ids, messages and finish reason are read.
         """
         # The served-model reveal reads just these two fields of the entry
         # this class otherwise drops (see served_model_from).
@@ -485,6 +524,12 @@ class MeteredLM(dspy.LM):
             response_model = entry.get("response_model")
             self.last_request_model = request_model if isinstance(request_model, str) else None
             self.last_response_model = response_model if isinstance(response_model, str) else None
+            # A cache hit streams no chunk, so the Pi relay reads the cut-off
+            # from here (SKY-1313). The messages let it match its own call.
+            choices = getattr(entry.get("response"), "choices", None) or []
+            reason = getattr(choices[0], "finish_reason", None) if choices else None
+            self.last_messages = entry.get("messages")
+            self.last_finish_reason = reason if isinstance(reason, str) else None
         usage = entry.get("usage") if isinstance(entry, dict) else None
         total = _usage_total_tokens(usage)
         split = _usage_in_out_tokens(usage)
@@ -546,7 +591,6 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
     if config.max_tokens is not None:
         lm_kwargs["max_tokens"] = config.max_tokens
     lm_kwargs.update(config.extra)
-    lm_kwargs.pop(BYOK_ALLOWED_MODELS_KEY, None)
     hosted_inference = bool(lm_kwargs.pop(HOSTED_INFERENCE_KEY, False))
     if hosted_inference:
         lm_kwargs["model"] = f"litellm_proxy/{model_name.removeprefix('openrouter/')}"

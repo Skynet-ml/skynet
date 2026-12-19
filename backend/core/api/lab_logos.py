@@ -30,6 +30,7 @@ ICON_NAMES: dict[str, str] = {
     "xiaomi": "xiaomimimo",
     "friendliai": "friendli",
     "gmi": "gmicloud",
+    "amazon": "aws",
 }
 
 # OpenRouter vendor segments spelled differently from the brand slug. This

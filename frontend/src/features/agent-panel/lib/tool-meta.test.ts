@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 
-const { TOOL_META, getToolMeta, getToolTitle } = await import("./tool-meta.ts");
+const { TOOL_META, getToolLabel, getToolMeta, getToolTitle, kindIcon } = await import("./tool-meta.ts");
 
 const catalogs = ["en", "he"].map(
   (locale) =>
@@ -75,4 +75,65 @@ test("the chat's launch asks with its own card, and open_tab and start have titl
   for (const catalog of catalogs) assert.ok(catalog["agent.tool.start_optimization.title"]);
   assert.equal(getToolMeta("open_tab").icon, "ArrowSquareOut");
   for (const catalog of catalogs) assert.ok(catalog["agent.tool.open_tab.title"]);
+});
+
+test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)", () => {
+  const cases = [
+    ["Bash", "agent_run.transcript.verb.running", "TerminalWindow"],
+    ["shell", "agent_run.transcript.verb.running", "TerminalWindow"],
+    ["run_shell_command", "agent_run.transcript.verb.running", "TerminalWindow"],
+    ["execute_bash", "agent_run.transcript.verb.running", "TerminalWindow"],
+    ["Read", "agent_run.transcript.verb.reading", "FileCode"],
+    ["read_file", "agent_run.transcript.verb.reading", "FileCode"],
+    ["fs_read", "agent_run.transcript.verb.reading", "FileCode"],
+    ["Edit", "agent_run.transcript.verb.editing", "PencilSimple"],
+    ["apply_patch", "agent_run.transcript.verb.editing", "PencilSimple"],
+    ["str_replace_editor", "agent_run.transcript.verb.editing", "PencilSimple"],
+    ["Grep", "agent.tool.verb.search.running", "MagnifyingGlass"],
+    ["list_directory", "agent.tool.verb.list.running", "FolderOpen"],
+    ["WebFetch", "agent.tool.verb.web.running", "Globe"],
+    ["fetch", "agent.tool.verb.web.running", "Globe"],
+  ] as const;
+  for (const [tool, label, icon] of cases) {
+    assert.equal(getToolLabel(tool, "running"), label, tool);
+    assert.equal(getToolMeta(tool).icon, icon, tool);
+  }
+  assert.equal(getToolLabel("Bash", "done"), "agent_run.transcript.verb.ran");
+  // A step with no verb keeps its own name and gets an icon.
+  assert.equal(getToolLabel("TodoWrite", "running"), "TodoWrite");
+  assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
+  assert.equal(getToolMeta("Task").icon, "Robot");
+});
+
+test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
+  assert.equal(getToolTitle("mcp__github__create_issue"), "create issue");
+  assert.equal(getToolTitle("tavily__tavily_search"), "tavily search");
+  assert.equal(getToolMeta("mcp__github__create_issue").icon, "Plug");
+  assert.equal(getToolMeta("mcp__fs_server__read_file").icon, "FileCode");
+  assert.equal(getToolMeta("some_new_tool").icon, "Check");
+  assert.equal(getToolLabel("some_new_tool", "done"), "some new tool");
+  // A Skynet tool of a CLI tool's name keeps its own entry.
+  assert.equal(getToolMeta("launch_optimization").icon, "RocketLaunch");
+});
+
+test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's icon", () => {
+  assert.equal(getToolLabel("commandExecution", "running"), "agent_run.transcript.verb.running");
+  assert.equal(getToolMeta("commandExecution").icon, "TerminalWindow");
+  assert.equal(getToolLabel("fileChange", "running"), "agent_run.transcript.verb.editing");
+  assert.equal(getToolMeta("fileChange").icon, "PencilSimple");
+  assert.equal(getToolMeta("subagent").icon, "Robot");
+  const kinds = [
+    ["command", "TerminalWindow"],
+    ["file_change", "PencilSimple"],
+    ["file_read", "Eye"],
+    ["web_search", "Globe"],
+    ["mcp_tool", "Plug"],
+    ["subagent", "Robot"],
+  ] as const;
+  for (const [kind, icon] of kinds) assert.equal(kindIcon(kind), icon, kind);
+  // An "other" call keeps its own tool's icon, else gets the wrench.
+  assert.equal(kindIcon("other", "TodoWrite"), "ListChecks");
+  assert.equal(kindIcon("other", "made_up"), "Wrench");
+  assert.equal(kindIcon(undefined), undefined);
+  assert.equal(kindIcon("toString"), undefined);
 });

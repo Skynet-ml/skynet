@@ -59,7 +59,6 @@ import { ChartLineUp as ChartLineUpBase } from "@phosphor-icons/react/dist/ssr/C
 import { ChatCenteredDots as ChatCenteredDotsBase } from "@phosphor-icons/react/dist/ssr/ChatCenteredDots";
 import { ChatText as ChatTextBase } from "@phosphor-icons/react/dist/ssr/ChatText";
 import { ChatsCircle as ChatsCircleBase } from "@phosphor-icons/react/dist/ssr/ChatsCircle";
-import { Check as CheckBase } from "@phosphor-icons/react/dist/ssr/Check";
 import { CheckCircle as CheckCircleBase } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { Checks as ChecksBase } from "@phosphor-icons/react/dist/ssr/Checks";
 import { Clock as ClockBase } from "@phosphor-icons/react/dist/ssr/Clock";
@@ -140,8 +139,10 @@ import { GitCommit as GitCommitBase } from "@phosphor-icons/react/dist/ssr/GitCo
 import { GitDiff as GitDiffBase } from "@phosphor-icons/react/dist/ssr/GitDiff";
 import { GitMerge as GitMergeBase } from "@phosphor-icons/react/dist/ssr/GitMerge";
 import { GithubLogo as GithubLogoBase } from "@phosphor-icons/react/dist/ssr/GithubLogo";
+import { GitlabLogo as GitlabLogoBase } from "@phosphor-icons/react/dist/ssr/GitlabLogo";
 import { GitPullRequest as GitPullRequestBase } from "@phosphor-icons/react/dist/ssr/GitPullRequest";
 import { LinkSimple as LinkSimpleBase } from "@phosphor-icons/react/dist/ssr/LinkSimple";
+import { Palette as PaletteBase } from "@phosphor-icons/react/dist/ssr/Palette";
 import { TextB as TextBBase } from "@phosphor-icons/react/dist/ssr/TextB";
 import { TextItalic as TextItalicBase } from "@phosphor-icons/react/dist/ssr/TextItalic";
 import { LinkBreak as LinkBreakBase } from "@phosphor-icons/react/dist/ssr/LinkBreak";
@@ -180,6 +181,7 @@ import { NotePencil as NotePencilBase } from "@phosphor-icons/react/dist/ssr/Not
 import { PencilSimple as PencilSimpleBase } from "@phosphor-icons/react/dist/ssr/PencilSimple";
 import { PencilSimpleLine as PencilSimpleLineBase } from "@phosphor-icons/react/dist/ssr/PencilSimpleLine";
 import { Play as PlayBase } from "@phosphor-icons/react/dist/ssr/Play";
+import { PlayPause as PlayPauseBase } from "@phosphor-icons/react/dist/ssr/PlayPause";
 import { Plug as PlugBase } from "@phosphor-icons/react/dist/ssr/Plug";
 import { Plus as PlusBase } from "@phosphor-icons/react/dist/ssr/Plus";
 import { PlusMinus as PlusMinusBase } from "@phosphor-icons/react/dist/ssr/PlusMinus";
@@ -196,6 +198,7 @@ import { Shapes as ShapesBase } from "@phosphor-icons/react/dist/ssr/Shapes";
 import { ShareNetwork as ShareNetworkBase } from "@phosphor-icons/react/dist/ssr/ShareNetwork";
 import { Shield as ShieldBase } from "@phosphor-icons/react/dist/ssr/Shield";
 import { ShieldCheck as ShieldCheckBase } from "@phosphor-icons/react/dist/ssr/ShieldCheck";
+import { ShieldSlash as ShieldSlashBase } from "@phosphor-icons/react/dist/ssr/ShieldSlash";
 import { Shuffle as ShuffleBase } from "@phosphor-icons/react/dist/ssr/Shuffle";
 import { SidebarSimple as SidebarSimpleBase } from "@phosphor-icons/react/dist/ssr/SidebarSimple";
 import { SignIn as SignInBase } from "@phosphor-icons/react/dist/ssr/SignIn";
@@ -286,7 +289,28 @@ export const ChartLineUp = /* @__PURE__ */ bold(ChartLineUpBase);
 export const ChatCenteredDots = /* @__PURE__ */ bold(ChatCenteredDotsBase);
 export const ChatText = /* @__PURE__ */ bold(ChatTextBase);
 export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
-export const Check = /* @__PURE__ */ bold(CheckBase);
+// The Hairline check, Skynet's own mark for "done": one thin stroke. The Mac app's startup timeline keeps the older Feather check.
+export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
+  { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
+  ref,
+) {
+  return createElement(
+    "svg",
+    {
+      ref,
+      xmlns: "http://www.w3.org/2000/svg",
+      width: size,
+      height: size,
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: color,
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      ...props,
+    },
+    createElement("path", { d: "M4.75 12.5L9.5 17.25L19.25 6.75", strokeWidth: 1.75 }),
+  );
+});
 export const CheckCircle = /* @__PURE__ */ bold(CheckCircleBase);
 export const Checks = /* @__PURE__ */ bold(ChecksBase);
 export const Clock = /* @__PURE__ */ bold(ClockBase);
@@ -382,8 +406,10 @@ export const GitFork: Icon = /* @__PURE__ */ (() => {
 export const GitDiff = /* @__PURE__ */ bold(GitDiffBase);
 export const GitMerge = /* @__PURE__ */ bold(GitMergeBase);
 export const GithubLogo = /* @__PURE__ */ bold(GithubLogoBase);
+export const GitlabLogo = /* @__PURE__ */ bold(GitlabLogoBase);
 export const GitPullRequest = /* @__PURE__ */ bold(GitPullRequestBase);
 export const LinkSimple = /* @__PURE__ */ bold(LinkSimpleBase);
+export const Palette = /* @__PURE__ */ bold(PaletteBase);
 export const TextB = /* @__PURE__ */ bold(TextBBase);
 export const TextItalic = /* @__PURE__ */ bold(TextItalicBase);
 export const LinkBreak = /* @__PURE__ */ bold(LinkBreakBase);
@@ -422,6 +448,7 @@ export const NotePencil = /* @__PURE__ */ bold(NotePencilBase);
 export const PencilSimple = /* @__PURE__ */ bold(PencilSimpleBase);
 export const PencilSimpleLine = /* @__PURE__ */ bold(PencilSimpleLineBase);
 export const Play = /* @__PURE__ */ bold(PlayBase);
+export const PlayPause = /* @__PURE__ */ bold(PlayPauseBase);
 export const Plug = /* @__PURE__ */ bold(PlugBase);
 export const Plus = /* @__PURE__ */ bold(PlusBase);
 export const PlusMinus = /* @__PURE__ */ bold(PlusMinusBase);
@@ -438,6 +465,7 @@ export const Shapes = /* @__PURE__ */ bold(ShapesBase);
 export const ShareNetwork = /* @__PURE__ */ bold(ShareNetworkBase);
 export const Shield = /* @__PURE__ */ bold(ShieldBase);
 export const ShieldCheck = /* @__PURE__ */ bold(ShieldCheckBase);
+export const ShieldSlash = /* @__PURE__ */ bold(ShieldSlashBase);
 export const Shuffle = /* @__PURE__ */ bold(ShuffleBase);
 export const SidebarSimple = /* @__PURE__ */ bold(SidebarSimpleBase);
 export const SignIn = /* @__PURE__ */ bold(SignInBase);

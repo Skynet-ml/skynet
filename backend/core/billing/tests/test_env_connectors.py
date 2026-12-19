@@ -41,10 +41,8 @@ from core.storage.run_call_store import PostgresRunCallStore
 from core.worker.scoped_relay import CallRecorder
 
 MAPS_KEY = "maps-parent-only-key"
-FIRECRAWL_KEY = "fc-parent-only-key"
 BROWSERBASE_KEY = "bb-parent-only-key"
 MAPS = "mapstools.googleapis.com"
-FIRECRAWL = "mcp.firecrawl.dev"
 BROWSERBASE = "mcp.browserbase.com"
 
 
@@ -53,7 +51,6 @@ def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure every connector key and pin the usage markup to 1.0."""
     monkeypatch.setattr(settings, "usage_markup", 1.0)
     monkeypatch.setattr(settings, "google_maps_api_key", SecretStr(MAPS_KEY))
-    monkeypatch.setattr(settings, "firecrawl_api_key", SecretStr(FIRECRAWL_KEY))
     monkeypatch.setattr(settings, "browserbase_api_key", SecretStr(BROWSERBASE_KEY))
 
 
@@ -128,9 +125,9 @@ def tight_runtime(tmp_path: Path) -> Iterator[BudgetRuntime]:
     yield from _runtime(tmp_path, 1, balance_cents=1)
 
 
-def test_catalog_lists_three_hosted_connectors_with_prices() -> None:
+def test_catalog_lists_two_hosted_connectors_with_prices() -> None:
     """Give each connector an HTTPS MCP URL, a real settings field, allowed tools and prices."""
-    assert set(CONNECTORS) == {MAPS, FIRECRAWL, BROWSERBASE}
+    assert set(CONNECTORS) == {MAPS, BROWSERBASE}
     for host, connector in CONNECTORS.items():
         assert connector.host == host
         assert urlsplit(connector.url).scheme == "https"
@@ -139,7 +136,7 @@ def test_catalog_lists_three_hosted_connectors_with_prices() -> None:
         assert all(isinstance(price, Decimal) and price >= 0 for price in connector.tools.values())
         assert connector.price_source.startswith("https://")
     assert CONNECTORS[MAPS].url == "https://mapstools.googleapis.com/mcp"
-    assert CONNECTORS[FIRECRAWL].key_setting == "firecrawl_api_key"
+    assert CONNECTORS[BROWSERBASE].key_setting == "browserbase_api_key"
 
 
 def test_each_call_reserves_and_settles_its_catalog_price(runtime: BudgetRuntime) -> None:
@@ -183,14 +180,14 @@ def test_tool_outside_catalog_is_refused_without_charge(runtime: BudgetRuntime) 
 
 def test_failed_call_after_send_settles_its_price_and_raises(runtime: BudgetRuntime) -> None:
     """Charge the catalog price for a call that fails after the request may have gone out."""
-    meter = tool_meter(runtime, CONNECTORS[FIRECRAWL])
+    meter = tool_meter(runtime, CONNECTORS[BROWSERBASE])
 
     def fail() -> dict:
         """Simulate a provider read timeout after the request was sent."""
         raise ValueError("The selected MCP endpoint could not complete the tool request.")
 
     with pytest.raises(ValueError, match="could not complete"):
-        meter("firecrawl_search", {"query": "x"}, _sent(fail))
+        meter("navigate", {"url": "https://a.example"}, _sent(fail))
     snapshot = runtime.service.get(runtime.budget_id, "alice")
     assert snapshot.reserved_cents == 0
     assert snapshot.setup_spent_cents == Decimal(1)
@@ -210,14 +207,14 @@ def test_failed_call_after_send_settles_its_price_and_raises(runtime: BudgetRunt
 )
 def test_admission_stop_before_send_releases_its_hold(runtime: BudgetRuntime, error: BaseException) -> None:
     """Release the reservation when admission stops the call before the provider request."""
-    meter = tool_meter(runtime, CONNECTORS[FIRECRAWL])
+    meter = tool_meter(runtime, CONNECTORS[BROWSERBASE])
 
     def stop() -> dict:
         """Simulate the broker's check_admission refusing before it sends the request."""
         raise error
 
     with pytest.raises(type(error)):
-        meter("firecrawl_search", {"query": "x"}, _unsent(stop))
+        meter("navigate", {"url": "https://a.example"}, _unsent(stop))
     snapshot = runtime.service.get(runtime.budget_id, "alice")
     assert snapshot.reserved_cents == 0
     assert snapshot.setup_spent_cents == 0
@@ -233,10 +230,10 @@ def test_connection_failure_before_send_releases_its_hold(runtime: BudgetRuntime
         check_admission=runtime.check_admission,
         allow_private=True,
         timeout_seconds=3,
-        meter=tool_meter(runtime, CONNECTORS[FIRECRAWL]),
+        meter=tool_meter(runtime, CONNECTORS[BROWSERBASE]),
     )
-    broker._tool_names = {"firecrawl_search"}
-    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "firecrawl_search"}}
+    broker._tool_names = {"navigate"}
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "navigate"}}
     with pytest.raises(ValueError, match="could not complete"):
         broker.dispatch(request)
     snapshot = runtime.service.get(runtime.budget_id, "alice")
@@ -251,14 +248,14 @@ def test_interrupt_settles_after_send_and_releases_before(
     runtime: BudgetRuntime, wrap: Callable[[Callable[[], dict]], ToolCall], spent: Decimal
 ) -> None:
     """Settle an interrupted call that went out and release one that did not; never leave it pending."""
-    meter = tool_meter(runtime, CONNECTORS[FIRECRAWL])
+    meter = tool_meter(runtime, CONNECTORS[BROWSERBASE])
 
     def interrupt() -> dict:
         """Simulate an operator interrupt during the call."""
         raise KeyboardInterrupt
 
     with pytest.raises(KeyboardInterrupt):
-        meter("firecrawl_search", {"query": "x"}, wrap(interrupt))
+        meter("navigate", {"url": "https://a.example"}, wrap(interrupt))
     snapshot = runtime.service.get(runtime.budget_id, "alice")
     assert snapshot.reserved_cents == 0
     assert snapshot.setup_spent_cents == spent
@@ -283,7 +280,7 @@ def test_keys_stay_out_of_the_run_record_and_logs(runtime: BudgetRuntime, caplog
         record = repr([row.__dict__ for row in rows])
     assert "maps" in record
     surfaces = record + caplog.text + repr(env_connectors.CONNECTORS)
-    for secret in (MAPS_KEY, FIRECRAWL_KEY, BROWSERBASE_KEY):
+    for secret in (MAPS_KEY, BROWSERBASE_KEY):
         assert secret not in surfaces
 
 

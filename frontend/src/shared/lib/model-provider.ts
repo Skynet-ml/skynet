@@ -6,6 +6,9 @@ const BRAND_SLUGS: Record<string, string> = {
   "z-ai": "zai",
   mistralai: "mistral",
   "meta-llama": "meta",
+  // The Mac's own CLIs are transport too: the mark is the company behind the model.
+  "claude-code": "anthropic",
+  "codex-cli": "openai",
 };
 
 /**
@@ -18,6 +21,43 @@ export function modelProviderSlug(id: string): string {
   const parts = id.split("/");
   const slug = (parts[0] === "openrouter" && parts.length > 2 ? parts[1] : parts[0]) ?? id;
   return BRAND_SLUGS[slug] ?? slug;
+}
+
+// Model families by name, for a model whose id names its host and not its lab
+// (Qwen on Cerebras, GLM on a custom endpoint). First match wins.
+const MODEL_FAMILIES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/claude|fable|mythos/, "anthropic"],
+  [/gpt|codex|(^|[/-])o[1345](-|$)/, "openai"],
+  [/gemini|gemma/, "google"],
+  [/grok/, "xai"],
+  [/glm/, "zai"],
+  [/deepseek/, "deepseek"],
+  [/llama/, "meta"],
+  [/qwen|qwq/, "qwen"],
+  [/mistral|mixtral|codestral|devstral|magistral|ministral|pixtral/, "mistral"],
+  [/kimi|moonshot/, "moonshot"],
+  [/minimax/, "minimax"],
+  [/mimo/, "xiaomi"],
+  [/(^|\/)command-/, "cohere"],
+  [/nemotron/, "nvidia"],
+  [/hunyuan/, "tencent"],
+  [/(^|[/-])ergo-/, "amazon"],
+];
+
+/**
+ * Lab slug for a model id by its model name, or null when no known family
+ * matches. The host prefix (and a saved key's `<provider>::`) is skipped, so
+ * `cerebras/qwen-3-32b` reads as Qwen.
+ */
+export function modelFamilySlug(id: string): string | null {
+  const name = (id.split("::").pop() ?? id).toLowerCase();
+  const model = name.slice(name.indexOf("/") + 1);
+  return MODEL_FAMILIES.find(([family]) => family.test(model))?.[1] ?? null;
+}
+
+/** Slug for a model's logo: its family's lab when the name is known, else its provider. */
+export function modelLogoSlug(id: string): string {
+  return modelFamilySlug(id) ?? modelProviderSlug(id);
 }
 
 // Brand names for the picker's lab headers. Not translated: they are names.

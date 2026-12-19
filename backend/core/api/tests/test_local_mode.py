@@ -736,38 +736,10 @@ def test_old_client_plan_shares_are_ignored(monkeypatch: pytest.MonkeyPatch) -> 
     assert "plan_shares" not in store._jobs[resp.json()["optimization_id"]]["payload"]
 
 
-def test_local_git_access_lists_saves_and_clears_the_method(
+def test_local_git_access_lists_repositories_and_branches_with_the_detected_method(
     local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """``/local/git-access`` reports the Mac's methods, saves and clears the pick, and refuses others (SKY-1249).
-
-    Args:
-        local_client: Client over the local routes.
-        monkeypatch: Pytest fixture used to turn on local mode and fake the detection.
-        tmp_path: The local state folder.
-    """
-    # With a state folder set, the 404 can only come from the local-mode gate.
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
-    assert local_client.get("/local/git-access").status_code == 404
-    assert local_client.put("/local/git-access", json={"method": "ssh"}).status_code == 404
-
-    monkeypatch.setattr(settings, "local_mode", True)
-    found = {"gh": False, "credential_helper": True, "ssh": True}
-    monkeypatch.setattr(git_access, "available_methods", lambda: found)
-
-    assert local_client.get("/local/git-access").json() == {"methods": found, "selected": None}
-    assert local_client.put("/local/git-access", json={"method": "ssh"}).json() == {"selected": "ssh"}
-    assert git_access.saved_method(str(tmp_path)) == "ssh"
-    assert local_client.get("/local/git-access").json()["selected"] == "ssh"
-    assert local_client.put("/local/git-access", json={"method": "token"}).status_code == 422
-    assert local_client.put("/local/git-access", json={"method": None}).json() == {"selected": None}
-    assert git_access.saved_method(str(tmp_path)) is None
-
-
-def test_local_git_access_lists_repositories_and_branches_with_the_saved_method(
-    local_client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The picker lists come from the Mac's own git with the saved method, and only in local mode (SKY-1249).
+    """The picker lists come from the Mac's own git with the detected method, and only in local mode (SKY-1249).
 
     Args:
         local_client: Client over the local routes.
@@ -779,14 +751,7 @@ def test_local_git_access_lists_repositories_and_branches_with_the_saved_method(
     assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).status_code == 404
 
     monkeypatch.setattr(settings, "local_mode", True)
-    # With no saved method the lists are empty, so the routes need no error text.
-    assert local_client.get("/local/git-access/repos").json() == {"repositories": []}
-    assert local_client.get("/local/git-access/branches", params={"repo": "acme/app"}).json() == {
-        "default_branch": None,
-        "branches": [],
-    }
-
-    git_access.save_method(str(tmp_path), "gh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "gh")
     repo = {
         "full_name": "acme/app",
         "private": True,

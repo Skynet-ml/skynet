@@ -16,6 +16,7 @@ import { setServerMessages } from "@/shared/lib/runtime-messages";
 (globalThis as { React?: typeof React }).React = React;
 const { MessageMarkdown } = await import("./message-markdown");
 const { SkillsContext } = await import("./skill-names");
+const { UiActionsContext } = await import("./ui-block-view");
 const REVIEW_SKILL = [{ name: "review", description: "Review the diff." }];
 
 setServerMessages(buildActiveCatalog("en"), "en");
@@ -25,6 +26,17 @@ const render = (content: string, tone?: "user-message", streaming?: boolean) =>
   renderToStaticMarkup(<MessageMarkdown content={content} tone={tone} streaming={streaming} />);
 
 const count = (html: string, part: string) => html.split(part).length - 1;
+
+/** Render `content` as an agent answer in a chat that provides ui actions. */
+const renderInChat = (
+  content: string,
+  opts: { tone?: "user-message"; streaming?: boolean; busy?: boolean } = {},
+) =>
+  renderToStaticMarkup(
+    <UiActionsContext.Provider value={{ send: () => {}, busy: opts.busy ?? false }}>
+      <MessageMarkdown content={content} tone={opts.tone} streaming={opts.streaming} uiBlocks />
+    </UiActionsContext.Provider>,
+  );
 
 void describe("MessageMarkdown", () => {
   void it("ships its stylesheet once, before the message", () => {
@@ -226,5 +238,130 @@ void describe("MessageMarkdown", () => {
     const html = render("```mermaid\ngraph TD; A-->", undefined, true);
     assert.ok(!html.includes('aria-label="Show source"'), html);
     assert.ok(html.includes("graph TD; A--&gt;"), html);
+  });
+
+  void it("draws a ui fence as components only in a chat that provides ui actions", () => {
+    const block = '```ui\n<row><stat label="Score" value="0.82"/></row>\n```';
+    const drawn = renderInChat(block);
+    assert.ok(drawn.includes(">Score</div>") && drawn.includes(">0.82</div>"), drawn);
+    assert.ok(!drawn.includes("&lt;stat"), drawn);
+    const plain = render(block);
+    assert.ok(plain.includes("&lt;stat"), plain);
+    // As on the share page: the answer asks for ui blocks, but no chat provides actions.
+    const shared = renderToStaticMarkup(<MessageMarkdown content={block} uiBlocks />);
+    assert.ok(shared.includes("&lt;stat"), shared);
+    const user = renderInChat(block, { tone: "user-message" });
+    assert.ok(user.includes("&lt;stat"), user);
+  });
+
+  void it("draws a streaming ui fence as it grows, without its half-typed tag", () => {
+    const html = renderInChat('```ui\n<row><stat label="A" value="1"/><stat lab', {
+      streaming: true,
+    });
+    // The stylesheet comes first, so only the message after it is checked.
+    const message = html.slice(html.indexOf("</style>"));
+    assert.ok(message.includes(">A</div>"), message);
+    assert.ok(!message.includes("lab"), message);
+  });
+
+  void it("shows hostile markup in a ui fence as text", () => {
+    const html = renderInChat(
+      '```ui\n<script>alert(1)</script><button send="x" onclick="alert(1)">Go</button>\n```',
+    );
+    assert.ok(!html.includes("<script"), html);
+    assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), html);
+    assert.ok(!html.includes("onclick"), html);
+    assert.ok(html.includes(">Go</button>"), html);
+  });
+
+  void it("turns a ui block's send buttons off while a reply streams", () => {
+    const block = "```ui\n<button>Next</button>\n```";
+    const button = (html: string) => html.slice(html.lastIndexOf("<button"));
+    assert.ok(!button(renderInChat(block)).includes('disabled=""'), renderInChat(block));
+    const busy = button(renderInChat(block, { busy: true }));
+    assert.ok(busy.includes('disabled=""') && busy.includes(">Next</button>"), busy);
+  });
+
+  void it("draws a ui block as valid DOM, whatever the nesting", () => {
+    const html = renderInChat(
+      "```ui\n<text>See <list><item>one</item></list><table><tr><td>a</td></tr></table></text>" +
+        "<td>stray cell</td><tr><th>stray row</th></tr><item>stray item</item>" +
+        '<badge><row>in badge</row></badge>\n```',
+    );
+    const block = html.slice(html.indexOf("</style>") + 1);
+    assert.ok(!/<p[ >]/.test(block), html);
+    assert.equal((block.match(/<td/g) ?? []).length, 1, html);
+    assert.equal((block.match(/<th/g) ?? []).length, 0, html);
+    assert.equal((block.match(/<tr/g) ?? []).length, 1, html);
+    assert.equal((block.match(/<li/g) ?? []).length, 1, html);
+    for (const text of ["stray cell", "stray row", "stray item", "in badge"]) assert.ok(block.includes(text), text);
+    const badge = block.slice(block.indexOf('data-slot="badge"'));
+    assert.ok(badge.indexOf("in badge") < badge.indexOf("<"), badge);
+  });
+
+  void it("lets each ui block part find its own direction, as Markdown paragraphs do", () => {
+    // "Shalom": Hebrew after an English stat, so the block's first strong letter is Latin.
+    const hebrew = `\u05e9\u05dc\u05d5\u05dd`;
+    const html = renderInChat(
+      `\`\`\`ui\n<stat label="Score" value="0.82"/><text>${hebrew}</text>` +
+        `<table><tr><th>${hebrew}</th><td>${hebrew}</td></tr></table>` +
+        `<list><item>${hebrew}</item></list>\n\`\`\``,
+    );
+    const block = html.slice(html.indexOf("</style>"));
+    assert.ok(
+      block.includes(
+        `<div dir="auto" class="whitespace-pre-wrap"><span class="whitespace-pre-wrap">${hebrew}`,
+      ),
+      block,
+    );
+    assert.ok(block.includes('dir="auto" class="text-lg font-semibold tabular-nums">0.82'), block);
+    assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
+    assert.ok(block.includes('<ul dir="auto"'), block);
+  });
+
+  void it("lets ui labels, badges and buttons find their direction and wrap a long label", () => {
+    const html = renderInChat(
+      '```ui\n<stat label="Score" value="0.82" delta="+0.05"/><progress label="Done" value="3"/>' +
+        "<badge>best</badge><button>Compare them</button><button copy>0.82</button>\n```",
+    );
+    const block = html.slice(html.indexOf("</style>"));
+    assert.ok(block.includes('<div dir="auto" class="text-xs text-muted-foreground">Score'), block);
+    assert.ok(
+      block.includes('<div dir="auto" class="text-xs text-muted-foreground tabular-nums">+0.05'),
+      block,
+    );
+    assert.match(block, /<span[^>]*dir="auto"[^>]*>Done<\/span>/);
+    // jsdom and the server have no layout, so the wrap classes stand in for a wrapped label.
+    const badge = block.match(/<span[^>]*data-slot="badge"[^>]*>/)?.[0] ?? "";
+    assert.ok(badge.includes('dir="auto"'), badge);
+    for (const cls of ["max-w-full", "whitespace-normal", "break-words"])
+      assert.ok(badge.includes(cls), badge);
+    assert.ok(!badge.includes("whitespace-nowrap"), badge);
+    const buttons = block.match(/<button[^>]*>/g) ?? [];
+    assert.equal(buttons.length, 2, block);
+    for (const button of buttons) {
+      assert.ok(button.includes('dir="auto"'), button);
+      for (const cls of [
+        "h-auto",
+        "min-h-8",
+        "py-1.5",
+        "max-w-full",
+        "whitespace-normal",
+        "break-words",
+        "text-start",
+      ])
+        assert.ok(button.includes(cls), button);
+      assert.ok(!button.includes("whitespace-nowrap") && !button.includes(" h-8 "), button);
+    }
+  });
+
+  void it("keeps a ui button off after the reply ends when the source never closed it", () => {
+    const closed = renderInChat("```ui\n<button>Delete the draft</button>\n```");
+    const button = (html: string) => html.slice(html.lastIndexOf("<button"));
+    assert.ok(!button(closed).includes('disabled=""'), closed);
+    for (const cut of ["```ui\n<button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
+      const html = renderInChat(cut);
+      assert.ok(button(html).includes('disabled=""'), html);
+    }
   });
 });

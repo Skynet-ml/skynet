@@ -41,6 +41,7 @@ from core.billing.byok_vault import ProviderKeyVault
 from core.storage.models import (
     Base,
     BillingCustomerModel,
+    BillingProviderKeyModel,
     ContinuousCycleModel,
     ContinuousPlanModel,
     ExecutionBudgetModel,
@@ -2023,8 +2024,10 @@ def test_a_model_on_a_custom_endpoint_is_never_a_replacement(monkeypatch: pytest
     assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
 
 
-def test_a_model_no_verified_key_serves_is_never_a_replacement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A key's allowed models refuse a better model, so the plan picks the next one the key serves (SKY-960)."""
+def test_a_stored_allowed_models_list_does_not_refuse_a_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An old allowed models list on the key does not refuse the best model."""
     _byok(monkeypatch, {}, {"openrouter/now": 40.0, "openrouter/best": 90.0, "openrouter/better": 60.0})
     engine = create_engine(f"sqlite:///{tmp_path / 'keys.db'}")
     Base.metadata.create_all(engine)
@@ -2032,34 +2035,17 @@ def test_a_model_no_verified_key_serves_is_never_a_replacement(tmp_path: Path, m
     monkeypatch.setattr(byok_vault.settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     vault = ProviderKeyVault(engine=engine)
     with patch("core.billing.byok_vault.httpx.get", return_value=SimpleNamespace(status_code=200, is_success=True)):
-        vault.add_key("alice", "openrouter", "sk-or-synthetic", allowed_models=["openrouter/now", "openrouter/better"])
+        view = vault.add_key("alice", "openrouter", "sk-or-synthetic")
+    with Session(engine) as session:
+        row = session.get(BillingProviderKeyModel, view.id)
+        assert row is not None
+        row.allowed_models = ["openrouter/now", "openrouter/better"]
+        session.commit()
     current = {"name": "openrouter/now", "token_source": "byok", "byok_provider": "openrouter"}
 
     better = continuous.better_model(SimpleNamespace(engine=engine), "alice", current)
 
-    assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
-
-
-def test_the_custom_endpoint_check_reads_the_key_of_each_model(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only the key that serves a model decides whether that model is on a custom endpoint (SKY-960).
-
-    The provider's first key has a custom endpoint and serves only ``openrouter/best``;
-    a native key serves the other models.
-    """
-    _byok(monkeypatch, {}, {"openrouter/now": 40.0, "openrouter/best": 90.0, "openrouter/better": 60.0})
-    custom = SimpleNamespace(provider="openrouter", api_base="https://llm.test/v1")
-    native = SimpleNamespace(provider="openrouter", api_base=None)
-    vault = SimpleNamespace(
-        run_keys=lambda username, verified_only=False, model=None: [
-            custom if model in (None, "openrouter/best") else native
-        ]
-    )
-    monkeypatch.setattr(continuous, "ProviderKeyVault", lambda engine: vault)
-    current = {"name": "openrouter/now", "token_source": "byok", "byok_provider": "openrouter"}
-
-    better = continuous.better_model(SimpleNamespace(engine=None), "alice", current)
-
-    assert better == {"name": "openrouter/better", "byok_provider": "openrouter"}
+    assert better == {"name": "openrouter/best", "byok_provider": "openrouter"}
 
 
 def _picks(*ranked: str) -> continuous.ModelPicker:

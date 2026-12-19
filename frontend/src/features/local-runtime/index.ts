@@ -2,12 +2,16 @@ export {
   useLocalStatus,
   localAgentModel,
   localAgentEffort,
+  hostCliCapabilities,
+  hostCliTurnModel,
   localModelRefusalMessage,
   useLocalAgentMenuModels,
 } from "./hooks/use-local-models";
 export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
+  isHostCliModelId,
+  menuListable,
   menuModelGroup,
   menuPickState,
   type MenuSide,
@@ -23,7 +27,6 @@ export {
   cliModelProposer,
 } from "./lib/local-models";
 export {
-  isCliProvider,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   type SubscriptionCli,
@@ -31,3 +34,4 @@ export {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 export { cliLabel } from "@/shared/ui/cli-logo";
+export { AddProviderDialog, ProviderSetupList } from "./components/ProviderSetup";

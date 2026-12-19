@@ -7,6 +7,7 @@
 
 import type { ColorTheme } from "@/shared/lib/color-theme";
 import type { MessageKey } from "@/shared/lib/messages";
+import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
 import type { IntakeAnswers, IntakeLlmPhase } from "./intake";
@@ -23,6 +24,9 @@ export interface SetupStop {
   body?: MessageKey;
   /** The Mac app's line, where the web line is not true there. */
   localBody?: MessageKey;
+  /** The title and line for a build without the agent, where no chat starts a run. */
+  noAgentTitle?: MessageKey;
+  noAgentBody?: MessageKey;
   question?: SetupQuestion;
   /**
    * The Settings tab that holds this stop's setting: the stop opens it and
@@ -30,6 +34,8 @@ export interface SetupStop {
    * stop without a question leaves the framed controls to the user.
    */
   settings?: string;
+  /** The sidebar list this stop shows; the others show the optimizations. */
+  sidebar?: "chats";
   /** The card sits wide above the anchor instead of beside it. */
   above?: boolean;
   /** Shown only after the user chose to bring their own model key. */
@@ -38,13 +44,16 @@ export interface SetupStop {
   webOnly?: boolean;
   /** Only in the Mac app (local mode), where runs use the user's CLI subscriptions. */
   localOnly?: boolean;
+  /** Only in a build that ships the agent, which owns the chats. */
+  agentOnly?: boolean;
 }
 
 /*
  * The setup does not ask for the level: an empty account cannot show what
  * each level changes, so new users start at the default and change it in
- * Settings. The last stop is the new-optimization entry, which finishing
- * then opens.
+ * Settings. The last stop is the New chat button, which finishing then
+ * opens: a new optimization starts in a chat. Without the agent the same
+ * button opens the submit page, so the stop says New optimization.
  */
 export const SETUP_STOPS: readonly SetupStop[] = [
   {
@@ -54,11 +63,29 @@ export const SETUP_STOPS: readonly SetupStop[] = [
     question: "theme",
     above: true,
   },
+  // The chats come first, as the sidebar opens on them; the optimizations follow.
+  {
+    id: "chats",
+    anchor: "chats",
+    title: "experience.setup.chats.title",
+    body: "experience.setup.chats.body",
+    sidebar: "chats",
+    agentOnly: true,
+  },
   {
     id: "runs",
     anchor: "runs",
     title: "experience.setup.runs.title",
     body: "experience.setup.runs.body",
+  },
+  // The Mac app's agents, as T3 Code's welcome sets them up: the CLIs on this
+  // Mac, which to use, and Add provider. Its card holds the list, beside the chats.
+  {
+    id: "agents",
+    anchor: "agent",
+    title: "experience.setup.agents.title",
+    body: "experience.setup.agents.body",
+    localOnly: true,
   },
   // The Mac app's answer to billing: the CLIs whose subscriptions pay for the runs.
   {
@@ -122,21 +149,46 @@ export const SETUP_STOPS: readonly SetupStop[] = [
   },
   {
     id: "start",
-    anchor: "new-optimization",
+    anchor: "new-chat",
     title: "experience.setup.start.title",
     body: "experience.setup.start.body",
+    noAgentTitle: "experience.setup.start.no_agent_title",
+    noAgentBody: "experience.setup.start.no_agent_body",
   },
 ];
 
 /**
  * The stops this user walks: the key stop only follows a "my own key" answer,
  * the Mac app asks no billing or privacy question, only the Mac app has the
- * subscriptions stop, and the Mac app shows its own line where one exists.
+ * subscriptions stop, and the Mac app shows its own line where one exists. A
+ * build without the agent has no chats, so it skips their stop and shows the
+ * no-agent copy.
+ *
+ * Args:
+ *   billing: The user's billing answer.
+ *   local: Whether this is the Mac app (local mode).
+ *   agent: Whether this build ships the generalist agent.
+ *
+ * Returns:
+ *   The stops, in order.
  */
-export function setupStops(billing: IntakeAnswers["billing"], local = false): readonly SetupStop[] {
+export function setupStops(
+  billing: IntakeAnswers["billing"],
+  local = false,
+  agent = isGeneralistAgentEnabled(),
+): readonly SetupStop[] {
   return SETUP_STOPS.filter(
-    (s) => !(local && s.webOnly) && !(!local && s.localOnly) && (!s.byokOnly || billing === "byok"),
-  ).map((s) => (local && s.localBody ? { ...s, body: s.localBody } : s));
+    (s) =>
+      !(local && s.webOnly) &&
+      !(!local && s.localOnly) &&
+      !(!agent && s.agentOnly) &&
+      (!s.byokOnly || billing === "byok"),
+  ).map((s) => {
+    const stop = local && s.localBody ? { ...s, body: s.localBody } : s;
+    return !agent && s.noAgentTitle
+      ? { ...stop, title: s.noAgentTitle, body: s.noAgentBody ?? stop.body }
+      : stop;
+  });
 }
 
 const BILLING_OPTIONS: ReadonlyArray<{
@@ -225,12 +277,17 @@ const ARROW_OWNERS =
  *   rtl: Whether the active language reads right to left.
  *
  * Returns:
- *   The step, or 0 when the key is not a bare side arrow or a control owns it.
+ *   The step, or 0 when the key is not a bare side arrow, a control owns it,
+ *   or a handler that ran first already took it (`defaultPrevented`).
  */
 export function arrowStep(
-  event: Pick<KeyboardEvent, "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "target">,
+  event: Pick<
+    KeyboardEvent,
+    "key" | "altKey" | "ctrlKey" | "metaKey" | "shiftKey" | "target" | "defaultPrevented"
+  >,
   rtl: boolean,
 ): -1 | 0 | 1 {
+  if (event.defaultPrevented) return 0;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return 0;
   if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return 0;
   const target = event.target as { closest?: (selector: string) => unknown } | null;

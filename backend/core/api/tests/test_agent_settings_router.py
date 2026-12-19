@@ -148,12 +148,12 @@ def test_list_settings_hides_hosted_tabs_in_an_unlinked_mac_app(monkeypatch: pyt
 
 
 def test_list_settings_shows_billing_but_not_security_in_a_linked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A linked Mac app lists the billing areas again, but never the security or providers area."""
+    """A linked Mac app lists the billing and providers areas, but never the security area."""
     monkeypatch.setattr(agent_settings_module.settings, "local_mode", True)
     monkeypatch.setattr(agent_settings_module.hosted_link, "link_status", lambda _engine, _username: object())
     tabs = _area_tabs(_LinkStore())
-    assert "billing" in tabs
-    assert not tabs & {"security", "providers"}
+    assert {"billing", "providers"} <= tabs
+    assert "security" not in tabs
 
 
 def _mac_client(monkeypatch: pytest.MonkeyPatch, *, linked: bool) -> tuple[TestClient, list[dict[str, Any]]]:
@@ -184,7 +184,7 @@ def _assert_hosted_only(resp: Any, tab: str) -> None:
 
 
 def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every tool refuses the security, billing and providers areas in an unlinked Mac app."""
+    """Every tool refuses the security and billing areas in an unlinked Mac app, and opens the Keys tab."""
     client, calls = _mac_client(monkeypatch, linked=False)
     _assert_hosted_only(client.get("/agent/settings/security"), "security")
     _assert_hosted_only(client.get("/agent/settings/payment_methods"), "billing")
@@ -195,9 +195,10 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
     )
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "billing"}), "billing")
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
-    _assert_hosted_only(client.get("/agent/settings/provider_keys"), "providers")
-    _assert_hosted_only(client.post("/agent/open-page", json={"tab": "providers"}), "providers")
     assert calls == []
+    assert client.post("/agent/open-page", json={"tab": "providers"}).json() == {
+        "navigate": {"kind": "settings", "tab": "providers"}
+    }
     assert client.post("/agent/open-page", json={"tab": "account"}).status_code == 200
 
 
@@ -416,18 +417,18 @@ def test_router_tags_every_route_for_the_agent() -> None:
     assert ops["change_protected_setting"]["x-mcp-annotations"] == {"destructiveHint": True}
 
 
-@pytest.mark.parametrize("mode", ["ask", "auto_safe", "yolo"])
+@pytest.mark.parametrize("mode", ["supervised", "auto", "full_access"])
 def test_protected_settings_always_need_approval(mode: str) -> None:
     """The protected tool asks in every trust mode, on screen chats too."""
     assert _needs_approval("change_protected_setting", mode) is True
 
 
 def test_change_setting_follows_trust_mode() -> None:
-    """Ordinary settings changes ask in Ask and Auto-safe, not in YOLO."""
-    assert _needs_approval("change_setting", "ask") is True
-    assert _needs_approval("change_setting", "auto_safe") is True
-    assert _needs_approval("change_setting", "yolo") is False
-    assert _needs_approval("open_page", "auto_safe") is False
+    """Ordinary settings changes ask in Supervised and Auto, not in Full access."""
+    assert _needs_approval("change_setting", "supervised") is True
+    assert _needs_approval("change_setting", "auto") is True
+    assert _needs_approval("change_setting", "full_access") is False
+    assert _needs_approval("open_page", "auto") is False
 
 
 def _fake_tool(name: str) -> dspy.Tool:
@@ -454,7 +455,7 @@ async def test_injected_policy_cannot_skip_protected_approval() -> None:
     registry = ApprovalRegistry()
     tool = _wrap_tool_with_approval(
         _fake_tool("change_protected_setting"),
-        trust_mode="yolo",
+        trust_mode="full_access",
         registry=registry,
         emit=events.append,
         outer_loop=asyncio.get_running_loop(),

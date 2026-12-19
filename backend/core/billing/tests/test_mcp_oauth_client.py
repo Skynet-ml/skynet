@@ -778,6 +778,18 @@ def test_the_state_names_the_client_app(oauth_server: OAuthServerState, connecti
     assert refused.value.code == "mcp_connection.invalid_request"
 
 
+def test_the_state_names_the_staging_mac_app(oauth_server: OAuthServerState, connections: Any) -> None:
+    """Tell the staging Mac app's sign-in from the release app's, so each gets its own result (SKY-1303)."""
+    url = _start_oauth("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=client.CLIENT_MAC_STAGING)
+    state = parse_qs(urlsplit(url).query)["state"][0]
+    assert client.callback_client(state) == "mac-staging"
+    assert client.callback_client("mac-staging") == client.callback_client("mac-staging-x.y") == "web"
+    for refused_client in ("mac-dev", "skynet-staging", "MAC"):
+        with pytest.raises(client.McpOAuthError) as refused:
+            client.start_connection("alice", "tracker", f"{oauth_server.base}/mcp", REDIRECT_URI, client=refused_client)
+        assert refused.value.code == "mcp_connection.invalid_request"
+
+
 def test_the_callback_keeps_the_code_encrypted_without_a_token_request(
     oauth_server: OAuthServerState, connections: Any
 ) -> None:
@@ -1249,6 +1261,51 @@ def test_a_preset_without_a_configured_client_uses_cimd(
     assert "client_secret" not in exchange
     assert oauth_server.token_auth == [None]
     assert _stored(connections).client_registration == "cimd"
+
+
+def test_the_web_search_presets_name_no_client_settings() -> None:
+    """Keep the web search presets on no pre-registered client, so they sign in with CIMD or DCR, or with none."""
+    names = ("exa", "tavily", "parallel", "firecrawl")
+    assert {name: client.PRESETS[name].url for name in names} == {
+        "exa": "https://mcp.exa.ai/mcp",
+        "tavily": "https://mcp.tavily.com/mcp",
+        "parallel": "https://search.parallel.ai/mcp",
+        "firecrawl": "https://mcp.firecrawl.dev/v2/mcp-oauth",
+    }
+    for name in names:
+        assert (client.PRESETS[name].client_id_setting, client.PRESETS[name].client_secret_setting) == (None, None)
+
+
+@pytest.mark.parametrize("no_auth", [True, False])
+def test_a_preset_with_no_client_settings_connects(
+    oauth_server: OAuthServerState, connections: Any, monkeypatch: pytest.MonkeyPatch, no_auth: bool
+) -> None:
+    """Connect a preset with no client settings: at once with no sign-in, or through dynamic registration.
+
+    Args:
+        oauth_server: The fake OAuth server.
+        connections: The stored connections fixture.
+        monkeypatch: The pytest monkeypatch fixture.
+        no_auth: True when the server needs no sign-in.
+    """
+    oauth_server.no_auth = no_auth
+    monkeypatch.setattr(settings, "app_public_url", "http://localhost:3000")
+    monkeypatch.setitem(client.PRESETS, "search", McpServerPreset("search", "Search", f"{oauth_server.base}/mcp"))
+
+    authorize_url = client.start_connection(
+        "alice", "search", f"{oauth_server.base}/mcp", REDIRECT_URI, preset="search"
+    )
+
+    row = _stored(connections, "search")
+    assert (row.preset, row.title) == ("search", "Search")
+    if no_auth:
+        assert authorize_url is None
+        assert (row.status, row.client_registration) == (client.STATUS_CONNECTED, client.REGISTRATION_NONE)
+        assert oauth_server.clients == {}
+    else:
+        assert authorize_url is not None
+        assert row.client_registration == "dcr"
+        assert len(oauth_server.clients) == 1
 
 
 def test_cimd_needs_an_https_app_url(

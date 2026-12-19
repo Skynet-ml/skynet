@@ -106,6 +106,22 @@ def test_get_authenticated_user_accepts_valid_signed_token(monkeypatch: pytest.M
     assert user.groups == ("skynet-admins",)
 
 
+def test_a_signed_in_request_asks_for_the_token_usage_warm_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each signed-in request passes the local mode flag and state folder to the warm-up gate."""
+    monkeypatch.setattr(auth_mod.settings, "backend_auth_secret", SecretStr("test-secret"))
+    monkeypatch.setattr(auth_mod.settings, "local_mode", True)
+    monkeypatch.setattr(auth_mod.settings, "local_state_dir", "/state")
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(auth_mod, "warm_up_once", lambda **kwargs: calls.append(kwargs))
+
+    get_authenticated_user(_store_request("alice@example.com"), f"Bearer {_sign(_payload())}")
+
+    assert calls == [{"local_mode": True, "state_dir": "/state"}]
+    with pytest.raises(DomainError):
+        get_authenticated_user(_NO_REQUEST, None)
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize(
     ("audience", "issuer"),
     [

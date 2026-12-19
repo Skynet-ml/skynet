@@ -8,7 +8,7 @@ Skynet은 사용자의 데이터와 채점기를 기준으로 리포지토리를
 
 ### Skynet은 무엇을 최적화할 수 있나요?
 
-Skynet은 Optimize Anything입니다. 모든 실행은 리포지토리를 최적화합니다. 이미 가지고 있는 GitHub, GitLab 또는 Bitbucket 리포지토리를 사용하거나, 작업과 데이터로 Skynet이 새 리포지토리를 만들게 하세요. 코드는 어떤 라이브러리든 사용할 수 있습니다.
+Skynet은 Optimize Anything입니다. 모든 실행은 리포지토리를 최적화합니다. 이미 가지고 있는 GitHub 또는 GitLab 리포지토리를 사용하거나, 작업과 데이터로 Skynet이 새 리포지토리를 만들게 하세요. 코드는 어떤 라이브러리든 사용할 수 있습니다.
 
 모든 엔진은 리포지토리에서 작동합니다: GEPA, Best-of-N, AutoResearch, ShinkaEvolve.
 
@@ -55,7 +55,7 @@ Skynet은 선불 잔액을 사용합니다. 관리형 모델 사용량과 마크
 
 ### 모델 호출 비용 없이 Skynet을 실행할 수 있나요?
 
-[Mac 앱](/docs/guides/mac-app)은 내 컴퓨터에서 Skynet을 실행합니다. 모델 호출은 Mac에서 로그인한 Claude Code나 Codex를 통해 보냅니다. 이 호출 비용은 CLI 요금제가 부담하므로, 실행 비용에 $0가 추가됩니다.
+완전히 그렇지는 않습니다. [Mac 앱](/docs/guides/mac-app)의 로컬 실행에서는 Skynet이 모델 요금을 받지 않지만, 모델 호출 비용은 내 공급자 키로 공급자에게 지불합니다. 제안자 같은 코딩 에이전트는 Mac에서 로그인한 Claude Code나 Codex에서 실행할 수 있습니다. 이때 그 에이전트 비용은 CLI 요금제가 부담합니다. Mac을 호스팅 계정에 연결하면 호스팅 모델 비용은 잔액에서 지불됩니다.
 
 ## 도구와 연동
 

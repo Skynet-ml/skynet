@@ -38,7 +38,6 @@ from ...storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
-    ModelPrivacyPreferenceModel,
     UserModel,
 )
 from .. import auth as auth_mod
@@ -237,17 +236,18 @@ def _exchange(client: TestClient, code: str, verifier: str, **extra: Any) -> Any
     return client.post("/desktop/link/token", json=body)
 
 
-def _link(client: TestClient, scope: str = ALL_SCOPES) -> dict[str, Any]:
+def _link(client: TestClient, scope: str = ALL_SCOPES, **extra: Any) -> dict[str, Any]:
     """Run the full link flow and return the token response body.
 
     Args:
         client: Test client.
         scope: Space-separated scopes.
+        **extra: Authorize body fields that replace the defaults.
 
     Returns:
         The token pair body.
     """
-    response, verifier = _authorize(client, scope=scope)
+    response, verifier = _authorize(client, scope=scope, **extra)
     assert response.status_code == 200, response.text
     tokens = _exchange(client, response.json()["code"], verifier)
     assert tokens.status_code == 200, tokens.text
@@ -403,6 +403,10 @@ def test_database_holds_only_hashes(harness: Any) -> None:
         "skynet:///link/callback",
         "SKYNET://link/callback",
         "skynet-evil://link/callback",
+        "skynet-dev://link/callback",
+        "skynet-staging://link/callback/",
+        "skynet-staging://link/other",
+        "SKYNET-STAGING://link/callback",
     ],
 )
 def test_authorize_rejects_other_redirects(harness: Any, redirect_uri: str) -> None:
@@ -423,6 +427,19 @@ def test_authorize_accepts_the_app_url(harness: Any) -> None:
     response, verifier = _authorize(client, redirect_uri="skynet://link/callback")
     exchanged = _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/callback")
     assert exchanged.status_code == 200
+
+
+def test_authorize_accepts_the_staging_app_url(harness: Any) -> None:
+    """The staging Mac app's ``skynet-staging://`` callback works and must match at exchange (SKY-1303)."""
+    client, _, _ = harness
+    staging = "skynet-staging://link/callback"
+    response, verifier = _authorize(client, redirect_uri=staging)
+    assert response.status_code == 200
+    mismatch = _exchange(client, response.json()["code"], verifier, redirect_uri="skynet://link/callback")
+    assert mismatch.status_code == 400
+
+    response, verifier = _authorize(client, redirect_uri=staging)
+    assert _exchange(client, response.json()["code"], verifier, redirect_uri=staging).status_code == 200
 
 
 @pytest.mark.parametrize("scope", ["", "identity admin", "identity  settings", "everything"])
@@ -541,17 +558,15 @@ def test_sync_token_is_refused_on_excluded_routes(harness: Any) -> None:
     assert _code(response) == "auth.desktop_token_not_allowed"
 
 
-def test_sync_token_cannot_change_byok_only(harness: Any) -> None:
-    """A ``sync`` access token cannot turn the account's BYOK only switch on or off (SKY-960)."""
+def test_sync_token_cannot_read_byok_routing(harness: Any) -> None:
+    """A ``sync`` access token cannot read the account's BYOK key routing (SKY-960)."""
     client, engine, _ = harness
     client.app.include_router(create_model_privacy_router(job_store=_Store(engine)))
     pair = _link(client)
     client.app.dependency_overrides.clear()
-    response = client.put("/account/byok-routing", json={"byok_only": True}, headers=_bearer(pair["access_token"]))
+    response = client.get("/account/byok-routing", headers=_bearer(pair["access_token"]))
     assert response.status_code == 401
     assert _code(response) == "auth.desktop_token_not_allowed"
-    with Session(engine) as session:
-        assert session.get(ModelPrivacyPreferenceModel, "alice@example.test") is None
 
 
 def test_allowlisted_route_needs_the_sync_scope(harness: Any) -> None:
@@ -662,7 +677,6 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/connectors/{provider}", True),
     ("/connectors/{provider}/credentials", False),
     ("/connectors/{provider}/oauth/start", False),
-    ("/connectors/{provider}/picker", False),
     ("/connectors/github/file", True),
     ("/connectors/huggingface/token", False),
     ("/connectors/huggingface/oauth/start", False),
@@ -1165,27 +1179,93 @@ def test_linked_macs_routes_refuse_personal_access_token(harness: Any) -> None:
     assert client.get("/desktop/v1/whoami", headers=_bearer(pair["access_token"])).status_code == 200
 
 
-def test_eleventh_link_is_refused(harness: Any) -> None:
-    """A user can hold at most 10 live links."""
-    client, _, _ = harness
-    for _ in range(10):
-        _link(client, scope="identity")
-    response, _ = _authorize(client)
-    assert response.status_code == 409
-    assert _code(response) == "desktop.too_many_links"
+def _mac_hash(name: str) -> str:
+    """Return a device hash in the form the Mac sends: 64 lowercase hex chars."""
+    return hashlib.sha256(f"skynet-desktop:{name}".encode()).hexdigest()
 
 
-def test_removed_links_do_not_count_toward_the_cap(harness: Any) -> None:
-    """Revoked links free their slot."""
+def _is_live(client: TestClient, pair: dict[str, Any]) -> bool:
+    """Tell whether the link of ``pair`` still answers whoami."""
+    return client.get("/desktop/v1/whoami", headers=_bearer(pair["access_token"])).status_code == 200
+
+
+def test_new_sign_in_from_the_same_mac_replaces_its_old_link(harness: Any) -> None:
+    """One user signs in twice from one Mac: only the new link stays live (SKY-1302)."""
+    client, engine, _ = harness
+    first = _link(client, device_hash=_mac_hash("mac-a"))
+    second = _link(client, device_hash=_mac_hash("mac-a"))
+    assert not _is_live(client, first)
+    assert _code(client.get("/desktop/v1/whoami", headers=_bearer(first["access_token"]))) == "desktop.link_revoked"
+    assert _is_live(client, second)
+    assert [row["link_id"] for row in client.get("/settings/desktop-links").json()] == [second["link_id"]]
+    with Session(engine) as session:
+        row = session.get(DesktopLinkModel, second["link_id"])
+        assert row is not None
+        assert row.device_hash == _mac_hash("mac-a")
+
+
+def test_same_mac_for_another_user_keeps_both_links(harness: Any) -> None:
+    """A sign-in never revokes a link of another user, even from the same Mac."""
+    client, engine, session_user = harness
+    with Session(engine) as session:
+        session.add(UserModel(email="bob@example.test", name="Bob", password_hash="x"))
+        session.commit()
+    alice = _link(client, device_hash=_mac_hash("shared"))
+    session_user.username = "bob@example.test"
+    bob = _link(client, device_hash=_mac_hash("shared"))
+    assert _is_live(client, alice)
+    assert _is_live(client, bob)
+
+
+def test_links_without_a_hash_are_never_replaced(harness: Any) -> None:
+    """An old Mac app sends no hash, so its link stays live after other sign-ins."""
     client, _, _ = harness
-    links = [_link(client, scope="identity") for _ in range(10)]
-    client.delete(f"/settings/desktop-links/{links[0]['link_id']}")
-    response, _ = _authorize(client)
-    assert response.status_code == 200
+    old_app = _link(client)
+    hashed = _link(client, device_hash=_mac_hash("mac-a"))
+    second_old_app = _link(client)
+    assert _is_live(client, old_app)
+    assert _is_live(client, hashed)
+    assert _is_live(client, second_old_app)
+
+
+def test_eleven_macs_get_eleven_live_links(harness: Any) -> None:
+    """There is no limit on the number of Macs (SKY-1302)."""
+    client, _, _ = harness
+    pairs = [_link(client, scope="identity", device_hash=_mac_hash(f"mac-{n}")) for n in range(11)]
+    assert all(_is_live(client, pair) for pair in pairs)
+    assert len(client.get("/settings/desktop-links").json()) == 11
+
+
+@pytest.mark.parametrize("device_hash", ["", "abc", "A" * 64, "g" * 64, "0" * 63, "0" * 65, _mac_hash("x").upper()])
+def test_authorize_rejects_a_malformed_device_hash(harness: Any, device_hash: str) -> None:
+    """A device hash must be exactly 64 lowercase hex chars."""
+    client, _, _ = harness
+    response, _ = _authorize(client, device_hash=device_hash)
+    assert response.status_code == 422
+
+
+def test_email_verify_rejects_a_malformed_device_hash(harness: Any) -> None:
+    """The email-code path validates the device hash the same way."""
+    client, _, _ = harness
+    response, _ = _verify_email(client, "alice@example.test", "123456", device_hash="not-a-hash")
+    assert response.status_code == 422
+
+
+def test_email_code_sign_in_replaces_the_old_link_of_the_mac(harness: Any, mailbox: Mailbox) -> None:
+    """The email-code path stores the hash, so it also replaces the Mac's old link."""
+    client, _, _ = harness
+    first = _link(client, device_hash=_mac_hash("mac-a"))
+    code = _start_email(client, mailbox, "alice@example.test")
+    response, verifier = _verify_email(client, "alice@example.test", code, device_hash=_mac_hash("mac-a"))
+    assert response.status_code == 200, response.text
+    tokens = _exchange(client, response.json()["code"], verifier, redirect_uri=APP_REDIRECT)
+    assert tokens.status_code == 200, tokens.text
+    assert not _is_live(client, first)
+    assert _is_live(client, tokens.json())
 
 
 def test_idle_expired_link_is_gone(harness: Any) -> None:
-    """A link with no usable refresh token is not listed, not removable, and frees its cap slot (R782B-2)."""
+    """A link with no usable refresh token is not listed and not removable (R782B-2)."""
     client, engine, _ = harness
     links = [_link(client, scope="identity") for _ in range(10)]
     idle, rotated = links[0], links[1]
@@ -1206,10 +1286,6 @@ def test_idle_expired_link_is_gone(harness: Any) -> None:
     assert client.delete(f"/settings/desktop-links/{idle['link_id']}").status_code == 404
     assert _code(client.get("/desktop/v1/whoami", headers=_bearer(idle["access_token"]))) == "desktop.link_revoked"
     assert _code(_refresh(client, idle["refresh_token"])) == "desktop.invalid_grant"
-    eleventh = _link(client, scope="identity")
-    assert client.get("/desktop/v1/whoami", headers=_bearer(eleventh["access_token"])).status_code == 200
-    response, _ = _authorize(client)
-    assert _code(response) == "desktop.too_many_links"
 
 
 def test_authorize_is_rate_limited_per_user(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:

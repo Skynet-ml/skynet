@@ -40,10 +40,16 @@ interface ChatTranscriptProps {
   allowLink?: (href: string) => boolean;
   /** What an agent message shows after its text once its turn ends, such as the files it edited. */
   renderAfterContent?: (msg: AgentMessage) => React.ReactNode;
+  /** What an agent message shows before its answer, while it streams too. */
+  renderBeforeAnswer?: (msg: AgentMessage) => React.ReactNode;
   animatePairs?: boolean;
   trailing?: (state: ChatTranscriptState) => React.ReactNode;
+  /** Told when an edit of an earlier message opens or closes, for UI outside the transcript. */
+  onEditingChange?: (editing: boolean) => void;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
+  /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
+  editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
   renderCompaction?: (entry: ChatCompaction) => React.ReactNode;
   /** The live row of a compaction that the streaming turn runs before its answer. */
@@ -76,9 +82,12 @@ export function ChatTranscript({
   toolCallsBeforeContent,
   allowLink,
   renderAfterContent,
+  renderBeforeAnswer,
   animatePairs,
   trailing,
+  onEditingChange,
   onFork,
+  editable = true,
   renderCompaction,
   compacting,
   renderBeforeUser,
@@ -87,6 +96,12 @@ export function ChatTranscript({
   const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
   const [editDraft, setEditDraft] = React.useState("");
   const isEditingAny = editingIndex !== null;
+
+  React.useEffect(() => {
+    if (!isEditingAny || !onEditingChange) return;
+    onEditingChange(true);
+    return () => onEditingChange(false);
+  }, [isEditingAny, onEditingChange]);
 
   const pairs = React.useMemo(() => pairMessages(messages), [messages]);
 
@@ -230,7 +245,7 @@ export function ChatTranscript({
               note={answered.note}
               declined={answered.declined}
               text={pair.user.msg.content}
-              editable={!streaming}
+              editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
               createdAt={pair.user.msg.createdAt}
@@ -240,7 +255,7 @@ export function ChatTranscript({
               content={pair.user.msg.content}
               createdAt={pair.user.msg.createdAt}
               media={pair.user.msg.media}
-              editable={!streaming}
+              editable={editable && !streaming}
               onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
               onFork={onFork && (() => pair.user && onFork(pair.user.index))}
             />
@@ -264,6 +279,7 @@ export function ChatTranscript({
                 toolCallsBeforeContent={toolCallsBeforeContent}
                 allowLink={allowLink}
                 afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
+                beforeAnswer={renderBeforeAnswer?.(agentMsg)}
                 className="max-w-full"
               />
               {showActions && (
@@ -273,8 +289,9 @@ export function ChatTranscript({
                   servedModel={agentMsg.servedModel}
                   stats={agentMsg.stats}
                   createdAt={agentMsg.createdAt}
+                  // A CLI that cannot take back turns (T3's Muse) offers no regenerate.
                   onRegenerate={
-                    pair.user
+                    pair.user && editable
                       ? () =>
                           pair.user &&
                           handleRegenerate(pair.user.index, pair.user.msg.content)

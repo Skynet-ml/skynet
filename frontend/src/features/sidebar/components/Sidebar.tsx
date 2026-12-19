@@ -68,19 +68,18 @@ import {
   useHostedRetry,
 } from "@/features/sidebar";
 import { AccountMenu } from "@/shared/layout/account-menu";
+import { UpdateButton } from "@/shared/layout/update-button";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useIsCurrentSide, useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { ShareDialog } from "@/features/optimizations";
 import { StorageMeter } from "@/features/storage";
-import { useNewOptimization } from "@/features/submit";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { perLocale } from "@/shared/lib/per-locale";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { recentResumableId } from "@/shared/lib/recent-session";
 import { TERMS } from "@/shared/lib/terms";
 import { APP_PAGES } from "@/shared/lib/app-pages";
 import { APP_PAGE_ICONS, appPageLabel } from "@/shared/lib/app-pages-ui";
@@ -101,7 +100,7 @@ import {
   SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
 } from "@/shared/ui/sidebar-row";
 import { Input } from "@/shared/ui/primitives/input";
-import { NewOptimizationButton, SidebarFilterMenu } from "./SidebarHeadingActions";
+import { NewChatButton, RailNewChatButton, SidebarFilterMenu } from "./SidebarHeadingActions";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
 import { useChatsOnExpand } from "../hooks/use-chats-on-expand";
 import {
@@ -171,7 +170,6 @@ function clampSidebarWidth(n: number): number {
 
 export function Sidebar() {
   const pathname = usePathname();
-  const newOptimization = useNewOptimization();
   const router = useRouter();
   const searchParams = useSearchParams();
   const activeSource = sourceFromParam(searchParams.get("source"));
@@ -672,9 +670,7 @@ export function Sidebar() {
           role="navigation"
           aria-label={msg("auto.features.sidebar.components.sidebar.literal.7")}
         >
-          {/* Expanded, New optimization is the Optimizations heading's button; the
-              icon rail hides that heading, so it keeps this entry. */}
-          {NAV_ITEMS.filter((item) => isCollapsed || item.href !== "/submit").map((item) => (
+          {NAV_ITEMS.map((item) => (
             <NavItem
               key={item.href}
               href={item.href}
@@ -687,35 +683,22 @@ export function Sidebar() {
                   ? pathname === "/"
                   : item.match.some((prefix) => pathname.startsWith(prefix))
               }
-              badge={
-                item.href === "/" && activeCount > 0 ? activeCount : null
-              }
-              setupAnchor={item.href === "/submit" ? "new-optimization" : undefined}
-              resume={
-                item.href === "/submit"
-                  ? { kind: "optimization", detailBase: "/optimizations" }
-                  : undefined
-              }
-              onStart={
-                item.href === "/submit" && pathname !== "/submit"
-                  ? newOptimization.start
-                  : undefined
-              }
+              badge={item.href === "/" && activeCount > 0 ? activeCount : null}
             />
           ))}
+          <RailNewChatButton collapsed={isCollapsed} />
         </nav>
-        {newOptimization.dialog}
 
         <div
           aria-hidden="true"
-          className={cn("mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
+          className={cn("sidebar-expand-in mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
         />
 
         {chatsEnabled && (
           <SidebarModeToggle
             mode={mode}
             onChange={setMode}
-            className={cn("mx-3 mt-2.5", isCollapsed && "hidden")}
+            className={cn("sidebar-expand-in mx-3 mt-2.5", isCollapsed && "hidden")}
           />
         )}
 
@@ -724,9 +707,10 @@ export function Sidebar() {
         {chatsEnabled && (
           <div
             className={cn(
-              "min-h-0 flex-1 overflow-y-auto px-3 pb-2 no-scrollbar",
+              "mode-pane-start min-h-0 flex-1 overflow-y-auto px-3 pb-2 no-scrollbar",
               (isCollapsed || mode !== "chats") && "hidden",
             )}
+            data-setup="chats"
           >
             <SidebarChats active={mode === "chats" && !isCollapsed} />
           </div>
@@ -734,7 +718,7 @@ export function Sidebar() {
 
         <div
           className={cn(
-            "mx-3 mt-2 flex items-center gap-0.5 ps-2 pe-0.5",
+            "mode-pane-end mx-3 mt-2 flex items-center gap-0.5 ps-2 pe-0.5",
             (isCollapsed || mode !== "optimizations") && "hidden",
           )}
         >
@@ -742,9 +726,7 @@ export function Sidebar() {
             {msg("sidebar.runs_heading")}
           </p>
           <SidebarFilterMenu view={view} onChange={updateView} />
-          <NewOptimizationButton
-            onStart={pathname !== "/submit" ? newOptimization.start : undefined}
-          />
+          <NewChatButton />
         </div>
 
         {/* Collapsed rail hides the run list (no icon form for a text list), but
@@ -752,7 +734,7 @@ export function Sidebar() {
             from the same fetch — so hide rather than unmount. */}
         <div
           className={cn(
-            "flex-1 overflow-hidden flex flex-col min-h-0",
+            "mode-pane-end flex-1 overflow-hidden flex flex-col min-h-0",
             (isCollapsed || mode !== "optimizations") && "hidden",
           )}
           data-setup="runs"
@@ -867,10 +849,17 @@ export function Sidebar() {
           {/* The Mac's own data has no storage budget (SKY-1187). */}
           {(!isLocalMode() || web) && <StorageMeter collapsed={isCollapsed} />}
           <div
-            className={cn("py-2", isCollapsed ? "flex justify-center px-2" : "px-2")}
+            className={cn(
+              "py-2",
+              isCollapsed ? "flex flex-col items-center gap-2 px-2" : "flex items-center gap-1 px-2",
+            )}
             data-setup="account"
           >
-            <AccountMenu collapsed={isCollapsed} />
+            <div className={isCollapsed ? "contents" : "min-w-0 flex-1"}>
+              <AccountMenu collapsed={isCollapsed} />
+            </div>
+            {/* The Mac app's update control sits at the end of the account row, as in Codex. */}
+            <UpdateButton tooltipSide={isCollapsed ? tooltipSide : "top"} />
           </div>
         </div>
       </div>
@@ -912,9 +901,6 @@ function NavItem({
   badge,
   collapsed,
   tooltipSide,
-  setupAnchor,
-  resume,
-  onStart,
 }: {
   href: string;
   label: string;
@@ -925,41 +911,17 @@ function NavItem({
   collapsed: boolean;
   /** Which side the collapsed tooltip opens toward (content-ward). */
   tooltipSide: "left" | "right";
-  /** ``data-setup`` anchor for the entry a first-login setup stop points at. */
-  setupAnchor?: string;
-  resume?: { kind: "optimization"; detailBase: string };
-  /** Opens the entry in place of its link, as a new optimization offers a left setup. */
-  onStart?: () => void;
 }) {
-  const router = useRouter();
-  // When this entry can resume a recent session, decide at click time: if the
-  // user left one within the resume window, reopen it; otherwise fall through to
-  // the plain href (start a new session). Checked on click so the time window is
-  // measured live, not at render.
-  const onClick = resume
-    ? (e: React.MouseEvent) => {
-        // Let modifier-clicks (open-in-new-tab) fall through to the plain href.
-        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
-        const id = recentResumableId(resume.kind);
-        if (!id && !onStart) return;
-        e.preventDefault();
-        if (id) router.push(`${resume.detailBase}/${id}`);
-        else onStart?.();
-      }
-    : undefined;
-
   if (collapsed) {
     return (
       <Tooltip>
         <TooltipTrigger asChild>
           <Link
             href={href}
-            onClick={onClick}
-            data-setup={setupAnchor}
             aria-label={label}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
               active
                 ? "bg-primary-fill text-primary-foreground"
                 : "text-sidebar-foreground/60 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground",
@@ -989,8 +951,6 @@ function NavItem({
   return (
     <Link
       href={href}
-      onClick={onClick}
-      data-setup={setupAnchor}
       className={cn(
         "group relative flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-200 lg:min-h-0",
         active
@@ -1005,7 +965,7 @@ function NavItem({
           transition={{ type: "spring", stiffness: 350, damping: 28 }}
         />
       )}
-      <span className="relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
+      <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
         <Icon
           className={cn(
             "size-4 shrink-0 transition-colors duration-200",

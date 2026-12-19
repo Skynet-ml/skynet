@@ -158,36 +158,27 @@ def test_a_stored_pick_without_effort_control_runs_the_default(monkeypatch: pyte
     assert route_menu_model("openrouter/vendor/plain") == _DEFAULT_ID
 
 
-@pytest.mark.parametrize(
-    ("key_left", "code"),
-    [(True, "billing.byok_model_not_allowed"), (False, "billing.byok_missing_connection")],
-    ids=["model_not_allowed", "key_gone"],
-)
-def test_local_byok_names_a_model_the_key_does_not_allow(
-    monkeypatch: pytest.MonkeyPatch, key_left: bool, code: str
-) -> None:
-    """A saved key whose allowed models exclude the pick gets its own error, not a missing key (SKY-960).
+def test_local_byok_reports_a_key_gone_after_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key that is deleted after the verified-key check gives the missing-key error.
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
-        key_left: Whether a verified key still exists when the model check fails.
-        code: The expected error code.
     """
     checks: list[str | None] = []
 
     def has_verified_connection(username: str, provider: str, model: str | None = None) -> bool:
-        """Report a key for any model, and none for the picked model.
+        """Report a key on the first check only.
 
         Args:
             username: The caller.
             provider: The provider slug.
-            model: The model the key must allow, or None for any model.
+            model: Ignored; every key serves every model.
 
         Returns:
-            Whether a verified key matches.
+            Whether a verified key exists.
         """
         checks.append(model)
-        return model is None and (key_left or len(checks) == 1)
+        return len(checks) == 1
 
     monkeypatch.setattr(mr.settings, "local_mode", True)
     monkeypatch.setattr(
@@ -197,7 +188,7 @@ def test_local_byok_names_a_model_the_key_does_not_allow(
     with pytest.raises(DomainError) as raised:
         mr.route_local_byok_model("openrouter/acme/thinker", job_store=SimpleNamespace(engine=object()), username="u")
 
-    assert raised.value.code == code
+    assert raised.value.code == "billing.byok_missing_connection"
     assert raised.value.status_code == 400
 
 

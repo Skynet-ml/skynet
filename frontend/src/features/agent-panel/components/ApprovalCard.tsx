@@ -1,22 +1,26 @@
 "use client";
 
+import type * as React from "react";
 import { titleDir } from "@/features/artifacts";
 import { formatCentsUsd } from "@/features/billing";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { FileCode, PencilSimple, Plug, TerminalWindow } from "@/shared/ui/icons";
 
-import { ApprovalChoices } from "./ApprovalChoices";
+import { ApprovalChoices, type Option } from "./ApprovalChoices";
 import { ApprovalShell, SEVERITY_STYLES } from "./ApprovalShell";
 import { AutoReviewDeniedRow } from "./AutoReviewDeniedRow";
 import { FolderAccessCard } from "./FolderRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { useWizardStateOptional, type SetupSummary } from "../hooks/use-wizard-state";
 import { getToolMeta } from "../lib/tool-meta";
-import type { ApprovalChoice, PendingApprovalPayload } from "../lib/types";
+import type { ApprovalChoice, ApprovalKind, ApprovalOffer, PendingApprovalPayload } from "../lib/types";
 
 interface ApprovalCardProps {
   payload: PendingApprovalPayload;
   onResolve: (approved: boolean, choice?: ApprovalChoice) => void | Promise<void>;
+  /** A local CLI's approval gets T3 Code's "Cancel turn" answer with it. */
+  onCancel?: () => void | Promise<void>;
   className?: string;
 }
 
@@ -26,7 +30,7 @@ interface ApprovalCardProps {
  * arguments into Hebrew plain-language copy. The header shows the title
  * only and opens the raw arguments (SKY-799).
  */
-export function ApprovalCard({ payload, onResolve, className }: ApprovalCardProps) {
+export function ApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   if (payload.tool === "request_secret") {
     return <SecretRequestCard payload={payload} onResolve={onResolve} className={className} />;
   }
@@ -39,7 +43,7 @@ export function ApprovalCard({ payload, onResolve, className }: ApprovalCardProp
   if (payload.auto_review?.denied) {
     return <AutoReviewDeniedRow payload={payload} onResolve={onResolve} className={className} />;
   }
-  return <ToolApprovalCard payload={payload} onResolve={onResolve} className={className} />;
+  return <ToolApprovalCard payload={payload} onResolve={onResolve} onCancel={onCancel} className={className} />;
 }
 
 /** The setup a launch starts: its title, step progress and budget (SKY-1164). */
@@ -65,19 +69,99 @@ function LaunchSetupSummary({ summary }: { summary: SetupSummary }) {
   );
 }
 
-function ToolApprovalCard({ payload, onResolve, className }: ApprovalCardProps) {
+// A local CLI's approval offers its own choices; each maps to one of the card's rows.
+const OFFER_ROWS: Record<ApprovalOffer, Option> = {
+  accept: "once",
+  accept_for_session: "conversation",
+  decline: "decline",
+  cancel: "cancel",
+};
+
+// A local CLI that sends no title gets one by its kind, in the viewer's language.
+const KIND_TITLES: Record<ApprovalKind, () => string> = {
+  command: () => msg("agent.approval.kind.command"),
+  file_change: () => msg("agent.approval.kind.file_change"),
+  file_read: () => msg("agent.approval.kind.file_read"),
+  mcp_tool: () => msg("agent.approval.kind.mcp_tool"),
+  other: () => msg("agent.approval.kind.other"),
+};
+
+// A local CLI's approval names what it asks for; its icon follows that kind.
+const KIND_ICONS: Partial<Record<ApprovalKind, ApprovalShellIcon>> = {
+  command: TerminalWindow,
+  file_change: PencilSimple,
+  file_read: FileCode,
+  mcp_tool: Plug,
+};
+
+type ApprovalShellIcon = React.ComponentProps<typeof ApprovalShell>["icon"];
+
+function ToolApprovalCard({ payload, onResolve, onCancel, className }: ApprovalCardProps) {
   const meta = getToolMeta(payload.tool);
   const summary = useWizardStateOptional()?.setupSummary ?? null;
+  // The CLI's detail (the command, the files) shows above the answers, as T3 Code shows it, so
+  // nobody approves a command they did not see. An argument that repeats it, or the reason, is
+  // not listed again in the details.
+  const detailKey = payload.detail ? (payload.kind ?? "detail") : null;
+  const shownReason = Boolean(payload.reason?.trim());
+  const entries: Array<[string, unknown]> = Object.entries(payload.arguments ?? {}).filter(
+    ([key]) => key !== detailKey && !(shownReason && key === "reason"),
+  );
+  const writes = payload.kind === "command" || payload.kind === "file_change";
+  const severity = writes && meta.severity === "info" ? "warning" : meta.severity;
   return (
     <ApprovalShell
-      icon={meta.icon}
-      title={meta.title}
-      entries={Object.entries(payload.arguments ?? {})}
-      styles={SEVERITY_STYLES[meta.severity]}
+      icon={(payload.kind && KIND_ICONS[payload.kind]) || meta.icon}
+      title={payload.title || (payload.kind ? KIND_TITLES[payload.kind]() : meta.title)}
+      entries={entries}
+      styles={SEVERITY_STYLES[severity]}
       className={className}
     >
       {payload.tool === "launch_optimization" && summary && <LaunchSetupSummary summary={summary} />}
-      <ApprovalChoices allowLabel={meta.confirmLabel} chatRule={payload.chat_rule === true} onResolve={onResolve} />
+      {payload.detail &&
+        (payload.kind === "command" ? (
+          // T3 keeps a long detail in a box that scrolls, and the keyboard can reach it.
+          <pre
+            dir="ltr"
+            tabIndex={0}
+            className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/50 px-2 py-1 font-mono text-[0.75rem] text-foreground"
+            data-testid="approval-detail"
+          >
+            {payload.detail}
+          </pre>
+        ) : (
+          // Codex sends a file change or a permission request as one line for each item.
+          <div
+            dir="auto"
+            tabIndex={0}
+            className="mb-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all px-2 pt-1 text-[0.75rem] text-foreground"
+            data-testid="approval-detail"
+          >
+            {payload.detail}
+          </div>
+        ))}
+      {shownReason && (
+        <p
+          dir="auto"
+          className="mb-1.5 px-2 pt-1 text-[0.75rem] text-muted-foreground"
+          data-testid="approval-reason"
+        >
+          {payload.reason}
+        </p>
+      )}
+      {/* A CLI that cannot remember the choice for the chat gets no "for this chat" answer. */}
+      <ApprovalChoices
+        allowLabel={payload.kind ? msg("agent.approval.approve") : meta.confirmLabel}
+        chatRule={payload.chat_rule === true && payload.session_scope !== false}
+        // A local CLI's approval carries its kind; its answers read as T3 Code's.
+        chatLabel={payload.kind ? msg("agent.approval.allow_session") : undefined}
+        chatWarning={payload.session_warning}
+        onResolve={onResolve}
+        onCancel={payload.kind ? onCancel : undefined}
+        // The CLI takes only the decision, so a note would reach no one.
+        declineNote={!payload.kind}
+        offered={payload.options?.map((offer) => OFFER_ROWS[offer])}
+      />
     </ApprovalShell>
   );
 }

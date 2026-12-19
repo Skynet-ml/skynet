@@ -47,6 +47,7 @@ from ..errors import DomainError
 from ..routers import generalist_agent as agent_mod
 from ..routers.billing import create_billing_router
 from ..routers.generalist_agent import create_generalist_agent_router
+from ..routers.models import DiscoverModelsResponse
 from .test_agent_engine import local_settings
 from .test_generalist_persistence import _SECRET, _fund, _session_token
 
@@ -100,19 +101,20 @@ def _client(store: object) -> TestClient:
     return TestClient(app)
 
 
-def _save(client: TestClient, status_code: int = 200) -> dict[str, Any]:
+def _save(client: TestClient, status_code: int = 200, expected: int = 200) -> dict[str, Any]:
     """Save the fake OpenRouter key through the settings API, with the verify probe answered locally.
 
     Args:
         client: The test client.
         status_code: What the verify probe answers.
+        expected: The HTTP status the save must return.
 
     Returns:
         The response body.
     """
     with patch("core.billing.byok_vault.httpx.get", return_value=_probe(status_code)) as probe:
         response = client.put("/billing/byok/keys", json={"provider": "openrouter", "secret": _FAKE_KEY})
-    assert response.status_code == 200, response.text
+    assert response.status_code == expected, response.text
     [call] = probe.call_args_list
     assert call.args[0] == "https://openrouter.ai/api/v1/key"
     return response.json()
@@ -206,7 +208,7 @@ def test_hosted_mode_never_reads_the_vault(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_without_a_verified_key_local_turns_stay_refused(local: list[object]) -> None:
-    """Refuse managed turns with no key, and route nothing on a key OpenRouter rejected.
+    """Refuse managed turns with no key, and store nothing for a key OpenRouter rejected.
 
     Args:
         local: The blocked remote addresses.
@@ -218,7 +220,9 @@ def test_without_a_verified_key_local_turns_stay_refused(local: list[object]) ->
         model_router.route_agent_model(None)
     assert caught.value.code == "models.managed_unavailable_local"
 
-    assert _save(client, status_code=401)["status"] == "invalid"
+    assert _save(client, status_code=401, expected=400)["code"] == "billing.byok_key_rejected"
+    with Session(store.engine) as session:
+        assert session.query(BillingProviderKeyModel).count() == 0
     assert model_router.route_local_byok_model(_MODEL, job_store=store, username=_USER) is None
 
 
@@ -378,6 +382,153 @@ def test_key_deleted_between_reads_gives_one_clean_message(
     assert caught.value.detail == (
         "No saved key for openrouter. Add a connection in Settings → Providers to run with your own key."
     )
+
+
+@pytest.mark.parametrize("with_openrouter", [False, True], ids=["custom-only", "with-openrouter-key"])
+def test_custom_endpoint_pick_runs_on_its_saved_key(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, with_openrouter: bool
+) -> None:
+    """Route a custom-endpoint pick onto its own saved key; other picks keep their route.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check and the verify probe locally.
+        with_openrouter: Whether an OpenRouter key is saved too.
+    """
+    picked = "openai/silk-large"
+    store = SimpleNamespace(engine=_engine())
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model(picked, job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+
+    if with_openrouter:
+        _save(_client(store))
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    custom_key = "sk-silk-FAKE000000000000000000000001"
+    byok_vault.ProviderKeyVault(engine=store.engine).save_key(
+        _USER, "silk", custom_key, api_base="https://api.silk.example/v1"
+    )
+
+    routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
+    assert routed is not None
+    assert (routed.name, routed.token_source, routed.byok_provider) == (picked, TOKEN_SOURCE_BYOK, "silk")
+    assert routed.extra["api_key"] == custom_key
+    assert "https://api.silk.example/v1" in (routed.base_url, routed.extra.get("api_base"))
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("anthropic/claude-sonnet-4.5", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+    if with_openrouter:
+        routed = model_router.route_local_byok_model(_MODEL, job_store=store, username=_USER)
+        assert routed is not None
+        assert (routed.byok_provider, routed.extra["api_key"]) == ("openrouter", _FAKE_KEY)
+
+
+@pytest.mark.parametrize("groq_base", ["https://b.example/v1", "https://api.groq.com/openai/v1"])
+@pytest.mark.parametrize("groq_first", [False, True])
+def test_custom_endpoint_pick_skips_a_key_that_cannot_run_it(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, groq_base: str, groq_first: bool
+) -> None:
+    """Route a custom pick onto the OpenAI-slot endpoint, whatever other key has a URL.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check and the verify probe locally.
+        groq_base: The URL saved with the Groq key: a foreign one or Groq's own.
+        groq_first: Whether the Groq key is saved first.
+    """
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    store = SimpleNamespace(engine=_engine())
+    vault = byok_vault.ProviderKeyVault(engine=store.engine)
+    groq = ("groq", "sk-groq-FAKE000000000000000000000001", groq_base)
+    custom = ("openai", "sk-custom-FAKE0000000000000000000001", "https://a.example/v1")
+
+    vault.save_key(_USER, groq[0], groq[1], api_base=groq[2])
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+
+    vault.remove_key(_USER, "groq")
+    for provider, secret, base in (groq, custom) if groq_first else (custom, groq):
+        vault.save_key(_USER, provider, secret, api_base=base)
+    routed = model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert routed is not None
+    assert (routed.byok_provider, routed.extra["api_key"]) == ("openai", custom[1])
+    assert "https://a.example/v1" in (routed.base_url, routed.extra.get("api_base"))
+
+
+@pytest.mark.parametrize("custom_first", [False, True])
+def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
+    local: list[object], monkeypatch: pytest.MonkeyPatch, custom_first: bool
+) -> None:
+    """With two custom endpoints, send a pick to the key it names, else to the one that lists it.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Answers the endpoint check, the verify probe and the listings locally.
+        custom_first: Whether the ``custom`` key is saved first.
+    """
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
+    secrets = {
+        "https://a.example/v1": "sk-a-FAKE00000000000000000000000001",
+        "https://b.example/v1": "sk-b-FAKE00000000000000000000000001",
+    }
+    served = {"https://a.example/v1": ["a-model", "both"], "https://b.example/v1": ["openai/b-model", "both"]}
+    asked: list[tuple[str, str | None]] = []
+
+    def discover(base_url: str, api_key: str | None = None, *, limit: int | None = None) -> DiscoverModelsResponse:
+        """Answer an endpoint's listing; a down endpoint gives an error.
+
+        Args:
+            base_url: The endpoint that is asked.
+            api_key: The key it receives.
+            limit: Unused.
+
+        Returns:
+            The listing.
+        """
+        asked.append((base_url, api_key))
+        models = served.get(base_url)
+        return DiscoverModelsResponse(models=models or [], base_url=base_url, error=None if models else "timeout")
+
+    monkeypatch.setattr(model_router, "discover_models_at_endpoint", discover)
+    store = SimpleNamespace(engine=_engine())
+    vault = byok_vault.ProviderKeyVault(engine=store.engine)
+    keys = [("openai", "https://a.example/v1"), ("custom", "https://b.example/v1")]
+    for provider, base in reversed(keys) if custom_first else keys:
+        vault.save_key(_USER, provider, secrets[base], api_base=base)
+
+    def route(model: str) -> tuple[str | None, str, str]:
+        """Route a pick.
+
+        Args:
+            model: The pick.
+
+        Returns:
+            The provider slug, secret and URL the turn uses.
+        """
+        routed = model_router.route_local_byok_model(model, job_store=store, username=_USER)
+        assert routed is not None
+        return routed.byok_provider, routed.extra["api_key"], routed.base_url or routed.extra["api_base"]
+
+    a = ("openai", secrets["https://a.example/v1"], "https://a.example/v1")
+    b = ("custom", secrets["https://b.example/v1"], "https://b.example/v1")
+    assert route("openai/a-model") == a
+    assert route("openai/b-model") == b
+    assert route("openai/both") == (b if custom_first else a)
+    # A menu id that names its key runs on that key, whichever key was saved first.
+    assert route(model_router.keyed_custom_pick("openai", "openai/both")) == a
+    assert route(model_router.keyed_custom_pick("custom", "openai/both")) == b
+
+    served.pop("https://a.example/v1")
+    assert route("openai/b-model") == b
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("openai/a-model", job_store=store, username=_USER)
+    assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
+    assert all(secrets[base] == key for base, key in asked)
+    assert local == []
 
 
 def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> None:

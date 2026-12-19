@@ -221,10 +221,9 @@ test("a GitLab subgroup path is valid and submits with its host", () => {
   assert.equal(request.target.repo?.repository, "team/sub/site");
 });
 
-test("a subgroup path is not a GitHub or Bitbucket repository", () => {
+test("a subgroup path is not a GitHub repository", () => {
   const repo = { ...repoState().task.repo!, repository: "team/sub/site" };
   assert.notEqual(repoIssue(repo), null);
-  assert.notEqual(repoIssue({ ...repo, provider: "bitbucket" }), null);
 });
 
 test("Auto on a repository sends the auto strategy", () => {

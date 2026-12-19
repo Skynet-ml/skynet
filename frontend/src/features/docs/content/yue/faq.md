@@ -8,7 +8,7 @@ Skynet 係一個按你自己嘅數據同評分器去最佳化倉庫嘅平台。�
 
 ### Skynet 可以最佳化啲乜？
 
-Skynet 就係 Optimize Anything：每次運行都係最佳化一個倉庫。你可以用你已經有嘅 GitHub、GitLab 或者 Bitbucket 倉庫，或者叫 Skynet 根據你嘅任務同數據建立一個新倉庫。程式碼可以用任何函式庫。
+Skynet 就係 Optimize Anything：每次運行都係最佳化一個倉庫。你可以用你已經有嘅 GitHub 或者 GitLab 倉庫，或者叫 Skynet 根據你嘅任務同數據建立一個新倉庫。程式碼可以用任何函式庫。
 
 每個引擎都處理倉庫：GEPA、Best-of-N、AutoResearch 同 ShinkaEvolve。
 
@@ -55,7 +55,7 @@ Skynet 用預付結餘。託管模型用量同加價，以及沙盒用量都會�
 
 ### 我可唔可以唔使為模型呼叫畀錢就運行 Skynet？
 
-[Mac 應用程式](/docs/guides/mac-app) 喺你自己部電腦運行 Skynet。佢經喺你部 Mac 登入咗嘅 Claude Code 或者 Codex 傳送模型呼叫。呢啲呼叫由你嘅 CLI 方案支付，所以呢啲呼叫喺運行入面嘅費用係 $0。
+唔係完全免費。喺 [Mac 應用程式](/docs/guides/mac-app) 嘅本機運行入面，Skynet 唔收模型費用，但係模型呼叫嘅費用會由你自己嘅供應商金鑰俾供應商。編程代理，例如提議器，可以喺你部 Mac 登入咗嘅 Claude Code 或者 Codex 上面運行。咁樣嗰個代理就由你嘅 CLI 方案支付。如果你將部 Mac 連結到你嘅雲端帳戶，雲端模型就會由你嘅餘額支付。
 
 ## 工具同整合
 

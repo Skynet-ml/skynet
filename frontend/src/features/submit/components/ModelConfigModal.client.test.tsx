@@ -572,6 +572,10 @@ void test("in the Mac app with no saved key, the dialog shows the Manage keys bu
       dialog().querySelector('button[aria-label="Manage keys"]'),
       "the user can reach the key settings",
     );
+    assert.ok(
+      dialog().textContent?.includes("Add a provider key to pick a model."),
+      "the dialog tells the user to add a provider key",
+    );
   } finally {
     await m.unmount();
     invalidateByokModelCatalog();
@@ -587,6 +591,10 @@ void test("in the Mac app with a verified key that lists a model, the dialog sho
   const m = await mount({ name: "", token_source: "managed" } as ModelConfig, {}, [VERIFIED_KEY]);
   try {
     assert.ok(!manageKeys(), "the dialog shows no Manage keys button");
+    assert.ok(
+      !dialog().textContent?.includes("Add a provider key to pick a model."),
+      "the dialog shows no add-a-key hint",
+    );
   } finally {
     await m.unmount();
     byokCatalog = { providers: [], models: [] };

@@ -1,4 +1,4 @@
-"""Pick the GitHub, GitLab or Bitbucket module for a repository run.
+"""Pick the GitHub or GitLab module for a repository run.
 
 Callers that read, clone or publish a repository hold a provider slug next
 to the ``owner/name`` path. This module maps the slug to the host's module
@@ -14,7 +14,7 @@ from typing import Any
 
 from ..api.errors import DomainError
 from ..config import settings
-from . import bitbucket, github, gitlab
+from . import github, gitlab
 from .github_create_repo import CreatedRepository, checked_paths, push_initial_commit
 from .github_create_repo import create_repository as github_create_repository
 from .github_publish import HardeningSummary, PublishedChange, open_pull_request
@@ -24,7 +24,7 @@ from .oauth import current_oauth_token
 from .transport import label
 from .vault import ConnectorVault
 
-HOSTS: dict[str, ModuleType] = {github.PROVIDER: github, gitlab.PROVIDER: gitlab, bitbucket.PROVIDER: bitbucket}
+HOSTS: dict[str, ModuleType] = {github.PROVIDER: github, gitlab.PROVIDER: gitlab}
 DEFAULT_PROVIDER = github.PROVIDER
 
 
@@ -32,7 +32,7 @@ def host(provider: str | None) -> ModuleType:
     """Return the connector module of a repository host.
 
     Args:
-        provider: ``github``, ``gitlab`` or ``bitbucket``; ``None`` means GitHub,
+        provider: ``github`` or ``gitlab``; ``None`` means GitHub,
             for runs saved before other hosts existed.
 
     Returns:
@@ -80,9 +80,9 @@ def git_kwargs(provider: str) -> dict[str, str]:
 def mac_advice(provider: str | None) -> str:
     """Tell a Mac user what the Mac app can do with a repository host.
 
-    Only GitHub has a git path on the Mac (SKY-1249). GitLab and Bitbucket
-    have none, so the Mac reads only their public repositories, with no
-    credentials, and never pushes to them.
+    Only GitHub has a git path on the Mac (SKY-1249). GitLab has none,
+    so the Mac reads only its public repositories, with no credentials, and
+    never pushes to them.
 
     Args:
         provider: The repository host.
@@ -160,7 +160,7 @@ def open_change(
     body: str,
     hardening: HardeningSummary | None = None,
 ) -> PublishedChange:
-    """Open a draft pull request (GitHub, Bitbucket) or merge request (GitLab).
+    """Open a draft pull request (GitHub) or merge request (GitLab).
 
     Args:
         provider: The repository host.
@@ -201,7 +201,7 @@ def create_repository_with_files(
     """Create a repository on a host and push ``files`` as its first commit.
 
     Args:
-        provider: ``github``, ``gitlab`` or ``bitbucket``.
+        provider: ``github`` or ``gitlab``.
         token: Host token that may create repositories and push.
         name: Repository name.
         files: Repository-relative path to text content.

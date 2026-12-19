@@ -51,6 +51,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
+import { UiActionsContext, UiBlock } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
@@ -62,12 +63,15 @@ interface MarkdownContextValue {
   userTone: boolean;
   /** While a reply streams into an unclosed fence: where that fence's code block ends at the least. */
   openFenceEnd: number | null;
+  /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
+  uiBlocks: boolean;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
   source: "",
   userTone: false,
   openFenceEnd: null,
+  uiBlocks: false,
 });
 
 function extractCodeText(node: React.ReactNode): string {
@@ -661,7 +665,7 @@ const urlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -685,6 +689,8 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   }
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
+  // Unlike an image, a ui block grows in place as it streams: the parser holds back a half-typed tag.
+  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} />;
   // A half-streamed image or formula would flicker, so it shows as code until its fence closes.
   const preview = open ? undefined : isSvgFence(language, code) && !svgFailed ? (
     // An <img> never runs the SVG's scripts or loads its links, unlike inline markup.
@@ -817,6 +823,30 @@ export interface MessageMarkdownProps {
   tone?: "user-message";
   /** The reply is still streaming, so its half-typed tail gets repaired. */
   streaming?: boolean;
+  /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
+  headingLevelOffset?: number;
+  /** Draw ```ui fences as components, for the agent's answers. Only a chat that provides UiActionsContext opts in. */
+  uiBlocks?: boolean;
+}
+
+/** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
+function headingComponents(offset: number): Components {
+  const levels = [1, 2, 3, 4, 5, 6] as const;
+  return {
+    ...COMPONENTS,
+    ...Object.fromEntries(
+      levels.map((level) => {
+        const Tag = `h${level}` as const;
+        const Heading = ({
+          node: _node,
+          ...props
+        }: React.ComponentProps<typeof Tag> & ExtraProps) => (
+          <Tag dir="auto" {...props} aria-level={Math.min(level + offset, 6)} />
+        );
+        return [Tag, Heading];
+      }),
+    ),
+  };
 }
 
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
@@ -827,6 +857,8 @@ export function MessageMarkdown({
   allowLink,
   tone,
   streaming,
+  headingLevelOffset = 0,
+  uiBlocks = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
   const source = React.useMemo(() => {
@@ -835,9 +867,10 @@ export function MessageMarkdown({
   }, [content, streaming, userTone]);
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
+  const uiChat = React.useContext(UiActionsContext) !== null;
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd }),
-    [source, userTone, openFenceEnd],
+    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
+    [source, userTone, openFenceEnd, uiBlocks, uiChat],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);
@@ -872,30 +905,29 @@ export function MessageMarkdown({
     () => ({ clobberPrefix: `user-content-${footnoteId}-` }),
     [footnoteId],
   );
-  const components = React.useMemo<Components>(
-    () =>
-      allowLink
-        ? {
-            ...COMPONENTS,
-            a: ({ node: _node, ...props }) =>
-              props.href !== undefined && allowLink(props.href) ? (
-                <LinkRenderer {...props} />
-              ) : (
-                <>{props.children}</>
-              ),
-            // A surface that limits links limits remote images too: a click on one also
-            // sends a request to the host in its URL.
-            img: (props) =>
-              typeof props.src === "string" &&
-              (isInlineImageSrc(props.src) || allowLink(props.src)) ? (
-                renderImage(props)
-              ) : (
-                <span>{props.alt}</span>
-              ),
-          }
-        : COMPONENTS,
-    [allowLink],
-  );
+  const components = React.useMemo<Components>(() => {
+    const base = headingLevelOffset > 0 ? headingComponents(headingLevelOffset) : COMPONENTS;
+    return allowLink
+      ? {
+          ...base,
+          a: ({ node: _node, ...props }) =>
+            props.href !== undefined && allowLink(props.href) ? (
+              <LinkRenderer {...props} />
+            ) : (
+              <>{props.children}</>
+            ),
+          // A surface that limits links limits remote images too: a click on one also
+          // sends a request to the host in its URL.
+          img: (props) =>
+            typeof props.src === "string" &&
+            (isInlineImageSrc(props.src) || allowLink(props.src)) ? (
+              renderImage(props)
+            ) : (
+              <span>{props.alt}</span>
+            ),
+        }
+      : base;
+  }, [allowLink, headingLevelOffset]);
   return (
     <MarkdownContext.Provider value={ctx}>
       <ImageGalleryContext.Provider value={gallery}>

@@ -2,14 +2,16 @@
 
 import * as React from "react";
 import {
-  ArrowDown,
-  ArrowUp,
+  ArrowClockwise,
+  CaretDown,
+  Check,
   FloppyDisk,
   Key,
-  PencilSimple,
+  Lock,
   Plus,
-  SealCheck,
+  ShieldCheck,
   SignIn,
+  Target,
   Trash,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -19,7 +21,6 @@ import {
   getByokRouting,
   startOpenRouterOAuth,
   updateByokKeyRouting,
-  updateByokOnly,
   type ByokKeyMode,
   type ByokKeyRouting,
   type ByokKeyRoutingChanges,
@@ -27,47 +28,30 @@ import {
 } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { msg, formatMsg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { msg } from "@/shared/lib/messages";
+import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
-import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
+import { Label } from "@/shared/ui/primitives/label";
+import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
+import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/shared/ui/primitives/select";
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/shared/ui/primitives/dropdown-menu";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
-import { formatResetDate } from "../lib/wallet";
-import {
-  BYOK_PROVIDERS,
-  allowedModelsPlaceholderKey,
-  parseAllowedModels,
-  swapWithNeighbour,
-  type ByokProviderInfo,
-  type KeyStatus,
-} from "../lib/byok";
+import { BYOK_PROVIDERS, type ByokProviderInfo } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
-import { StatusPill, type StatusTone } from "@/shared/ui/status-badge";
 import { ByokJsonImport } from "./ByokJsonImport";
-import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { cn } from "@/shared/lib/utils";
-
-/** The status pill next to a saved key. */
-function KeyStatusPill({ status }: { status: KeyStatus }) {
-  const map: Record<KeyStatus, { label: string; tone: StatusTone }> = {
-    verified: { label: msg("settings.keys.verified"), tone: "success" },
-    unverified: { label: msg("settings.keys.unverified"), tone: "pending" },
-    invalid: { label: msg("settings.keys.invalid"), tone: "failed" },
-  };
-  const { label, tone } = map[status];
-  return <StatusPill tone={tone}>{label}</StatusPill>;
-}
 
 /**
  * Consume a ``?byok_error=<code>`` left by the OpenRouter OAuth callback redirect:
@@ -89,6 +73,40 @@ function useByokErrorParam() {
 }
 
 /**
+ * Save a key behind one toast: it shows while the provider checks the key,
+ * then turns into `success` or the translated error. The backend stores only
+ * a key that the provider accepts, except a "Continue with OpenRouter" key:
+ * that key is minted once, so it is stored unverified when the check gets no
+ * answer.
+ *
+ * Returns true when the key is saved.
+ */
+async function checkKeyWithToast(
+  save: () => Promise<unknown>,
+  success = msg("settings.keys.verified_toast"),
+): Promise<boolean> {
+  const id = toast.loading(msg("settings.keys.checking_toast"));
+  try {
+    await save();
+    toast.update(id, {
+      render: success,
+      type: "success",
+      isLoading: false,
+      autoClose: 5000,
+    });
+    return true;
+  } catch (err) {
+    toast.update(id, {
+      render: userErrorMessage(err, msg("settings.keys.save_failed_toast")),
+      type: "error",
+      isLoading: false,
+      autoClose: 5000,
+    });
+    return false;
+  }
+}
+
+/**
  * Finish "Continue with OpenRouter" from the
  * ``#oauth_flow=openrouter&oauth_state=..&oauth_code=..`` fragment of the
  * callback redirect. The backend saves the key only for the user who started
@@ -106,12 +124,15 @@ function useOpenRouterFinishFragment(): boolean {
     const url = new URL(window.location.href);
     window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}`);
     setFinishing(true);
-    finishOAuth(finish.path, finish)
-      .then(() => setFinished(true))
-      .catch((err) => {
-        setFinishing(false);
-        toast.error(userErrorMessage(err, msg("settings.keys.save_failed_toast")));
-      });
+    // The finish answers with no key status, and the key can be stored
+    // unverified, so the toast only says it is saved. The card shows the status.
+    void checkKeyWithToast(
+      () => finishOAuth(finish.path, finish),
+      msg("settings.keys.saved_toast"),
+    ).then((saved) => {
+      if (saved) setFinished(true);
+      else setFinishing(false);
+    });
     // Runs once on mount: the fragment is read and cleared in the same pass.
   }, []);
   React.useEffect(() => {
@@ -124,16 +145,16 @@ function useOpenRouterFinishFragment(): boolean {
   return finishing;
 }
 
-const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "byok_only", "exclusive"];
+const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "exclusive"];
 
-/** True when the mode forbids the managed route, so the key cannot be a fallback. */
-function blocksFallback(mode: ByokKeyMode): boolean {
-  return mode === "byok_only" || mode === "exclusive";
-}
+const KEY_MODE_ICONS: Record<ByokKeyMode, React.ComponentType<{ className?: string }>> = {
+  prefer: Target,
+  required: ShieldCheck,
+  exclusive: Lock,
+};
 
 interface ByokRoutingValue {
   routing: ByokRouting | null;
-  setByokOnly: (on: boolean) => Promise<void>;
   changeKey: (id: string, changes: ByokKeyRoutingChanges) => Promise<void>;
 }
 
@@ -156,87 +177,33 @@ function useByokRoutingState(): ByokRoutingValue {
       live = false;
     };
   }, [keyIds]);
-  const setByokOnly = React.useCallback(async (on: boolean) => {
-    setRouting(await updateByokOnly(on));
-  }, []);
   const changeKey = React.useCallback(async (id: string, changes: ByokKeyRoutingChanges) => {
     const next = await updateByokKeyRouting(id, changes);
     setRouting(
       (prev) => prev && { ...prev, keys: prev.keys.map((key) => (key.id === id ? next : key)) },
     );
+    // A key's mode can turn off the managed route, so the picker's models can change.
+    invalidateByokModelCatalog();
   }, []);
-  return { routing, setByokOnly, changeKey };
+  return { routing, changeKey };
 }
 
-/** The account's BYOK only switch: no run of the account uses the managed route. */
-function AccountByokOnlySwitch() {
-  const value = React.useContext(ByokRoutingContext);
-  const [busy, setBusy] = React.useState(false);
-  const hintId = React.useId();
-  if (!value?.routing) return null;
-  const { routing, setByokOnly } = value;
-
-  const handleChange = async (on: boolean) => {
-    if (busy) return;
-    setBusy(true);
-    try {
-      await setByokOnly(on);
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.keys.update_failed_toast")));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="flex items-start justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <span className="text-sm font-medium text-foreground">
-          {msg("settings.keys.byok_only")}
-        </span>
-        <span id={hintId} className="text-[0.6875rem] text-muted-foreground/70">
-          {msg("settings.keys.byok_only_hint")}
-        </span>
-      </div>
-      <Switch
-        checked={routing.byok_only}
-        aria-disabled={busy}
-        onCheckedChange={(on) => void handleChange(on)}
-        aria-label={msg("settings.keys.byok_only")}
-        aria-describedby={hintId}
-        className="mt-0.5 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-      />
-    </div>
-  );
-}
-
-/** One key's routing: its mode, fallback flag and allowed models. */
+/** One key's routing mode. */
 function KeyRoutingControls({
   keyRouting,
   nameId,
-  providerSlug,
 }: {
   keyRouting: ByokKeyRouting;
   nameId: string;
-  providerSlug: string;
 }) {
-  const { routing, changeKey } = React.useContext(ByokRoutingContext)!;
+  const { changeKey } = React.useContext(ByokRoutingContext)!;
   const [busy, setBusy] = React.useState(false);
-  const saved = (keyRouting.allowed_models ?? []).join(", ");
-  const [models, setModels] = React.useState(saved);
-  React.useEffect(() => setModels(saved), [saved]);
-  const modelsId = React.useId();
-  const fallbackHintId = React.useId();
-  const parsed = parseAllowedModels(models);
-  const accountByokOnly = routing?.byok_only === true;
-  const fallbackBlocked = accountByokOnly || blocksFallback(keyRouting.mode);
 
-  const save = async (changes: ByokKeyRoutingChanges, toastSuccess = false) => {
+  const handleMode = async (mode: ByokKeyMode) => {
     if (busy) return;
     setBusy(true);
     try {
-      await changeKey(keyRouting.id, changes);
-      if (toastSuccess) toast.success(msg("settings.keys.routing_saved_toast"));
+      await changeKey(keyRouting.id, { mode });
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.keys.update_failed_toast")));
     } finally {
@@ -244,119 +211,71 @@ function KeyRoutingControls({
     }
   };
 
-  const handleMode = (mode: ByokKeyMode) => {
-    // A fallback key cannot also be BYOK only or exclusive, so the switch to
-    // such a mode turns the fallback off in the same change.
-    const changes: ByokKeyRoutingChanges = { mode };
-    if (blocksFallback(mode) && keyRouting.is_fallback) changes.is_fallback = false;
-    void save(changes);
-  };
-
-  const saveModels = () => {
-    if (parsed === undefined || (parsed ?? []).join(", ") === saved) return;
-    void save({ allowed_models: parsed }, true);
-  };
+  const label = `${msg("settings.keys.routing")}: ${msg(`settings.keys.mode.${keyRouting.mode}`)}`;
+  const CurrentIcon = KEY_MODE_ICONS[keyRouting.mode];
 
   return (
-    <div className="mt-2 flex flex-col gap-2">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Select
-          value={keyRouting.mode}
-          onValueChange={(v) => handleMode(v as ByokKeyMode)}
-          disabled={busy}
-        >
-          <SelectTrigger
-            size="sm"
-            className={cn(TOUCH_FIELD_SM, "min-w-0 text-xs")}
-            aria-label={msg("settings.keys.routing")}
-            aria-describedby={nameId}
-          >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {KEY_MODES.map((mode) => (
-              <SelectItem key={mode} value={mode}>
-                {msg(`settings.keys.mode.${mode}`)}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <label className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Switch
-            checked={keyRouting.is_fallback && !fallbackBlocked}
-            disabled={busy || fallbackBlocked}
-            onCheckedChange={(on) => void save({ is_fallback: on })}
-            aria-describedby={fallbackBlocked ? fallbackHintId : nameId}
-          />
-          {msg("settings.keys.fallback")}
-        </label>
-      </div>
-      {fallbackBlocked && (
-        <span id={fallbackHintId} className="text-[0.6875rem] text-muted-foreground/70">
-          {msg(
-            accountByokOnly
-              ? "settings.keys.fallback_blocked_account"
-              : "settings.keys.fallback_blocked",
-          )}
-        </span>
-      )}
-      <div className="flex flex-col gap-1">
-        <label htmlFor={modelsId} className="text-[0.6875rem] text-muted-foreground">
-          {msg("settings.keys.allowed_models")}
-        </label>
-        <Input
-          id={modelsId}
-          dir="ltr"
-          autoComplete="off"
-          placeholder={msg(allowedModelsPlaceholderKey(providerSlug))}
-          value={models}
-          disabled={busy}
-          aria-invalid={parsed === undefined}
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild disabled={busy}>
+        <Button
+          variant="ghost"
+          size="xs"
+          className="-me-2 text-foreground"
+          aria-label={label}
           aria-describedby={nameId}
-          onChange={(e) => setModels(e.target.value)}
-          onBlur={saveModels}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") saveModels();
-            if (e.key === "Escape") setModels(saved);
-          }}
-          className={cn(TOUCH_FIELD_SM, "text-xs")}
-        />
-        {parsed === undefined && (
-          <span role="alert" className="text-[0.6875rem] text-destructive">
-            {msg("settings.keys.allowed_models_invalid")}
-          </span>
-        )}
-      </div>
-    </div>
+        >
+          <CurrentIcon className="size-3.5 text-muted-foreground" aria-hidden />
+          {msg(`settings.keys.mode.${keyRouting.mode}`)}
+          <CaretDown className="size-3 text-muted-foreground" aria-hidden />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {KEY_MODES.map((mode) => {
+          const ModeIcon = KEY_MODE_ICONS[mode];
+          const selected = mode === keyRouting.mode;
+          return (
+            <DropdownMenuItem
+              key={mode}
+              role="menuitemradio"
+              aria-checked={selected}
+              onSelect={() => void handleMode(mode)}
+            >
+              <ModeIcon aria-hidden />
+              <span className="flex-1">{msg(`settings.keys.mode.${mode}`)}</span>
+              <Check className={cn("text-primary", !selected && "invisible")} aria-hidden />
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
-/** Toast the verdict of a key that was just saved or re-verified. */
-function toastSaved(status: KeyStatus) {
-  // The vault verifies on entry, so a saved key can already come back
-  // rejected; surface that honestly rather than a blanket "saved".
-  if (status === "invalid") {
-    toast.error(msg("settings.keys.invalid_toast"));
-  } else {
-    toast.success(msg("settings.keys.saved_toast"));
-  }
-}
-
-/** The secret and custom endpoint fields for a new or replaced key. */
-function KeyForm({
-  placeholder,
-  initialBaseUrl = "",
+/** The dialog that adds a key: the secret and an optional custom endpoint. */
+function AddKeyDialog({
+  provider,
+  open,
+  onOpenChange,
   onSubmit,
-  onCancel,
 }: {
-  placeholder: string;
-  initialBaseUrl?: string;
+  provider: ByokProviderInfo;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   onSubmit: (secret: string, apiBase: string | null) => Promise<void>;
-  onCancel: () => void;
 }) {
   const [secret, setSecret] = React.useState("");
-  const [baseUrl, setBaseUrl] = React.useState(initialBaseUrl);
+  const [baseUrl, setBaseUrl] = React.useState("");
   const [saving, setSaving] = React.useState(false);
+  const secretId = React.useId();
+  const baseId = React.useId();
+
+  React.useEffect(() => {
+    // A reopened dialog starts empty: the last secret never stays in the form.
+    if (!open) {
+      setSecret("");
+      setBaseUrl("");
+    }
+  }, [open]);
 
   const handleSave = async () => {
     const trimmed = secret.trim();
@@ -369,101 +288,157 @@ function KeyForm({
     }
   };
 
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter") void handleSave();
-    if (e.key === "Escape") onCancel();
-  };
-
   return (
-    <div className="mt-2.5 flex flex-col gap-2 animate-in fade-in-0 slide-in-from-top-1">
-      <Input
-        dir="ltr"
-        type="password"
-        autoFocus
-        autoComplete="new-password"
-        placeholder={placeholder}
-        value={secret}
-        onChange={(e) => setSecret(e.target.value)}
-        onKeyDown={onKeyDown}
-        className={TOUCH_FIELD_SM}
-      />
-      <Input
-        dir="ltr"
-        type="url"
-        autoComplete="off"
-        placeholder={msg("settings.keys.base_url_placeholder")}
-        value={baseUrl}
-        onChange={(e) => setBaseUrl(e.target.value)}
-        onKeyDown={onKeyDown}
-        className={cn(TOUCH_FIELD_SM, "text-xs")}
-      />
-      <p className="text-[0.6875rem] text-muted-foreground/70">
-        {msg("settings.keys.base_url_hint")}
-      </p>
-      <KeyFormActions
-        submitLabel={msg("settings.keys.save")}
-        submitIcon={<FloppyDisk className="size-4" aria-hidden="true" />}
-        busy={saving}
-        disabled={!secret.trim() || saving}
-        onSubmit={() => void handleSave()}
-        onCancel={onCancel}
-      />
+    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
+      <DialogContent
+        data-settings-text-buttons
+        className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md"
+      >
+        <DialogTitleRow
+          title={
+            <span className="flex items-center gap-2.5">
+              <ProviderLogo slug={provider.slug} size={20} />
+              {msg("settings.keys.add_dialog_title", { provider: provider.label })}
+            </span>
+          }
+          description={msg("settings.keys.add_dialog_description")}
+        />
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleSave();
+          }}
+          className="flex flex-col gap-4"
+        >
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={secretId} className="text-xs text-muted-foreground">
+              {msg("settings.keys.field.key")}
+            </Label>
+            <Input
+              id={secretId}
+              dir="ltr"
+              type="password"
+              autoFocus
+              autoComplete="new-password"
+              placeholder={provider.placeholder}
+              value={secret}
+              onChange={(e) => setSecret(e.target.value)}
+              className={cn(TOUCH_FIELD, "font-mono")}
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={baseId} className="text-xs text-muted-foreground">
+              {msg("settings.keys.field.endpoint")}
+            </Label>
+            <Input
+              id={baseId}
+              dir="ltr"
+              type="url"
+              autoComplete="off"
+              placeholder={msg("settings.keys.base_url_placeholder")}
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              className={cn(TOUCH_FIELD, "text-xs")}
+            />
+          </div>
+          <KeyFormActions
+            submitLabel={msg("settings.keys.save")}
+            submitIcon={<FloppyDisk className="size-4" aria-hidden="true" />}
+            busy={saving}
+            disabled={!secret.trim() || saving}
+            onSubmit={() => void handleSave()}
+            onCancel={() => onOpenChange(false)}
+          />
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** One label and value line of a key card, as in the API token card. */
+function KeyDetail({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-7 items-center justify-between gap-3">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <div className="flex min-w-0 items-center justify-end gap-1.5">{children}</div>
     </div>
   );
 }
 
-/** One saved key of a provider: its tail, status, on/off switch, order and actions. */
-function SavedKeyItem({
-  provider,
+/**
+ * The badge and re-check action of a key that is not verified. New saves keep
+ * only verified keys, but older keys and a "Continue with OpenRouter" key can
+ * be unverified or invalid, and runs refuse such a key.
+ */
+function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
+  const { verifyKey } = useByokKeys();
+  const [checking, setChecking] = React.useState(false);
+  const invalid = saved.status === "invalid";
+
+  const handleVerify = async () => {
+    if (checking) return;
+    setChecking(true);
+    try {
+      const status = await verifyKey(saved.id);
+      if (status === "verified") toast.success(msg("settings.keys.verified"));
+      else if (status === "invalid") toast.error(msg("settings.keys.invalid_toast"));
+      else toast.error(msg("settings.keys.verify_failed_toast"));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("settings.keys.verify_failed_toast")));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  return (
+    <div className="flex min-h-7 items-center justify-between gap-3">
+      <span
+        className={cn(
+          "rounded-sm px-1.5 py-0.5 font-medium",
+          invalid
+            ? "bg-destructive/10 text-destructive"
+            : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
+        )}
+      >
+        {msg(invalid ? "settings.keys.invalid" : "settings.keys.unverified")}
+      </span>
+      <Button
+        variant="ghost"
+        size="xs"
+        className="-me-2"
+        onClick={() => void handleVerify()}
+        disabled={checking}
+        aria-busy={checking}
+        aria-describedby={nameId}
+      >
+        {checking ? (
+          <Spinner className="size-3.5" />
+        ) : (
+          <ArrowClockwise className="size-3.5 text-muted-foreground" aria-hidden />
+        )}
+        {msg("settings.keys.verify")}
+      </Button>
+    </div>
+  );
+}
+
+/** One saved key of a provider, shown as a card like the API token card. */
+function SavedKeyCard({
   saved,
-  canMoveUp,
-  canMoveDown,
-  onMove,
   onRemoved,
 }: {
-  provider: ByokProviderInfo;
   saved: ByokKey;
-  canMoveUp: boolean;
-  canMoveDown: boolean;
-  onMove: (key: ByokKey, step: -1 | 1) => Promise<void>;
-  /** Called after the key is removed, so focus can move off the removed item. */
+  /** Called after the key is removed, so focus can move off the removed card. */
   onRemoved: () => void;
 }) {
-  const { updateKey, verifyKey, removeKey, reordering } = useByokKeys();
+  const { updateKey, removeKey } = useByokKeys();
   const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
     (key) => key.id === saved.id,
   );
-  const { locale } = useLocale();
-  const [editing, setEditing] = React.useState(false);
-  const [verifying, setVerifying] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   // Names the key for each control, so a screen reader can tell two keys of
   // one provider apart.
   const nameId = React.useId();
-  const upRef = React.useRef<HTMLButtonElement>(null);
-  const downRef = React.useRef<HTMLButtonElement>(null);
-  // The arrow to focus again once the move commits. The list moves this item
-  // in the DOM in that commit, which can drop focus.
-  const refocus = React.useRef<-1 | 1 | null>(null);
-  React.useLayoutEffect(() => {
-    const step = refocus.current;
-    if (step === null) return;
-    refocus.current = null;
-    (step < 0 ? upRef : downRef).current?.focus();
-  }, [saved.sortOrder]);
-  // A move that did not change the order must not steal focus later.
-  React.useLayoutEffect(() => {
-    if (!busy) refocus.current = null;
-  }, [busy]);
-
-  const handleReplace = async (secret: string, apiBase: string | null) => {
-    try {
-      toastSaved(await updateKey(saved.id, { secret, apiBase }));
-      setEditing(false);
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.keys.save_failed_toast")));
-    }
-  };
 
   const handleToggle = async (enabled: boolean) => {
     if (busy) return;
@@ -474,39 +449,6 @@ function SavedKeyItem({
       toast.error(msg("settings.keys.update_failed_toast"));
     } finally {
       setBusy(false);
-    }
-  };
-
-  const moveLocked = busy || reordering;
-
-  const handleMove = async (step: -1 | 1) => {
-    if (moveLocked || !(step < 0 ? canMoveUp : canMoveDown)) return;
-    setBusy(true);
-    refocus.current = step;
-    try {
-      await onMove(saved, step);
-    } catch {
-      toast.error(msg("settings.keys.update_failed_toast"));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleVerify = async () => {
-    setVerifying(true);
-    try {
-      const status = await verifyKey(saved.id);
-      if (status === "verified") {
-        toast.success(msg("settings.keys.verified_toast"));
-      } else if (status === "invalid") {
-        toast.error(msg("settings.keys.invalid_toast"));
-      } else {
-        toast.info(msg("settings.keys.unverified_toast"));
-      }
-    } catch {
-      toast.error(msg("settings.keys.verify_failed_toast"));
-    } finally {
-      setVerifying(false);
     }
   };
 
@@ -523,133 +465,59 @@ function SavedKeyItem({
   return (
     <li
       data-key-id={saved.id}
-      className={cn("rounded-md bg-muted/30 px-2.5 py-2", saved.disabled && "opacity-70")}
+      className={cn(
+        "space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs transition-opacity",
+        saved.disabled && "opacity-70",
+      )}
     >
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span id={nameId} className="flex flex-wrap items-center gap-2">
-            {saved.label && (
-              <span className="text-xs font-medium text-foreground">{saved.label}</span>
-            )}
-            <code dir="ltr" className="font-mono text-xs text-muted-foreground">
-              ••••&nbsp;{saved.last4}
-            </code>
-            <KeyStatusPill status={saved.status} />
-            {saved.disabled && (
-              <StatusPill tone="pending">{msg("settings.keys.disabled")}</StatusPill>
-            )}
-          </span>
-          {saved.apiBase && (
-            <code
-              dir="ltr"
-              className="min-w-0 break-all font-mono text-[0.6875rem] text-muted-foreground/70"
-            >
-              {saved.apiBase}
-            </code>
-          )}
-          {!editing && (
-            <span className="text-[0.6875rem] text-muted-foreground/70">
-              {formatMsg("settings.keys.added", { date: formatResetDate(saved.addedAt, locale) })}
-            </span>
-          )}
-        </div>
-
-        {!editing && (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-            <Switch
-              checked={!saved.disabled}
-              // aria-disabled, not disabled: a disabled button drops keyboard focus.
-              aria-disabled={busy}
-              onCheckedChange={(on) => void handleToggle(on)}
-              aria-label={msg("settings.keys.enable_toggle")}
-              aria-describedby={nameId}
-              className="me-1 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            />
-            {/* aria-disabled, not disabled, and always shown: a focused arrow
-                keeps focus when the key reaches the end of the list. */}
-            <Button
-              ref={upRef}
-              variant="ghost"
-              size="icon-sm"
-              aria-disabled={moveLocked || !canMoveUp}
-              onClick={() => void handleMove(-1)}
-              className="text-muted-foreground hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-              aria-label={msg("settings.keys.move_up")}
-              aria-describedby={nameId}
-            >
-              <ArrowUp className="size-4" />
-            </Button>
-            <Button
-              ref={downRef}
-              variant="ghost"
-              size="icon-sm"
-              aria-disabled={moveLocked || !canMoveDown}
-              onClick={() => void handleMove(1)}
-              className="text-muted-foreground hover:text-foreground aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-              aria-label={msg("settings.keys.move_down")}
-              aria-describedby={nameId}
-            >
-              <ArrowDown className="size-4" />
-            </Button>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  disabled={verifying}
-                  onClick={handleVerify}
-                  className="text-muted-foreground hover:text-foreground"
-                  aria-label={msg("settings.keys.verify")}
-                  aria-describedby={nameId}
-                >
-                  {verifying ? <Spinner /> : <SealCheck className="size-4" />}
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {verifying ? msg("settings.keys.verifying") : msg("settings.keys.verify")}
-              </TooltipContent>
-            </Tooltip>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setEditing(true)}
-              className="text-muted-foreground hover:text-foreground"
-              autoTooltip={false}
-              aria-label={msg("settings.keys.replace")}
-              aria-describedby={nameId}
-            >
-              <PencilSimple className="size-4" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={handleRemove}
-              className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-              autoTooltip={false}
-              aria-label={msg("settings.keys.remove")}
-              aria-describedby={nameId}
-            >
-              <Trash className="size-4" />
-            </Button>
-          </div>
-        )}
-      </div>
-
-      {!editing && keyRouting && (
-        <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} providerSlug={provider.slug} />
+      <KeyDetail label={msg("settings.keys.field.key")}>
+        <code id={nameId} dir="ltr" className="truncate font-mono text-foreground">
+          {saved.label ? `${saved.label} · ` : ""}••••{saved.last4}
+        </code>
+        <Button
+          variant="plain"
+          size="icon-sm"
+          onClick={handleRemove}
+          className="size-[44px] text-destructive hover:text-destructive sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          aria-label={msg("settings.keys.remove")}
+          aria-describedby={nameId}
+        >
+          <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+        </Button>
+      </KeyDetail>
+      {saved.status !== "verified" && <KeyStatusRow saved={saved} nameId={nameId} />}
+      {saved.apiBase && (
+        <KeyDetail label={msg("settings.keys.field.endpoint")}>
+          <code dir="ltr" className="truncate font-mono text-foreground" title={saved.apiBase}>
+            {saved.apiBase}
+          </code>
+        </KeyDetail>
       )}
-
-      {editing && (
-        <KeyForm
-          placeholder={provider.placeholder}
-          initialBaseUrl={saved.apiBase ?? ""}
-          onSubmit={handleReplace}
-          onCancel={() => setEditing(false)}
+      <KeyDetail label={msg("settings.keys.field.added")}>
+        <span dir="ltr">{new Date(saved.addedAt).toLocaleString(getActiveIntlLocale())}</span>
+      </KeyDetail>
+      {keyRouting && (
+        <KeyDetail label={msg("settings.keys.routing")}>
+          <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
+        </KeyDetail>
+      )}
+      <KeyDetail label={msg("settings.keys.enable_toggle")}>
+        <Switch
+          checked={!saved.disabled}
+          // aria-disabled, not disabled: a disabled button drops keyboard focus.
+          aria-disabled={busy}
+          onCheckedChange={(on) => void handleToggle(on)}
+          aria-label={msg("settings.keys.enable_toggle")}
+          aria-describedby={nameId}
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         />
-      )}
+      </KeyDetail>
     </li>
   );
 }
+
+const ROW_ICON_BUTTON =
+  "size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
 
 function ProviderKeyRow({
   provider,
@@ -659,7 +527,7 @@ function ProviderKeyRow({
   /** True while a "Continue with OpenRouter" sign-in finishes for this row. */
   finishingOAuth?: boolean;
 }) {
-  const { keys, keysFor, addKey, reorderKeys, openrouterOAuthAvailable } = useByokKeys();
+  const { keysFor, addKey, openrouterOAuthAvailable } = useByokKeys();
   const saved = keysFor(provider.slug);
   const hasKeys = saved.length > 0;
 
@@ -682,67 +550,68 @@ function ProviderKeyRow({
   };
 
   const handleAdd = async (secret: string, apiBase: string | null) => {
-    try {
-      toastSaved(await addKey(provider.slug, secret, { apiBase }));
+    // On failure the dialog stays open, so the user can fix the key.
+    if (await checkKeyWithToast(() => addKey(provider.slug, secret, { apiBase }))) {
       setAdding(false);
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("settings.keys.save_failed_toast")));
     }
-  };
-
-  const handleMove = async (key: ByokKey, step: -1 | 1) => {
-    const ids = swapWithNeighbour(keys, key.id, step);
-    if (ids) await reorderKeys(ids);
   };
 
   const addLabel = msg(hasKeys ? "settings.keys.add_another" : "settings.keys.add");
 
   return (
-    <div className="rounded-lg border border-border/50 px-3 py-2.5">
-      <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <ProviderLogo slug={provider.slug} size={24} />
+    <div className="border-b border-border/40 py-3 last:border-b-0">
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <ProviderLogo slug={provider.slug} size={20} />
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm font-medium text-foreground">{provider.label}</span>
             {saved.length > 1 && (
-              <span className="text-[0.6875rem] text-muted-foreground/70">
+              <span className="text-xs text-muted-foreground/80">
                 {msg("settings.keys.order_hint")}
               </span>
             )}
           </div>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-          {offerOAuth && !hasKeys && !adding && (
+        <div className="flex shrink-0 items-center gap-1">
+          {offerOAuth && !hasKeys && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  variant="outline"
+                  variant="plain"
                   size="icon-sm"
                   onClick={handleOAuth}
                   disabled={oauthBusy}
                   aria-busy={oauthBusy}
-                  className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+                  className={ROW_ICON_BUTTON}
                   aria-label={msg("settings.keys.openrouter_oauth")}
                 >
-                  {oauthBusy ? <Spinner className="size-3.5" /> : <SignIn className="size-3.5" />}
+                  {oauthBusy ? (
+                    <Spinner className="size-3.5" />
+                  ) : (
+                    <SignIn className="size-3.5 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" />
+                  )}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.keys.openrouter_oauth")}</TooltipContent>
             </Tooltip>
           )}
-          {!adding && !finishingOAuth && (
+          {!finishingOAuth && (
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
                   ref={addRef}
-                  variant="ghost"
+                  variant="plain"
                   size="icon-sm"
                   onClick={() => setAdding(true)}
-                  className="text-muted-foreground hover:text-foreground"
+                  className={ROW_ICON_BUTTON}
                   aria-label={addLabel}
                 >
-                  {hasKeys ? <Plus className="size-4" /> : <Key className="size-4" />}
+                  {hasKeys ? (
+                    <Plus className="size-3.5 group-hover/btn:rotate-90" />
+                  ) : (
+                    <Key className="size-3.5 group-hover/btn:-rotate-45" />
+                  )}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{addLabel}</TooltipContent>
@@ -752,28 +621,19 @@ function ProviderKeyRow({
       </div>
 
       {hasKeys && (
-        <ul className="mt-2 flex flex-col gap-1.5">
-          {saved.map((key, i) => (
-            <SavedKeyItem
-              key={key.id}
-              provider={provider}
-              saved={key}
-              canMoveUp={i > 0}
-              canMoveDown={i < saved.length - 1}
-              onMove={handleMove}
-              onRemoved={() => addRef.current?.focus()}
-            />
+        <ul className="mt-2.5 flex flex-col gap-2 ps-8">
+          {saved.map((key) => (
+            <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}
         </ul>
       )}
 
-      {adding && (
-        <KeyForm
-          placeholder={provider.placeholder}
-          onSubmit={handleAdd}
-          onCancel={() => setAdding(false)}
-        />
-      )}
+      <AddKeyDialog
+        provider={provider}
+        open={adding}
+        onOpenChange={setAdding}
+        onSubmit={handleAdd}
+      />
     </div>
   );
 }
@@ -782,7 +642,7 @@ function ProviderKeyRow({
  * BYOK provider-key manager — lives in the Settings "Providers" tab.
  *
  * Each major provider gets a row with all its saved keys, in key order. A key
- * can be added, verified, replaced, turned off, moved, or removed; runs use the
+ * can be added, turned off, or removed (to change a key, remove it and add a new one); runs use the
  * provider's first key that is on. The secret is entered once and never shown again (only its masked tail),
  * and the privacy line states the encrypt-at-rest guarantee up front. This is
  * the in-app home referenced by the model picker's BYOK mode.
@@ -794,14 +654,11 @@ export function ByokKeysSection() {
   return (
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
-        <p className="text-xs text-muted-foreground">
-          {/* The local backend runs models only on a saved OpenRouter key and bills no Skynet balance for them. */}
-          {msg(isLocalMode() ? "settings.keys.description_local" : "settings.keys.description")}
-        </p>
+        {!isLocalMode() && (
+          <p className="text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
+        )}
 
-        <AccountByokOnlySwitch />
-
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col">
           {BYOK_PROVIDERS.map((p) => (
             <ProviderKeyRow
               key={p.slug}

@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
+  appScheme,
   appUrlFromArgv,
   appWindowUrl,
   CONNECTORS_CALLBACK,
@@ -7,7 +8,8 @@ import {
   LINK_CALLBACK,
   parseConnectorsCallback,
   parseLinkCallback,
-  appDocsUrl,
+  hostedDocsUrl,
+  useAppScheme,
 } from "../src/main/app-url";
 
 describe("parseLinkCallback", () => {
@@ -145,6 +147,45 @@ describe("appUrlFromArgv", () => {
   });
 });
 
+describe("the staging app's URL scheme", () => {
+  afterEach(() => useAppScheme(null));
+
+  it("picks skynet-staging only for a staging stamp", () => {
+    expect(appScheme()).toBe("skynet");
+    useAppScheme(" Staging\n");
+    expect(appScheme()).toBe("skynet-staging");
+    useAppScheme("production");
+    expect(appScheme()).toBe("skynet");
+    useAppScheme("staging");
+    useAppScheme(null);
+    expect(appScheme()).toBe("skynet");
+  });
+
+  it("handles only skynet-staging:// in the staging app", () => {
+    useAppScheme("staging");
+    expect(parseLinkCallback("skynet-staging://link/callback?code=c&state=s")).toEqual({ kind: "code", code: "c", state: "s" });
+    expect(parseConnectorsCallback("skynet-staging://connectors/callback?status=failed&error=mcp_connection.declined")).toEqual({
+      kind: "connectors-callback",
+      status: "failed",
+      connection: null,
+      error: "mcp_connection.declined",
+      handle: null,
+    });
+    expect(appUrlFromArgv(["Skynet Staging", "skynet-staging://link/callback?code=c"])).toBe("skynet-staging://link/callback?code=c");
+    expect(parseLinkCallback(`${LINK_CALLBACK}?code=c&state=s`)).toBeNull();
+    expect(parseConnectorsCallback(`${CONNECTORS_CALLBACK}?status=failed`)).toBeNull();
+    expect(appUrlFromArgv(["Skynet Staging", "skynet://link/callback?code=c"])).toBeNull();
+  });
+
+  it("ignores skynet-staging:// and other schemes in the release app", () => {
+    for (const scheme of ["skynet-staging", "skynet-dev", "evil"]) {
+      expect(parseLinkCallback(`${scheme}://link/callback?code=c&state=s`), scheme).toBeNull();
+      expect(parseConnectorsCallback(`${scheme}://connectors/callback?status=failed`), scheme).toBeNull();
+      expect(appUrlFromArgv(["Skynet", `${scheme}://link/callback?code=c`]), scheme).toBeNull();
+    }
+  });
+});
+
 describe("appWindowUrl", () => {
   const app = "http://127.0.0.1:48120";
 
@@ -175,21 +216,40 @@ describe("hostedAppOrigin", () => {
   });
 });
 
-describe("appDocsUrl", () => {
+describe("hostedDocsUrl", () => {
   const app = "http://127.0.0.1:48120";
+  const hosted = "https://staging.skynetml.com";
 
-  it("keeps the app's docs pages in the app window", () => {
-    expect(appDocsUrl("http://127.0.0.1:48120/docs", app)).toBe("http://127.0.0.1:48120/docs");
-    expect(appDocsUrl("http://127.0.0.1:48120/docs/he/mcp?x=1#setup", app)).toBe("http://127.0.0.1:48120/docs/he/mcp?x=1#setup");
-    expect(appDocsUrl("http://localhost:48120/docs/quickstart", app)).toBe("http://127.0.0.1:48120/docs/quickstart");
-    expect(appDocsUrl("http://127.0.0.1:48120/docs.md", app)).toBe("http://127.0.0.1:48120/docs.md");
+  it("sends the app's docs pages to the hosted docs", () => {
+    expect(hostedDocsUrl("http://127.0.0.1:48120/docs", app, hosted)).toBe(
+      "https://staging.skynetml.com/docs",
+    );
+    expect(
+      hostedDocsUrl(
+        "http://127.0.0.1:48120/docs/he/mcp?x=1#setup",
+        app,
+        hosted,
+      ),
+    ).toBe("https://staging.skynetml.com/docs/he/mcp?x=1#setup");
+    expect(
+      hostedDocsUrl("http://localhost:48120/docs/quickstart", app, hosted),
+    ).toBe("https://staging.skynetml.com/docs/quickstart");
+    expect(hostedDocsUrl("http://127.0.0.1:48120/docs.md", app, hosted)).toBe(
+      "https://staging.skynetml.com/docs.md",
+    );
   });
 
   it("leaves other app pages and other origins alone", () => {
-    expect(appDocsUrl("http://127.0.0.1:48120/", app)).toBeNull();
-    expect(appDocsUrl("http://127.0.0.1:48120/docs-search?q=a", app)).toBeNull();
-    expect(appDocsUrl("http://127.0.0.1:48120/runs/docs", app)).toBeNull();
-    expect(appDocsUrl("http://127.0.0.1:48100/docs", app)).toBeNull();
-    expect(appDocsUrl("https://skynetml.com/docs", app)).toBeNull();
+    expect(hostedDocsUrl("http://127.0.0.1:48120/", app, hosted)).toBeNull();
+    expect(
+      hostedDocsUrl("http://127.0.0.1:48120/docs-search?q=a", app, hosted),
+    ).toBeNull();
+    expect(
+      hostedDocsUrl("http://127.0.0.1:48120/runs/docs", app, hosted),
+    ).toBeNull();
+    expect(
+      hostedDocsUrl("http://127.0.0.1:48100/docs", app, hosted),
+    ).toBeNull();
+    expect(hostedDocsUrl("https://skynetml.com/docs", app, hosted)).toBeNull();
   });
 });

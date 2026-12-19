@@ -18,10 +18,10 @@ Puedes editar los dos campos. El asistente de IA no sobrescribe tus ediciones.
 
 Skynet es Optimize Anything: cada ejecución optimiza un repositorio. Selecciona una de dos opciones:
 
-- **Usar un repositorio**: optimiza código de un repositorio de GitHub, GitLab o Bitbucket que conectaste.
-- **Crear un repositorio nuevo**: Skynet crea un repositorio nuevo en tu cuenta de GitHub, GitLab o Bitbucket. El asistente de IA escribe una primera solución a partir de tu tarea y tus datos. Esa solución es la versión inicial.
+- **Usar un repositorio**: optimiza código de un repositorio de GitHub o GitLab que conectaste.
+- **Crear un repositorio nuevo**: Skynet crea un repositorio nuevo en tu cuenta de GitHub o GitLab. El asistente de IA escribe una primera solución a partir de tu tarea y tus datos. Esa solución es la versión inicial.
 
-Conecta GitHub, GitLab o Bitbucket en **Ajustes → Conectores** antes de empezar.
+Conecta GitHub o GitLab en **Ajustes → Conectores** antes de empezar.
 
 ### Usar un repositorio
 
@@ -39,7 +39,7 @@ Rellena estos campos:
 - **Nombre**: el nombre del repositorio nuevo. Tu cuenta en el host no debe tener ya un repositorio con este nombre.
 - **Privado** o **Público**: quién puede ver el repositorio en el host.
 
-En GitHub, Skynet sube cada candidato a su propia rama. La rama `skynet/best` apunta a la mejor versión. En GitLab y Bitbucket, Skynet abre un merge request en borrador (Bitbucket: pull request) con la mejor versión cuando supera a la versión inicial.
+En GitHub, Skynet sube cada candidato a su propia rama. La rama `skynet/best` apunta a la mejor versión. En GitLab, Skynet abre un merge request en borrador con la mejor versión cuando supera a la versión inicial.
 
 ## Paso 2: Entradas
 

@@ -5,7 +5,13 @@ import { AnimatePresence, motion, useReducedMotion, type Transition } from "moti
 import { usePathname, useRouter } from "next/navigation";
 import { Dialog as DialogPrimitive } from "radix-ui";
 
-import { SubscriptionsSetup } from "@/features/local-usage";
+import {
+  CHAT_MODES,
+  CHAT_MODE_DESCRIPTION,
+  CHAT_MODE_HUE,
+  CHAT_MODE_LABEL,
+} from "@/shared/lib/chat-mode";
+import { ProviderSetupList } from "@/features/local-runtime";
 import { useSettingsModal, useUserPrefs } from "@/features/settings";
 import {
   getSetupBilling,
@@ -13,6 +19,7 @@ import {
   updateSetupBilling,
   type InterviewOption,
 } from "@/shared/lib/api";
+import { newRunHref } from "@/shared/lib/generalist-flag";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { APP_NAME } from "@/shared/lib/brand";
 import { isLocalMode } from "@/shared/lib/runtime-env";
@@ -33,6 +40,8 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { SubmitSplashOverlay, SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 import type { ModelDataPolicy } from "@/shared/types/api";
 
+import { CliConnectPrompt } from "./CliConnectPrompt";
+import { readCliConnectAnswer, writeCliConnectAnswer } from "../lib/cli-connect";
 import {
   buildExperiencePatch,
   clearIntakeDraft,
@@ -47,7 +56,6 @@ import {
   type IntakeAnswers,
   type IntakeDraft,
   type IntakeLlmPhase,
-  type IntakeTrustMode,
 } from "../lib/intake";
 import {
   SETUP_SETTING_EVENT,
@@ -88,28 +96,6 @@ const PRIVACY_OPTIONS: ReadonlyArray<{
     value: "zdr",
     label: "settings.model_privacy.zdr.label",
     description: "settings.model_privacy.zdr.description",
-  },
-];
-
-const TRUST_OPTIONS: ReadonlyArray<{
-  value: IntakeTrustMode;
-  label: MessageKey;
-  description: MessageKey;
-}> = [
-  {
-    value: "ask",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.1",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.4",
-  },
-  {
-    value: "auto_safe",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.2",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.5",
-  },
-  {
-    value: "yolo",
-    label: "auto.features.agent.panel.hooks.use.trust.mode.literal.3",
-    description: "auto.features.agent.panel.hooks.use.trust.mode.literal.6",
   },
 ];
 
@@ -196,10 +182,24 @@ export function IntakeHost() {
   const open = !!experience?.intakeOpen;
   const pathname = usePathname();
   return (
-    <AnimatePresence>
-      {experience && open && setupCoversPath(pathname) && <IntakeSurface key="intake" />}
-    </AnimatePresence>
+    <>
+      <AnimatePresence>
+        {experience && open && setupCoversPath(pathname) && <IntakeSurface key="intake" />}
+      </AnimatePresence>
+      <CliConnectPrompt />
+    </>
   );
+}
+
+/**
+ * The tour's subscriptions stop frames the real Usage panel, where the user signs in. Seeing it
+ * answers the first-start question, so that question never comes again after the tour.
+ */
+function SubscriptionsStop() {
+  React.useEffect(() => {
+    if (readCliConnectAnswer() === null) writeCliConnectAnswer("remote");
+  }, []);
+  return null;
 }
 
 function IntakeSurface() {
@@ -207,6 +207,8 @@ function IntakeSurface() {
   const { setPref } = useUserPrefs();
   const { locale, setLocale } = useLocale();
   const { theme, setTheme } = useColorTheme();
+  // The theme card fills only after a click here, so no card opens looking focused.
+  const [themePicked, setThemePicked] = React.useState(false);
   const reduceMotion = useReducedMotion() ?? false;
   const router = useRouter();
 
@@ -257,7 +259,7 @@ function IntakeSurface() {
   const [curtainUp, setCurtainUp] = React.useState(initial.stage === "tour");
   /*
    * A tapped language is only marked: recording it as answered would skip
-   * the language screen on a reload. Continue or a hold switches to it.
+   * the language screen on a reload. Continue switches to it.
    */
   const [tappedLanguage, setTappedLanguage] = React.useState<Locale | null>(null);
   const { openGuided, setOpen: setSettingsOpen } = useSettingsModal();
@@ -352,7 +354,7 @@ function IntakeSurface() {
     // waits for the slide out.
     await experience.save({ ...buildExperiencePatch(final), intake_completed: undefined });
     clearIntakeDraft();
-    router.push("/submit");
+    router.push(newRunHref());
     setFinale("out");
   };
 
@@ -427,17 +429,14 @@ function IntakeSurface() {
         return (
           <Choices
             options={options}
-            selected={current >= 0 ? options[current]!.label : []}
+            selected={themePicked && current >= 0 ? options[current]!.label : []}
             ariaLabel={msg("experience.setup.theme.title")}
             className="sm:[&>div]:grid-cols-3"
             onSelect={(_, index) => {
               const next = THEME_OPTIONS[index];
-              if (next) setTheme(next.value);
-            }}
-            onConfirm={(_, index) => {
-              const next = THEME_OPTIONS[index];
-              if (next) setTheme(next.value);
-              goNext();
+              if (!next) return;
+              setThemePicked(true);
+              setTheme(next.value);
             }}
           />
         );
@@ -462,10 +461,6 @@ function IntakeSurface() {
               }
               ariaLabel={msg("experience.intake.billing.title")}
               onSelect={(_, index) => chooseBilling(index)}
-              onConfirm={(_, index) => {
-                chooseBilling(index);
-                goNext();
-              }}
             />
             {/* Changes only the draft, not the billing answer. */}
             <label className="mt-3 flex items-start gap-3 text-sm">
@@ -509,37 +504,34 @@ function IntakeSurface() {
             selected={draft.answered.includes("privacy") && current ? msg(current.label) : []}
             ariaLabel={msg("experience.intake.privacy.title")}
             onSelect={(_, index) => choosePrivacy(index)}
-            onConfirm={(_, index) => {
-              choosePrivacy(index);
-              goNext();
-            }}
           />
         );
       }
       case "trust": {
-        const options: InterviewOption[] = TRUST_OPTIONS.map((o) => ({
-          label: msg(o.label),
-          description: msg(o.description),
+        // The composer's permission modes, with its names and colors.
+        const options = CHAT_MODES.map((m) => ({
+          label: CHAT_MODE_LABEL[m](),
+          description: CHAT_MODE_DESCRIPTION[m](),
+          hue: CHAT_MODE_HUE[m],
         }));
-        const current = TRUST_OPTIONS.find((o) => o.value === answers.trust);
         const chooseTrust = (index: number) =>
-          answer("trust", { trust: TRUST_OPTIONS[index]?.value ?? null });
+          answer("trust", { trust: CHAT_MODES[index] ?? null });
         return (
           <Choices
             options={options}
-            selected={draft.answered.includes("trust") && current ? msg(current.label) : []}
+            selected={
+              draft.answered.includes("trust") && answers.trust
+                ? CHAT_MODE_LABEL[answers.trust]()
+                : []
+            }
             ariaLabel={msg("experience.intake.trust.title")}
             onSelect={(_, index) => chooseTrust(index)}
-            onConfirm={(_, index) => {
-              chooseTrust(index);
-              goNext();
-            }}
           />
         );
       }
       default:
-        // Skip here moves to the next stop and stores no choice; the X still leaves the whole setup.
-        return stop.id === "subscriptions" ? <SubscriptionsSetup variant="tour" onSkip={goNext} /> : null;
+        if (stop.id === "agents") return <ProviderSetupList />;
+        return stop.id === "subscriptions" ? <SubscriptionsStop /> : null;
     }
   };
 
@@ -720,9 +712,8 @@ function IntakeSurface() {
                               // Seventeen languages fit as a three-column grid (two on a
                               // phone, where each card shows only the language's own name).
                               className="[&>div]:grid-cols-2 sm:[&>div]:grid-cols-3 sm:[&_button]:py-2.5 max-sm:[&_[dir=auto]+[dir=auto]]:hidden [@media(min-height:860px)]:sm:[&_button]:py-3 [@media(max-height:700px)]:[&_button]:py-1.5"
-                              // A tap marks the language; a hold (or Continue) switches to it.
+                              // A click marks the language; Continue or the right arrow switches to it.
                               onSelect={(_, index) => setTappedLanguage(choices[index] ?? null)}
-                              onConfirm={(_, index) => chooseLanguage(choices[index] ?? locale)}
                             />
                           </section>
                           <div className="flex shrink-0 items-center gap-2">
@@ -733,7 +724,6 @@ function IntakeSurface() {
                                 TOUCH_TAP_SQUARE,
                                 "-ms-3 text-muted-foreground hover:text-foreground",
                               )}
-                              autoTooltip={false}
                               aria-label={en("experience.intake.skip")}
                               onClick={skip}
                             >
@@ -742,7 +732,6 @@ function IntakeSurface() {
                             <Button
                               size="icon-lg"
                               className={cn(TOUCH_TAP_SQUARE, "ms-auto")}
-                              autoTooltip={false}
                               aria-label={en("experience.intake.next")}
                               onClick={() => chooseLanguage(picked ?? locale)}
                             >

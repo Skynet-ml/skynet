@@ -35,12 +35,14 @@ from pydantic import BaseModel, Field, StringConstraints
 from ...billing.mcp_broker import DEFAULT_TIMEOUT_SECONDS, McpEndpointAuthError, McpToolsBroker
 from ...billing.mcp_oauth_client import (
     CLIENT_MAC,
+    CLIENT_MAC_STAGING,
     CLIENT_WEB,
     DEFAULT_MODE_KEY,
     KIND_DATASET,
     KIND_REMOTE,
     STATUS_CONNECTED,
     STATUS_FAILED,
+    STATUS_NEEDS_AUTH,
     STATUS_PENDING,
     ConnectionView,
     McpOAuthError,
@@ -54,6 +56,7 @@ from ...billing.mcp_oauth_client import (
     list_connections,
     mark_needs_auth,
     pending_connection_id,
+    preset_ready,
     redeem_handle,
     retry_without_scope,
     set_enabled,
@@ -85,14 +88,19 @@ from ..desktop_auth import resolve_desktop_session_principal
 from ..errors import DomainError
 from ..token_hashing import DESKTOP_TOKEN_PREFIX
 
-_MAC_CALLBACK_URL = "skynet://connectors/callback"
+# Each Mac app has its own URL scheme, so the result goes to the app that started
+# the sign-in when the release and the staging app are both installed (SKY-1303).
+_MAC_CALLBACK_URLS = {
+    CLIENT_MAC: "skynet://connectors/callback",
+    CLIENT_MAC_STAGING: "skynet-staging://connectors/callback",
+}
 _AUTHORIZED = "authorized"
 # These failures mean the user must sign in again before the server answers.
 _NEEDS_AUTH_CODES = frozenset(
     {"mcp_connection.not_connected", "mcp_connection.reauth_required", "mcp_connection.vault_key_changed"}
 )
 
-ClientApp = Literal["web", "mac"]
+ClientApp = Literal["web", "mac", "mac-staging"]
 ToolApproval = Literal["auto", "prompt", "approve"]
 ToolName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 # A service account key or a private key in PEM is a few kilobytes.
@@ -230,12 +238,15 @@ def _response(view: ConnectionView) -> McpConnectionResponse:
     Returns:
         The response item.
     """
+    # A dataset row of a provider that is no longer a dataset provider serves
+    # no tools; its stored status stays, and its preset connects it again (SKY-1321).
+    retired = view.kind == KIND_DATASET and dataset_provider(view.kind, view.preset) is None
     return McpConnectionResponse(
         id=view.id,
         name=view.name,
         title=view.title,
         server_url=view.server_url,
-        status=view.status,
+        status=STATUS_NEEDS_AUTH if retired else view.status,
         enabled=view.enabled,
         last_error=view.last_error,
         tool_approvals=view.tool_approvals,
@@ -287,6 +298,19 @@ def _owned(user: AuthenticatedUser, connection_id: str) -> ConnectionView:
     return view
 
 
+def _refuse_mac_remote() -> None:
+    """Stop a remote MCP sign-in on the Mac, so no remote server token is kept there.
+
+    The Mac app adds and signs in remote servers on the linked hosted account,
+    through the hosted proxy, so the Mac and the web show the same servers.
+
+    Raises:
+        DomainError: 409 ``mcp_connection.mac_uses_hosted`` in ``local_mode``.
+    """
+    if settings.local_mode:
+        raise DomainError("mcp_connection.mac_uses_hosted", status=409)
+
+
 def _start(
     user: AuthenticatedUser,
     request: Request,
@@ -306,7 +330,7 @@ def _start(
         url: MCP server URL.
         preset: Preset name, or ``None`` for a URL the user typed.
         title: Name the clients show, or ``None`` for the default.
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
 
     Returns:
         The connection and the authorization URL, or no URL when the server needs no sign-in.
@@ -403,7 +427,7 @@ def _start_dataset(user: AuthenticatedUser, request: Request, provider: str, cli
         user: The caller.
         request: Incoming request, for the provider callback URL.
         provider: Dataset provider slug.
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
 
     Returns:
         The pending connection and the provider's authorization URL.
@@ -496,15 +520,16 @@ def _callback_redirect(client: str, status: str, **params: str) -> RedirectRespo
     token or the server's own error text.
 
     Args:
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
         status: ``authorized`` or ``failed``.
         **params: ``connection`` and ``handle``, or ``error`` with an i18n key and an optional ``connection``.
 
     Returns:
         A 303 redirect to the web app's connectors settings or to the Mac app.
     """
-    if client == CLIENT_MAC:
-        return RedirectResponse(f"{_MAC_CALLBACK_URL}?{urlencode({'status': status, **params})}", status_code=303)
+    mac_callback = _MAC_CALLBACK_URLS.get(client)
+    if mac_callback:
+        return RedirectResponse(f"{mac_callback}?{urlencode({'status': status, **params})}", status_code=303)
     # The handle goes in the fragment, which the browser sends to no server and no log.
     handle = params.pop("handle", None)
     query = urlencode({"settings": "connectors", "mcp": status, **params})
@@ -521,7 +546,7 @@ def end_sign_in(
     registered callback both end here.
 
     Args:
-        client: ``web`` or ``mac``.
+        client: ``web``, ``mac`` or ``mac-staging``.
         code: Authorization code.
         state: The state from the start step.
         iss: The RFC 9207 issuer of the code, when the server sends one.
@@ -609,6 +634,7 @@ def create_mcp_connections_router() -> APIRouter:
             presets=[
                 McpDirectoryEntryResponse(name=p.name, title=p.title, url=p.url, connected=p.name in connected)
                 for p in PRESETS.values()
+                if preset_ready(p)
             ]
         )
 
@@ -632,10 +658,13 @@ def create_mcp_connections_router() -> APIRouter:
             connection and no URL when the server needs no sign-in.
 
         Raises:
-            DomainError: 422 for an unknown preset, a bad name or URL, or a URL
+            DomainError: 422 for an unknown preset, a preset whose required
+                OAuth client is not configured, a bad name or URL, or a URL
                 that resolves to a private or loopback address; 409 when the
-                server needs a pre-registered client, or ``connectors.mac_uses_git``
-                for a repository host's dataset link on the Mac; 502 when discovery fails.
+                server needs a pre-registered client, ``connectors.mac_uses_git``
+                for a repository host's dataset link on the Mac, or
+                ``mcp_connection.mac_uses_hosted`` for a remote server on the Mac;
+                502 when discovery fails.
         """
         if body.kind == KIND_DATASET:
             if body.preset not in DATASET_PROVIDERS:
@@ -646,6 +675,7 @@ def create_mcp_connections_router() -> APIRouter:
                 view = _link_dataset_credentials(user.username, body.preset, body.credentials)
                 return McpConnectionStartResponse(connection=_response(view), authorize_url=None)
             return _start_dataset(user, request, body.preset, body.client)
+        _refuse_mac_remote()
         if body.preset is not None:
             preset = PRESETS.get(body.preset)
             if preset is None:
@@ -680,11 +710,13 @@ def create_mcp_connections_router() -> APIRouter:
         Raises:
             DomainError: 404 for an unknown connection; 409 for a dataset
                 connection, whose credential the user links again in
-                Connectors; the sign-in failures of the add route.
+                Connectors, or for any connection on the Mac, which signs in
+                remote servers on the hosted account; the sign-in failures of the add route.
         """
         view = _owned(user, connection_id)
         if view.kind == KIND_DATASET:
             raise DomainError("connectors.reconnect_required", status=409, provider=label(view.preset or view.name))
+        _refuse_mac_remote()
         return _start(
             user,
             request,
@@ -891,8 +923,9 @@ def create_mcp_connections_router() -> APIRouter:
         provider = dataset_provider(view.kind, view.preset)
         engine = connections_engine()
         if view.kind == KIND_DATASET:
-            if provider is not None and provider not in REPOSITORY_HOSTS:
-                ConnectorVault(engine).remove(user.username, provider)
+            # Read the preset, not the provider: an old row of a removed provider (SKY-1321) also drops its stale credential.
+            if view.preset is not None and view.preset not in REPOSITORY_HOSTS:
+                ConnectorVault(engine).remove(user.username, view.preset)
         elif provider is not None:
             if is_linked(engine, user.username, provider):
                 # Read each mode through the row default: a saved mode equal to it has no key of its own.

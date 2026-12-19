@@ -32,6 +32,10 @@ On the Mac, a provider that only hosted holds a credential for keeps its tools
 through the hosted proxy. Its import reads one page there and refuses a
 longer item: each page reads the item again, in an order that a database
 source does not fix, so pages could repeat or lose rows.
+
+When the turn has a connector tool other than a sign-in tool, it also gets ``save_as_dataset``
+(SKY-1321). It saves rows that the chat took from any MCP tool result in the
+user's library, through the same gate as an import.
 """
 
 from __future__ import annotations
@@ -97,10 +101,12 @@ from ...local import hosted_link
 from .connector_tools import (
     DATASET_IMPORT_TOOLS,
     IMPORT_SUFFIX,
+    SAVE_TOOL,
     import_error,
     import_item,
     linked_providers,
     save_import,
+    save_rows,
 )
 from .github_mcp import result_text, tool_from_mcp
 
@@ -165,8 +171,8 @@ class ConnectorToolset:
         # at once instead of asking for a call that must fail.
         if tool_name in self.refused:
             return False
-        # An import saves a dataset, so it also asks in Ask mode, as a safe mutation does (SKY-1151).
-        if tool_name in DATASET_IMPORT_TOOLS and trust_mode == "ask":
+        # An import saves a dataset, so it also asks in Supervised mode, as a safe mutation does (SKY-1151).
+        if tool_name in DATASET_IMPORT_TOOLS and trust_mode == "supervised":
             return True
         # The gate runs on the event loop, so it reads only the turn's listing, never the database.
         return self.approvals.get(tool_name, _AUTO) != _AUTO
@@ -739,6 +745,47 @@ def _import_tool(
     )
 
 
+def _save_tool(engine: Any, username: str) -> dspy.Tool:
+    """Build ``save_as_dataset``, which saves rows from any MCP tool result as a library dataset.
+
+    Args:
+        engine: The database engine that holds the dataset library.
+        username: The account.
+
+    Returns:
+        The save tool.
+    """
+
+    async def save_as_dataset(rows: list[dict[str, Any]], name: str = "") -> dict[str, Any]:
+        """Save rows as a dataset in the user's library and open it in the Data tab.
+
+        Args:
+            rows: The rows, one JSON object for each row.
+            name: Optional dataset name.
+
+        Returns:
+            The queued result with the Data tab request, or a typed error.
+        """
+        return await _in_pool(username, save_rows, engine, username, name or "", rows)
+
+    return dspy.Tool(
+        save_as_dataset,
+        name=SAVE_TOOL,
+        desc=(
+            "Save rows from the result of any connector (MCP) tool as a dataset in the user's library. Use it "
+            "when the user asks to keep, save or import data that a connector tool returned. Send the rows as a "
+            "list of flat JSON objects, one for each record, with the same keys. The chat then opens the dataset "
+            'in the Data tab as a preview. It returns {status: "queued", tab, dataset_id, name, provider, '
+            'row_count, deduplicated, untrusted}, or {status: "error", code, provider, message, reconnect}. '
+            f"{UNTRUSTED_NOTE}"
+        ),
+        arg_desc={
+            "rows": "The rows to save: a list of JSON objects, one for each record.",
+            "name": "Optional dataset name.",
+        },
+    )
+
+
 def _proxy_run(
     engine: Any,
     broker: McpToolsBroker,
@@ -1212,4 +1259,7 @@ async def account_connector_tools(engine: Any, username: str) -> ConnectorToolse
                 approvals[name] = part.approvals[name]
             if name in part.refused:
                 refused.add(name)
+    # A turn with only sign-in tools has no tool result to save.
+    if any(not str(tool.name).endswith(f"__{AUTHENTICATE}") for tool in tools):
+        tools.append(_save_tool(engine, username))
     return ConnectorToolset(tools, approvals, frozenset(refused))

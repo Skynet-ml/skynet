@@ -1,0 +1,888 @@
+"""Tests for the ``opencode serve`` chat provider, against a fake server that speaks OpenCode's HTTP and SSE format."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import stat
+import sys
+import textwrap
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from core.local.chat_providers import opencode
+from core.local.chat_providers.base import (
+    PROVIDER_CAPABILITIES,
+    ApprovalDecision,
+    ApprovalRequested,
+    Attachment,
+    ChatMode,
+    ContextCompacted,
+    FileChange,
+    InputOption,
+    InputQuestion,
+    McpEndpoint,
+    PlanStep,
+    PlanUpdated,
+    ProviderModel,
+    ReasoningDelta,
+    SessionConfig,
+    TextDelta,
+    ToolFinished,
+    ToolOutputDelta,
+    ToolStarted,
+    TurnCompleted,
+    TurnOptions,
+    UsageUpdated,
+    UserInputRequested,
+)
+
+# The fake replays the event shapes of a live opencode 1.18.31 server and its /doc
+# OpenAPI: `data: {"id","type","properties"}` SSE lines, basic auth "opencode:<password>".
+_FAKE = textwrap.dedent(
+    """
+    import base64, json, os, queue, re, sys, threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlparse
+
+    port = int(next(a for a in sys.argv if a.startswith("--port=")).split("=")[1])
+    log_path = os.environ.get("FAKE_OC_LOG")
+    scenario = os.environ.get("FAKE_OC_SCENARIO", "text")
+    auth = "Basic " + base64.b64encode(("opencode:" + os.environ["OPENCODE_SERVER_PASSWORD"]).encode()).decode()
+    events = queue.Queue()
+    S = "ses_new"
+
+    def log(entry):
+        if log_path:
+            with open(log_path, "a") as f:
+                f.write(json.dumps(entry) + "\\n")
+
+    log({"argv": sys.argv[1:], "config": os.environ.get("OPENCODE_CONFIG_CONTENT"),
+         "secret": os.environ.get("OPENAI_API_KEY")})
+
+    def emit(kind, **props):
+        events.put({"id": "evt", "type": kind, "properties": props})
+
+    def part(**fields):
+        emit("message.part.updated", sessionID=S, part={"sessionID": S, **fields}, time=1)
+
+    def tool(status, **state):
+        part(id="prt_t", messageID="msg_a", type="tool", callID="call_1", tool="bash",
+             state={"status": status, "input": {"command": "ls"}, **state})
+
+    def run():
+        emit("session.status", sessionID=S, status={"type": "busy"})
+        emit("message.updated", sessionID=S, info={"id": "msg_u", "sessionID": S, "role": "user"})
+        part(id="prt_u", messageID="msg_u", type="text", text="hi")
+        emit("message.updated", sessionID=S, info={"id": "msg_a", "sessionID": S, "role": "assistant"})
+        if scenario == "text":
+            part(id="prt_r", messageID="msg_a", type="reasoning", text="")
+            emit("message.part.delta", sessionID=S, messageID="msg_a", partID="prt_r", field="text", delta="think")
+            part(id="prt_x", messageID="msg_a", type="text", text="Hel")
+            emit("message.part.delta", sessionID=S, messageID="msg_a", partID="prt_x", field="text", delta="lo")
+            part(id="prt_x", messageID="msg_a", type="text", text="Hello")
+            tool("running", title="ls")
+            tool("completed", title="ls", output="a.txt")
+            emit("session.status", sessionID=S, status={"type": "idle"})
+            emit("session.idle", sessionID=S)
+        elif scenario == "approval":
+            tool("pending")
+            emit("permission.asked", id="per_1", sessionID=S, permission="bash", patterns=["rm x"],
+                 metadata={}, always=["rm *"], tool={"messageID": "msg_a", "callID": "call_1"})
+            emit("permission.asked", id="per_other", sessionID="ses_someone_else", permission="bash",
+                 patterns=["x"], metadata={}, always=[])
+        elif scenario == "features":
+            emit("todo.updated", sessionID=S, todos=[
+                {"content": "plan", "status": "completed", "priority": "high"},
+                {"content": "build", "status": "in_progress", "priority": "high"},
+                {"content": "drop", "status": "cancelled", "priority": "low"},
+                {"content": "", "status": "pending", "priority": "low"}])
+            part(id="prt_b", messageID="msg_a", type="tool", callID="call_b", tool="bash",
+                 state={"status": "running", "input": {"command": "make"}, "metadata": {"output": "build"}})
+            part(id="prt_b", messageID="msg_a", type="tool", callID="call_b", tool="bash",
+                 state={"status": "running", "input": {"command": "make"}, "metadata": {"output": "build ok"}})
+            part(id="prt_b", messageID="msg_a", type="tool", callID="call_b", tool="bash",
+                 state={"status": "completed", "input": {"command": "make"}, "output": "build ok",
+                        "title": "make", "metadata": {"output": "build ok", "exit": 2}})
+            part(id="prt_e", messageID="msg_a", type="tool", callID="call_e", tool="edit",
+                 state={"status": "completed", "input": {"filePath": "/w/a.py"}, "output": "", "title": "a.py",
+                        "metadata": {"diff": "--- a\\n+++ b\\n"}})
+            part(id="prt_k", messageID="msg_a", type="tool", callID="call_k", tool="task",
+                 state={"status": "running", "input": {"prompt": "look"}, "title": "explore",
+                        "metadata": {"sessionId": "ses_child"}})
+            emit("message.updated", sessionID="ses_child", info={"id": "msg_c", "sessionID": "ses_child", "role": "assistant"})
+            emit("message.part.updated", sessionID="ses_child", part={"id": "prt_c", "sessionID": "ses_child",
+                 "messageID": "msg_c", "type": "text", "text": "child says"})
+            emit("message.part.updated", sessionID="ses_child", part={"id": "prt_ct", "sessionID": "ses_child",
+                 "messageID": "msg_c", "type": "tool", "callID": "call_c", "tool": "read",
+                 "state": {"status": "running", "input": {"filePath": "x"}}})
+            emit("session.status", sessionID="ses_child", status={"type": "idle"})
+            emit("message.part.updated", sessionID="ses_other", part={"id": "prt_o", "sessionID": "ses_other",
+                 "messageID": "msg_o", "type": "text", "text": "not mine"})
+            part(id="prt_s", messageID="msg_a", type="step-finish", reason="stop", cost=0,
+                 tokens={"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 30, "write": 10}})
+            part(id="prt_s", messageID="msg_a", type="step-finish", reason="stop", cost=0,
+                 tokens={"input": 100, "output": 20, "reasoning": 5, "cache": {"read": 30, "write": 10}})
+            emit("session.compacted", sessionID=S)
+            emit("session.idle", sessionID=S)
+        elif scenario == "question":
+            emit("question.asked", id="que_1", sessionID=S, questions=[
+                {"question": "Which db?", "header": "DB choice", "options": [
+                    {"label": "pg", "description": "Postgres"}, {"label": "lite", "description": ""}],
+                 "multiple": True},
+                {"question": "", "header": "", "options": []}])
+        elif scenario == "error":
+            emit("session.error", sessionID=S, error={"name": "APIError", "data": {"message": "quota gone"}})
+        elif scenario == "crash":
+            os._exit(1)
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        def log_message(self, *args):
+            pass
+
+        def answer(self, body, code=200):
+            data = json.dumps(body).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def handle_any(self, method):
+            global S
+            url = urlparse(self.path)
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length)) if length else None
+            log({"method": method, "path": url.path, "query": parse_qs(url.query), "body": body})
+            if self.headers.get("Authorization") != auth:
+                return self.answer({"error": "unauthorized"}, 401)
+            if url.path == "/event":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.end_headers()
+                self.wfile.write(b'data: {"type":"server.connected","properties":{}}\\n\\n')
+                self.wfile.flush()
+                while True:
+                    self.wfile.write(("data: " + json.dumps(events.get()) + "\\n\\n").encode())
+                    self.wfile.flush()
+            if url.path == "/provider":
+                return self.answer({"connected": ["opencode"], "default": {}, "all": [
+                    {"id": "opencode", "models": {"z": {"id": "z", "name": "Zed"}, "a": {"id": "a", "name": "Ant"},
+                     "big-pickle": {"id": "big-pickle", "variants": {"high": {}},
+                                    "limit": {"context": 200000, "output": 32000}}}},
+                    {"id": "anthropic", "models": {"c": {"id": "c", "name": "Claude"}}}]})
+            if url.path == "/session" and method == "POST":
+                return self.answer({"id": S})
+            match = re.fullmatch(r"/session/([^/]+)(/.*)?", url.path)
+            if match and method == "PATCH":
+                S = match.group(1)
+                return self.answer({"id": S})
+            if match and match.group(2) == "/message" and method == "GET":
+                return self.answer([
+                    {"info": {"id": "msg_u1", "role": "user"}, "parts": []},
+                    {"info": {"id": "msg_a1", "role": "assistant"}, "parts": []},
+                    {"info": {"id": "msg_u2", "role": "user"}, "parts": [{"type": "text", "text": "go"}]},
+                    {"info": {"id": "msg_a2", "role": "assistant"}, "parts": []},
+                    {"info": {"id": "msg_c", "role": "user"}, "parts": [{"type": "compaction", "auto": True}]},
+                    {"info": {"id": "msg_s", "role": "assistant", "summary": True}, "parts": []},
+                    {"info": {"id": "msg_k", "role": "user"},
+                     "parts": [{"type": "text", "text": "Continue", "synthetic": True}]},
+                    {"info": {"id": "msg_a3", "role": "assistant"}, "parts": []}])
+            if url.path == "/command":
+                return self.answer([{"name": "review", "template": "Review $ARGUMENTS"}])
+            if match and match.group(2) == "/command":
+                threading.Thread(target=run).start()
+                return self.answer({"info": {"id": "msg_cmd"}, "parts": []})
+            if match and match.group(2) == "/fork":
+                return self.answer({"id": "ses_fork"})
+            if match and match.group(2) == "/prompt_async":
+                self.send_response(204)
+                self.end_headers()
+                if (body["parts"][0]["text"]) != "steer":
+                    threading.Thread(target=run).start()
+                return
+            if url.path == "/question/que_1/reply":
+                emit("session.idle", sessionID=S)
+                return self.answer(True)
+            if match and match.group(2) == "/abort":
+                emit("session.error", sessionID=S, error={"name": "MessageAbortedError", "data": {}})
+                emit("session.status", sessionID=S, status={"type": "idle"})
+                return self.answer(True)
+            if url.path == "/permission/per_1/reply":
+                if body["reply"] == "once":
+                    tool("completed", title="rm", output="done")
+                    emit("session.idle", sessionID=S)
+                else:
+                    tool("error", error="The user rejected permission")
+                    emit("session.idle", sessionID=S)
+                return self.answer(True)
+            return self.answer(True)
+
+        def do_GET(self):
+            self.handle_any("GET")
+
+        def do_POST(self):
+            self.handle_any("POST")
+
+        def do_PATCH(self):
+            self.handle_any("PATCH")
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server.daemon_threads = True
+    print(f"opencode server listening on http://127.0.0.1:{port}", flush=True)
+    server.serve_forever()
+    """
+)
+
+
+@pytest.fixture
+def fake_opencode(tmp_path: Path) -> Path:
+    """Write the fake ``opencode`` executable.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The executable's path.
+    """
+    path = tmp_path / "opencode"
+    path.write_text(f"#!{sys.executable}\n{_FAKE}")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def _config(tmp_path: Path, scenario: str, mode: ChatMode = ChatMode.SUPERVISED, **extra: Any) -> SessionConfig:
+    """Build a session config that points the fake at a scenario.
+
+    Args:
+        tmp_path: The test's folder.
+        scenario: The fake's scenario.
+        mode: The runtime mode.
+        **extra: Other ``SessionConfig`` fields.
+
+    Returns:
+        The config.
+    """
+    return SessionConfig(
+        model="opencode/big-pickle",
+        cwd=tmp_path,
+        mode=mode,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-123"),
+        env={"FAKE_OC_LOG": str(tmp_path / "log.jsonl"), "FAKE_OC_SCENARIO": scenario},
+        **extra,
+    )
+
+
+def _log(tmp_path: Path) -> list[dict[str, Any]]:
+    """Read what the fake received.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The logged entries.
+    """
+    return [json.loads(line) for line in (tmp_path / "log.jsonl").read_text().splitlines()]
+
+
+def _request(tmp_path: Path, method: str, path: str) -> dict[str, Any]:
+    """Return the first logged request for a route.
+
+    Args:
+        tmp_path: The test's folder.
+        method: The HTTP method.
+        path: The route.
+
+    Returns:
+        The logged request.
+    """
+    return next(e for e in _log(tmp_path) if e.get("method") == method and e.get("path") == path)
+
+
+async def _collect(session: opencode.OpenCodeSession, config: SessionConfig, prompt: str = "hi") -> list[Any]:
+    """Run one turn and collect its events.
+
+    Args:
+        session: The session.
+        config: The session config.
+        prompt: The user's message.
+
+    Returns:
+        The events.
+    """
+    return [event async for event in session.run_turn(config, prompt)]
+
+
+async def test_text_turn_maps_parts_and_sends_the_t3_requests(fake_opencode: Path, tmp_path: Path) -> None:
+    """Map text, reasoning and tool parts; add MCP, create the session, prompt with the system prompt.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    config = _config(tmp_path, "text", system_prompt="be brief")
+    try:
+        events = await _collect(session, config)
+    finally:
+        await session.close()
+    assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta("Hel"), TextDelta("lo")]
+    assert [e for e in events if isinstance(e, ReasoningDelta)] == [ReasoningDelta("think")]
+    assert ToolStarted("call_1", "bash", "ls", {"command": "ls"}, "command") in events
+    assert ToolFinished("call_1", "a.txt") in events
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    assert sum(isinstance(e, TurnCompleted) for e in events) == 1
+
+    start = _log(tmp_path)[0]
+    assert start["argv"][0] == "serve"
+    assert start["argv"][1] == "--hostname=127.0.0.1"
+    assert start["config"] == "{}"
+    assert start["secret"] is None
+    mcp = _request(tmp_path, "POST", "/mcp")
+    assert mcp["body"] == {
+        "name": "skynet",
+        "config": {
+            "type": "remote",
+            "url": "http://127.0.0.1:9/mcp",
+            "headers": {"Authorization": "Bearer tok-123"},
+            "oauth": False,
+        },
+    }
+    assert mcp["query"]["directory"] == [str(tmp_path)]
+    assert _request(tmp_path, "POST", "/session")["body"] == {"permission": opencode.permission_rules(config.mode)}
+    prompt = _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
+    assert prompt == {
+        "model": {"providerID": "opencode", "modelID": "big-pickle"},
+        "parts": [{"type": "text", "text": "hi"}],
+        "system": "be brief",
+    }
+
+
+async def test_a_known_slash_command_runs_as_an_opencode_command(fake_opencode: Path, tmp_path: Path) -> None:
+    """Send a known ``/name args`` through ``/command`` and an unknown one as a prompt, as T3 does.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    config = _config(tmp_path, "text")
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, config, "/review the diff\nplease")
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    assert _request(tmp_path, "POST", "/session/ses_new/command")["body"] == {
+        "command": "review",
+        "arguments": "the diff\nplease",
+        "model": "opencode/big-pickle",
+        "parts": [],
+    }
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+
+    other = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(other, _config(tmp_path, "text"), "/unknown x")
+    finally:
+        await other.close()
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+    prompt = _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
+    assert prompt["parts"] == [{"type": "text", "text": "/unknown x"}]
+
+
+def test_permission_rules_follow_the_t3_runtime_policy() -> None:
+    """Ask for restricted tools unless full access; auto-accept-edits allows edits last."""
+    supervised = opencode.permission_rules(ChatMode.SUPERVISED)
+    assert supervised == opencode.permission_rules(ChatMode.AUTO)
+    assert supervised[0] == {"permission": "*", "pattern": "*", "action": "deny"}
+    assert {"permission": "bash", "pattern": "*", "action": "ask"} in supervised
+    assert {"permission": "read", "pattern": "*", "action": "allow"} in supervised
+    assert supervised[-1] == {"permission": "read", "pattern": "*.env.example", "action": "allow"}
+    assert opencode.permission_rules(ChatMode.AUTO_ACCEPT_EDITS)[-1] == {
+        "permission": "edit",
+        "pattern": "*",
+        "action": "allow",
+    }
+    assert opencode.permission_rules(ChatMode.FULL_ACCESS) == [
+        {"permission": "*", "pattern": "*", "action": "allow"},
+        {"permission": "external_directory", "pattern": "*", "action": "allow"},
+    ]
+
+
+def test_approval_kind_matches_t3() -> None:
+    """Classify edits, reads and commands as T3 does."""
+    assert opencode.approval_kind("edit") == "file_change"
+    assert opencode.approval_kind("external_directory") == "file_read"
+    assert opencode.approval_kind("other", "codesearch") == "file_read"
+    assert opencode.approval_kind("bash", "bash") == "command"
+
+
+@pytest.mark.parametrize(
+    ("decision", "reply", "finished"),
+    [
+        (ApprovalDecision.ACCEPT, "once", ToolFinished("call_1", "done")),
+        (ApprovalDecision.ACCEPT_FOR_SESSION, "once", ToolFinished("call_1", "done")),
+        (ApprovalDecision.DECLINE, "reject", ToolFinished("call_1", "The user rejected permission", is_error=True)),
+    ],
+)
+async def test_approval_round_trip(
+    fake_opencode: Path, tmp_path: Path, decision: ApprovalDecision, reply: str, finished: ToolFinished
+) -> None:
+    """Raise one approval for this session only and send T3's reply for each decision.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        decision: The user's decision.
+        reply: The expected reply that OpenCode gets.
+        finished: The expected tool result event.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "approval"), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, decision)
+    finally:
+        await session.close()
+    approvals = [e for e in events if isinstance(e, ApprovalRequested)]
+    assert approvals == [
+        ApprovalRequested(
+            "per_1", "command", "bash", "rm x", {"permission": "bash", "patterns": ["rm x"], "metadata": {}}
+        )
+    ]
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": reply}
+    assert finished in events
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+
+
+async def test_cancel_rejects_and_aborts(fake_opencode: Path, tmp_path: Path) -> None:
+    """Reject the request and abort the session, ending the turn as interrupted.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "approval"), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.respond(event.request_id, ApprovalDecision.CANCEL)
+    finally:
+        await session.close()
+    assert _request(tmp_path, "POST", "/permission/per_1/reply")["body"] == {"reply": "reject"}
+    assert _request(tmp_path, "POST", "/session/ses_new/abort")
+    assert events[-1] == TurnCompleted("ses_new", "interrupted")
+
+
+async def test_a_stop_during_the_setup_sends_no_prompt(fake_opencode: Path, tmp_path: Path) -> None:
+    """A Stop before ``prompt_async`` ends the turn with no prompt, so no tool runs after it.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    prompt_options = session._prompt_options
+
+    async def stop_then_options(config: SessionConfig, model: dict[str, str]) -> dict[str, Any]:
+        """Take the user's Stop while the setup runs.
+
+        Args:
+            config: The session config.
+            model: The split model.
+
+        Returns:
+            The prompt options.
+        """
+        await session.interrupt()
+        return await prompt_options(config, model)
+
+    session._prompt_options = stop_then_options  # type: ignore[method-assign]
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "text")), 10)
+    finally:
+        await session.close()
+    assert [event.stop_reason for event in events] == ["interrupted"]
+    assert not [e for e in _log(tmp_path) if str(e.get("path", "")).endswith("/prompt_async")]
+
+
+async def test_interrupt_aborts_the_session(fake_opencode: Path, tmp_path: Path) -> None:
+    """End a waiting turn as interrupted after ``POST /session/{id}/abort``.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "approval"), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                await session.interrupt()
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "interrupted")
+
+
+async def test_resume_patches_the_session_permission(fake_opencode: Path, tmp_path: Path) -> None:
+    """Reuse the resume id and update its rules instead of creating a session.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, resume_id="ses_old"))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_old", "end_turn")
+    assert _request(tmp_path, "PATCH", "/session/ses_old")["body"] == {
+        "permission": opencode.permission_rules(ChatMode.FULL_ACCESS)
+    }
+    assert not any(e.get("method") == "POST" and e.get("path") == "/session" for e in _log(tmp_path))
+
+
+async def test_session_error_ends_the_turn_with_the_message(fake_opencode: Path, tmp_path: Path) -> None:
+    """Turn ``session.error`` into an error with OpenCode's message.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "error"))
+    finally:
+        await session.close()
+    assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
+
+
+async def test_server_crash_ends_the_turn_with_an_error(fake_opencode: Path, tmp_path: Path) -> None:
+    """End the turn with an error when the server dies mid-turn.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await asyncio.wait_for(_collect(session, _config(tmp_path, "crash")), 10)
+    finally:
+        await session.close()
+    assert len(events) == 1
+    assert events[0].stop_reason == "error"
+
+
+async def test_missing_binary_and_bad_model_fail_cleanly(tmp_path: Path) -> None:
+    """Report a failed start as one error event, never an exception.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(tmp_path / "missing"))
+    events = await _collect(session, _config(tmp_path, "text"))
+    await session.close()
+    assert len(events) == 1
+    assert events[0].stop_reason == "error"
+    bad = SessionConfig(
+        model="no-slash",
+        cwd=tmp_path,
+        mode=ChatMode.SUPERVISED,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    events = await _collect(opencode.OpenCodeSession(str(tmp_path / "missing")), bad)
+    assert events[0].stop_reason == "error"
+    assert "providerID/modelID" in (events[0].error or "")
+
+
+async def test_close_kills_the_server_and_is_safe_twice(fake_opencode: Path, tmp_path: Path) -> None:
+    """Kill the server's process group on close.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    turn = session.run_turn(_config(tmp_path, "approval"), "hi")
+    async for event in turn:
+        if isinstance(event, ApprovalRequested):
+            break
+    assert session._proc is not None
+    pid = session._proc.pid
+    assert isinstance(turn, AsyncGenerator)
+    await turn.aclose()
+    await session.close()
+    await session.close()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+async def test_list_models_uses_connected_providers(fake_opencode: Path) -> None:
+    """List only connected providers' models as ``providerID/modelID``, sorted by name.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+    """
+    models = await opencode.OpenCodeSession(str(fake_opencode)).list_models()
+    assert models == [ProviderModel("opencode/a", "Ant"), ProviderModel("opencode/z", "Zed")]
+
+
+async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_opencode: Path, tmp_path: Path) -> None:
+    """Map to-dos, step usage, compaction, a ``task`` subagent's child session, command output and diffs.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "features"))
+    finally:
+        await session.close()
+    assert (
+        PlanUpdated((PlanStep("plan", "completed"), PlanStep("build", "in_progress"), PlanStep("Todo 4", "pending")))
+        in events
+    )
+    assert ToolStarted("call_b", "bash", "bash", {"command": "make"}, "command") in events
+    assert [e for e in events if isinstance(e, ToolOutputDelta)] == [
+        ToolOutputDelta("call_b", "build"),
+        ToolOutputDelta("call_b", " ok"),
+    ]
+    assert ToolFinished("call_b", "build ok", True, (), 2) in events
+    assert ToolFinished("call_e", "", changes=(FileChange("/w/a.py", "modify", "--- a\n+++ b\n"),)) in events
+    assert ToolStarted("call_k", "task", "explore", {"prompt": "look"}, "subagent") in events
+    assert TextDelta("child says", parent_call_id="call_k") in events
+    assert ToolStarted("call_c", "read", "read", {"filePath": "x"}, "file_read", "call_k") in events
+    assert TextDelta("not mine") not in events
+    assert [e for e in events if isinstance(e, UsageUpdated)] == [UsageUpdated(160, 200000, 140, 30, 20, 5)]
+    assert ContextCompacted("auto") in events
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+
+
+async def test_plan_mode_effort_and_attachments_shape_the_prompt(fake_opencode: Path, tmp_path: Path) -> None:
+    """Send T3's ``plan`` agent, the effort as a known variant and native file parts only.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    image = tmp_path / "shot.png"
+    image.write_bytes(b"png")
+    sheet = tmp_path / "data.csv"
+    sheet.write_text("a,b")
+    config = _config(
+        tmp_path,
+        "text",
+        interaction_mode="plan",
+        options=TurnOptions(effort="high"),
+        attachments=(Attachment(image, "shot.png", "image/png"), Attachment(sheet, "data.csv", "text/csv")),
+    )
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        await _collect(session, config)
+    finally:
+        await session.close()
+    prompt = _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
+    assert prompt["agent"] == "plan"
+    assert prompt["variant"] == "high"
+    assert prompt["parts"][1:] == [{"type": "file", "mime": "image/png", "filename": "shot.png", "url": image.as_uri()}]
+
+
+async def test_unknown_variant_is_dropped(fake_opencode: Path, tmp_path: Path) -> None:
+    """Drop an effort the catalog says the model lacks, as T3 ``resolveOpenCodeVariant`` does.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        await _collect(session, _config(tmp_path, "text", options=TurnOptions(effort="max")))
+    finally:
+        await session.close()
+    assert "variant" not in _request(tmp_path, "POST", "/session/ses_new/prompt_async")["body"]
+
+
+@pytest.mark.parametrize(("rollback", "fork", "body"), [(1, False, {"messageID": "msg_u2"}), (0, True, {})])
+async def test_rollback_and_fork_copy_the_session(
+    fake_opencode: Path, tmp_path: Path, rollback: int, fork: bool, body: dict[str, str]
+) -> None:
+    """Fork the old session, at the boundary user message for a rollback, and continue in the copy.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+        rollback: The number of turns to roll back.
+        fork: Whether the turn forks the session.
+        body: The expected body of the fork request.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    config = _config(tmp_path, "text", resume_id="ses_old", rollback_turns=rollback, fork=fork)
+    try:
+        events = await _collect(session, config)
+    finally:
+        await session.close()
+    assert _request(tmp_path, "POST", "/session/ses_old/fork")["body"] == body
+    assert _request(tmp_path, "PATCH", "/session/ses_fork")
+    assert events[-1] == TurnCompleted("ses_fork", "end_turn")
+
+
+async def test_rollback_past_the_history_fails(fake_opencode: Path, tmp_path: Path) -> None:
+    """End with an error when the boundary is gone.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    try:
+        events = await _collect(session, _config(tmp_path, "text", resume_id="ses_old", rollback_turns=5))
+    finally:
+        await session.close()
+    assert (events[-1].stop_reason, events[-1].resume_failed, events[-1].resume_id) == ("error", True, None)
+    assert not any(e.get("path", "").endswith("/prompt_async") for e in _log(tmp_path))
+
+
+async def test_question_round_trip_and_steer(fake_opencode: Path, tmp_path: Path) -> None:
+    """Ask T3's questions, steer with another prompt, and reply with answers in question order.
+
+    Args:
+        fake_opencode: The fake ``opencode`` executable.
+        tmp_path: The test's temporary folder.
+    """
+    session = opencode.OpenCodeSession(str(fake_opencode))
+    events: list[Any] = []
+    try:
+        async for event in session.run_turn(_config(tmp_path, "question", interaction_mode="plan"), "hi"):
+            events.append(event)
+            if isinstance(event, UserInputRequested):
+                assert await session.steer("steer")
+                await session.respond_input("unknown", {})
+                await session.respond_input(event.request_id, {"question-0-db-choice": ["pg", "lite"]})
+    finally:
+        await session.close()
+    assert [e for e in events if isinstance(e, UserInputRequested)] == [
+        UserInputRequested(
+            "que_1",
+            (
+                InputQuestion(
+                    "question-0-db-choice",
+                    "Which db?",
+                    "DB choice",
+                    (InputOption("pg", "Postgres"), InputOption("lite", "lite")),
+                    True,
+                ),
+                InputQuestion("question-1", "", ""),
+            ),
+        )
+    ]
+    assert _request(tmp_path, "POST", "/question/que_1/reply")["body"] == {"answers": [["pg", "lite"], []]}
+    prompts = [e for e in _log(tmp_path) if e.get("path") == "/session/ses_new/prompt_async"]
+    assert prompts[1]["body"]["parts"] == [{"type": "text", "text": "steer"}]
+    assert prompts[1]["body"]["agent"] == "plan"
+    assert events[-1] == TurnCompleted("ses_new", "end_turn")
+
+
+def test_patch_move_reports_new_path_and_old_path() -> None:
+    """A moved file in patch metadata reports its new path and its source, as T3 ``patchChanges`` does."""
+    metadata = {
+        "files": [
+            {"type": "move", "filePath": "/w/a.py", "movePath": "/w/b.py", "patch": "@@"},
+            {"type": "update", "filePath": "/w/c.py"},
+        ]
+    }
+    assert opencode.file_changes("apply_patch", {}, metadata) == (
+        FileChange("/w/b.py", "move", "@@", old_path="/w/a.py"),
+        FileChange("/w/c.py", "modify", ""),
+    )
+
+
+def test_capabilities_are_known() -> None:
+    """Declare only known capabilities."""
+    assert opencode.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
+
+
+async def test_a_steer_after_the_turn_ended_is_refused(tmp_path: Path) -> None:
+    """A steer after the session went idle is refused, as T3 ``steerTurn`` refuses a finalized turn.
+
+    Args:
+        tmp_path: The test's folder.
+    """
+    session = opencode.OpenCodeSession("opencode")
+    posts = []
+
+    async def start(cwd: Path, extra_env: dict[str, str]) -> None:
+        """Skip the server start.
+
+        Args:
+            cwd: Unused.
+            extra_env: Unused.
+        """
+
+    async def open_session(config: SessionConfig) -> None:
+        """Use a fixed session id.
+
+        Args:
+            config: Unused.
+        """
+        session._session_id = "ses1"
+
+    async def prompt_options(config: SessionConfig, model: dict[str, str]) -> dict[str, Any]:
+        """Return a prompt body.
+
+        Args:
+            config: Unused.
+            model: Unused.
+
+        Returns:
+            The prompt options.
+        """
+        return {"model": {"providerID": "opencode", "modelID": "big-pickle"}}
+
+    async def read_events(connected: asyncio.Future[None]) -> None:
+        """Connect at once.
+
+        Args:
+            connected: Set when the event stream is open.
+        """
+        connected.set_result(None)
+
+    async def call(method: str, path: str, body: Any = None, *, wait: bool = False) -> Any:
+        """Record each request path.
+
+        Args:
+            method: Unused.
+            path: The request path.
+            body: Unused.
+            wait: Unused.
+
+        Returns:
+            Nothing.
+        """
+        posts.append(path)
+
+    session._start = start  # type: ignore[method-assign]
+    session._open_session = open_session  # type: ignore[method-assign]
+    session._prompt_options = prompt_options  # type: ignore[method-assign]
+    session._read_events = read_events  # type: ignore[method-assign]
+    session._call = call  # type: ignore[method-assign]
+    session._events.put_nowait(
+        {"type": "session.status", "properties": {"sessionID": "ses1", "status": {"type": "busy"}}}
+    )
+    session._events.put_nowait({"type": "session.idle", "properties": {"sessionID": "ses1"}})
+    events = [event async for event in session.run_turn(_config(tmp_path, "plain"), "hi")]
+    assert events[-1] == TurnCompleted("ses1")
+    assert await session.steer("late") is False
+    assert posts == ["/session/ses1/prompt_async"]

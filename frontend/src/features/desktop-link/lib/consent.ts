@@ -2,7 +2,7 @@
  * Request checks and the callback URL for the Mac app's browser sign-in hand-off.
  *
  * The Mac app opens ``/desktop/link`` with an OAuth 2.0 PKCE request (RFC 8252)
- * and waits on its ``skynet://`` URL. These
+ * and waits on its ``skynet://`` URL (``skynet-staging://`` in the staging app). These
  * rules mirror ``backend/core/api/routers/desktop_link.py``, so the page refuses
  * a bad request before it calls the backend, and never sends the browser to a
  * URL that is not the Mac app's own callback.
@@ -16,10 +16,14 @@ const DESKTOP_CLIENT_ID = "skynet-desktop";
 const DESKTOP_SCOPES = ["identity", "balance:read", "sync", "models", "connectors", "web"] as const;
 export type DesktopScope = (typeof DESKTOP_SCOPES)[number];
 
-// Same value as APP_REDIRECT in the backend router; the browser asks to open the Mac app.
-const APP_CALLBACK = "skynet://link/callback";
+// Same values as APP_REDIRECTS in the backend router; the browser asks to open the
+// Mac app. The staging app has its own scheme, so the link goes back to the app
+// that asked for it (SKY-1303).
+const APP_CALLBACKS: readonly string[] = ["skynet://link/callback", "skynet-staging://link/callback"];
 const CODE_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const MAX_DEVICE_NAME = 128;
+// SHA-256 hex of the Mac's hardware id, as the backend checks it (SKY-1302).
+const DEVICE_HASH = /^[0-9a-f]{64}$/;
 
 export type LinkRequest = {
   redirectUri: string;
@@ -28,6 +32,8 @@ export type LinkRequest = {
   /** Requested scopes, in backend order. */
   scopes: DesktopScope[];
   deviceName: string;
+  /** Hashed hardware id of the Mac; absent for old Mac apps. */
+  deviceHash?: string;
 };
 
 type LinkRequestProblem = "invalid_redirect" | "invalid_request" | "invalid_scope";
@@ -40,9 +46,9 @@ function isDesktopScope(value: string): value is DesktopScope {
   return (DESKTOP_SCOPES as readonly string[]).includes(value);
 }
 
-/** Whether ``uri`` is the Mac app's ``skynet://`` callback. */
+/** Whether ``uri`` is a Mac app's link callback (``skynet://`` or ``skynet-staging://``). */
 export function isAppCallback(uri: string): boolean {
-  return uri === APP_CALLBACK;
+  return APP_CALLBACKS.includes(uri);
 }
 
 export type AppSignInProvider = "google" | "github";
@@ -55,11 +61,11 @@ const PROVIDER_DONE = "provider_done";
  * The provider of a ``/desktop/link`` query from the Mac app's "Continue with
  * Google" or "Continue with GitHub" button, or null. That sign-in still has to
  * run: the login page and the hand-off page start it by themselves, also when
- * the browser is signed in already. Only the ``skynet://`` callback qualifies.
+ * the browser is signed in already. Only a Mac app callback qualifies.
  */
 export function appSignInProvider(params: URLSearchParams): AppSignInProvider | null {
   const provider = params.get("provider");
-  if (params.get("redirect_uri") !== APP_CALLBACK || params.get(PROVIDER_DONE) === "1") return null;
+  if (!isAppCallback(params.get("redirect_uri") ?? "") || params.get(PROVIDER_DONE) === "1") return null;
   return provider === "google" || provider === "github" ? provider : null;
 }
 
@@ -111,6 +117,7 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
   const state = params.get("state") ?? "";
   const codeChallenge = params.get("code_challenge") ?? "";
   const deviceName = (params.get("device_name") ?? "").trim();
+  const deviceHash = params.get("device_hash") ?? undefined;
   if (
     params.get("response_type") !== "code" ||
     params.get("client_id") !== DESKTOP_CLIENT_ID ||
@@ -118,7 +125,8 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
     !CODE_CHALLENGE.test(codeChallenge) ||
     !state ||
     !deviceName ||
-    deviceName.length > MAX_DEVICE_NAME
+    deviceName.length > MAX_DEVICE_NAME ||
+    (deviceHash !== undefined && !DEVICE_HASH.test(deviceHash))
   ) {
     return { ok: false, problem: "invalid_request" };
   }
@@ -127,7 +135,9 @@ export function parseLinkRequest(params: URLSearchParams): ParsedLinkRequest {
     return { ok: false, problem: "invalid_scope" };
   }
   const scopes = DESKTOP_SCOPES.filter((scope) => requested.includes(scope));
-  return { ok: true, request: { redirectUri, state, codeChallenge, scopes, deviceName } };
+  const request: LinkRequest = { redirectUri, state, codeChallenge, scopes, deviceName };
+  if (deviceHash !== undefined) request.deviceHash = deviceHash;
+  return { ok: true, request };
 }
 
 /**
@@ -156,8 +166,6 @@ export function errorMessageKey(code: string | undefined, status?: number): stri
     case "invalid_request":
     case "desktop.invalid_device_name":
       return "desktop_link.error.invalid_request";
-    case "desktop.too_many_links":
-      return "desktop_link.error.too_many_links";
   }
   if (code === "rate_limit.exceeded" || status === 429) return "desktop_link.error.rate_limit";
   return "desktop_link.error.generic";

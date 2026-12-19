@@ -1,0 +1,338 @@
+"""Find the host CLI chat providers and parse ``<provider_id>/<model>`` composer picks.
+
+Each adapter module in this package exports ``PROVIDER`` (a ``ProviderFactory``).
+A module that does not exist, or exports no ``PROVIDER``, adds no provider, so
+one missing adapter never breaks the chat. ``acp_registry`` adds one
+``acp:<id>`` provider per public ACP registry agent; a dedicated adapter's id
+never collides with these.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import logging
+from pathlib import Path
+from typing import Any
+
+from core.config import settings
+from core.local.chat_providers import acp_registry, provider_choices
+from core.local.chat_providers.base import ProviderFactory
+
+logger = logging.getLogger(__name__)
+
+_MODULES = (
+    "claude",
+    "codex",
+    "acp",
+    "antigravity",
+    "kiro",
+    "copilot",
+    "opencode",
+    "pi",
+    "muse",
+    "fx",
+)
+# A CLI that hangs on its model list must not hold the model menu.
+_LIST_TIMEOUT_SECONDS = 20.0
+
+
+def _load() -> dict[str, ProviderFactory]:
+    """Import every adapter module and collect its ``PROVIDER``.
+
+    Returns:
+        The providers by ``provider_id``, in ``_MODULES`` order.
+    """
+    found: dict[str, ProviderFactory] = {}
+    for name in _MODULES:
+        module_name = f"{__package__}.{name}"
+        try:
+            module = importlib.import_module(module_name)
+        except ModuleNotFoundError as error:
+            if error.name != module_name:
+                raise
+            continue
+        provider = getattr(module, "PROVIDER", None)
+        if provider is not None:
+            found[provider.provider_id] = provider
+    for provider in acp_registry.providers():
+        found.setdefault(provider.provider_id, provider)
+    return found
+
+
+PROVIDERS: dict[str, ProviderFactory] = _load()
+
+
+def resolve(pick: str | None) -> tuple[ProviderFactory, str] | None:
+    """Split a composer pick into its provider and the provider-local model id.
+
+    Args:
+        pick: The composer's model pick, ``<provider_id>/<model>``.
+
+    Returns:
+        The provider and the model id, or ``None`` when no registered provider has the prefix.
+    """
+    prefix, _, model = str(pick or "").strip().partition("/")
+    provider = PROVIDERS.get(prefix)
+    if provider is None or not model:
+        return None
+    return provider, model
+
+
+def is_host_cli_model(pick: str | None) -> bool:
+    """Tell whether a composer pick names a model on a host CLI provider.
+
+    Args:
+        pick: The composer's model pick.
+
+    Returns:
+        Whether a registered provider runs the pick.
+    """
+    return resolve(pick) is not None
+
+
+def _choices_path() -> Path | None:
+    """Return the Mac app's provider choices file.
+
+    Returns:
+        The file, or ``None`` outside the Mac app.
+    """
+    return provider_choices.choices_path(settings.local_state_dir) if settings.local_state_dir else None
+
+
+def _shows(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> bool:
+    """Tell whether the composer lists a provider, by T3's rule.
+
+    Args:
+        provider: The provider.
+        choice: The user's saved choice, or ``None``.
+
+    Returns:
+        Whether it shows; a built-in CLI still needs its binary to list rows.
+    """
+    if isinstance(provider, acp_registry.RegistryProviderFactory):
+        return provider_choices.shows(choice, registry_agent=True, installed=provider.installed_any_version())
+    return provider_choices.shows(choice, registry_agent=False, installed=True)
+
+
+async def _rows(provider: ProviderFactory, label: str | None = None) -> list[dict[str, Any]]:
+    """List one provider's models as menu rows, or none when its CLI is missing or fails.
+
+    Args:
+        provider: The provider.
+        label: The user's name for the provider, or ``None`` for its own name.
+
+    Returns:
+        ``{value, label, provider, provider_label, reasoning_efforts, capabilities}`` rows;
+        ``capabilities`` is the provider's sorted feature list, so the UI hides the rest.
+    """
+    try:
+        if not await asyncio.to_thread(provider.available):
+            return []
+        models = await asyncio.wait_for(provider.list_models(), _LIST_TIMEOUT_SECONDS)
+    except Exception:
+        logger.warning("The %s model list failed", provider.provider_id, exc_info=True)
+        return []
+    capabilities = sorted(provider.capabilities)
+    return [
+        {
+            "value": f"{provider.provider_id}/{model.id}",
+            "label": model.label,
+            "provider": provider.provider_id,
+            "provider_label": label or provider.label,
+            "reasoning_efforts": list(model.efforts),
+            "capabilities": capabilities,
+        }
+        for model in models
+    ]
+
+
+async def _refresh() -> None:
+    """Add the registry agents of a fresh index to ``PROVIDERS``."""
+    for provider in await acp_registry.refresh_providers():
+        PROVIDERS.setdefault(provider.provider_id, provider)
+
+
+async def host_cli_models() -> list[dict[str, Any]]:
+    """List the models of every provider the composer shows, grouped by provider in registry order.
+
+    Returns:
+        The rows of each provider in turn: installed built-in CLIs the user did not turn off, and
+        the registry agents the user added (or Skynet already installed).
+    """
+    await _refresh()
+    choices = await asyncio.to_thread(provider_choices.load, _choices_path())
+    shown = []
+    for provider in PROVIDERS.values():
+        choice = choices.get(provider.provider_id)
+        if await asyncio.to_thread(_shows, provider, choice):
+            shown.append(_rows(provider, choice.label if choice else None))
+    groups = await asyncio.gather(*shown)
+    return [row for group in groups for row in group]
+
+
+def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | None) -> dict[str, Any]:
+    """Describe one provider for the provider list; reads only binary presence, never credentials.
+
+    Args:
+        provider: The provider.
+        choice: The user's saved choice, or ``None``.
+
+    Returns:
+        ``{id, name, label, kind, binary, installed, enabled, added, login_command, install_url,
+        description}``.
+    """
+    if isinstance(provider, acp_registry.RegistryProviderFactory):
+        # A version bump must not hide an agent Skynet installed before; its next run installs the new one.
+        registry_agent, agent, installed = True, provider.agent(), provider.installed_any_version()
+    else:
+        registry_agent, agent, installed = False, None, provider.available()
+    return {
+        "id": provider.provider_id,
+        "name": provider.label,
+        "label": choice.label if choice else None,
+        "kind": "acp" if registry_agent else "cli",
+        "binary": None if registry_agent else provider.binary,
+        "installed": installed,
+        "enabled": _shows(provider, choice),
+        "added": choice is not None,
+        "login_command": provider_choices.LOGIN_COMMANDS.get(provider.provider_id),
+        "install_url": acp_registry.website(agent) or provider_choices.INSTALL_URLS.get(provider.provider_id),
+        "description": (agent or {}).get("description"),
+    }
+
+
+async def provider_list() -> list[dict[str, Any]]:
+    """List the providers for the Add provider flow and the setup tour, in registry order.
+
+    Returns:
+        Every built-in CLI, installed or not, and the registry agents the user added or Skynet
+        installed.
+    """
+    await _refresh()
+    choices = await asyncio.to_thread(provider_choices.load, _choices_path())
+
+    def build() -> list[dict[str, Any]]:
+        """Read each provider's status off the event loop.
+
+        Returns:
+            The entries.
+        """
+        entries = []
+        for provider in PROVIDERS.values():
+            choice = choices.get(provider.provider_id)
+            # A registry agent the user removed, or never added nor installed, waits in the search.
+            if isinstance(provider, acp_registry.RegistryProviderFactory) and (
+                choice.removed if choice else not provider.installed_any_version()
+            ):
+                continue
+            entries.append(_entry(provider, choice))
+        return entries
+
+    return await asyncio.to_thread(build)
+
+
+async def registry_agents(query: str = "") -> list[dict[str, Any]]:
+    """Search the ACP registry agents that run on this host, as T3's registry search step does.
+
+    Args:
+        query: The search text; blank lists them all.
+
+    Returns:
+        ``{id, name, description, install_url, installed, added}`` rows, in registry order.
+    """
+    await _refresh()
+    choices = await asyncio.to_thread(provider_choices.load, _choices_path())
+
+    def build() -> list[dict[str, Any]]:
+        """Read the index and each agent's install state off the event loop.
+
+        The runner lookup may also start a login shell.
+
+        Returns:
+            The rows.
+        """
+        rows = []
+        for provider in PROVIDERS.values():
+            if not isinstance(provider, acp_registry.RegistryProviderFactory):
+                continue
+            agent = provider.agent()
+            if agent is None or not provider_choices.matches(agent, query):
+                continue
+            if not provider.available():
+                continue
+            choice = choices.get(provider.provider_id)
+            rows.append(
+                {
+                    "id": provider.provider_id,
+                    "name": provider.label,
+                    "description": agent.get("description"),
+                    "install_url": acp_registry.website(agent),
+                    "installed": provider.installed(),
+                    "added": choice is not None and choice.enabled,
+                }
+            )
+        return rows
+
+    return await asyncio.to_thread(build)
+
+
+async def _known(provider_id: str) -> bool:
+    """Tell whether a provider has the id, after a fresh registry index when it is not known yet.
+
+    ``PROVIDERS`` holds only the registry agents of the index that the process saw last, so after
+    a restart an added agent is unknown until the index loads again.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        Whether ``PROVIDERS`` has the id.
+    """
+    if provider_id not in PROVIDERS:
+        await _refresh()
+    return provider_id in PROVIDERS
+
+
+async def save_provider(provider_id: str, *, enabled: bool, label: str | None) -> None:
+    """Save the user's choice for one provider.
+
+    Args:
+        provider_id: The provider.
+        enabled: Whether the composer shows it.
+        label: The user's name for it; blank means its own name.
+
+    Raises:
+        KeyError: When no provider has the id, or outside the Mac app.
+        ValueError: When the label is too long.
+    """
+    path = _choices_path()
+    if path is None or not await _known(provider_id):
+        raise KeyError(provider_id)
+    choice = provider_choices.ProviderChoice(enabled=enabled, label=provider_choices.clean_label(label))
+    await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
+
+
+async def remove_provider(provider_id: str) -> None:
+    """Remove one provider: a built-in CLI goes back to its default, a registry agent goes away.
+
+    A registry agent keeps a removed mark, because an installed one shows without a choice. A
+    registry id that the index no longer lists only loses its saved choice.
+
+    Args:
+        provider_id: The provider.
+
+    Raises:
+        KeyError: When no provider has the id and it is not a registry id, or outside the Mac app.
+    """
+    path = _choices_path()
+    if path is None:
+        raise KeyError(provider_id)
+    known = await _known(provider_id)
+    if not known and not provider_id.startswith(acp_registry.PROVIDER_ID_PREFIX):
+        raise KeyError(provider_id)
+    if isinstance(PROVIDERS.get(provider_id), acp_registry.RegistryProviderFactory):
+        choice = provider_choices.ProviderChoice(enabled=False, removed=True)
+        await asyncio.to_thread(provider_choices.save_choice, path, provider_id, choice)
+    else:
+        await asyncio.to_thread(provider_choices.remove_choice, path, provider_id)

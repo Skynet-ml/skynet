@@ -99,8 +99,21 @@ def test_start_builds_a_pkce_authorize_url(hosted: FakeHosted) -> None:
     assert len(query["code_challenge"]) == 43
     assert query["scope"] == "identity balance:read sync models connectors web"
     assert query["device_name"] == "Test Mac"
+    assert "device_hash" not in query
     assert "v" not in query
     assert len(query["state"]) > 40
+
+
+def test_start_sends_the_device_hash(hosted: FakeHosted) -> None:
+    """The authorize URL carries the Mac's hashed hardware id, also for a provider (SKY-1302).
+
+    Args:
+        hosted: The fake hosted server.
+    """
+    device_hash = "a" * 64
+    for provider in (None, "google"):
+        url = hosted_link.start_link(_USER, device_name="Test Mac", device_hash=device_hash, provider=provider)
+        assert parse_qs(urlsplit(url).query)["device_hash"] == [device_hash]
 
 
 def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None:
@@ -114,6 +127,47 @@ def test_link_returns_to_the_app_url(engine: Engine, hosted: FakeHosted) -> None
 
     redirect, code, state = hosted.authorize(url)
     assert redirect == "skynet://link/callback"
+    view = hosted_link.finish_link(engine, code=code, state=state)
+    assert view.account_label == "dana@example.test"
+
+
+def test_app_callback_follows_the_build_stamp(tmp_path: Path) -> None:
+    """Only a staging stamp gives the staging app's ``skynet-staging://`` callback (SKY-1303).
+
+    Args:
+        tmp_path: Folder for the stamp files.
+    """
+    stamp = tmp_path / "hosted_target.txt"
+    assert hosted_link.app_callback_uri(stamp) == "skynet://link/callback"
+    for text, expected in [
+        ("staging\n", "skynet-staging://link/callback"),
+        (" Staging ", "skynet-staging://link/callback"),
+        ("production\n", "skynet://link/callback"),
+        ("", "skynet://link/callback"),
+    ]:
+        stamp.write_text(text, encoding="utf-8")
+        assert hosted_link.app_callback_uri(stamp) == expected, text
+
+
+def test_staging_app_link_returns_to_its_own_scheme(
+    engine: Engine, hosted: FakeHosted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The staging app's link sends the result to ``skynet-staging://`` and the exchange repeats it.
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+        tmp_path: Folder for the stamp file.
+        monkeypatch: Points the link at a staging stamp.
+    """
+    stamp = tmp_path / "hosted_target.txt"
+    stamp.write_text("staging\n", encoding="utf-8")
+    callback_of = hosted_link.app_callback_uri
+    monkeypatch.setattr(hosted_link, "app_callback_uri", lambda: callback_of(stamp))
+
+    redirect, code, state = hosted.authorize(hosted_link.start_link(_USER, device_name="Test Mac"))
+
+    assert redirect == "skynet-staging://link/callback"
     view = hosted_link.finish_link(engine, code=code, state=state)
     assert view.account_label == "dana@example.test"
 
@@ -146,11 +200,12 @@ def test_email_code_signs_the_mac_in(engine: Engine, hosted: FakeHosted) -> None
     assert hosted.email_requests == ["dana@example.test"]
 
     view = hosted_link.verify_email_sign_in(
-        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac"
+        engine, _USER, email="dana@example.test", code="424242", device_name="Test Mac", device_hash="b" * 64
     )
 
     assert view.account_label == "dana@example.test"
     assert hosted_link.link_status(engine, _USER) is not None
+    assert hosted.email_verify_bodies[-1]["device_hash"] == "b" * 64
 
 
 def test_email_sign_in_passes_the_step_through(engine: Engine, hosted: FakeHosted) -> None:

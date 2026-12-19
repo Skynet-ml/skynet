@@ -9,7 +9,6 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import partial
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -23,7 +22,6 @@ from ..billing.budgets import (
     BudgetService,
 )
 from ..billing.byok_bridge import attach_byok_routes
-from ..billing.byok_vault import account_byok_only
 from ..billing.model_dispatch import ModelHTTPResult
 from ..billing.model_gateway import ModelGateway
 from ..billing.protected_credentials import (
@@ -654,7 +652,6 @@ def _perform_preflight(
                 owner_id=f"preflight-{identity}",
                 managed_key=settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else "",
                 skip_setup=unchecked,
-                byok_only=partial(account_byok_only, engine, user.username),
             )
         result = _verify_anything(gateway, protected, scope=request.scope, identity=identity, unchecked=unchecked)
         result["checks"][:0] = [_check("setup", "skipped", SETUP_NOT_CHECKED[role]) for role in unchecked]
@@ -875,7 +872,6 @@ def judge_scorer(
             gateway,
             owner_id=owner_id,
             managed_key=managed_key,
-            byok_only=partial(account_byok_only, engine, username),
         )
         yield protected, staged, gateway
     finally:

@@ -47,7 +47,7 @@ Zu den destruktiven Aktionen gehören:
 - Einen Durchlauf einreichen, abbrechen, klonen, erneut versuchen, fortsetzen oder neu starten, und viele Durchläufe abbrechen.
 
 > [!NOTE]
-> Web-Werkzeuge (Suche, eine URL abrufen, eine Website crawlen) sind nur verfügbar, wenn auf dem Server ein Schlüssel für die Websuche eingerichtet ist. Sehen Sie sie nicht, bietet Ihre Skynet-Instanz sie nicht an.
+> Der Agent liest das Web nur über einen MCP-Server für die Websuche, den Sie unter **Einstellungen → Connectors** verbinden, zum Beispiel Exa, Tavily, Parallel oder Firecrawl. Ohne einen solchen Server bittet Sie der Agent, den Inhalt einzufügen.
 
 ## Vertrauensmodi
 

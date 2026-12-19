@@ -6,20 +6,13 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from ...billing.byok_vault import (
-    MAX_ALLOWED_MODELS,
-    MAX_MODEL_ID_LENGTH,
-    ProviderKeyVault,
-    ProviderKeyView,
-    clean_allowed_models,
-)
+from ...billing.byok_vault import ProviderKeyVault, ProviderKeyView
 from ...billing.data_policy import DATA_POLICIES, DEFAULT_DATA_POLICY, DataPolicy
 from ...storage.models import ModelPrivacyPreferenceModel
 from ..auth import AuthenticatedUser, get_authenticated_user
-from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -34,39 +27,25 @@ class ModelPrivacyPreference(BaseModel):
     )
 
 
-KeyMode = Literal["prefer", "required", "byok_only", "exclusive"]
-ModelId = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MODEL_ID_LENGTH)]
+KeyMode = Literal["prefer", "required", "exclusive"]
 
 
 # SKY-960: one key's routing as the BYOK routing settings show it.
 class ByokKeyRouting(BaseModel):
     id: str
-    mode: KeyMode = Field(description="prefer, required, byok_only or exclusive (SKY-959).")
-    is_fallback: bool = Field(description="Try the key after Skynet's managed route.")
-    allowed_models: list[str] | None = Field(description="The model ids the key serves; null means every model.")
+    mode: KeyMode = Field(description="prefer, required or exclusive (SKY-959).")
+    is_fallback: bool = Field(description="Always false: Skynet no longer tries a key after its managed route.")
+    allowed_models: list[str] | None = Field(description="Always null: every key serves every model.")
 
 
-# SKY-960: the account's BYOK only switch and the routing of each key.
+# SKY-960: the routing of each key.
 class ByokRouting(BaseModel):
-    byok_only: bool = Field(description="No model call of the account uses Skynet's managed route.")
     keys: list[ByokKeyRouting]
-
-
-# SKY-960: the new state of the account's BYOK only switch.
-class ByokOnlyUpdate(BaseModel):
-    byok_only: bool
 
 
 # SKY-960: a change to one key's routing; a field that is not sent stays as it is.
 class ByokKeyRoutingUpdate(BaseModel):
     mode: KeyMode | None = None
-    is_fallback: bool | None = None
-    allowed_models: list[ModelId] | None = Field(
-        default=None,
-        min_length=1,
-        max_length=MAX_ALLOWED_MODELS,
-        description="The model ids the key serves. Send null to let the key serve every model.",
-    )
 
 
 def _key_routing(view: ProviderKeyView) -> ByokKeyRouting:
@@ -76,16 +55,16 @@ def _key_routing(view: ProviderKeyView) -> ByokKeyRouting:
         view: The masked key.
 
     Returns:
-        The key's mode, fallback flag and allowed models.
+        The key's mode. The fallback flag is always false and the allowed
+        models always null, because the app ignores the stored values.
     """
     mode: KeyMode = "prefer"
     if view.is_exclusive:
         mode = "exclusive"
-    elif view.is_byok_only:
-        mode = "byok_only"
-    elif view.is_required:
+    elif view.is_required or view.is_byok_only:
+        # A stored BYOK only flag acts like required, so Settings shows it so.
         mode = "required"
-    return ByokKeyRouting(id=view.id, mode=mode, is_fallback=view.is_fallback, allowed_models=view.allowed_models)
+    return ByokKeyRouting(id=view.id, mode=mode, is_fallback=False, allowed_models=None)
 
 
 def create_model_privacy_router(*, job_store) -> APIRouter:
@@ -150,15 +129,15 @@ def create_model_privacy_router(*, job_store) -> APIRouter:
             username: The account.
 
         Returns:
-            The BYOK only switch and the routing of each key, in key order.
+            The routing of each key, in key order.
         """
         vault = ProviderKeyVault(engine=job_store.engine)
         keys = [_key_routing(view) for view in vault.list_keys(username).keys]
-        return ByokRouting(byok_only=vault.account_byok_only(username), keys=keys)
+        return ByokRouting(keys=keys)
 
     @router.get("/account/byok-routing", response_model=ByokRouting, summary="Read the caller's BYOK routing")
     def get_byok_routing(user: AuthenticatedUserDep) -> ByokRouting:
-        """Return the caller's BYOK only switch and the routing of each key.
+        """Return the routing of each of the caller's keys.
 
         Args:
             user: Authenticated caller.
@@ -166,29 +145,13 @@ def create_model_privacy_router(*, job_store) -> APIRouter:
         Returns:
             The caller's BYOK routing.
         """
-        return routing(user.username)
-
-    @router.put(
-        "/account/byok-routing", response_model=ByokRouting, summary="Turn the caller's BYOK only switch on or off"
-    )
-    def put_byok_routing(body: ByokOnlyUpdate, user: AuthenticatedUserDep) -> ByokRouting:
-        """Store the caller's BYOK only switch; it also stops queued managed runs at their next start.
-
-        Args:
-            body: The new switch state.
-            user: Authenticated caller.
-
-        Returns:
-            The caller's BYOK routing.
-        """
-        ProviderKeyVault(engine=job_store.engine).set_account_byok_only(user.username, body.byok_only)
         return routing(user.username)
 
     # Under /billing/byok/keys, so a desktop sync token cannot reroute a key's spend.
     @router.patch(
         "/billing/byok/keys/{key_id}/routing",
         response_model=ByokKeyRouting,
-        summary="Change one key's mode, fallback flag or allowed models",
+        summary="Change one key's mode",
     )
     def patch_byok_key_routing(key_id: str, body: ByokKeyRoutingUpdate, user: AuthenticatedUserDep) -> ByokKeyRouting:
         """Change one of the caller's keys' routing.
@@ -202,28 +165,15 @@ def create_model_privacy_router(*, job_store) -> APIRouter:
             The key's routing after the change.
 
         Raises:
-            DomainError: 404 when the caller has no such key; 422 when the
-                models list is invalid, or a fallback key would be BYOK only
-                or exclusive.
+            DomainError: 404 when the caller has no such key.
         """
-        try:
-            models = clean_allowed_models(body.allowed_models)
-        except ValueError as error:
-            raise DomainError("billing.byok_allowed_models_invalid", status=422) from error
-        flags = {}
-        if body.mode is not None:
-            flags = {f"is_{mode}": body.mode == mode for mode in ("required", "byok_only", "exclusive")}
-        try:
-            view = ProviderKeyVault(engine=job_store.engine).update_key(
-                user.username,
-                key_id,
-                is_fallback=body.is_fallback,
-                allowed_models=models,
-                clear_allowed_models="allowed_models" in body.model_fields_set and models is None,
-                **flags,
-            )
-        except ValueError as error:
-            raise DomainError("billing.byok_fallback_mode_conflict", status=422) from error
+        mode = body.mode
+        view = ProviderKeyVault(engine=job_store.engine).update_key(
+            user.username,
+            key_id,
+            is_required=None if mode is None else mode == "required",
+            is_exclusive=None if mode is None else mode == "exclusive",
+        )
         return _key_routing(view)
 
     return router

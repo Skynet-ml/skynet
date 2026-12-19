@@ -1,5 +1,5 @@
 import en from "./locales/en.json";
-import { failedStep, runningView, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
+import { failedStep, runningFill, runningTime, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -82,20 +82,28 @@ function button(label: string, variant: "primary" | "secondary", onClick: () => 
   return b;
 }
 
+// Phosphor bold, the icon set and weight of the web app (frontend/src/shared/ui/icons.tsx).
 const ICONS = {
-  copy: [
-    "M8 8h11a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1z",
-    "M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3",
-  ],
-  check: ["M20 6 9 17l-5-5"],
-  recheck: ["M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8", "M21 3v5h-5"],
-  folder: ["M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"],
+  copy: ["M216,28H88A12,12,0,0,0,76,40V76H40A12,12,0,0,0,28,88V216a12,12,0,0,0,12,12H168a12,12,0,0,0,12-12V180h36a12,12,0,0,0,12-12V40A12,12,0,0,0,216,28ZM156,204H52V100H156Zm48-48H180V88a12,12,0,0,0-12-12H100V52H204Z"],
+  recheck: ["M244,56v48a12,12,0,0,1-12,12H184a12,12,0,1,1,0-24H201.1l-19-17.38c-.13-.12-.26-.24-.38-.37A76,76,0,1,0,127,204h1a75.53,75.53,0,0,0,52.15-20.72,12,12,0,0,1,16.49,17.45A99.45,99.45,0,0,1,128,228h-1.37A100,100,0,1,1,198.51,57.06L220,76.72V56a12,12,0,0,1,24,0Z"],
+  folder: ["M248.23,112.31A20,20,0,0,0,232,104H220V88a20,20,0,0,0-20-20H132L105.34,48a20.12,20.12,0,0,0-12-4H40A20,20,0,0,0,20,64V208a12,12,0,0,0,12,12H211.1a12,12,0,0,0,11.33-8l28.49-81.47.06-.17A20,20,0,0,0,248.23,112.31ZM92,68l28.8,21.6A12,12,0,0,0,128,92h68v12H69.77a20,20,0,0,0-18.94,13.58L44,137.15V68ZM202.59,196H48.89l23.72-68H226.37Z"],
 };
+
+// The Feather check. The web app moved to a one-stroke check; the startup screen keeps this one. Stroked, unlike the Phosphor icons.
+const CHECK_PATHS = ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"];
+
+function checkIcon(): SVGSVGElement {
+  const svg = icon(CHECK_PATHS);
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.classList.add("feather-check");
+  for (const path of svg.querySelectorAll("path")) path.setAttribute("pathLength", "1");
+  return svg;
+}
 
 function icon(paths: string[]): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("viewBox", "0 0 256 256");
   svg.setAttribute("aria-hidden", "true");
   for (const d of paths) {
     const path = document.createElementNS(ns, "path");
@@ -123,7 +131,7 @@ function iconButton(label: string, paths: string[], onClick: (b: HTMLButtonEleme
 function errorBox(error: string, bridge: Bridge, recheck = false): HTMLElement {
   const copy = iconButton(t("action.copy_logs"), ICONS.copy, (b) => {
     void bridge.copyLogs().then(() => {
-      b.replaceChildren(icon(ICONS.check));
+      b.replaceChildren(checkIcon());
       b.dataset.tip = t("action.copied");
       setTimeout(() => {
         b.replaceChildren(icon(ICONS.copy));
@@ -174,23 +182,22 @@ function recheckStartup(bridge: Bridge): void {
 
 type RowStatus = "ok" | "fail" | "active" | "pending";
 
-const STEP_ICONS: Record<RowStatus, string[]> = {
-  ok: ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"],
-  active: ["M20.5 12a8.5 8.5 0 1 1-8.5-8.5M16.6 4.8a8.5 8.5 0 0 1 2.6 2.6", "M12 12h.01"],
-  pending: ["M16 12a4 4 0 1 1-8 0a4 4 0 1 1 8 0Z"],
-  fail: ["M10 4.9Q12 1.5 14 4.9L21.3 17.5Q22.9 20.5 19.4 20.5H4.6Q1.1 20.5 2.7 17.5Z", "M12 9v4.4M12 16.9v.1"],
+const STEP_ICONS: Record<Exclude<RowStatus, "ok">, string[]> = {
+  active: ["M236,128a108,108,0,0,1-216,0c0-42.52,24.73-81.34,63-98.9A12,12,0,1,1,93,50.91C63.24,64.57,44,94.83,44,128a84,84,0,0,0,168,0c0-33.17-19.24-63.43-49-77.09A12,12,0,1,1,173,29.1C211.27,46.66,236,85.48,236,128Z"],
+  pending: ["M128,20A108,108,0,1,0,236,128,108.12,108.12,0,0,0,128,20Zm0,192a84,84,0,1,1,84-84A84.09,84.09,0,0,1,128,212Z"],
+  fail: ["M240.26,186.1,152.81,34.23h0a28.74,28.74,0,0,0-49.62,0L15.74,186.1a27.45,27.45,0,0,0,0,27.71A28.31,28.31,0,0,0,40.55,228h174.9a28.31,28.31,0,0,0,24.79-14.19A27.45,27.45,0,0,0,240.26,186.1Zm-20.8,15.7a4.46,4.46,0,0,1-4,2.2H40.55a4.46,4.46,0,0,1-4-2.2,3.56,3.56,0,0,1,0-3.73L124,46.2a4.77,4.77,0,0,1,8,0l87.44,151.87A3.56,3.56,0,0,1,219.46,201.8ZM116,136V104a12,12,0,0,1,24,0v32a12,12,0,0,1-24,0Zm28,40a16,16,0,1,1-16-16A16,16,0,0,1,144,176Z"],
 };
 
 // What each step works on; the mark turns into the check when the step is done.
 const STEP_GLYPHS: Record<string, string[]> = {
-  secrets: ["M13 8a5 5 0 1 1-10 0a5 5 0 1 1 10 0Z", "M11.6 11.6 21 21M17 17l3-3"],
-  runtime: ["M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"],
-  postgres: ["M4 6c0-1.7 3.6-3 8-3s8 1.3 8 3s-3.6 3-8 3s-8-1.3-8-3Z", "M4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"],
-  sandbox: ["M12 2.8 20.5 7.4v9.2L12 21.2 3.5 16.6V7.4Z", "M3.8 7.6 12 12l8.2-4.4M12 12v9"],
-  python: ["M9 4H7.5A2.5 2.5 0 0 0 5 6.5V10l-2 2 2 2v3.5A2.5 2.5 0 0 0 7.5 20H9", "M15 4h1.5A2.5 2.5 0 0 1 19 6.5V10l2 2-2 2v3.5a2.5 2.5 0 0 1-2.5 2.5H15"],
-  migrations: ["M12 3 21 8l-9 5-9-5Z", "M3 12.5l9 5 9-5M3 17l9 5 9-5"],
-  api: ["M5 3.5h14a2 2 0 0 1 2 2V9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5.5a2 2 0 0 1 2-2ZM5 13h14a2 2 0 0 1 2 2v3.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V15a2 2 0 0 1 2-2Z", "M7 7.25h.01M7 16.75h.01"],
-  frontend: ["M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z", "M3 9h18M7 6.6h.01"],
+  secrets: ["M196,76a16,16,0,1,1-16-16A16,16,0,0,1,196,76Zm48,22.74A84.3,84.3,0,0,1,160.11,180H160a83.52,83.52,0,0,1-23.65-3.38l-7.86,7.87A12,12,0,0,1,120,188H108v12a12,12,0,0,1-12,12H84v12a12,12,0,0,1-12,12H40a20,20,0,0,1-20-20V187.31a19.86,19.86,0,0,1,5.86-14.14l53.52-53.52A84,84,0,1,1,244,98.74ZM202.43,53.57A59.48,59.48,0,0,0,158,36c-32,1-58,27.89-58,59.89a59.69,59.69,0,0,0,4.2,22.19,12,12,0,0,1-2.55,13.21L44,189v23H60V200a12,12,0,0,1,12-12H84V176a12,12,0,0,1,12-12h19l9.65-9.65a12,12,0,0,1,13.22-2.55A59.58,59.58,0,0,0,160,156h.08c32,0,58.87-26.07,59.89-58A59.55,59.55,0,0,0,202.43,53.57Z"],
+  runtime: ["M156,88H100a12,12,0,0,0-12,12v56a12,12,0,0,0,12,12h56a12,12,0,0,0,12-12V100A12,12,0,0,0,156,88Zm-12,56H112V112h32Zm88-4H220V116h12a12,12,0,0,0,0-24H220V56a20,20,0,0,0-20-20H164V24a12,12,0,0,0-24,0V36H116V24a12,12,0,0,0-24,0V36H56A20,20,0,0,0,36,56V92H24a12,12,0,0,0,0,24H36v24H24a12,12,0,0,0,0,24H36v36a20,20,0,0,0,20,20H92v12a12,12,0,0,0,24,0V220h24v12a12,12,0,0,0,24,0V220h36a20,20,0,0,0,20-20V164h12a12,12,0,0,0,0-24Zm-36,56H60V60H196Z"],
+  postgres: ["M196,35.52C177.62,25.51,153.48,20,128,20S78.38,25.51,60,35.52C39.37,46.79,28,62.58,28,80v96c0,17.42,11.37,33.21,32,44.48,18.35,10,42.49,15.52,68,15.52s49.62-5.51,68-15.52c20.66-11.27,32-27.06,32-44.48V80C228,62.58,216.63,46.79,196,35.52ZM204,128c0,17-31.21,36-76,36s-76-19-76-36v-8.46a88.9,88.9,0,0,0,8,4.94c18.35,10,42.49,15.52,68,15.52s49.62-5.51,68-15.52a88.9,88.9,0,0,0,8-4.94ZM128,44c44.79,0,76,19,76,36s-31.21,36-76,36S52,97,52,80,83.21,44,128,44Zm0,168c-44.79,0-76-19-76-36v-8.46a88.9,88.9,0,0,0,8,4.94c18.35,10,42.49,15.52,68,15.52s49.62-5.51,68-15.52a88.9,88.9,0,0,0,8-4.94V176C204,193,172.79,212,128,212Z"],
+  sandbox: ["M225.6,62.64l-88-48.17a19.91,19.91,0,0,0-19.2,0l-88,48.17A20,20,0,0,0,20,80.19v95.62a20,20,0,0,0,10.4,17.55l88,48.17a19.89,19.89,0,0,0,19.2,0l88-48.17A20,20,0,0,0,236,175.81V80.19A20,20,0,0,0,225.6,62.64ZM128,36.57,200,76,128,115.4,56,76ZM44,96.79l72,39.4v76.67L44,173.44Zm96,116.07V136.19l72-39.4v76.65Z"],
+  python: ["M71.68,97.22,34.74,128l36.94,30.78a12,12,0,1,1-15.36,18.44l-48-40a12,12,0,0,1,0-18.44l48-40A12,12,0,0,1,71.68,97.22Zm176,21.56-48-40a12,12,0,1,0-15.36,18.44L221.26,128l-36.94,30.78a12,12,0,1,0,15.36,18.44l48-40a12,12,0,0,0,0-18.44ZM164.1,28.72a12,12,0,0,0-15.38,7.18l-64,176a12,12,0,0,0,7.18,15.37A11.79,11.79,0,0,0,96,228a12,12,0,0,0,11.28-7.9l64-176A12,12,0,0,0,164.1,28.72Z"],
+  migrations: ["M234.36,170A12,12,0,0,1,230,186.37l-96,56a12,12,0,0,1-12.1,0l-96-56a12,12,0,0,1,12.09-20.74l90,52.48L218,165.63A12,12,0,0,1,234.36,170ZM218,117.63,128,170.11,38.05,117.63A12,12,0,0,0,26,138.37l96,56a12,12,0,0,0,12.1,0l96-56A12,12,0,0,0,218,117.63ZM20,80a12,12,0,0,1,6-10.37l96-56a12.06,12.06,0,0,1,12.1,0l96,56a12,12,0,0,1,0,20.74l-96,56a12,12,0,0,1-12.1,0l-96-56A12,12,0,0,1,20,80Zm35.82,0L128,122.11,200.18,80,128,37.89Z"],
+  api: ["M208,36H48A20,20,0,0,0,28,56V200a20,20,0,0,0,20,20H208a20,20,0,0,0,20-20V56A20,20,0,0,0,208,36Zm-4,24v56H52V60ZM52,196V140H204v56ZM160,88a16,16,0,1,1,16,16A16,16,0,0,1,160,88Zm32,80a16,16,0,1,1-16-16A16,16,0,0,1,192,168Z"],
+  frontend: ["M216,36H40A20,20,0,0,0,20,56V200a20,20,0,0,0,20,20H216a20,20,0,0,0,20-20V56A20,20,0,0,0,216,36Zm-4,24V84H44V60ZM44,196V108H212v88Z"],
 };
 
 const MORPH_MS = 560;
@@ -201,7 +208,6 @@ function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLE
   const layer = (paths: string[], className: string) => {
     const svg = icon(paths);
     svg.classList.add(className);
-    for (const path of svg.querySelectorAll("path")) path.setAttribute("pathLength", "1");
     return svg;
   };
   const mark = el("span", { className: "tl-icon" });
@@ -215,7 +221,8 @@ function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLE
     mark.append(glyph);
     return mark;
   }
-  const check = layer(STEP_ICONS.ok, "tl-check");
+  const check = checkIcon();
+  check.classList.add("tl-check");
   mark.append(glyph, check);
   // Under the boot intro the rows are hidden, so the morph waits for them to arrive.
   if (bootPhase !== "intro" && !morphStart.has(name)) {
@@ -235,6 +242,15 @@ function stepIcon(name: string, phase: RowStatus | "done", index: number): HTMLE
 // The running step's clock and bar update from here; render() replaces it.
 let tick: (() => void) | null = null;
 setInterval(() => tick?.(), 250);
+// The running step's bar moves every frame.
+let frame: (() => void) | null = null;
+const onFrame = () => {
+  frame?.();
+  requestAnimationFrame(onFrame);
+};
+requestAnimationFrame(onFrame);
+// How far each step's bar got while it ran; its fill to the end starts from here.
+const shownFill = new Map<string, number>();
 
 // Startup opens on a centered "Starting Skynet" with a spinner. After
 // BOOT_HOLD_MS it gives way to the step table, once per window.
@@ -268,6 +284,7 @@ const FAILURES: Kind[] = ["macos_too_old", "runtime_stopped", "image_missing", "
 
 function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement {
   const updates: ((now: number) => void)[] = [];
+  frame = null;
 
   // Every step has a bar, like a stack of tqdm lines: full when done, empty
   // while it waits, and filling with the clock while it runs.
@@ -286,6 +303,13 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
     if (phase === "done") {
       time.textContent = stepTime(step.durationMs as number);
       fill.style.setProperty("--p", "1");
+      // Runs with the check's morph, and like it continues through a rebuild.
+      const start = morphStart.get(step.name);
+      if (start === undefined || Date.now() - start < MORPH_MS) {
+        fill.classList.add("tl-filling");
+        fill.style.setProperty("--from", String(shownFill.get(step.name) ?? 0));
+        fill.style.setProperty("--fill-delay", `${(start ?? Date.now()) - Date.now()}ms`);
+      }
     }
     if (phase === "pending" && estimate !== undefined) time.textContent = `~${stepTime(estimate)}`;
     if (phase === "fail") row.setAttribute("aria-current", "step");
@@ -294,17 +318,14 @@ function timelinePanel(timeline: Timeline, failure: Failure | null): HTMLElement
 
     row.setAttribute("aria-current", "step");
     const startedAt = step.startedAt as number;
-    // A step too short or without an estimate keeps an empty bar; past its
-    // estimate the bar turns to a broken line (onboarding.css).
-    if (estimate !== undefined && runningView(0, estimate, seconds).fill) {
-      updates.push((now) => {
-        fill.style.setProperty("--p", String(Math.min(1, Math.max(0, (now - startedAt) / estimate))));
-      });
-    }
+    frame = () => {
+      const p = runningFill(Date.now() - startedAt, estimate);
+      shownFill.set(step.name, p);
+      fill.style.setProperty("--p", String(p));
+    };
+    frame();
     updates.push((now) => {
-      const view = runningView(now - startedAt, estimate, seconds);
-      time.textContent = view.time;
-      row.classList.toggle("tl-over", view.over);
+      time.textContent = runningTime(now - startedAt, estimate, seconds);
     });
     return row;
   });
@@ -416,6 +437,9 @@ let emailDraft = "";
 let emailBusy = false;
 let emailError: { key: string; browser: boolean } | null = null;
 let emailNote = "";
+// An email step that failed because hosted did not answer shows the
+// no-connection page until "Try again", like an unreachable link check.
+let emailOffline = false;
 
 // Error codes from the hosted email sign-in; any other code shows the general text.
 const EMAIL_ERRORS: Record<string, string> = {
@@ -423,9 +447,7 @@ const EMAIL_ERRORS: Record<string, string> = {
   "desktop.email_unavailable": "signin.error.email_unavailable",
   "desktop.invalid_code": "signin.error.invalid_code",
   "accounts.invalid_second_factor": "signin.error.invalid_second_factor",
-  "desktop.too_many_links": "signin.error.too_many_links",
   "rate_limit.exceeded": "signin.error.rate_limited",
-  "hosted_link.unreachable": "sign_in.unreachable",
   "accounts.signups_closed": "signin.error.signups_closed",
   "accounts.monthly_capacity_reached": "signin.error.capacity",
 };
@@ -445,6 +467,13 @@ function rebuildSignInCard(): void {
 
 function emailFailed(code: string): void {
   emailBusy = false;
+  if (code === "hosted_link.unreachable") {
+    emailError = null;
+    emailOffline = true;
+    rebuildSignInCard();
+    if (lastState) show(lastState);
+    return;
+  }
   emailError = { key: EMAIL_ERRORS[code] ?? "sign_in.failed", browser: BROWSER_FALLBACK.has(code) };
   rebuildSignInCard();
 }
@@ -563,12 +592,8 @@ function signInCard(state: State): Node[] {
     case "unavailable":
       notice(t("sign_in.unavailable"));
       return nodes;
-    case "waiting":
-      nodes.push(el("p", { className: "signin-notice signin-waiting" }, [el("span", { className: "spinner" }), document.createTextNode(t("signin.waiting"))]));
-      break;
     case "declined":
-    case "unreachable":
-      notice(t(`sign_in.${state.signIn}`), state.signIn === "unreachable");
+      notice(t("sign_in.declined"));
       break;
     case "failed":
       notice(state.error || t("sign_in.failed"), true);
@@ -678,6 +703,11 @@ const isProgress = (state: State) =>
 const shell = document.querySelector(".shell") as HTMLElement;
 const setup = document.querySelector(".setup") as HTMLElement;
 
+/** The window shows the no-connection page for this state. */
+function showsOffline(state: State): boolean {
+  return state.kind === "sign_in" && (state.signIn === "unreachable" || emailOffline);
+}
+
 /** The window shows the welcome step for this state. */
 function showsWelcome(state: State): boolean {
   return state.kind === "sign_in" && state.signIn === "signed_out" && !welcomeDone;
@@ -697,9 +727,22 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
   return prev !== null && !wasOnSignInScreen && showsWelcome(next);
 }
 
-// The heights of the two signed-out pages (SIGN_IN_SIZE in the main process).
-const WELCOME_HEIGHT = 420;
-const SIGN_IN_HEIGHT = 590;
+// The startup timeline's height, so the window keeps one height from startup through sign-in.
+const WELCOME_HEIGHT = 368;
+const SIGN_IN_MIN_PADDING = 24;
+
+/** The sign-in step's window height: the startup height, or more when its content needs the room. */
+function signInHeight(): number {
+  const get = (id: string) => document.getElementById(id) as HTMLElement;
+  const pages = [get("signin-step")];
+  const hidden = pages.map((page) => page.hidden);
+  // A hidden page has no size. Both are restored before the browser paints.
+  for (const page of pages) page.hidden = false;
+  const span = (first: Element, last: Element) => last.getBoundingClientRect().bottom - first.getBoundingClientRect().top;
+  const signIn = span(pages[0].firstElementChild as Element, get("signin-card"));
+  pages.forEach((page, i) => (page.hidden = hidden[i]));
+  return Math.max(WELCOME_HEIGHT, signIn + 2 * SIGN_IN_MIN_PADDING);
+}
 
 // A view transition skips itself when the window size changes, so a page change
 // waits until the window stops resizing for this long.
@@ -738,6 +781,9 @@ function moveToWelcome(): void {
 function render(state: State): void {
   const prev = lastState;
   lastState = state;
+  // A new hosted state from the main process replaces what the failed email step found.
+  if (state.kind !== prev?.kind || state.signIn !== prev?.signIn) emailOffline = false;
+  endOfflineRetry();
   if (endRetry) return endRetry();
   if (moving || retrying || holdsTimeline(prev, state)) return;
   if (typeof document.startViewTransition === "function" && movesToWelcome(prev, state, onSignInScreen)) return moveToWelcome();
@@ -749,21 +795,29 @@ const BARE_FAILURES: State["kind"][] = ["image_missing", "error"];
 
 function show(state: State): void {
   tick = null;
+  frame = null;
   document.body.dataset.state = state.kind;
   onSignInScreen = state.kind === "sign_in" && (state.signIn !== "waiting" || onSignInScreen);
   document.body.toggleAttribute("data-signin", onSignInScreen);
   (document.getElementById("signin") as HTMLElement).hidden = !onSignInScreen;
   setup.hidden = onSignInScreen;
   if (onSignInScreen) {
-    const welcome = state.signIn === "signed_out" && !welcomeDone;
-    void window.skynetDesktop.fit(welcome ? WELCOME_HEIGHT : SIGN_IN_HEIGHT);
+    // Without a connection no sign-in can work, so the window shows only the no-connection page.
+    const offline = showsOffline(state);
+    const welcome = !offline && state.signIn === "signed_out" && !welcomeDone;
+    const offlinePage = document.getElementById("offline") as HTMLElement;
+    const offlineAppears = offline && offlinePage.hidden;
+    offlinePage.hidden = !offline;
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
-    (document.getElementById("signin-step") as HTMLElement).hidden = welcome;
+    (document.getElementById("signin-step") as HTMLElement).hidden = welcome || offline;
     const key = `${state.signIn}:${state.error ?? ""}`;
     if (key !== signInCardKey) {
       signInCardKey = key;
       (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(state));
     }
+    // The button describes the page, so a screen reader reads why the page changed.
+    if (offlineAppears) (document.getElementById("offline-retry") as HTMLElement).focus();
+    void window.skynetDesktop.fit(welcome || offline ? WELCOME_HEIGHT : signInHeight());
     return;
   }
   signInCardKey = "";
@@ -809,8 +863,13 @@ for (const node of document.querySelectorAll<HTMLElement>("[data-i18n]")) {
   node.textContent = t(node.dataset.i18n as string);
 }
 
+// The code step and an error change the card's height after the page is up.
+new ResizeObserver(() => {
+  if (moving || !onSignInScreen || (document.getElementById("signin-step") as HTMLElement).hidden) return;
+  void window.skynetDesktop.fit(signInHeight());
+}).observe(document.getElementById("signin-card") as HTMLElement);
+
 // The window takes the height of the content, so no screen shows empty space.
-// The sign-in screen has a fixed size instead (SIGN_IN_SIZE in the main process).
 new ResizeObserver(() => {
   // During a move the window animates to the next page's height; a setup fit would restart that.
   if (setup.hidden || moving) return;
@@ -824,7 +883,7 @@ document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
   if (!lastState || moving) return;
   moving = true;
-  void window.skynetDesktop.fit(SIGN_IN_HEIGHT);
+  void window.skynetDesktop.fit(signInHeight());
   // The window grows first, then the sign-in page slides in from the right (onboarding.css).
   afterResize(() => {
     moving = false;
@@ -832,6 +891,40 @@ document.getElementById("welcome-start")?.addEventListener("click", () => {
     if (document.startViewTransition) document.startViewTransition(update);
     else update();
   });
+});
+
+// "Try again" on the no-connection page. On an unreachable link check it asks
+// hosted again; after a failed email step it goes back to the sign-in page.
+const offlineRetry = document.getElementById("offline-retry") as HTMLButtonElement;
+// The sign-in call returns before the check ends, so the button stays busy
+// until the main process sends the check's result as a new state.
+let offlineRetryAt = 0;
+
+/** Ends the busy "Try again" look, once it showed for RETRY_MIN_MS. */
+function endOfflineRetry(): void {
+  if (!offlineRetryAt) return;
+  const wait = offlineRetryAt + RETRY_MIN_MS - Date.now();
+  offlineRetryAt = 0;
+  setTimeout(() => {
+    offlineRetry.disabled = false;
+    offlineRetry.querySelector(".spinner")?.remove();
+    // Disabling the focused button moved focus to the body; a failed retry gives it back.
+    if (offlineRetry.offsetParent && document.activeElement === document.body) offlineRetry.focus();
+  }, Math.max(0, wait));
+}
+
+offlineRetry.addEventListener("click", () => {
+  if (!lastState || offlineRetry.disabled) return;
+  emailOffline = false;
+  if (lastState.signIn !== "unreachable") {
+    show(lastState);
+    // The card's own focus ran while the page was hidden.
+    return document.querySelector<HTMLInputElement>("#signin-card input")?.focus();
+  }
+  offlineRetry.disabled = true;
+  offlineRetry.prepend(el("span", { className: "spinner spinner-on-primary" }));
+  offlineRetryAt = Date.now();
+  void window.skynetDesktop.signIn().catch(endOfflineRetry);
 });
 
 window.skynetDesktop.onState(render);

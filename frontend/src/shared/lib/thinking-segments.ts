@@ -49,6 +49,8 @@ export function startThinking(
  *   toolCount: How many tool calls the turn has started.
  *   since: When the turn's previous event (a tool call or the last
  *     segment) ended, in ms; null when there was none.
+ *   replace: How many UTF-16 units at the end of the open segment the
+ *     chunk replaces (a restarted or corrected Pi thinking block).
  *
  * Returns:
  *   The updated segments.
@@ -59,6 +61,7 @@ export function appendReasoning(
   now: number,
   toolCount: number,
   since: number | null = null,
+  replace = 0,
 ): ThinkingSegment[] {
   const open = openLast(segments);
   if (!open) {
@@ -72,7 +75,7 @@ export function appendReasoning(
   // The clock of an empty placeholder starts at the first token, not at send.
   next[next.length - 1] = {
     ...open,
-    reasoning: open.reasoning + chunk,
+    reasoning: open.reasoning.slice(0, Math.max(0, open.reasoning.length - replace)) + chunk,
     startedAt: open.reasoning ? open.startedAt : now,
   };
   return next;

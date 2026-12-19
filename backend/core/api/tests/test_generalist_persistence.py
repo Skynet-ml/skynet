@@ -51,6 +51,7 @@ from ...storage.usage import UNSENT_MEDIA_RETENTION, StorageUsage, compute_user_
 from .. import auth as auth_mod
 from .. import model_catalog
 from ..routers import generalist_agent as agent_mod
+from ..routers.agent_history import conversation_detail
 from ..routers.generalist_agent import (
     ChatToolCall,
     ChatTurn,
@@ -1014,6 +1015,189 @@ async def test_turn_thinking_rows_are_saved_with_their_summaries(wrapper_engine:
     assert all(t["startedAt"] <= t["endedAt"] for t in thinking)
 
 
+async def test_cli_notices_are_saved_in_order_with_their_arrival_time(wrapper_engine: Engine) -> None:
+    """Each ``provider_notice`` is saved with ``at``, as T3 saves its notices, also one after ``done``.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _notice_turn() -> AsyncIterator[dict[str, Any]]:
+        """Retry, call a tool, reply, then warn after the end.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "provider_notice", "data": {"level": "warning", "kind": "retry", "message": "Retrying"}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "command", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "status": "ok", "result": "ok"}}
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+        yield {"event": "provider_notice", "data": {"level": "info", "kind": "", "message": "Late"}}
+
+    await _drain(_notice_turn(), wrapper_engine)
+
+    rows = _assistant_rows(wrapper_engine)
+    notices = (rows[0].router_metadata or {})["notices"]
+    assert [(n["level"], n["kind"], n["message"]) for n in notices] == [
+        ("warning", "retry", "Retrying"),
+        ("info", "", "Late"),
+    ]
+    started = (rows[0].tool_calls or [])[0]["startedAt"]
+    assert notices[0]["at"] <= started <= notices[1]["at"]
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        detail = conversation_detail(session, conversation)
+    assert detail.messages[-1].notices == notices
+
+
+async def test_a_cli_call_keeps_its_card_fields_and_a_plan_turn_its_proposal(wrapper_engine: Engine) -> None:
+    """A reload shows the same CLI card (kind, subagent parent, file changes, exit code) and a runnable plan.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Run a subagent and a command inside it, then propose a plan.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
+        yield {"event": "tool_start", "data": {"id": "c1", "tool": "Bash", "kind": "command", "parent_id": "s1"}}
+        change = {"path": "b.py", "change": "move", "diff": "@@", "old_path": "a.py"}
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "ok", "result": "", "changes": [change]}}
+        yield {"event": "tool_end", "data": {"id": "s1", "status": "error", "result": "", "exit_code": 2}}
+        yield {"event": "plan", "data": {"text": "1. Move the file."}}
+        yield {"event": "done", "data": {"assistant_message": "Plan ready", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _cli_turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        proposes_plan=True,
+    )
+    _ = [event async for event in wrapped]
+
+    row = _assistant_rows(wrapper_engine)[0]
+    payloads = {c["id"]: c["payload"] for c in row.tool_calls or []}
+    assert payloads["s1"] == {"arguments": {}, "kind": "subagent", "result": "", "exitCode": 2}
+    assert payloads["c1"] == {
+        "arguments": {},
+        "kind": "command",
+        "parentId": "s1",
+        "result": "",
+        "changes": [{"path": "b.py", "change": "move", "diff": "@@", "oldPath": "a.py"}],
+    }
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        assert conversation_detail(session, conversation).messages[-1].proposed_plan is True
+
+
+async def test_a_cli_turn_keeps_its_commentary_todo_list_and_compaction_for_a_reload(wrapper_engine: Engine) -> None:
+    """A reload shows the CLI's progress text, its last to-do list and its context compaction, as the panel did.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Stream progress text, two to-do lists and a CLI compaction, then reply.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Reading fi", "phase": "commentary"}}
+        yield {"event": "message_patch", "data": {"chunk": "files", "phase": "commentary", "replace": 2}}
+        yield {"event": "todo_update", "data": {"explanation": "", "steps": [{"step": "a", "status": "pending"}]}}
+        steps = [{"step": "a", "status": "completed"}]
+        yield {"event": "todo_update", "data": {"explanation": "Done", "steps": steps}}
+        yield {"event": "compaction", "data": {"source": "cli", "trigger": "auto", "summary": ""}}
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+
+    await _drain(_cli_turn(), wrapper_engine)
+
+    meta = _assistant_rows(wrapper_engine)[0].router_metadata or {}
+    assert meta["commentary"] == "Reading files"
+    assert meta["todos"] == {"explanation": "Done", "steps": [{"step": "a", "status": "completed"}]}
+    assert [(n["level"], n["kind"]) for n in meta["notices"]] == [("info", "compaction")]
+    with Session(wrapper_engine) as session:
+        conversation = session.get(AgentConversationModel, _CONV_ID)
+        assert conversation is not None
+        message = conversation_detail(session, conversation).messages[-1]
+    assert (message.commentary, message.todos) == (meta["commentary"], meta["todos"])
+
+
+async def test_a_stopped_turn_saves_only_its_reply_text(wrapper_engine: Engine) -> None:
+    """Commentary and subagent text are not the reply, and a replacing patch cuts the text it replaces.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Stream progress, subagent text and a restarted reply, then stop with no ``done``.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Looking around", "phase": "commentary"}}
+        yield {"event": "message_patch", "data": {"chunk": "sub text", "parent_id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Hello wor"}}
+        yield {"event": "message_patch", "data": {"chunk": "world!", "replace": 3}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "Bash", "arguments": {}}}
+        await asyncio.sleep(3600)
+
+    await _drive_then_close(_cli_turn(), wrapper_engine, until="tool_start")
+
+    assert [r.content for r in _assistant_rows(wrapper_engine)] == ["Hello world!"]
+
+
+async def test_the_cli_session_turn_index_is_saved_on_the_user_row_and_not_sent(wrapper_engine: Engine) -> None:
+    """A fork counts the CLI session's turns from the user rows, so the index goes on the turn's user row.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    with Session(wrapper_engine) as session:
+        user_row = AgentMessageModel(conversation_id=_CONV_ID, role="user", content="hi", router_metadata={"x": 1})
+        session.add(user_row)
+        session.commit()
+        user_id = user_row.id
+
+    async def _cli_turn() -> AsyncIterator[dict[str, Any]]:
+        """Reply, then report the session's turn index.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Done"}}
+        yield {"event": "cli_session", "data": {"session": "k-1", "turns": 3}}
+        yield {"event": "done", "data": {"assistant_message": "Done", "model": "test-model"}}
+
+    wrapped = agent_mod._wrap_with_persistence(
+        _cli_turn(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        user_message_id=user_id,
+    )
+    events = [event async for event in wrapped]
+
+    assert "cli_session" not in [e["event"] for e in events]
+    with Session(wrapper_engine) as session:
+        saved = session.get(AgentMessageModel, user_id)
+        assert saved is not None
+        assert saved.router_metadata == {"x": 1, "cli_session": {"session": "k-1", "turns": 3}}
+
+
 async def test_a_label_written_after_done_reaches_the_saved_turn(wrapper_engine: Engine) -> None:
     """The last row is often labelled after ``done``; the saved turn still gets the label, once."""
 
@@ -1146,6 +1330,13 @@ def test_title_falls_back_to_the_first_media_file_name() -> None:
     assert agent_mod._derive_title("", "screenshot.png") == "screenshot.png"
     assert agent_mod._derive_title("Fix the chart", "screenshot.png") == "Fix the chart"
     assert agent_mod._derive_title("") == ""
+
+
+def test_long_title_keeps_the_message_without_an_ellipsis() -> None:
+    """A long first message fills the title column; the UI, not the title, marks the cut."""
+    long = "word " * 60
+    assert agent_mod._derive_title(long) == long.strip()[: agent_mod.TITLE_MAX_CHARS].rstrip()
+    assert "…" not in agent_mod._derive_title(long)
 
 
 def test_history_for_agent_keeps_every_turn_and_tool_result_in_full() -> None:
@@ -2134,6 +2325,31 @@ async def test_turn_marks_a_pending_approval_and_its_resolution(wrapper_engine: 
 
     assert seen == ["approval", "working"]
     assert _activity(wrapper_engine)[0] is None
+
+
+async def test_turn_marks_a_cli_question_as_waiting(wrapper_engine: Engine) -> None:
+    """A CLI question stores ``approval``; the chat goes back to ``working`` when no card waits.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Ask one CLI question, record the stored states, then end the turn."""
+        yield {"event": "user_input_request", "data": {"request_id": "r1", "questions": []}}
+        yield {"event": "pending_approval", "data": {"id": "a1", "tool": "Bash"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "user_input_resolved", "data": {"request_id": "r1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "approval_expired", "data": {"id": "a1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    # The approval still waits after the question is answered.
+    assert seen == ["approval", "approval", "working"]
 
 
 @pytest.mark.parametrize(

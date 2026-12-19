@@ -279,7 +279,7 @@ def test_a_call_that_the_gate_did_not_check_runs_nothing(tmp_path: Path) -> None
 
 def test_the_trust_mode_gates_the_tool() -> None:
     """Check that Ask mode asks, Auto-review reviews, Yolo runs, and no chat rule covers it."""
-    assert _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "ask")
-    assert not _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "auto_safe")
-    assert not _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "yolo")
+    assert _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "supervised")
+    assert not _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "auto")
+    assert not _needs_approval(SAVE_SECRET_FROM_COMMAND_TOOL, "full_access")
     assert not chat_rule_allowed(SAVE_SECRET_FROM_COMMAND_TOOL)

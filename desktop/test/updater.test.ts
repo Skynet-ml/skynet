@@ -1,36 +1,217 @@
 import fs from "node:fs";
 import os from "node:os";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ app: { isPackaged: false } }));
-vi.mock("electron-updater", () => ({ autoUpdater: {} }));
+vi.mock("electron", () => ({
+  app: { isPackaged: false },
+  autoUpdater: {},
+  dialog: {},
+  Menu: {},
+  net: { fetch: (input: string, init?: RequestInit) => fetch(input, init) },
+}));
 
-const { shouldCheckForUpdates } = await import("../src/main/updater");
+const { checkStep, downloadZip, feedUrl, nextUpdateStatus, secondsLeft, serveToSquirrel, hostedApiOrigin, readStamp, teamIdFromCodesign, updateOffReason } = await import("../src/main/updater");
 
-let dir: string;
-
-beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-updater-"));
-});
-
-afterEach(() => {
-  fs.rmSync(dir, { recursive: true, force: true });
-});
-
-describe("shouldCheckForUpdates", () => {
-  it("skips a dir build that has no app-update.yml", () => {
-    expect(shouldCheckForUpdates({ isPackaged: true, resourcesPath: dir, env: {} })).toBe(false);
+describe("updateOffReason", () => {
+  it("runs on a packaged app with a Developer ID", () => {
+    expect(updateOffReason({ isPackaged: true, env: {}, teamId: "ABCDE12345" })).toBeNull();
   });
 
-  it("checks a packaged build with app-update.yml", () => {
-    fs.writeFileSync(path.join(dir, "app-update.yml"), "provider: github\n");
-    expect(shouldCheckForUpdates({ isPackaged: true, resourcesPath: dir, env: {} })).toBe(true);
+  it("stays off for an unpackaged app", () => {
+    expect(updateOffReason({ isPackaged: false, env: {}, teamId: "ABCDE12345" })).toBe("the app is not packaged");
   });
 
-  it("skips an unpackaged app and the opt-out", () => {
-    fs.writeFileSync(path.join(dir, "app-update.yml"), "provider: github\n");
-    expect(shouldCheckForUpdates({ isPackaged: false, resourcesPath: dir, env: {} })).toBe(false);
-    expect(shouldCheckForUpdates({ isPackaged: true, resourcesPath: dir, env: { SKYNET_DESKTOP_NO_UPDATE: "1" } })).toBe(false);
+  it("stays off with the opt-out", () => {
+    expect(updateOffReason({ isPackaged: true, env: { SKYNET_DESKTOP_NO_UPDATE: "1" }, teamId: "ABCDE12345" })).toBe(
+      "SKYNET_DESKTOP_NO_UPDATE=1",
+    );
+  });
+
+  it("stays off for an ad-hoc app", () => {
+    expect(updateOffReason({ isPackaged: true, env: {}, teamId: null })).toBe("the app has no Developer ID signature");
+  });
+});
+
+describe("checkStep", () => {
+  const idle = { offReason: null, downloaded: false, checking: false, downloading: false };
+
+  it("checks when no check runs", () => {
+    expect(checkStep(idle)).toBe("check");
+  });
+
+  it("does not start a second check during a download", () => {
+    expect(checkStep({ ...idle, checking: true, downloading: true })).toBe("downloading");
+  });
+
+  it("does not start a second check while one runs", () => {
+    expect(checkStep({ ...idle, checking: true })).toBe("checking");
+  });
+
+  it("does not check again after a download", () => {
+    expect(checkStep({ ...idle, downloaded: true })).toBe("downloaded");
+  });
+
+  it("does not check when the updater is off", () => {
+    expect(checkStep({ ...idle, offReason: "the app is not packaged", checking: true })).toBe("off");
+  });
+});
+
+describe("teamIdFromCodesign", () => {
+  it("reads the Team ID of a Developer ID signature", () => {
+    const out = "Executable=/Applications/Skynet.app/Contents/MacOS/Skynet\nIdentifier=com.skynetml.desktop\nTeamIdentifier=ABCDE12345\n";
+    expect(teamIdFromCodesign(out)).toBe("ABCDE12345");
+  });
+
+  it("returns null for an ad-hoc signature", () => {
+    expect(teamIdFromCodesign("Identifier=com.skynetml.desktop\nSignature=adhoc\nTeamIdentifier=not set\n")).toBeNull();
+  });
+
+  it("returns null when there is no Team ID", () => {
+    expect(teamIdFromCodesign("code object is not signed at all\n")).toBeNull();
+  });
+});
+
+describe("feed URL", () => {
+  it("asks the production API without a stamp", () => {
+    expect(feedUrl(hostedApiOrigin(null), "arm64", "0.2.0")).toBe(
+      "https://api.skynetml.com/api/desktop/darwin/arm64/squirrel/update?version=0.2.0",
+    );
+  });
+
+  it("asks the staging API for a staging build", () => {
+    expect(hostedApiOrigin("staging\n")).toBe("https://api-staging.skynetml.com");
+    expect(hostedApiOrigin("production")).toBe("https://api.skynetml.com");
+  });
+});
+
+describe("readStamp", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "skynet-updater-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reads the stamp of the bundled backend", () => {
+    fs.mkdirSync(path.join(dir, "backend", "core"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "backend", "core", "hosted_target.txt"), "staging\n");
+    expect(readStamp(dir)).toBe("staging\n");
+  });
+
+  it("returns null without a stamp", () => {
+    expect(readStamp(dir)).toBeNull();
+  });
+});
+
+describe("nextUpdateStatus", () => {
+  it("shows the download, then the ready button", () => {
+    expect(nextUpdateStatus("none", "available")).toBe("downloading");
+    expect(nextUpdateStatus("downloading", "downloaded")).toBe("ready");
+  });
+
+  it("installs only a ready update", () => {
+    expect(nextUpdateStatus("ready", "install")).toBe("installing");
+    expect(nextUpdateStatus("none", "install")).toBe("none");
+    expect(nextUpdateStatus("downloading", "install")).toBe("downloading");
+  });
+
+  it("hides the button after a failed download", () => {
+    expect(nextUpdateStatus("downloading", "error")).toBe("none");
+  });
+
+  it("keeps the ready update after a failed install or a failed later check", () => {
+    expect(nextUpdateStatus("installing", "error")).toBe("ready");
+    expect(nextUpdateStatus("ready", "error")).toBe("ready");
+  });
+});
+
+describe("secondsLeft", () => {
+  it("is unknown without a size or before one second", () => {
+    expect(secondsLeft(10, null, 5000)).toBeNull();
+    expect(secondsLeft(10, 100, 500)).toBeNull();
+    expect(secondsLeft(0, 100, 5000)).toBeNull();
+  });
+
+  it("uses the average speed so far", () => {
+    // 10 MB in 5 s is 2 MB/s, so 30 MB more take 15 s.
+    expect(secondsLeft(10_000_000, 40_000_000, 5000)).toBe(15);
+    expect(secondsLeft(40_000_000, 40_000_000, 5000)).toBe(0);
+  });
+});
+
+describe("own download", () => {
+  let dir: string;
+  let server: http.Server;
+  let base: string;
+  const zip = Buffer.alloc(300_000, 7);
+
+  beforeEach(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "updater-test-"));
+    server = http.createServer((req, res) => {
+      if (req.url === "/no-size") {
+        res.writeHead(200);
+        res.end(zip);
+        return;
+      }
+      if (req.url === "/missing") {
+        res.writeHead(403).end();
+        return;
+      }
+      res.writeHead(200, { "content-length": zip.length });
+      res.end(zip);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(() => {
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("reports the bytes as they arrive and saves the zip", async () => {
+    const file = path.join(dir, "update.zip");
+    const seen: { received: number; total: number | null }[] = [];
+    await downloadZip(`${base}/zip`, file, (p) => seen.push(p));
+    expect(seen[0]).toEqual({ received: 0, total: zip.length, secondsLeft: null });
+    expect(seen.at(-1)?.received).toBe(zip.length);
+    expect(seen.every((p) => p.total === zip.length)).toBe(true);
+    expect(fs.readFileSync(file).equals(zip)).toBe(true);
+  });
+
+  it("has no total when the server sends no size", async () => {
+    const seen: { total: number | null }[] = [];
+    await downloadZip(`${base}/no-size`, path.join(dir, "update.zip"), (p) => seen.push(p));
+    expect(seen.every((p) => p.total === null)).toBe(true);
+  });
+
+  it("fails on an HTTP error", async () => {
+    await expect(downloadZip(`${base}/missing`, path.join(dir, "update.zip"), () => {})).rejects.toThrow("HTTP 403");
+  });
+
+  it("serves Squirrel a feed that points at the local zip", async () => {
+    const file = path.join(dir, "update.zip");
+    fs.writeFileSync(file, zip);
+    const served = await serveToSquirrel(file, { url: "https://s3.example/update.zip", name: "0.2.0" });
+    try {
+      expect(served.feed).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/[0-9a-f]{32}\/feed$/);
+      const feed = (await (await fetch(served.feed)).json()) as { url: string; name: string };
+      expect(feed.name).toBe("0.2.0");
+      expect(feed.url).toBe(served.feed.replace(/feed$/, "update.zip"));
+      const body = Buffer.from(await (await fetch(feed.url)).arrayBuffer());
+      expect(body.equals(zip)).toBe(true);
+      const other = await fetch(served.feed.replace(/\/[0-9a-f]{32}\/feed$/, "/feed"));
+      expect(other.status).toBe(404);
+      fs.rmSync(file);
+      expect((await fetch(feed.url)).status).toBe(404);
+    } finally {
+      served.close();
+    }
   });
 });

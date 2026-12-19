@@ -6,8 +6,10 @@ import {
   formatCredits,
   formatPercent,
   formatReset,
+  mergeLoadingQuotas,
   RESET_RESULT_KEYS,
 } from "./cli-usage.ts";
+import type { CliUsageEntry, CliUsageReport } from "./cli-usage.ts";
 
 void describe("cli usage formatting", () => {
   void it("groups counts for the locale", () => {
@@ -36,5 +38,27 @@ void describe("formatCredits", () => {
 void describe("limit resets", () => {
   void it("has a message for an unsupported reset", () => {
     assert.equal(RESET_RESULT_KEYS.unsupported, "localUsage.reset.unsupported");
+  });
+});
+
+void describe("mergeLoadingQuotas", () => {
+  const entry = (cli: CliUsageEntry["cli"], quota: CliUsageEntry["quota"]) =>
+    ({ cli, last_used_at: null, windows: {}, quota }) as unknown as CliUsageEntry;
+  const report = (...clis: CliUsageEntry[]): CliUsageReport => ({ generated_at: "", windows: [], clis });
+
+  void it("keeps the shown quota of a CLI whose read still runs", () => {
+    const shown = report(entry("claude", { status: "ok", windows: [] }), entry("codex", { status: "loading", windows: [] }));
+    const next = report(
+      entry("claude", { status: "loading", windows: [], refreshing: true }),
+      entry("codex", { status: "loading", windows: [], refreshing: true }),
+    );
+    const merged = mergeLoadingQuotas(next, shown);
+    assert.deepEqual(merged.clis[0].quota, { status: "ok", windows: [], refreshing: true });
+    assert.equal(merged.clis[1].quota.status, "loading");
+  });
+
+  void it("takes a finished read as it is", () => {
+    const next = report(entry("claude", { status: "reconnect", windows: [] }));
+    assert.deepEqual(mergeLoadingQuotas(next, report(entry("claude", { status: "ok", windows: [] }))), next);
   });
 });

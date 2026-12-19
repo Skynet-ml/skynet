@@ -31,9 +31,10 @@ CLI_MODELS: dict[CliProvider, dict[str, str]] = {
         "openai/gpt-5.6-luna": "gpt-5.6-luna",
     },
     "claude": {
+        "anthropic/claude-opus-5.5": "claude-opus-5-5",
+        "anthropic/claude-fable-5.2": "claude-fable-5-2",
         "anthropic/claude-fable-5.1": "claude-fable-5-1",
         "anthropic/claude-fable-5": "claude-fable-5",
-        "anthropic/claude-opus-5.5": "claude-opus-5-5",
         "anthropic/claude-opus-5": "claude-opus-5",
         "anthropic/claude-opus-4.8": "claude-opus-4-8",
         "anthropic/claude-opus-4.7": "claude-opus-4-7",
@@ -73,6 +74,7 @@ CLI_LABELS: dict[CliProvider, dict[str, str]] = {
         "anthropic/claude-opus-5.5": "Opus 5.5",
         "anthropic/claude-sonnet-5.5": "Sonnet 5.5",
         "anthropic/claude-haiku-5.5": "Haiku 5.5",
+        "anthropic/claude-fable-5.2": "Fable 5.2",
         "anthropic/claude-fable-5.1": "Fable 5.1",
         "anthropic/claude-sonnet-5": "Sonnet 5",
         "anthropic/claude-opus-5": "Opus 5",
@@ -113,39 +115,12 @@ REMOVED_CLI_MODELS: dict[CliProvider, frozenset[str]] = {
     "antigravity": frozenset(),
 }
 
-_FULL_EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# Retired levels: Codex's ``ultra`` and Claude Code's ``ultracode``. They only
-# add subagents, which Skynet keeps off, so a stored or sent one runs at the
-# model's top level instead.
+# Retired levels: Codex's ``ultra`` and Claude Code's ``ultracode``. The request
+# still accepts them, so an old stored pick does not fail. The model router runs
+# one at the model's top level; a local CLI gets only a level that it offers.
 RetiredEffort = Literal["ultra", "ultracode"]
-# The effort levels each CLI takes for each slug in CLI_MODELS. Checked with
-# no model call against Claude Code 2.1.316 (its shipped model catalog and
-# effort gates) and codex-cli 0.163.0 (``codex debug models``). Claude Code
-# ignores ``--effort`` for a model with no levels, and runs an unsupported
-# xhigh or max at high. Recheck this table when a CLI updates.
-CLI_EFFORTS: dict[CliProvider, dict[str, tuple[str, ...]]] = {
-    "codex": {
-        **dict.fromkeys(CLI_MODELS["codex"], _FULL_EFFORTS),
-        "openai/gpt-6-luna": _FULL_EFFORTS,
-        "openai/gpt-5.6-luna": _FULL_EFFORTS,
-    },
-    "claude": {
-        **dict.fromkeys(CLI_MODELS["claude"], _FULL_EFFORTS),
-        "anthropic/claude-opus-4.6": ("low", "medium", "high", "max"),
-        "anthropic/claude-sonnet-4.6": ("low", "medium", "high", "max"),
-        "anthropic/claude-opus-4.5": ("low", "medium", "high"),
-    },
-    # The suffixes ``agy models`` lists for each family (agy 1.5.25); agy
-    # refuses any other ``--effort`` before the model runs.
-    "antigravity": {
-        "google/gemini-4-neon": ("low", "medium", "high", "xhigh"),
-        "google/gemini-4-carbon": ("low", "medium", "high"),
-        "google/gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
-        "anthropic/claude-opus-5.5": ("low", "medium", "high"),
-        "anthropic/claude-sonnet-5.5": ("low", "medium", "high"),
-    },
-}
-# The slugs that take fast mode, from the same check. Every Codex model
+# The slugs that take fast mode, checked with no model call against Claude
+# Code 2.1.316 and codex-cli 0.163.0 (``codex debug models``). Every Codex model
 # lists the ``priority`` ("Fast") service tier. Claude Code offers
 # ``--fast-mode`` only on Opus 4.8 and Opus 5 models, and only to accounts
 # with usage credits; Claude Code checks the account itself. agy has no fast mode.
@@ -154,19 +129,6 @@ CLI_FAST: dict[CliProvider, frozenset[str]] = {
     "claude": frozenset({"anthropic/claude-opus-5.5", "anthropic/claude-opus-5", "anthropic/claude-opus-4.8"}),
     "antigravity": frozenset(),
 }
-
-
-def cli_efforts(cli: str, slug: str) -> tuple[str, ...]:
-    """Return the effort levels ``cli`` takes for a catalog slug.
-
-    Args:
-        cli: The CLI that runs the call.
-        slug: OpenRouter catalog slug, such as ``anthropic/claude-sonnet-4.6``.
-
-    Returns:
-        The levels, lowest first; empty for an unknown CLI or slug.
-    """
-    return CLI_EFFORTS.get(cli, {}).get(slug, ())  # type: ignore[call-overload]
 
 
 def cli_fast(cli: str, slug: str) -> bool:

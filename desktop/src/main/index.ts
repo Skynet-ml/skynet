@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
-import { APP_SCHEME, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, appDocsUrl } from "./app-url";
+import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
@@ -20,6 +20,7 @@ import {
   settleFirstInstall,
   startPostgresWithMigration,
   stopPostgres,
+  usePostgresNames,
   type CopyChoice,
 } from "./postgres";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
@@ -37,7 +38,14 @@ import {
   waitFor,
   type OnboardingState,
 } from "./supervisor";
-import { startUpdateCheck } from "./updater";
+import {
+  handleUpdateIpc,
+  onUpdateProgress,
+  onUpdateStatus,
+  readStamp,
+  removeUpdateDownload,
+  startUpdater,
+} from "./updater";
 
 const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
 const logsDir = path.join(dataDir, "logs");
@@ -55,6 +63,12 @@ function log(line: string): void {
 
 /** Bundled stack: inside the .app when packaged, `desktop/stage` in development. */
 const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirname, "..", "..", "stage");
+// The staging build (Skynet Staging) runs side by side with Skynet: its own data folder (from its own
+// productName), its own Postgres container and volume in the shared container system, and its own
+// skynet-staging:// URL scheme (SKY-1303).
+const buildStamp = readStamp(resourcesDir);
+usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
+useAppScheme(buildStamp);
 const uvBin = path.join(resourcesDir, "uv", "uv");
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
@@ -108,7 +122,7 @@ const APP_SIZE = { width: 1440, height: 900, minWidth: 960, minHeight: 640 };
 
 // Signed out, the window shows a full page as the Claude app does, not a setup
 // card. The page asks for its height: the welcome step is shorter than the sign-in step.
-const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 420 };
+const SIGN_IN_SIZE = { width: 600, height: 590, minHeight: 300 };
 const RESIZE_MS = 280;
 let resizeTimer: NodeJS.Timeout | null = null;
 
@@ -180,15 +194,30 @@ function useSignInSize(): void {
   if (!fromSetup) win.center();
 }
 
+/**
+ * Grow the window to fill the screen before the web app loads. The startup page
+ * fades out first, so it never stretches, and the app's own opening animation
+ * starts at the final size.
+ */
+async function expandToApp(): Promise<void> {
+  if (!win || win.isDestroyed()) return;
+  const reduce = systemPreferences.getAnimationSettings().prefersReducedMotion;
+  const contents = win.webContents;
+  await contents.insertCSS("body { opacity: 0 !important; transition: opacity 160ms ease-out; }").catch(() => undefined);
+  if (!reduce) await new Promise((resolve) => setTimeout(resolve, 160));
+  if (!win || win.isDestroyed()) return;
+  useAppSize();
+  if (!win.isFullScreen()) win.setBounds(screen.getDisplayMatching(win.getBounds()).workArea, !reduce);
+  // After the move: a minimum above the startup size would jump the window first.
+  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
+}
+
 function useAppSize(): void {
   if (!win) return;
   stopResize();
   win.setResizable(true);
   win.setMaximizable(true);
   win.setFullScreenable(true);
-  win.setMinimumSize(APP_SIZE.minWidth, APP_SIZE.minHeight);
-  win.setSize(APP_SIZE.width, APP_SIZE.height);
-  win.center();
 }
 
 /**
@@ -467,6 +496,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
       APP_SECRETS_FILE: secretsFile,
       AUTH_URL: feOrigin,
       APP_HOSTED_APP_URL: hostedOrigin,
+      // The web app names this app's scheme when it starts a connector sign-in.
+      APP_URL_SCHEME: appScheme(),
     }),
     cwd: frontendDir,
     logFile: path.join(logsDir, "frontend.log"),
@@ -578,8 +609,11 @@ async function openApp(): Promise<void> {
   signInUrl = null;
   stopReconnect();
   if (quitting || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
+  const epoch = linkEpoch;
+  await expandToApp();
+  // A link change or a crash during the expansion owns the window now.
+  if (quitting || epoch !== linkEpoch || !frontendUrl || (state.kind !== "starting" && state.kind !== "sign_in")) return;
   setState({ ...state, kind: "ready", url: frontendUrl, signIn: undefined });
-  useAppSize();
   stopLinkWatch?.();
   const client = hostedLink;
   // Each check asks hosted, so the app is blocked within one interval when
@@ -607,7 +641,7 @@ async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
 
 /**
  * Open the hosted sign-in (skynetml.com) in the default browser. The page
- * links the account and opens skynet://link/callback, which brings the result
+ * links the account and opens <scheme>://link/callback, which brings the result
  * back to handleAppUrl. Without a hosted link (or on an error) the onboarding
  * card offers a retry.
  */
@@ -667,7 +701,7 @@ function sendConnectorsChanged(): void {
 }
 
 /**
- * The browser opened a skynet:// URL: finish the account link, show the
+ * The browser opened a URL of this app's scheme: finish the account link, show the
  * window, or tell the web app that a connector sign-in ended.
  */
 async function handleAppUrl(raw: string): Promise<void> {
@@ -695,9 +729,11 @@ async function handleAppUrl(raw: string): Promise<void> {
       }
       return;
     }
-    return log("ignored an unknown skynet:// URL");
+    return log(`ignored an unknown ${appScheme()}:// URL`);
   }
   if (win?.isMinimized()) win.restore();
+  // The browser is in front; macOS keeps a plain focus() behind it.
+  app.focus({ steal: true });
   win?.focus();
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
@@ -796,6 +832,12 @@ function isAllowedUrl(target: string): boolean {
 
 function guardNavigation(event: Electron.Event, url: string): void {
   if (url.startsWith("file://")) return;
+  const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
+  if (docsUrl !== null) {
+    event.preventDefault();
+    void shell.openExternal(docsUrl);
+    return;
+  }
   const appUrl = frontendUrl === null ? null : appWindowUrl(url, frontendUrl);
   if (appUrl === url) return;
   event.preventDefault();
@@ -843,12 +885,18 @@ function createWindow(): void {
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
+  // The page from a cross-origin load, or a window that comes back from the
+  // browser, does not get the keyboard by itself: arrows would do nothing until a click.
+  win.webContents.on("did-finish-load", () => {
+    if (win?.isFocused()) win.webContents.focus();
+  });
+  win.on("focus", () => win?.webContents.focus());
   win.on("enter-full-screen", sendInset);
   win.on("leave-full-screen", sendInset);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    const docsUrl = frontendUrl === null ? null : appDocsUrl(url, frontendUrl);
+    const docsUrl = frontendUrl === null ? null : hostedDocsUrl(url, frontendUrl, hostedOrigin);
     if (docsUrl !== null) {
-      loadAppUrl(docsUrl).catch((err) => log(`docs page load failed: ${err instanceof Error ? err.message : String(err)}`));
+      void shell.openExternal(docsUrl);
     } else if (/^https?:\/\//.test(url) && !isAllowedUrl(url)) void shell.openExternal(url);
     return { action: "deny" };
   });
@@ -967,6 +1015,22 @@ ipcMain.handle("account:signed-out", async (event) => {
   const linked = await hostedLink.linked().catch(() => true);
   if (!linked) await linkLost("signed_out");
 });
+// Only whether each binary exists, so the sign-in can say the user has the CLI. Nothing runs and no login is read.
+ipcMain.handle("clis:on-host", (event) => {
+  if (!fromAppPage(event)) return [];
+  const dirs = [path.join(app.getPath("home"), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const binaries = { claude: "claude", codex: "codex", antigravity: "agy" };
+  return Object.entries(binaries)
+    .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
+    .map(([cli]) => cli);
+});
+handleUpdateIpc(ipcMain, fromAppPage);
+onUpdateProgress((progress) => {
+  if (showsWebApp()) win?.webContents.send("updates:progress", progress);
+});
+onUpdateStatus((status) => {
+  if (showsWebApp()) win?.webContents.send("updates:status", status);
+});
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
@@ -983,16 +1047,17 @@ ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unk
 });
 
 /**
- * Make this app the handler of skynet:// URLs. macOS takes the scheme from
+ * Make this app the handler of its URL scheme (skynet://, or skynet-staging://
+ * in the staging app). macOS takes the scheme from
  * CFBundleURLTypes in Info.plist (electron-builder.yml `protocols`; the dev
  * copy gets it in scripts/bundle-resources.mjs). In `electron .` the app path
  * is an argument, which the Windows and Linux handlers need.
  */
 function registerAppScheme(): void {
   const ok = process.defaultApp && process.argv[1]
-    ? app.setAsDefaultProtocolClient(APP_SCHEME, process.execPath, [path.resolve(process.argv[1])])
-    : app.setAsDefaultProtocolClient(APP_SCHEME);
-  log(`${APP_SCHEME}:// handler ${ok ? "registered" : "not registered"}`);
+    ? app.setAsDefaultProtocolClient(appScheme(), process.execPath, [path.resolve(process.argv[1])])
+    : app.setAsDefaultProtocolClient(appScheme());
+  log(`${appScheme()}:// handler ${ok ? "registered" : "not registered"}`);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -1027,7 +1092,7 @@ if (!app.requestSingleInstanceLock()) {
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
-    startUpdateCheck(log);
+    void startUpdater(log, resourcesDir);
   });
   app.on("window-all-closed", () => app.quit());
   app.on(
@@ -1036,6 +1101,7 @@ if (!app.requestSingleInstanceLock()) {
       () => {
         quitting = true;
         setShuttingDown(true);
+        removeUpdateDownload();
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))

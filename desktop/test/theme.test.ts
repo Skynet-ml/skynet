@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { useAppScheme } from "../src/main/app-url";
 import { isOpenAppUrl, parseTheme, pickTheme } from "../src/main/theme";
 
 describe("parseTheme", () => {
@@ -38,5 +39,19 @@ describe("isOpenAppUrl", () => {
     for (const raw of ["skynet://link/callback?code=c&state=s", "skynet://open/extra", "skynet://opener", "https://open", "other://open", "not a url", ""]) {
       expect(isOpenAppUrl(raw)).toBe(false);
     }
+  });
+
+  describe("in the staging app", () => {
+    afterEach(() => useAppScheme(null));
+
+    it("matches only skynet-staging://open", () => {
+      useAppScheme("staging");
+      expect(isOpenAppUrl("skynet-staging://open")).toBe(true);
+      expect(isOpenAppUrl("skynet://open")).toBe(false);
+    });
+  });
+
+  it("rejects skynet-staging://open in the release app", () => {
+    expect(isOpenAppUrl("skynet-staging://open")).toBe(false);
   });
 });

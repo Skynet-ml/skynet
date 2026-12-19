@@ -280,6 +280,22 @@ def test_state_runs_the_status_command_offline_on_the_master(tmp_path: Path, exi
     assert options["cwd"] == "/home/user"
 
 
+@pytest.mark.parametrize("name", ["antigravity-oauth-token", "antigravity-oauth-token-unified"])
+def test_antigravity_state_checks_the_token_file_without_a_vm(tmp_path: Path, name: str) -> None:
+    """agy's status command verifies the token online, so the host checks the token file instead."""
+    settings = _settings(tmp_path)
+    home = _install(settings, "antigravity")
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_out"}
+    token = home / ".gemini" / "antigravity-cli" / name
+    token.parent.mkdir(parents=True)
+    # agy keeps an empty session file next to its token; it is not a login.
+    (token.parent / "antigravity-oauth-token-unified-session").touch()
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_out"}
+    token.write_text("{}")
+    assert cli_login_folders.login_state("antigravity", settings) == {"status": "signed_in"}
+    assert FakeEnvironment.instances == []
+
+
 def test_claude_state_checks_the_token_file_without_a_vm(tmp_path: Path) -> None:
     """Claude Code is signed in when its token file is there; the answer has its end date and no token."""
     settings = _settings(tmp_path)
@@ -328,6 +344,20 @@ def test_sign_in_goes_to_the_login_folder_only_when_the_cli_is_installed_there(t
     assert cli_login_folders.uses_login_folder("codex", settings) is False
     docker = _settings(tmp_path, local_sandbox_provider="docker", local_sandbox_image="")
     assert cli_login_folders.uses_login_folder("claude", docker) is False
+
+
+def test_claude_login_token_reads_the_login_folder_token_only(tmp_path: Path) -> None:
+    """The chat token comes from the login folder; no folder or no token gives None (SKY-1289)."""
+    settings = _settings(tmp_path)
+    assert cli_login_folders.claude_login_token(settings) is None
+    home = _install(settings)
+    assert cli_login_folders.claude_login_token(settings) is None
+    token_file = home / cli_login_folders.CLAUDE_TOKEN_FILE
+    token_file.parent.mkdir(parents=True, exist_ok=True)
+    token_file.write_text("  \n")
+    assert cli_login_folders.claude_login_token(settings) is None
+    token_file.write_text(f"{TOKEN}\n")
+    assert cli_login_folders.claude_login_token(settings) == TOKEN
 
 
 def test_install_reaches_only_the_installer_hosts(tmp_path: Path) -> None:
@@ -460,6 +490,8 @@ def test_code_goes_through_the_environment_not_the_command(tmp_path: Path) -> No
     assert "abc#def" not in command
     assert options["env"] == {"SKYNET_LOGIN_CODE": "abc#def"}
     assert "/tmp/skynet-login-input" in command
+    # Enter is its own write after the code: in one write the CLI reads it as part of a paste.
+    assert 'sleep 1 && printf "\\r" >' in command
 
 
 def test_claude_sign_out_stops_the_sign_in_and_deletes_the_token_file(tmp_path: Path) -> None:
@@ -493,7 +525,10 @@ def test_codex_sign_out_runs_logout_then_the_status_check(tmp_path: Path) -> Non
 def test_sign_out_that_leaves_a_login_is_an_error(tmp_path: Path) -> None:
     """A status check that still finds a login after the logout reports error."""
     settings = _settings(tmp_path)
-    _install(settings, "antigravity")
+    home = _install(settings, "antigravity")
+    token = home / ".gemini" / "antigravity-cli" / "antigravity-oauth-token"
+    token.parent.mkdir(parents=True)
+    token.write_text("{}")
     assert cli_login_folders.sign_out("antigravity", settings) == {"status": "error"}
     assert FakeEnvironment.instances[0].commands[0][0].startswith("agy logout")
 
@@ -1007,12 +1042,46 @@ def test_read_with_login_gives_claude_its_token_only_as_env(tmp_path: Path) -> N
     assert result.stdout == "usage"
     (vm,) = FakeEnvironment.instances
     assert vm.spec.allowed_hosts == cli_login_folders.VENDORS["claude"].login_hosts
-    assert vm.stopped
+    _wait_until(lambda: vm.stopped)
     ((command, options),) = vm.commands
     assert command == "claude usage"
     assert TOKEN not in command
     assert options["env"] == {"EXTRA": "1", "CLAUDE_CODE_OAUTH_TOKEN": TOKEN}
     assert options["sudo"] is True
+
+
+def _wait_until(done: Callable[[], bool]) -> None:
+    """Wait up to 5 s for a background step, such as a read's VM removal, to end.
+
+    Args:
+        done: Return ``True`` once the step ended.
+    """
+    deadline = time.monotonic() + 5
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
+def test_read_with_login_returns_before_the_vm_is_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A usage read gives its result at once and removes its VM in the background, not on the user's wait."""
+    settings = _settings(tmp_path)
+    _install(settings, "codex")
+    release = threading.Event()
+
+    async def slow_stop(self: FakeEnvironment) -> None:
+        """Stop only after the test lets it, like a slow VM removal."""
+        await asyncio.to_thread(release.wait, 5)
+        self.stopped = True
+
+    monkeypatch.setattr(FakeEnvironment, "stop", slow_stop)
+    FakeEnvironment.script = lambda *_: ExecResult(exit_code=0, stdout="usage")
+    result = cli_login_folders.read_with_login("codex", settings, "codex usage", seconds=5)
+    assert result is not None
+    assert result.stdout == "usage"
+    (vm,) = FakeEnvironment.instances
+    assert not vm.stopped
+    release.set()
+    _wait_until(lambda: vm.stopped)
 
 
 def test_read_with_login_skips_a_cli_outside_its_login_folder(tmp_path: Path) -> None:

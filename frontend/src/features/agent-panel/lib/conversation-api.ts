@@ -11,6 +11,7 @@ import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
+import { msg } from "@/shared/lib/messages";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -18,6 +19,7 @@ import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspa
 import { parseCompaction } from "./compaction";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
 import { parseStoredMedia } from "./stored-media";
+import { storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
@@ -71,7 +73,11 @@ interface RawMessage {
   served_model?: string | null;
   stats?: Record<string, unknown> | null;
   plan?: string | null;
+  proposed_plan?: boolean | null;
   thinking?: unknown;
+  notices?: unknown;
+  commentary?: string | null;
+  todos?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
@@ -109,6 +115,8 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
+  const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
+  const todos = storedTodos(raw.todos);
   return {
     role,
     content: raw.content,
@@ -117,7 +125,11 @@ function toMessage(raw: RawMessage): AgentMessage {
     servedModel: raw.served_model ?? undefined,
     stats: parseTurnStats(raw.stats),
     plan: typeof raw.plan === "string" && raw.plan.trim() ? raw.plan : undefined,
+    ...(raw.proposed_plan === true ? { proposedPlan: true } : {}),
     thinkingSegments: parseThinkingRows(raw.thinking),
+    ...(notices ? { notices } : {}),
+    ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
+    ...(todos ? { todos } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),

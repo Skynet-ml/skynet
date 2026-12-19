@@ -186,16 +186,15 @@ def better_model(
 
         # Submission clears a model's own base_url, so the saved connection is the only record of a custom endpoint.
         # Only the key the run uses counts; a disabled or later key's endpoint does not (SKY-958).
-        # A key may serve only some models (SKY-960), so each model reads its own key.
         def on_custom_endpoint(name: str, provider: str | None) -> bool:
-            """Return whether the key that serves this model has a saved custom endpoint.
+            """Return whether the provider's run key has a saved custom endpoint.
 
             Args:
                 name: Model id.
                 provider: Vault provider slug of the model.
 
             Returns:
-                True when the provider's run key for the model has an ``api_base``.
+                True when the provider's run key has an ``api_base``.
             """
             return any(view.provider == provider and view.api_base for view in vault.run_keys(username, model=name))
 
@@ -237,7 +236,7 @@ def better_model(
         and (model.output_cost_per_token or 0.0) <= (now.output_cost_per_token or 0.0)
     ]
     if current.get("token_source") == "byok":
-        # A key's allowed models can refuse a listed model; a refused pick would fail every retry (SKY-960).
+        # A pick with no verified run key of its provider would fail every retry.
         better = [
             model
             for model in better

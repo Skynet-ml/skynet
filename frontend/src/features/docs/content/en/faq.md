@@ -8,7 +8,7 @@ Skynet is a platform that optimizes repositories against your own data and score
 
 ### What can Skynet optimize?
 
-Skynet is Optimize Anything: every run optimizes a repository. Use a GitHub, GitLab or Bitbucket repository that you already have, or let Skynet create a new one from your task and data. The code can use any library.
+Skynet is Optimize Anything: every run optimizes a repository. Use a GitHub or GitLab repository that you already have, or let Skynet create a new one from your task and data. The code can use any library.
 
 Every engine works on repositories: GEPA, Best-of-N, AutoResearch and ShinkaEvolve.
 
@@ -55,7 +55,7 @@ Yes. With your own key (BYOK), your provider bills model tokens to your key. Sky
 
 ### Can I run Skynet without paying for model calls?
 
-The [Mac app](/docs/guides/mac-app) runs Skynet on your own computer. It sends model calls through Claude Code or Codex, signed in on your Mac. Your CLI plan pays for those calls, so they add $0 to the run.
+Not fully. In local runs of the [Mac app](/docs/guides/mac-app), Skynet charges no model fee, but your own provider key pays your provider for the model calls. A coding agent, such as the proposer, can run on Claude Code or Codex, signed in on your Mac. Then your CLI plan pays for that agent. If you link the Mac to your hosted account, hosted models are paid from your balance.
 
 ## Tools and integrations
 
@@ -69,4 +69,4 @@ Yes. Generate an API token in Settings, then send it as `Authorization: Bearer <
 
 ### Can the agent panel delete my runs?
 
-Only if you allow it. In the default **Ask** mode, the agent asks before every action. In **Automatic** mode, it still asks before destructive actions, such as delete or submit. See [Agent panel](/docs/guides/agent-panel).
+Only if you allow it. In the default **Supervised** mode, the agent asks before commands and file changes. In every mode but **Full access**, it still asks before destructive actions, such as delete or submit. See [Agent panel](/docs/guides/agent-panel).

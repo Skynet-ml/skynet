@@ -8,7 +8,7 @@ Skynet, depoları kendi verilerinize ve puanlayıcınıza göre optimize eden bi
 
 ### Skynet neyi optimize edebilir?
 
-Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. Elinizde olan bir GitHub, GitLab veya Bitbucket deposunu kullanın veya Skynet'in görevinizden ve verinizden yeni bir depo oluşturmasına izin verin. Kod herhangi bir kütüphaneyi kullanabilir.
+Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. Elinizde olan bir GitHub veya GitLab deposunu kullanın veya Skynet'in görevinizden ve verinizden yeni bir depo oluşturmasına izin verin. Kod herhangi bir kütüphaneyi kullanabilir.
 
 Her motor depolar üzerinde çalışır: GEPA, Best-of-N, AutoResearch ve ShinkaEvolve.
 
@@ -55,7 +55,7 @@ Evet. Kendi anahtarınızla (BYOK) sağlayıcınız model belirteçlerini kendi 
 
 ### Skynet'i model çağrılarına ödeme yapmadan çalıştırabilir miyim?
 
-[Mac uygulaması](/docs/guides/mac-app), Skynet'i kendi bilgisayarınızda çalıştırır. Model çağrılarını Mac'inizde oturum açılmış Claude Code veya Codex üzerinden gönderir. Bu çağrıları CLI planınız öder; bu yüzden çalıştırmaya 0 $ eklerler.
+Tam olarak değil. [Mac uygulamasındaki](/docs/guides/mac-app) yerel çalıştırmalarda Skynet model ücreti almaz, ancak model çağrılarının ücretini kendi sağlayıcı anahtarınız sağlayıcınıza öder. Önerici gibi bir kodlama ajanı, Mac'inizde oturum açılmış Claude Code veya Codex üzerinde çalışabilir. Bu durumda o ajanı CLI planınız öder. Mac'i barındırılan hesabınıza bağlarsanız, barındırılan modeller bakiyenizden ödenir.
 
 ## Araçlar ve entegrasyonlar
 

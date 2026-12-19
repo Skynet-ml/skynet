@@ -299,7 +299,6 @@ def test_bad_candidates_push_nothing(tmp_path: Path, versions: list[tuple[str, s
     ("provider", "remote", "user"),
     [
         ("gitlab", "https://gitlab.com/alice/app.git", "oauth2"),
-        ("bitbucket", "https://bitbucket.org/alice/app.git", "x-token-auth"),
     ],
 )
 def test_initial_commit_pushes_to_the_host_origin(

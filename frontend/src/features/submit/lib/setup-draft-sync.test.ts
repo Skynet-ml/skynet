@@ -565,6 +565,33 @@ test("a save made while a reload reads waits for the read, so no old read moves 
   assert.equal(sync.stale, false);
 });
 
+test("a reload joins the page as it is when the read answers, so a move made meanwhile stays", async () => {
+  const server = new FakeServer();
+  const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");
+  const base = initialWizardV2State();
+  assert.equal(await sync.save(base), "saved");
+  // The agent saves its write; the page reads it after the write's pulse.
+  const agent = new ChatDraftSync(server, "chat-1", ACCOUNT, "agent");
+  await agent.save(named((await agent.load())!, "agent's objective"));
+  const get = server.get;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  server.get = async (chat: string) => {
+    const slot = await get(chat);
+    await gate;
+    return slot;
+  };
+  let local: WizardV2State = base;
+  const reloading = sync.reload(() => local);
+  // The agent's Continue lands while the read is on the wire.
+  local = { ...base, step: "optimizer", furthestStep: "optimizer" };
+  release();
+  const joined = await reloading;
+  server.get = get;
+  assert.equal(joined?.step, "optimizer");
+  assert.equal(joined?.task.objective, "agent's objective");
+});
+
 test("a reload with no draft read or saved yet keeps the server's fields the page did not change", async () => {
   const server = new FakeServer();
   const sync = new ChatDraftSync(server, "chat-1", ACCOUNT, "page-a");

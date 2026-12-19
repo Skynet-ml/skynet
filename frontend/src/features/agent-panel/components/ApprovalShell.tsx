@@ -94,7 +94,10 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
       >
         <Icon className="size-3.5" aria-hidden="true" />
       </span>
-      <span className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}>
+      <span
+        dir="auto"
+        className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}
+      >
         {title}
       </span>
     </>
@@ -102,7 +105,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
   const headClass = cn("flex w-full items-center gap-2.5 px-4 py-2.5 border-b", styles.headerBorder);
 
   return (
-    <div className={cn("rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
+    <div data-approval-card="" className={cn("rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
       {hasArgs ? (
         <button
           type="button"

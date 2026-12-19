@@ -4,6 +4,7 @@ import * as React from "react";
 import { toast } from "react-toastify";
 import {
   listMcpTools,
+  mcpConnectionSource,
   updateMcpConnection,
   type McpConnection,
   type McpTool,
@@ -33,11 +34,12 @@ export function McpToolApprovals({
   const [tools, setTools] = React.useState<McpTool[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [nonce, setNonce] = React.useState(0);
+  const source = mcpConnectionSource(connection);
 
   React.useEffect(() => {
     let cancelled = false;
     setError(null);
-    listMcpTools(connection.id)
+    listMcpTools(connection.id, source)
       .then((res) => {
         if (!cancelled) setTools(res.tools);
       })
@@ -47,13 +49,15 @@ export function McpToolApprovals({
     return () => {
       cancelled = true;
     };
-  }, [connection.id, nonce]);
+  }, [connection.id, source, nonce]);
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
     const before = tools?.find((t) => t.name === tool)?.approval;
     setTools((list) => list?.map((t) => (t.name === tool ? { ...t, approval: mode } : t)) ?? list);
     try {
-      onChange(await updateMcpConnection(connection.id, { tool_approvals: { [tool]: mode } }));
+      onChange(
+        await updateMcpConnection(connection.id, { tool_approvals: { [tool]: mode } }, source),
+      );
     } catch (err) {
       // Undo only this save: other tools, or a later save of this tool, keep their mode.
       if (before !== undefined) {

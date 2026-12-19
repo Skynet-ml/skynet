@@ -1,0 +1,205 @@
+"""Keep the user's provider choices for the Mac app's composer: which CLIs show, and their labels.
+
+Ported in part from T3 Code (MIT, T3 Tools Inc.): T3 keeps one ``providerInstances`` entry per
+provider with ``enabled`` and ``displayName``, shows a built-in CLI only where its binary is
+found, and lists an ACP registry agent only after the user adds it through Add provider. Skynet
+keeps one entry per provider (no second instance of the same CLI) in
+``<local_state_dir>/chat-providers/providers.json``. The file holds no secrets.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+import threading
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any
+
+CHOICES_FILE = "providers.json"
+LABEL_MAX_LENGTH = 64
+
+# The routes save on worker threads, so two saves can overlap; each one rewrites the whole file.
+_write_lock = threading.Lock()
+
+# T3 offers a terminal sign-in only for Claude Code and Codex (resolveOnboardingProviderLoginCommand).
+LOGIN_COMMANDS = {"claude-code": "claude auth login", "codex-cli": "codex login"}
+
+# Where to get each built-in CLI; Skynet never installs one, so Add provider links here instead.
+INSTALL_URLS = {
+    "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup",
+    "codex-cli": "https://github.com/openai/codex",
+    "antigravity": "https://antigravity.google",
+    "copilot": "https://github.com/github/copilot-cli",
+    "opencode": "https://opencode.ai",
+    "kiro": "https://kiro.dev",
+    "pi": "https://pi.dev",
+    "muse": "https://dev.meta.ai/docs/muse-code",
+    "fx": "https://fx.sh/docs",
+}
+
+
+@dataclass(frozen=True)
+class ProviderChoice:
+    """One provider's saved choice.
+
+    Attributes:
+        enabled: Whether the composer shows the provider.
+        label: The user's name for it, or ``None`` for the provider's own name.
+        removed: Whether the user removed a registry agent. The mark keeps an installed agent
+            out of the composer, which would list it again without a choice.
+    """
+
+    enabled: bool = True
+    label: str | None = None
+    removed: bool = False
+
+
+def choices_path(state_dir: str) -> Path:
+    """Return the choices file in the Mac app's state folder.
+
+    Args:
+        state_dir: The Mac app's state folder.
+
+    Returns:
+        ``<state_dir>/chat-providers/providers.json``.
+    """
+    return Path(state_dir) / "chat-providers" / CHOICES_FILE
+
+
+def load(path: Path | None) -> dict[str, ProviderChoice]:
+    """Read the saved choices; a missing or broken file reads as no choices.
+
+    Args:
+        path: The choices file, or ``None`` outside the Mac app.
+
+    Returns:
+        The choices by provider id.
+    """
+    if path is None:
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    entries = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(entries, dict):
+        return {}
+    found: dict[str, ProviderChoice] = {}
+    for provider_id, entry in entries.items():
+        if not isinstance(entry, dict):
+            continue
+        label = entry.get("label")
+        found[str(provider_id)] = ProviderChoice(
+            enabled=entry.get("enabled") is not False,
+            label=label if isinstance(label, str) and label.strip() else None,
+            removed=entry.get("removed") is True,
+        )
+    return found
+
+
+def _save(path: Path, choices: dict[str, ProviderChoice]) -> None:
+    """Write the choices through a temporary file, so a crash never leaves half a file.
+
+    Args:
+        path: The choices file.
+        choices: The choices by provider id.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {"providers": {key: asdict(choice) for key, choice in choices.items()}}
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    tmp = Path(name)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(body))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def clean_label(label: str | None) -> str | None:
+    """Trim a label; a blank one means the provider's own name.
+
+    Args:
+        label: The label the user typed.
+
+    Returns:
+        The trimmed label, or ``None`` when it is blank.
+
+    Raises:
+        ValueError: When the label is longer than ``LABEL_MAX_LENGTH``.
+    """
+    text = (label or "").strip()
+    if len(text) > LABEL_MAX_LENGTH:
+        raise ValueError(f"The label must be {LABEL_MAX_LENGTH} characters or fewer.")
+    return text or None
+
+
+def save_choice(path: Path, provider_id: str, choice: ProviderChoice) -> dict[str, ProviderChoice]:
+    """Save one provider's choice and keep the others.
+
+    Args:
+        path: The choices file.
+        provider_id: The provider.
+        choice: The new choice.
+
+    Returns:
+        All the choices after the write.
+    """
+    with _write_lock:
+        choices = load(path)
+        choices[provider_id] = choice
+        _save(path, choices)
+    return choices
+
+
+def remove_choice(path: Path, provider_id: str) -> dict[str, ProviderChoice]:
+    """Forget one provider's choice, so it goes back to its default.
+
+    Args:
+        path: The choices file.
+        provider_id: The provider.
+
+    Returns:
+        All the choices after the write.
+    """
+    with _write_lock:
+        choices = load(path)
+        if choices.pop(provider_id, None) is not None:
+            _save(path, choices)
+    return choices
+
+
+def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: bool) -> bool:
+    """Tell whether the composer lists a provider, by T3's rule.
+
+    A built-in CLI shows by default (its rows still need its binary); the user can turn it off.
+    A registry agent shows once the user adds it, or when Skynet already installed it on an
+    earlier turn, so a saved pick keeps working.
+
+    Args:
+        choice: The saved choice, or ``None``.
+        registry_agent: Whether the provider is an ACP registry agent.
+        installed: Whether Skynet installed a registry agent, in any version.
+
+    Returns:
+        Whether the provider shows.
+    """
+    if choice is not None:
+        return choice.enabled
+    return not registry_agent or installed
+
+
+def matches(agent: dict[str, Any], query: str) -> bool:
+    """Tell whether a registry agent matches a search, as T3's registry search does.
+
+    Args:
+        agent: The registry agent.
+        query: The search text.
+
+    Returns:
+        Whether every word appears in the agent's id, name or description.
+    """
+    text = " ".join(str(agent.get(key) or "") for key in ("id", "name", "description")).lower()
+    return all(word in text for word in query.lower().split())

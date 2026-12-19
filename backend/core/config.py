@@ -369,6 +369,36 @@ class Settings(BaseSettings):
         alias="MCP_HUGGINGFACE_CLIENT_SECRET",
         description="Client secret of the pre-registered Hugging Face MCP OAuth app. Optional: a public app uses PKCE alone. Never stored in the database.",
     )
+    mcp_github_client_id: str | None = Field(
+        default=None,
+        alias="MCP_GITHUB_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the GitHub MCP preset. The server offers no dynamic client registration, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_github_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_GITHUB_CLIENT_SECRET",
+        description="Client secret of the GitHub MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_bigquery_client_id: str | None = Field(
+        default=None,
+        alias="MCP_BIGQUERY_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the BigQuery MCP preset. The server offers no dynamic client registration, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_bigquery_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_BIGQUERY_CLIENT_SECRET",
+        description="Client secret of the BigQuery MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_google_drive_client_id: str | None = Field(
+        default=None,
+        alias="MCP_GOOGLE_DRIVE_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Google Drive MCP preset. The server offers no dynamic client registration, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_google_drive_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_GOOGLE_DRIVE_CLIENT_SECRET",
+        description="Client secret of the Google Drive MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
     app_environment: str = Field(
         default="",
         alias="APP_ENVIRONMENT",
@@ -532,26 +562,6 @@ class Settings(BaseSettings):
         alias="HF_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/huggingface/oauth/callback as registered on the OAuth app. Unset derives it from the incoming request, which is right whenever the proxy forwards scheme and host.",
     )
-    google_oauth_client_id: str | None = Field(
-        default=None,
-        alias="GOOGLE_OAUTH_CLIENT_ID",
-        description="Client id of the Google OAuth client shared by the Google Sheets and Google Drive connectors. Unset hides 'Continue with Google'; users can still paste a service-account key.",
-    )
-    google_oauth_client_secret: SecretStr | None = Field(
-        default=None,
-        alias="GOOGLE_OAUTH_CLIENT_SECRET",
-        description="Client secret of the Google OAuth client (web-application clients always have one).",
-    )
-    google_oauth_redirect_uri: str | None = Field(
-        default=None,
-        alias="GOOGLE_OAUTH_REDIRECT_URI",
-        description="Absolute URL of this backend's /connectors/google_sheets/oauth/callback as registered on the Google client. The Drive callback is derived from it by swapping the provider segment (/connectors/google_drive/), so register that on the client too. Unset derives every callback from the incoming request.",
-    )
-    google_picker_api_key: SecretStr | None = Field(
-        default=None,
-        alias="GOOGLE_PICKER_API_KEY",
-        description="Browser API key with the Google Picker API enabled, from the same Cloud project as the Google OAuth client. The Drive and Sheets connectors only reach the files a user picks, so unset leaves OAuth-linked users with nothing to import; restrict the key to the frontend's HTTP referrers.",
-    )
     github_oauth_client_id: str | None = Field(
         default=None,
         alias="GITHUB_OAUTH_CLIENT_ID",
@@ -597,21 +607,6 @@ class Settings(BaseSettings):
         alias="GITLAB_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/gitlab/oauth/callback as registered on the GitLab application. Unset derives it from the incoming request.",
     )
-    bitbucket_oauth_client_id: str | None = Field(
-        default=None,
-        alias="BITBUCKET_OAUTH_CLIENT_ID",
-        description="Key of the Bitbucket Cloud OAuth consumer used by the Bitbucket connector. Unset hides 'Continue with Bitbucket'; users can still paste a Bitbucket OAuth access token.",
-    )
-    bitbucket_oauth_client_secret: SecretStr | None = Field(
-        default=None,
-        alias="BITBUCKET_OAUTH_CLIENT_SECRET",
-        description="Secret of the Bitbucket Cloud OAuth consumer. The worker also needs it, because Bitbucket access tokens expire after two hours and the worker refreshes them.",
-    )
-    bitbucket_oauth_redirect_uri: str | None = Field(
-        default=None,
-        alias="BITBUCKET_OAUTH_REDIRECT_URI",
-        description="Absolute URL of this backend's /connectors/bitbucket/oauth/callback as registered on the Bitbucket consumer. Unset derives it from the incoming request.",
-    )
     notion_oauth_client_id: str | None = Field(
         default=None,
         alias="NOTION_OAUTH_CLIENT_ID",
@@ -626,21 +621,6 @@ class Settings(BaseSettings):
         default=None,
         alias="NOTION_OAUTH_REDIRECT_URI",
         description="Absolute URL of this backend's /connectors/notion/oauth/callback as registered on the Notion integration. Unset derives it from the incoming request.",
-    )
-    supabase_oauth_client_id: str | None = Field(
-        default=None,
-        alias="SUPABASE_OAUTH_CLIENT_ID",
-        description="OAuth client id of the Supabase OAuth app used by the Supabase connector. Unset hides 'Continue with Supabase'; users can still paste a database connection URL.",
-    )
-    supabase_oauth_client_secret: SecretStr | None = Field(
-        default=None,
-        alias="SUPABASE_OAUTH_CLIENT_SECRET",
-        description="OAuth client secret of the Supabase OAuth app. Supabase requires it for the code exchange.",
-    )
-    supabase_oauth_redirect_uri: str | None = Field(
-        default=None,
-        alias="SUPABASE_OAUTH_REDIRECT_URI",
-        description="Absolute URL of this backend's /connectors/supabase/oauth/callback as registered on the Supabase OAuth app. Unset derives it from the incoming request.",
     )
     openrouter_oauth_redirect_uri: str | None = Field(
         default=None,
@@ -751,11 +731,6 @@ class Settings(BaseSettings):
         default=None,
         alias="OPENROUTER_API_KEY",
         description="OpenRouter master-account (inference) API key. Read-only here: the float monitor uses it to read the shared prepaid balance (GET /api/v1/credits) so it can warn when the OpenRouter float runs thin against outstanding customer balances. Managed inference itself routes through the LiteLLM proxy or per-user provisioned keys, not this field.",
-    )
-    firecrawl_api_key: SecretStr | None = Field(
-        default=None,
-        alias="FIRECRAWL_API_KEY",
-        description="Firecrawl API key. When set, the wizard agent gets web_search, fetch_url and crawl_site tools so it can search the web and read links the user gives it. Unset leaves the agent without web access.",
     )
     google_maps_api_key: SecretStr | None = Field(
         default=None,
@@ -937,6 +912,12 @@ class Settings(BaseSettings):
         default=None,
         alias="SKYNET_TREE_BUCKET",
         description="S3 bucket that holds the agent step log packs and tree objects",
+    )
+    desktop_releases_bucket: str = Field(
+        default="",
+        alias="DESKTOP_RELEASES_BUCKET",
+        description="Private S3 bucket with the Mac app update manifests and zips. Empty answers every update "
+        "check with no update.",
     )
     step_log_flush_window_seconds: float = Field(
         default=0.5,

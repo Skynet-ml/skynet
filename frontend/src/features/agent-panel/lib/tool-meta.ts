@@ -3,6 +3,7 @@ import {
   ArrowSquareOut,
   BookOpen,
   Books,
+  Brain,
   ChartBar,
   ChatCenteredDots,
   Check,
@@ -12,6 +13,7 @@ import {
   Cpu,
   Database,
   Engine,
+  Eye,
   FadersHorizontal,
   Feather,
   FileCode,
@@ -40,17 +42,21 @@ import {
   Pause,
   PencilSimple,
   Play,
+  Plug,
   PushPin,
+  Robot,
   RocketLaunch,
   Scroll,
   ShieldCheck,
   Square,
   Tag,
+  TerminalWindow,
   Trash,
   TreeStructure,
   TrendUp,
   UploadSimple,
   Wallet,
+  Wrench,
 } from "@/shared/ui/icons";
 import { HookIcon } from "@/shared/ui/hook-icon";
 import { TERMS } from "@/shared/lib/terms";
@@ -347,7 +353,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Gear,
   },
-  // Asks in every trust mode, YOLO included (backend _ALWAYS_CONFIRM_TOOLS).
+  // Asks in every chat mode, Full access included (backend _ALWAYS_CONFIRM_TOOLS).
   change_protected_setting: {
     title: () => msg("agent.tool.change_protected_setting.title"),
     description: () => msg("agent.tool.change_protected_setting.description"),
@@ -407,7 +413,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "warning",
     icon: Globe,
   },
-  // The setup agent's file tools ask only in Ask mode; they change the setup draft, never the repository.
+  // The setup agent's file tools ask only in Supervised mode; they change the setup draft, never the repository.
   write_workspace_file: {
     title: () => msg("agent.tool.write_workspace_file.title"),
     description: () => msg("agent.tool.write_workspace_file.description"),
@@ -422,7 +428,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     severity: "info",
     icon: PencilSimple,
   },
-  // The setup screen moves ask only in Ask mode (SKY-755); they move the wizard, never start a run.
+  // The setup screen moves ask only in Supervised mode (SKY-755); they move the wizard, never start a run.
   continue_to_next_screen: {
     title: () => msg("agent.tool.continue_to_next_screen.title"),
     description: () => msg("agent.tool.continue_to_next_screen.description"),
@@ -622,12 +628,128 @@ function artifactToolTitle(tool: string): string | undefined {
   return undefined;
 }
 
+// The local CLIs' own tools (SKY-1293): Claude Code, Codex, Gemini CLI,
+// OpenCode, Kiro, Copilot, and the ACP tool kinds that Antigravity and the
+// other ACP agents send. Keys are lower case, as the CLIs differ in
+// case ("Bash", "bash"). A Skynet tool of the same name keeps its own entry.
+interface NativeTool {
+  verb?: keyof typeof VERB_KEYS;
+  icon: Icon;
+}
+
+const run = (): NativeTool => ({ verb: "run", icon: TerminalWindow });
+const read = (): NativeTool => ({ verb: "read", icon: FileCode });
+const edit = (): NativeTool => ({ verb: "edit", icon: PencilSimple });
+const search = (): NativeTool => ({ verb: "search", icon: MagnifyingGlass });
+const list = (): NativeTool => ({ verb: "list", icon: FolderOpen });
+const web = (): NativeTool => ({ verb: "web", icon: Globe });
+
+const NATIVE_TOOLS: Record<string, NativeTool> = {
+  // Commands.
+  bash: run(),
+  bashoutput: run(),
+  killshell: run(),
+  shell: run(),
+  local_shell: run(),
+  shell_command: run(),
+  exec_command: run(),
+  run_shell_command: run(),
+  execute: run(),
+  execute_bash: run(),
+  // File reads.
+  read: read(),
+  read_file: read(),
+  read_many_files: read(),
+  notebookread: read(),
+  view: read(),
+  view_image: read(),
+  fs_read: read(),
+  // File changes.
+  write: edit(),
+  edit: edit(),
+  multiedit: edit(),
+  notebookedit: edit(),
+  apply_patch: edit(),
+  patch: edit(),
+  write_file: edit(),
+  edit_file: edit(),
+  replace: edit(),
+  create: edit(),
+  str_replace_editor: edit(),
+  str_replace_based_edit_tool: edit(),
+  fs_write: edit(),
+  move: edit(),
+  delete: { verb: "edit", icon: Trash },
+  // Searches and listings.
+  glob: search(),
+  grep: search(),
+  search: search(),
+  search_file_content: search(),
+  codebase_search: search(),
+  grep_search: search(),
+  file_search: search(),
+  ls: list(),
+  list: list(),
+  list_directory: list(),
+  list_dir: list(),
+  // The web.
+  fetch: web(),
+  webfetch: web(),
+  web_fetch: web(),
+  websearch: web(),
+  web_search: web(),
+  google_web_search: web(),
+  // Codex's item types, as the backend names them (codex.py).
+  commandexecution: run(),
+  filechange: edit(),
+  subagent: { icon: Robot },
+  // Steps with no verb keep their own name and get an icon.
+  todowrite: { icon: ListChecks },
+  todoread: { icon: ListChecks },
+  write_todos: { icon: ListChecks },
+  update_plan: { icon: ListChecks },
+  task: { icon: Robot },
+  agent: { icon: Robot },
+  think: { icon: Brain },
+  save_memory: { icon: Brain },
+};
+
+// T3 Code's icon for each canonical item kind a local CLI's call carries. An
+// "other" call keeps its tool's own icon (a to-do list, a thought), else T3's wrench.
+const KIND_ICONS: Record<string, Icon> = {
+  command: TerminalWindow,
+  file_change: PencilSimple,
+  file_read: Eye,
+  web_search: Globe,
+  mcp_tool: Plug,
+  subagent: Robot,
+};
+
+/** The icon for a local CLI call's item kind; undefined for any other call. */
+export function kindIcon(kind: unknown, tool = ""): Icon | undefined {
+  if (kind === "other") return nativeTool(tool)?.icon ?? Wrench;
+  return typeof kind === "string" && Object.hasOwn(KIND_ICONS, kind) ? KIND_ICONS[kind] : undefined;
+}
+
+// An MCP tool reaches a CLI as `mcp__<server>__<tool>`.
+const MCP_PREFIX_RE = /^mcp__.+?__/;
+
+/** The CLI tool a name stands for, with an MCP server prefix removed. */
+function nativeTool(tool: string): NativeTool | undefined {
+  const name = tool.replace(MCP_PREFIX_RE, "").toLowerCase();
+  return Object.hasOwn(NATIVE_TOOLS, name) ? NATIVE_TOOLS[name] : undefined;
+}
+
 export function getToolMeta(tool: string): ToolMeta {
   const def = TOOL_META[tool];
   if (def) return resolveMeta(def);
   // A read tool has no approval meta; keep its own icon so its running row
   // does not show the default check mark.
-  const icon = TOOL_ICONS[tool] ?? (isArtifactTool(tool) ? FileText : DEFAULT_META.icon);
+  const icon =
+    TOOL_ICONS[tool] ??
+    (isArtifactTool(tool) ? FileText : undefined) ??
+    nativeTool(tool)?.icon ??
+    (MCP_PREFIX_RE.test(tool) ? Plug : DEFAULT_META.icon);
   // A tool with a row title keeps it on its approval card instead of the generic "Tool action".
   const title = TOOL_TITLES[tool];
   return { ...resolveMeta(DEFAULT_META), icon, ...(title ? { title: title() } : {}) };
@@ -640,8 +762,18 @@ export function getToolTitle(tool: string): string {
     TOOL_TITLES[tool]?.() ??
     TOOL_META[tool]?.title() ??
     artifactToolTitle(tool) ??
-    prettifyToolName(tool)
+    prettifyToolName(withoutRepeatedServer(tool.replace(MCP_PREFIX_RE, "")))
   );
+}
+
+// A hosted connector tool is `<connection>__<tool>`. When the tool's own name
+// already starts with the connection ("tavily__tavily_search"), the row would
+// say the server twice, so the prefix goes.
+function withoutRepeatedServer(tool: string): string {
+  const cut = tool.indexOf("__");
+  if (cut <= 0) return tool;
+  const rest = tool.slice(cut + 2);
+  return rest.startsWith(`${tool.slice(0, cut)}_`) ? rest : tool;
 }
 
 // Codex names a known step by what it does, in the running form while the
@@ -678,7 +810,7 @@ const TOOL_VERBS: Record<string, keyof typeof VERB_KEYS> = {
 
 /** The step's label: its verb for a known tool, in the running or done form, else its title. */
 export function getToolLabel(tool: string, status: "running" | "done" | "error"): string {
-  const verb = TOOL_VERBS[tool];
+  const verb = TOOL_VERBS[tool] ?? (TOOL_META[tool] || TOOL_TITLES[tool] ? undefined : nativeTool(tool)?.verb);
   if (!verb) return getToolTitle(tool);
   const [running, done] = VERB_KEYS[verb];
   return msg(status === "running" ? running : done);

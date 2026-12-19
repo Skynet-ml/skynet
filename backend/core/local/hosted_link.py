@@ -1,7 +1,8 @@
 """Link the Mac app to one hosted Skynet account (SKY-124, addendum section 2).
 
 The local backend runs the client side of the desktop link: it starts a PKCE
-flow that returns to the Mac app's ``skynet://`` URL, trades the returned code for a ``skyl_`` token pair, keeps the
+flow that returns to the Mac app's URL (``skynet://``, or ``skynet-staging://`` in
+the staging app), trades the returned code for a ``skyl_`` token pair, keeps the
 pair encrypted in the connector vault under the reserved ``skynet_hosted``
 slug, refreshes it, and revokes it on unlink. Tokens never leave this module
 except as an ``Authorization`` header to the hosted API.
@@ -17,6 +18,7 @@ import threading
 import time
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -27,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
 from ..billing.mcp_oauth_client import KIND_DATASET
-from ..config import settings
+from ..config import HOSTED_TARGET_STAMP, settings
 from ..connectors.vault import ConnectorVault, ConnectorView, vault_cipher
 from ..storage.models import McpServerConnectionModel, UserConnectorModel
 from . import hosted_dns
@@ -40,12 +42,16 @@ AUTH_METHOD = "desktop_link"
 # this method; the Mac now reaches connectors through the hosted MCP proxy (SKY-1239).
 _OLD_RELAY_METHOD = "oauth_relay"
 # The Mac reads these hosts only with its own git, so it keeps no token for them (SKY-1265).
-_REPO_HOSTS = ("github", "gitlab", "bitbucket")
+_REPO_HOSTS = ("github", "gitlab")
+# SKY-1322 retired Bitbucket as a host, but old Macs may still hold its tokens to clean.
+_RETIRED_REPO_HOSTS = ("bitbucket",)
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
 # The Mac app opens the consent page in the default browser, which hands the
 # result back through this URL; the app then calls ``finish_link`` (SKY-228).
 APP_CALLBACK_URI = "skynet://link/callback"
+# The staging app's own scheme, so the browser opens the app that asked (SKY-1303).
+STAGING_APP_CALLBACK_URI = "skynet-staging://link/callback"
 STATE_TTL_SECONDS = 600
 REFRESH_MARGIN = timedelta(minutes=5)
 _TIMEOUT = httpx.Timeout(15.0)
@@ -127,12 +133,31 @@ def _challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
 
 
-def start_link(username: str, *, device_name: str, provider: str | None = None) -> str:
+def app_callback_uri(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
+    """Return the link callback of this Mac app, from its build stamp.
+
+    Only the stamp decides, not ``SKYNET_HOSTED_TARGET``: the stamp marks the
+    staging app, which alone registers ``skynet-staging://``. A dev build that
+    an env value points at staging still handles only ``skynet://``. The rule
+    matches ``useAppScheme`` in desktop/src/main/app-url.ts.
+
+    Args:
+        stamp_file: The hosted target stamp that the release build writes.
+
+    Returns:
+        ``skynet-staging://link/callback`` for a staging stamp, else ``skynet://link/callback``.
+    """
+    stamp = stamp_file.read_text(encoding="utf-8").strip().lower() if stamp_file.is_file() else ""
+    return STAGING_APP_CALLBACK_URI if stamp == "staging" else APP_CALLBACK_URI
+
+
+def start_link(username: str, *, device_name: str, device_hash: str | None = None, provider: str | None = None) -> str:
     """Begin a link and return the hosted consent URL to open in the browser.
 
     Args:
         username: The local user who will own the link.
         device_name: The Mac name shown on the hosted consent screen.
+        device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         provider: ``"google"`` or ``"github"``: sign in with that provider.
 
     Returns:
@@ -146,7 +171,7 @@ def start_link(username: str, *, device_name: str, provider: str | None = None) 
     if not settings.hosted_api_url or not settings.hosted_app_url:
         raise DomainError("hosted_link.not_configured", status=503)
     verifier = secrets.token_urlsafe(64)
-    redirect_uri = APP_CALLBACK_URI
+    redirect_uri = app_callback_uri()
     payload = {"t": _STATE_PURPOSE, "v": verifier, "n": secrets.token_urlsafe(16), "r": redirect_uri, "u": username}
     state = vault_cipher().encrypt(json.dumps(payload).encode("utf-8")).decode("ascii")
     params = {
@@ -159,6 +184,8 @@ def start_link(username: str, *, device_name: str, provider: str | None = None) 
         "scope": SCOPES,
         "device_name": device_name,
     }
+    if device_hash:
+        params["device_hash"] = device_hash
     path = "/desktop/link"
     if provider:
         params["provider"] = provider
@@ -367,6 +394,7 @@ def verify_email_sign_in(
     email: str,
     code: str,
     device_name: str,
+    device_hash: str | None = None,
     totp_code: str = "",
     recovery_code: str = "",
 ) -> ConnectorView:
@@ -378,6 +406,7 @@ def verify_email_sign_in(
         email: The address the code went to.
         code: The emailed code.
         device_name: The Mac name shown in Linked Macs.
+        device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         totp_code: Authenticator code, when hosted asked for one.
         recovery_code: Recovery code, used instead of ``totp_code``.
 
@@ -399,11 +428,13 @@ def verify_email_sign_in(
             "code_challenge_method": "S256",
             "scope": SCOPES,
             "device_name": device_name,
+            "device_hash": device_hash,
         },
     )
     link_code = answer.get("code")
     if not isinstance(link_code, str) or not link_code:
         raise DomainError("hosted_link.failed", status=502)
+    # This path opens no URL; hosted issues the email code for the release callback.
     return _exchange_and_save(engine, username, code=link_code, verifier=verifier, redirect_uri=APP_CALLBACK_URI)
 
 
@@ -424,7 +455,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
     """Delete the provider tokens that the Mac no longer uses.
 
     These are the tokens that the deleted connector relay copied to this Mac
-    (SKY-1239), and every GitHub, GitLab or Bitbucket token, because the Mac
+    (SKY-1239), and every GitHub, GitLab or old Bitbucket token, because the Mac
     reads repositories only with its own git (SKY-1265), with the dataset
     connections that those tokens served. The local backend calls this once at start.
 
@@ -438,7 +469,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
         old = session.query(UserConnectorModel).filter(
             or_(
                 UserConnectorModel.auth_method == _OLD_RELAY_METHOD,
-                UserConnectorModel.provider.in_(_REPO_HOSTS),
+                UserConnectorModel.provider.in_(_REPO_HOSTS + _RETIRED_REPO_HOSTS),
             )
         )
         pairs = {

@@ -405,3 +405,49 @@ async def test_a_disconnect_during_the_title_wait_still_saves_the_title(
     assert _titles(engine) == ["Fix the CSV upload"]
     assert "Task was destroyed" not in caplog.text
     assert not agent_mod._TITLE_TASKS
+
+
+def _add_chat(engine: Engine, title: str) -> None:
+    """Store conversation ``c1`` with a title.
+
+    Args:
+        engine: The SQLite engine.
+        title: The stored title.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.add(
+            AgentConversationModel(id="c1", username=_USER, title=title, pinned=False, created_at=now, updated_at=now)
+        )
+        session.commit()
+
+
+async def test_a_cli_title_saves_and_resolves_the_title_task(engine: Engine) -> None:
+    """The CLI's title replaces the cut title and resolves the task with it."""
+    _add_chat(engine, "fix my csv upload")
+    task, on_title = agent_mod._cli_title_task(_Store(engine), "c1", "fix my csv upload")
+    await on_title("  Fix the   CSV upload ")
+    assert await task == "Fix the CSV upload"
+    assert _titles(engine) == ["Fix the CSV upload"]
+
+
+async def test_a_rename_wins_over_the_cli_title(engine: Engine) -> None:
+    """A user rename before the CLI's title keeps the user's name, and the task resolves empty."""
+    _add_chat(engine, "My own name")
+    task, on_title = agent_mod._cli_title_task(_Store(engine), "c1", "fix my csv upload")
+    await on_title("Fix the CSV upload")
+    assert await task == ""
+    assert _titles(engine) == ["My own name"]
+
+
+async def test_a_turn_with_no_cli_title_keeps_the_cut_title(engine: Engine) -> None:
+    """A turn that ends with no CLI title sends an empty title at once, so the panel stops waiting."""
+    _add_chat(engine, "fix my csv upload")
+    task, _on_title = agent_mod._cli_title_task(_Store(engine), "c1", "fix my csv upload")
+    stream = with_title_event(agent_mod._end_title_task(_turn_events(), task), task, "c1", "fix my csv upload")
+    events = [item async for item in stream]
+    assert await task == ""
+    titled = [event["data"]["title"] for event in events if event["event"] == "conversation_title"]
+    assert titled == [""]
+    assert _titles(engine) == ["fix my csv upload"]
+    assert not agent_mod._TITLE_TASKS

@@ -65,7 +65,7 @@ after(() => dom.window.close());
 type Call = [approved: boolean, choice?: unknown];
 
 /** Mount the card for one payload and return the container and the recorded answers. */
-async function mount(payload: Record<string, unknown>) {
+async function mount(payload: Record<string, unknown>, onCancel?: () => void) {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -78,6 +78,7 @@ async function mount(payload: Record<string, unknown>) {
           onResolve={(approved, choice) => {
             calls.push(choice === undefined ? [approved] : [approved, choice]);
           }}
+          onCancel={onCancel}
         />
       </LocaleProvider>,
     ),
@@ -96,7 +97,9 @@ async function press(container: HTMLElement, key: string) {
 
 void test("three numbered answers; 2 allows the tool for this chat", async () => {
   const { container, calls, root } = await mount({ chat_rule: true });
-  const options = [...container.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const options = [...container.querySelectorAll("[data-option]")].map((el) =>
+    el.getAttribute("data-option"),
+  );
   assert.deepEqual(options, ["once", "conversation", "decline"]);
   await press(container, "2");
   assert.deepEqual(calls, [[true, { scope: "conversation" }]]);
@@ -105,10 +108,45 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
 
 void test("a tool no chat rule may cover shows no 'for this chat' answer", async () => {
   const { container, calls, root } = await mount({ chat_rule: false });
-  const options = [...container.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const options = [...container.querySelectorAll("[data-option]")].map((el) =>
+    el.getAttribute("data-option"),
+  );
   assert.deepEqual(options, ["once", "decline"]);
   await press(container, "1");
   assert.deepEqual(calls, [[true, { scope: "once" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a digit the approval card has no answer for stays with the card", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  const group = container.querySelector('[role="group"]');
+  assert.ok(group);
+  const event = new dom.window.KeyboardEvent("keydown", { key: "7", bubbles: true, cancelable: true });
+  await React.act(async () => {
+    group.dispatchEvent(event);
+  });
+  // A question card below reads only a digit that no one took, so it picks no answer with this one.
+  assert.equal(event.defaultPrevented, true);
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
+});
+
+void test("with the decline note open, a digit on an answer stays with the card and a digit in the note is text", async () => {
+  const { container, calls, root } = await mount({ chat_rule: true });
+  await press(container, "3");
+  const input = container.querySelector("input");
+  assert.ok(input, container.innerHTML);
+  const row = container.querySelector('[data-option="once"]');
+  assert.ok(row);
+  const onRow = new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
+  const inNote = new dom.window.KeyboardEvent("keydown", { key: "1", bubbles: true, cancelable: true });
+  await React.act(async () => {
+    row.dispatchEvent(onRow);
+    input.dispatchEvent(inNote);
+  });
+  assert.equal(onRow.defaultPrevented, true);
+  assert.equal(inNote.defaultPrevented, false);
+  assert.deepEqual(calls, []);
   await React.act(async () => root.unmount());
 });
 
@@ -125,7 +163,10 @@ void test("the third answer sends what the agent should do instead", async () =>
   const input = container.querySelector("input");
   assert.ok(input, container.innerHTML);
   assert.equal(input.maxLength, 500);
-  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")?.set;
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
   await React.act(async () => {
     setValue?.call(input, "  Archive it instead ");
     input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
@@ -140,7 +181,10 @@ void test("the third answer sends what the agent should do instead", async () =>
 });
 
 void test("an auto-review denial: key 1 keeps it denied, key 2 approves it anyway", async () => {
-  for (const [key, expected] of [["1", [[false]]], ["2", [[true]]]] as const) {
+  for (const [key, expected] of [
+    ["1", [[false]]],
+    ["2", [[true]]],
+  ] as const) {
     const { container, calls, root } = await mount({
       tool: "rename_job_optimizations",
       auto_review: { denied: true },
@@ -194,7 +238,13 @@ function PublishSummary({ summary }: { summary: SetupSummary }) {
 }
 
 void test("a launch prompt shows the setup's title, progress and budget above the answers (SKY-1164)", async () => {
-  const summary = { title: "Support bot", done: 3, total: 4, budgetCents: 2500, budgetUncapped: false };
+  const summary = {
+    title: "Support bot",
+    done: 3,
+    total: 4,
+    budgetCents: 2500,
+    budgetUncapped: false,
+  };
   const render = async (tool: string, shown: SetupSummary = summary) => {
     const container = document.createElement("div");
     document.body.append(container);
@@ -217,7 +267,9 @@ void test("a launch prompt shows the setup's title, progress and budget above th
   assert.match(text, /Setup · 3 of 4 steps done/);
   assert.match(text, /Budget: \$25\.00/);
   // The summary comes before the Launch answer.
-  const title = [...launch.container.querySelectorAll("span")].find((el) => el.textContent === "Support bot");
+  const title = [...launch.container.querySelectorAll("span")].find(
+    (el) => el.textContent === "Support bot",
+  );
   const answers = launch.container.querySelector('[role="group"]');
   assert.ok(title && answers);
   assert.ok(title.compareDocumentPosition(answers) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING);
@@ -226,10 +278,160 @@ void test("a launch prompt shows the setup's title, progress and budget above th
   assert.doesNotMatch(other.container.textContent ?? "", /Support bot|steps done/);
   other.root.unmount();
   // An uncapped setup says so; an unknown limit shows no budget line.
-  const uncapped = await render("launch_optimization", { ...summary, budgetCents: null, budgetUncapped: true });
+  const uncapped = await render("launch_optimization", {
+    ...summary,
+    budgetCents: null,
+    budgetUncapped: true,
+  });
   assert.match(uncapped.container.textContent ?? "", /Budget: No limit/);
   uncapped.root.unmount();
   const unknown = await render("launch_optimization", { ...summary, budgetCents: null });
   assert.doesNotMatch(unknown.container.textContent ?? "", /Budget/);
   unknown.root.unmount();
+});
+
+void test("a local CLI's approval shows its reason, and no chat answer when the CLI cannot keep one", async () => {
+  const cli = {
+    tool: "cli_tool",
+    kind: "command",
+    title: "Run npm test",
+    detail: "npm test",
+    chat_rule: true,
+  };
+  const options = (container: HTMLElement) =>
+    [...container.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const asked = await mount({ ...cli, reason: "The tests need network access" });
+  assert.equal(
+    asked.container.querySelector("[data-testid=approval-reason]")?.textContent,
+    "The tests need network access",
+  );
+  assert.deepEqual(options(asked.container), ["once", "conversation", "decline"]);
+  // The command shows with the answers, not only in the closed details.
+  const detail = asked.container.querySelector("[data-testid=approval-detail]");
+  assert.equal(detail?.textContent, "npm test");
+  assert.equal(detail?.closest("[inert]"), null);
+  assert.equal(detail?.getAttribute("tabindex"), "0");
+  // The question card leaves the keys typed in the card, on its command box too, to the card.
+  assert.ok(detail?.closest("[data-approval-card]"));
+  assert.equal(
+    asked.container.querySelector("[data-option=conversation]")?.getAttribute("title"),
+    null,
+  );
+  await React.act(async () => asked.root.unmount());
+  // T3 Code's Antigravity puts its security warning on the "for this session" answer only.
+  const warned = await mount({ ...cli, session_warning: "Runs any command later" });
+  const chat = warned.container.querySelector("[data-option=conversation]");
+  assert.equal(chat?.getAttribute("title"), "Runs any command later");
+  assert.equal(chat?.getAttribute("aria-description"), "Runs any command later");
+  assert.ok(chat?.querySelector("[data-testid=approval-option-warning]"));
+  assert.equal(warned.container.querySelector("[data-option=once]")?.getAttribute("title"), null);
+  await React.act(async () => warned.root.unmount());
+  // Codex's file change lists one item on each line; the box keeps the lines and scrolls.
+  const files = await mount({ ...cli, kind: "file_change", detail: "update a.py\nupdate b.py" });
+  const listed = files.container.querySelector("[data-testid=approval-detail]");
+  assert.equal(listed?.textContent, "update a.py\nupdate b.py");
+  assert.match(listed?.className ?? "", /whitespace-pre-wrap/);
+  assert.match(listed?.className ?? "", /max-h-40/);
+  assert.equal(listed?.getAttribute("tabindex"), "0");
+  await React.act(async () => files.root.unmount());
+  // Claude Code sends no title for a command: the card names the kind and shows the command and reason once.
+  const claude = await mount({
+    ...cli,
+    title: "",
+    reason: "Needs approval",
+    arguments: { command: "npm test", description: "Run the tests" },
+  });
+  const text = claude.container.textContent ?? "";
+  assert.equal(claude.container.querySelector("[data-testid=approval-detail]")?.textContent, "npm test");
+  assert.equal(text.split("Needs approval").length - 1, 1);
+  assert.equal(text.split("npm test").length - 1, 1);
+  assert.match(text, /Run a command/);
+  await React.act(async () => claude.root.unmount());
+  const once = await mount({ ...cli, session_scope: false });
+  assert.equal(once.container.querySelector("[data-testid=approval-reason]"), null);
+  assert.deepEqual(options(once.container), ["once", "decline"]);
+  await React.act(async () => once.root.unmount());
+});
+
+void test("a local CLI's approval reads as T3 Code's, and its fourth answer cancels the turn", async () => {
+  let cancelled = 0;
+  const cli = {
+    tool: "cli_tool",
+    kind: "command",
+    title: "Run npm test",
+    detail: "npm test",
+    chat_rule: true,
+  };
+  const { container, calls, root } = await mount(cli, () => {
+    cancelled += 1;
+  });
+  const options = [...container.querySelectorAll("[data-option]")];
+  assert.deepEqual(
+    options.map((el) => el.getAttribute("data-option")),
+    ["once", "conversation", "decline", "cancel"],
+  );
+  assert.match(options[0]?.textContent ?? "", /^1?Approve/);
+  assert.match(options[1]?.textContent ?? "", /Always allow this session/);
+  assert.match(options[3]?.textContent ?? "", /Cancel turn/);
+  await press(container, "4");
+  assert.equal(cancelled, 1);
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
+
+  // A Skynet tool's prompt keeps its own answers and has no cancel answer.
+  const own = await mount({ chat_rule: true }, () => undefined);
+  const ownOptions = [...own.container.querySelectorAll("[data-option]")];
+  assert.deepEqual(
+    ownOptions.map((el) => el.getAttribute("data-option")),
+    ["once", "conversation", "decline"],
+  );
+  assert.doesNotMatch(ownOptions[1]?.textContent ?? "", /this session/);
+  await React.act(async () => own.root.unmount());
+});
+
+void test("a local CLI's approval lists its command and reason once, and declines with no note", async () => {
+  const { container, calls, root } = await mount({
+    tool: "cli_tool",
+    kind: "command",
+    title: "Run the suite",
+    detail: "npm test",
+    reason: "Check the change",
+    arguments: { command: "npm test", cwd: "/repo", reason: "Check the change" },
+  });
+  const count = (text: string) => (container.textContent ?? "").split(text).length - 1;
+  assert.equal(count("npm test"), 1);
+  assert.equal(count("Check the change"), 1);
+  assert.equal(count("/repo"), 1);
+  const decline = container.querySelector('[data-option="decline"]');
+  // The CLI takes only the decision, so the answer asks for no note.
+  assert.equal(decline?.textContent?.includes("Decline"), true);
+  await press(container, "2");
+  assert.equal(container.querySelector("input"), null);
+  assert.deepEqual(calls, [[false]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a local CLI's approval shows only the answers the CLI offers", async () => {
+  const { container, calls, root } = await mount(
+    { tool: "cli_tool", kind: "command", chat_rule: true, options: ["accept", "decline"] },
+    () => {},
+  );
+  const rows = [...container.querySelectorAll("[data-option]")].map((row) => row.getAttribute("data-option"));
+  assert.deepEqual(rows, ["once", "decline"]);
+  await press(container, "2");
+  assert.deepEqual(calls, [[false]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a local CLI's approval with no title is named by its kind", async () => {
+  const { container, root } = await mount({ tool: "cli_tool", kind: "command", detail: "npm test" });
+  assert.match(container.textContent ?? "", /Run a command/);
+  await React.act(async () => root.unmount());
+});
+
+void test("Escape sends nothing when the CLI offers no decline", async () => {
+  const { container, calls, root } = await mount({ tool: "cli_tool", kind: "command", options: ["accept"] });
+  await press(container, "Escape");
+  assert.deepEqual(calls, []);
+  await React.act(async () => root.unmount());
 });

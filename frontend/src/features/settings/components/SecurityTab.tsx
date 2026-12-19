@@ -221,7 +221,7 @@ export function SecurityTab() {
         {status.totp_enabled ? (
           <TooltipButton tooltip={msg("settings.security.disable")}>
             <Button
-              variant="outline"
+              variant="plain"
               size="icon-sm"
               onClick={() => {
                 setDisableCode("");
@@ -230,19 +230,19 @@ export function SecurityTab() {
               className="text-destructive hover:text-destructive"
               aria-label={msg("settings.security.disable")}
             >
-              <Shield className="size-3.5" aria-hidden="true" />
+              <Shield className="size-3.5 group-hover/btn:scale-110" aria-hidden="true" />
             </Button>
           </TooltipButton>
         ) : (
           <TooltipButton tooltip={msg("settings.security.enable")}>
             <Button
-              variant="outline"
+              variant="plain"
               size="icon-sm"
               disabled={busy}
               onClick={() => void beginTotpSetup()}
               aria-label={msg("settings.security.enable")}
             >
-              <ShieldCheck className="size-3.5" aria-hidden="true" />
+              <ShieldCheck className="size-3.5 group-hover/btn:scale-110" aria-hidden="true" />
             </Button>
           </TooltipButton>
         )}
@@ -258,17 +258,16 @@ export function SecurityTab() {
         }
       >
         <Button
-          variant="outline"
+          variant="plain"
           size="icon-sm"
           disabled={!passkeysSupported || busy}
           onClick={() => {
             setPasskeyName("");
             setPasskeyOpen(true);
           }}
-          autoTooltip={false}
           aria-label={msg("settings.security.passkeys.add")}
         >
-          <Plus className="size-3.5" aria-hidden="true" />
+          <Plus className="size-3.5 group-hover/btn:rotate-90" aria-hidden="true" />
         </Button>
       </SettingsRow>
 

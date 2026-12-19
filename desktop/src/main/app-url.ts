@@ -1,8 +1,28 @@
-/** The custom URL scheme the hosted consent page uses to hand the link result back. */
-export const APP_SCHEME = "skynet";
+/**
+ * The custom URL schemes the hosted pages use to hand a result back. The
+ * staging app (Skynet Staging) has its own, so a sign-in result goes to the app
+ * that asked for it when both apps are installed (SKY-1303).
+ */
+export const APP_SCHEMES = { production: "skynet", staging: "skynet-staging" } as const;
 
-/** Same value as APP_CALLBACK_URI in backend/core/local/hosted_link.py. */
-export const LINK_CALLBACK = `${APP_SCHEME}://link/callback`;
+let scheme: string = APP_SCHEMES.production;
+
+/**
+ * Pick this build's URL scheme from its hosted target stamp, with the same rule
+ * as app_callback_uri in backend/core/local/hosted_link.py. No stamp means a
+ * release build, so it keeps skynet://.
+ */
+export function useAppScheme(stamp: string | null): void {
+  scheme = stamp?.trim().toLowerCase() === "staging" ? APP_SCHEMES.staging : APP_SCHEMES.production;
+}
+
+/** The URL scheme this app registers and handles. */
+export function appScheme(): string {
+  return scheme;
+}
+
+/** The release app's link callback; the staging app uses skynet-staging:// instead. */
+export const LINK_CALLBACK = `${APP_SCHEMES.production}://link/callback`;
 
 export type LinkCallback =
   | { kind: "code"; code: string; state: string }
@@ -10,8 +30,8 @@ export type LinkCallback =
   | { kind: "error"; error: string; state: string | null };
 
 /**
- * Read a skynet:// URL from the browser. Only the exact link callback counts;
- * any other skynet:// URL gives null. The code and state stay opaque here:
+ * Read a URL of this app's scheme from the browser. Only the exact link
+ * callback counts; any other URL gives null. The code and state stay opaque here:
  * the local API checks the state and the PKCE verifier.
  */
 export function parseLinkCallback(raw: string): LinkCallback | null {
@@ -21,7 +41,7 @@ export function parseLinkCallback(raw: string): LinkCallback | null {
   } catch {
     return null;
   }
-  if (url.protocol !== `${APP_SCHEME}:` || url.host !== "link" || url.pathname !== "/callback" || url.username || url.password) return null;
+  if (url.protocol !== `${scheme}:` || url.host !== "link" || url.pathname !== "/callback" || url.username || url.password) return null;
   const error = url.searchParams.get("error");
   const state = url.searchParams.get("state");
   if (error === "access_denied") return { kind: "denied", state };
@@ -31,8 +51,8 @@ export function parseLinkCallback(raw: string): LinkCallback | null {
   return { kind: "code", code, state };
 }
 
-/** Same value as the connectors API's desktop return URL. */
-export const CONNECTORS_CALLBACK = `${APP_SCHEME}://connectors/callback`;
+/** The release app's connectors callback, the connectors API's desktop return URL. */
+export const CONNECTORS_CALLBACK = `${APP_SCHEMES.production}://connectors/callback`;
 
 export type ConnectorsCallback = {
   kind: "connectors-callback";
@@ -49,11 +69,11 @@ const ERROR_KEY = /^[a-z0-9_.-]{1,64}$/i;
 const HANDLE = /^[A-Za-z0-9_-]{1,128}$/;
 
 /**
- * Read the skynet://connectors/callback URL that the browser opens after a
+ * Read the <scheme>://connectors/callback URL that the browser opens after a
  * connector sign-in. An authorized sign-in carries the connection and a
  * one-time handle; the window posts the handle to the API's finish route,
  * which links the account only for its owner. The URL never carries a code or
- * a token. Any other skynet:// URL, an unknown status, a connection that is
+ * a token. Any other URL, an unknown status, a connection that is
  * not a UUID, or an authorized URL without a valid connection and handle gives
  * null. An error that is not a plain key becomes null, so the page never shows
  * text from the URL.
@@ -65,7 +85,7 @@ export function parseConnectorsCallback(raw: string): ConnectorsCallback | null 
   } catch {
     return null;
   }
-  if (url.protocol !== `${APP_SCHEME}:` || url.host !== "connectors" || url.pathname !== "/callback" || url.username || url.password) return null;
+  if (url.protocol !== `${scheme}:` || url.host !== "connectors" || url.pathname !== "/callback" || url.username || url.password) return null;
   const status = url.searchParams.get("status");
   if (status !== "authorized" && status !== "failed") return null;
   const connection = url.searchParams.get("connection");
@@ -79,9 +99,9 @@ export function parseConnectorsCallback(raw: string): ConnectorsCallback | null 
   return { kind: "connectors-callback", status, connection, handle: null, error: error !== null && ERROR_KEY.test(error) ? error : null };
 }
 
-/** The skynet:// URL in a second instance's argv (how Windows and Linux pass it), if any. */
+/** The URL of this app's scheme in a second instance's argv (how Windows and Linux pass it), if any. */
 export function appUrlFromArgv(argv: readonly string[]): string | null {
-  return argv.find((arg) => arg.startsWith(`${APP_SCHEME}://`)) ?? null;
+  return argv.find((arg) => arg.startsWith(`${scheme}://`)) ?? null;
 }
 
 /**
@@ -123,12 +143,18 @@ export function hostedAppOrigin(stamp: string | null): string {
 }
 
 /**
- * The app window URL of the local app's docs pages, or null for any other
- * target. The Mac app shows its own docs in the app window, also for a link
- * that asks for a new tab.
+ * The hosted docs URL for a link to the local app's docs pages, or null for
+ * any other target. The Mac app always opens its docs in the browser, also
+ * for a same-tab link, so reading the docs never replaces the app window.
  */
-export function appDocsUrl(target: string, frontendUrl: string): string | null {
+export function hostedDocsUrl(
+  target: string,
+  frontendUrl: string,
+  hostedOrigin: string,
+): string | null {
   const appUrl = appWindowUrl(target, frontendUrl);
   if (appUrl === null) return null;
-  return /^\/docs(?:[/.]|$)/.test(new URL(appUrl).pathname) ? appUrl : null;
+  const url = new URL(appUrl);
+  if (!/^\/docs(?:[/.]|$)/.test(url.pathname)) return null;
+  return `${hostedOrigin}${url.pathname}${url.search}${url.hash}`;
 }

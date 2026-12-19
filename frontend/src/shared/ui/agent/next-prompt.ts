@@ -177,6 +177,21 @@ export function visibleSuggestion(
 }
 
 /**
+ * The ghost text of a suggestion the agent itself sent (a local CLI's prompt
+ * suggestion, as T3 Code shows it): only while the draft is empty, no turn
+ * runs, and the user has not dismissed this text.
+ */
+export function providedSuggestion(
+  text: string | null | undefined,
+  ctx: { dismissed: string; draft: string; streaming: boolean; disabled: boolean },
+): string {
+  const t = text?.trim() ?? "";
+  if (!t || t === ctx.dismissed) return "";
+  if (ctx.streaming || ctx.disabled || ctx.draft.trim()) return "";
+  return t;
+}
+
+/**
  * Pick the suggestion to show after the chat on view changes. A new chat that
  * gets its id from its first turn keeps (and saves) the suggestion it already
  * shows. Any other switch, including opening a saved chat from the blank chat

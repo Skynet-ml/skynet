@@ -12,6 +12,7 @@ from core.service_gateway.agents import intake_interview
 from core.service_gateway.agents.intake_interview import (
     _PHASE_BRIEFS,
     AGENDA,
+    CHAT_MODES,
     LLM_PHASES,
     MAX_PHASE_QUESTIONS,
     IntakeInterviewTurnSig,
@@ -127,7 +128,7 @@ def test_validate_patch_coerces_enums_and_drops_invalid_keys() -> None:
             "byok_provider": "OpenAI",
             "budget_usd": -3,
             "privacy": "deny",
-            "trust": "auto-safe",
+            "trust": "Auto-accept edits",
             "code_assist": "Auto",
             "split_mode": "manual",
             "level": "familiar",
@@ -140,9 +141,24 @@ def test_validate_patch_coerces_enums_and_drops_invalid_keys() -> None:
         "billing": "byok",
         "byok_provider": "openai",
         "privacy": "no_training",
-        "trust": "auto_safe",
+        "trust": "auto_accept_edits",
         "level": "standard",
     }
+
+
+def test_trust_offers_exactly_the_four_chat_modes() -> None:
+    """The trust phase offers the chat's four modes and accepts each one."""
+    assert CHAT_MODES == ("supervised", "auto_accept_edits", "auto", "full_access")
+    for mode in CHAT_MODES:
+        assert mode in _PHASE_BRIEFS["trust"]
+        assert validate_profile_patch({"trust": mode}, provider_slugs=_SLUGS) == {"trust": mode}
+    assert validate_profile_patch({"trust": "sometimes"}, provider_slugs=_SLUGS) == {}
+
+
+def test_legacy_trust_values_map_to_chat_modes() -> None:
+    """A saved answer from the old three-value question maps onto its chat mode."""
+    patches = [validate_profile_patch({"trust": old}, provider_slugs=_SLUGS) for old in ("ask", "auto-safe", "yolo")]
+    assert patches == [{"trust": "supervised"}, {"trust": "auto"}, {"trust": "full_access"}]
 
 
 def test_validate_patch_rejects_bad_providers_and_budgets() -> None:
@@ -172,7 +188,7 @@ def test_answered_phases() -> None:
     assert answered_phases(
         {
             "privacy": "zdr",
-            "trust": "ask",
+            "trust": "supervised",
             "level": "expert",
         }
     ) == ["privacy", "trust"]
@@ -196,7 +212,7 @@ def test_intake_inputs() -> None:
     inputs = intake_inputs(
         phase="billing",
         turns=[{"role": "assistant", "content": "Q?"}, {"role": "user", "content": "A"}],
-        profile={"trust": "ask"},
+        profile={"trust": "supervised"},
         provider_slugs=["openai", "anthropic"],
         locale="en",
     )
@@ -204,7 +220,7 @@ def test_intake_inputs() -> None:
     assert inputs["phase_brief"] == _PHASE_BRIEFS["billing"]
     assert json.loads(inputs["byok_providers"]) == ["anthropic", "openai"]
     assert inputs["reply_language"] == "English"
-    assert json.loads(inputs["profile_json"]) == {"trust": "ask"}
+    assert json.loads(inputs["profile_json"]) == {"trust": "supervised"}
     transcript = json.loads(inputs["transcript_json"])
     assert transcript[-1]["role"] == "system"
     assert f"1 of at most {MAX_PHASE_QUESTIONS}" in transcript[-1]["content"]
@@ -222,7 +238,7 @@ def test_intake_turn_stream_end_to_end_with_dummy_lm(monkeypatch) -> None:
         "message": "Who pays for the model calls?",
         "done": "false",
         "options_json": json.dumps([{"label": "Platform credits", "description": "Nothing to set up"}]),
-        "profile_patch_json": json.dumps({"goal": "route tickets", "trust": "ask"}),
+        "profile_patch_json": json.dumps({"goal": "route tickets", "trust": "supervised"}),
         "skip_rest": "false",
     }
     built: list[dict] = []
@@ -257,7 +273,7 @@ def test_intake_turn_stream_end_to_end_with_dummy_lm(monkeypatch) -> None:
     assert done["data"]["phase_done"] is False
     assert done["data"]["options"] == [{"label": "Platform credits", "description": "Nothing to set up"}]
     # The volunteered trust answer is kept; a goal is not on the agenda and is dropped.
-    assert done["data"]["profile_patch"] == {"trust": "ask"}
+    assert done["data"]["profile_patch"] == {"trust": "supervised"}
     assert done["data"]["skip_phases"] == ["trust"]
     assert done["data"]["model"] == "openai/gpt-4o-mini"
     assert "served_model" in done["data"]

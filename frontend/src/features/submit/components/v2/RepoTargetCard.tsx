@@ -304,6 +304,8 @@ declare global {
       createFolder?: (name: string) => Promise<string | null>;
       /** Tell the Mac app that the user signed out, so it shows its sign-in step at once. */
       signedOut?: () => Promise<void>;
+      /** The coding CLIs whose binary is on this Mac. */
+      clisOnHost?: () => Promise<string[]>;
       /** Open a file inside a picked folder; `reveal` shows it in Finder. False when refused. */
       openFile?: (folder: string, file: string, reveal: boolean) => Promise<boolean>;
     };
@@ -319,8 +321,8 @@ export function desktopFolderBridge(): boolean {
  * The host to name in the Continue toast: the draft's host, when no repository
  * is picked yet and that host has no linked account. Null when the toast names
  * what is missing instead, also while the accounts load or fail to load.
- * `macGit` is whether the Mac app has a saved git method, which lists GitHub
- * with no link (SKY-1258).
+ * `macGit` is whether this is the Mac app, which lists GitHub with the Mac's
+ * own git and no link (SKY-1258).
  */
 export function unlinkedRepoHost(
   issue: string | null,
@@ -333,22 +335,6 @@ export function unlinkedRepoHost(
   if (accounts.loading || accounts.error) return null;
   const account = accounts.byProvider(repo.provider);
   return account?.connected === true && account.status !== "invalid" ? null : repo.provider;
-}
-
-/**
- * The host the Continue toast names. For GitHub, `readMacGit` (the Mac app's
- * saved git method read; null on the web) runs first, because that method
- * lists GitHub with no link (SKY-1258).
- */
-export async function continueRepoHost(
-  issue: string | null,
-  repo: RepoDraft,
-  accounts: Parameters<typeof unlinkedRepoHost>[2],
-  readMacGit: (() => Promise<boolean>) | null,
-): Promise<RepoHost | null> {
-  const host = unlinkedRepoHost(issue, repo, accounts);
-  if (host !== "github" || !readMacGit) return host;
-  return unlinkedRepoHost(issue, repo, accounts, await readMacGit());
 }
 
 /** A commit row: its short SHA, then its title. */
@@ -374,7 +360,7 @@ export interface RepoSeed {
 }
 
 /**
- * A repository run's target: which GitHub, GitLab or Bitbucket repository, the branch or pinned
+ * A repository run's target: which GitHub or GitLab repository, the branch or pinned
  * commit it starts from. The user picks an existing repository or creates
  * a new one on any of the hosts, seeded with the task. The host link lives in
  * Settings; this offers it when it is missing.
@@ -423,6 +409,18 @@ export function RepoTargetCard({
   const [hostPicked, setHostPicked] = useState<RepoHost | null>(
     repo.provider ?? (repo.repository ? "github" : null),
   );
+  // A target the agent writes after the card opened selects its cards too. Only
+  // a changed draft fills them, so the user's own "New repository" pick (which
+  // clears the host and keeps the draft) is not undone.
+  const draftTarget = `${isLocalRepo(repo)}|${repo.provider ?? ""}|${repo.repository}`;
+  const [seenTarget, setSeenTarget] = useState(draftTarget);
+  if (seenTarget !== draftTarget) {
+    setSeenTarget(draftTarget);
+    if (source === null) {
+      setSource(isLocalRepo(repo) ? "folder" : repo.repository || repo.provider ? "existing" : null);
+    }
+    if (hostPicked === null) setHostPicked(repo.provider ?? (repo.repository ? "github" : null));
+  }
   const host: RepoHost = hostPicked ?? "github";
   const linked = hostPicked !== null && isLinked(hostPicked);
   // The Mac app lists GitHub with the Mac's own git login and holds no GitHub

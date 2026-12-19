@@ -2,7 +2,7 @@
 // Import-free so `node --test` can load it without the `@/` path alias.
 
 /** Where a chat's repository lives; "local" is a folder on this computer. */
-export type WorkspaceProvider = "github" | "gitlab" | "bitbucket" | "local";
+export type WorkspaceProvider = "github" | "gitlab" | "local";
 
 /** The repository or folder that a chat is bound to. */
 export interface ChatWorkspace {
@@ -23,7 +23,7 @@ export interface RawWorkspace {
   repo_branch?: string | null;
 }
 
-const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "bitbucket", "local"]);
+const PROVIDERS: ReadonlySet<string> = new Set(["github", "gitlab", "local"]);
 
 const text = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value : null;
@@ -63,7 +63,7 @@ export function workspaceFullName(workspace: ChatWorkspace): string {
 
 /**
  * The key that names one repository or folder, so two chats in it match.
- * GitHub, GitLab and Bitbucket ignore the case of `owner/name`; a folder path keeps its case.
+ * GitHub and GitLab ignore the case of `owner/name`; a folder path keeps its case.
  */
 export function workspaceKey(workspace: ChatWorkspace): string {
   if (workspace.provider === "local") {

@@ -47,34 +47,31 @@ Destructive actions include:
 - Submit, cancel, clone, retry, resume or restart a run, and cancel many runs.
 
 > [!NOTE]
-> Web tools (search, fetch a URL, crawl a site) are available only when the server has a web search key set up. If you do not see them, your Skynet instance does not offer them.
+> The agent reads the web only through a web search MCP server that you connect in **Settings → Connectors**, for example Exa, Tavily, Parallel or Firecrawl. Without one, the agent asks you to paste the content.
 
-## Trust modes
+## Permission modes
 
-The trust mode sets which actions need your approval. Click the trust toggle in the composer to change it. The toggle cycles through the three modes.
+The permission mode sets which actions need your approval. Click the permissions button in the composer to move to the next mode. Point to the button to see all four modes.
 
-| Mode             | Description                                 | Safe actions  | Destructive actions |
-| ---------------- | ------------------------------------------- | ------------- | ------------------- |
-| **Ask**          | Asks for confirmation before every action.  | Need approval | Need approval       |
-| **Automatic**    | Performs safe actions without confirmation. | Run at once   | Need approval       |
-| **Unrestricted** | Performs everything without confirmation.   | Run at once   | Run at once         |
+| Mode                  | Description                                                 |
+| --------------------- | ----------------------------------------------------------- |
+| **Supervised**        | Asks before commands and file changes.                      |
+| **Auto-accept edits** | Approves file edits, and asks before other actions.         |
+| **Auto**              | Supported providers approve routine actions. Others ask.    |
+| **Full access**       | Runs commands and edits with no prompts.                    |
 
-The default mode is **Ask**. Read-only tools never need approval.
+The default mode is **Supervised**. For Skynet's own tools, **Auto-accept edits** asks before commands, changes to saved secrets, and actions that delete runs or artifacts, start or stop paid runs, create a repository, or change account settings. **Auto** asks before these delete, run, repository and settings actions, so it runs commands with no prompt. With your own model key or in the Mac app, **Auto** also asks before a command on your Mac or a change to a saved secret. Every mode, **Full access** too, asks before a change to sign-in or security settings, a request for a secret, access to a folder on your Mac, or before a saved secret goes to a new website. Skynet's read-only tools never need approval. A CLI can still ask before it reads a file. The mode you choose stays for your next chats.
 
 > [!WARNING]
-> In **Unrestricted** mode, the agent can delete runs or submit paid runs with no approval. Use this mode only when you trust the task.
-
-### Set the default mode
-
-1. Open **Settings**.
-2. Open the **Agent panel** tab.
-3. Under **Agent trust level**, choose **Ask first**, **Automatic for safe actions only** or **No prior approval**.
+> In **Full access** mode, the agent can delete runs, submit paid runs or change files with no approval. Use this mode only when you trust the task.
 
 ### Approve an action
 
 When an action needs approval, the panel shows an approval card. The card has a confirm button for the action, and **Cancel**. Click **Show technical details** to see the exact tool call.
 
 If you do not answer within 15 minutes, the agent treats the action as declined.
+
+When the chat runs on a CLI on your Mac, the card shows the command or the files, and the answers the CLI offers: **Approve**, **Always allow this session**, **Decline** or **Cancel turn**. Click an answer. When an answer has focus, you can also press its number key. When the CLI asks you a question, the panel shows a question card. Pick an option, or type your own answer in the composer.
 
 ## Attach a file
 
@@ -112,7 +109,7 @@ Agent chats on Skynet credits use your balance. If your available balance is too
 > Ask the agent to explain a run before you change it. For example: "Why did run 42 score lower than run 41?"
 
 > [!TIP]
-> Use **Ask** mode when you try a new kind of request. Change to **Automatic** when you know what the agent will do.
+> Use **Supervised** mode when you try a new kind of request. Change to **Auto** when you know what the agent will do.
 
 ## Other ways to use an agent
 

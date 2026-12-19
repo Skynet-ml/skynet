@@ -384,7 +384,7 @@ def test_a_missing_file_on_the_mac_is_still_missing_when_the_repository_is_publi
 ) -> None:
     """On the Mac, a readable tree proves the file is missing, and both answers are cached (SKY-1265).
 
-    The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
+    The Mac reads GitHub with its own git, so the host API path here stands for GitLab.
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(git_access, "method_for", lambda provider: None)
@@ -413,7 +413,7 @@ def test_a_private_repository_file_on_the_mac_gives_the_mac_advice(
 ) -> None:
     """On the Mac, a file of a repository the host hides is not reported or cached as missing (SKY-1265).
 
-    The Mac reads GitHub with its own git, so the host API path here stands for GitLab and Bitbucket.
+    The Mac reads GitHub with its own git, so the host API path here stands for GitLab.
     """
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(git_access, "method_for", lambda provider: None)
@@ -654,11 +654,11 @@ def test_archive_reports_a_failed_clone(store: FakeJobStore) -> None:
     assert response.json()["code"] == "optimization.repo_archive_failed"
 
 
-def test_archive_on_the_mac_uses_the_saved_git_method(
+def test_archive_on_the_mac_uses_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a saved method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    """With the detected method in local mode, the zip clones with the Mac's own git and no token (SKY-1259)."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
@@ -693,11 +693,11 @@ def test_archive_on_the_mac_uses_the_saved_git_method(
     assert (options["remote"], options["git_env"]) == (remote, environment)
 
 
-def test_tree_and_file_on_the_mac_read_with_the_saved_git_method(
+def test_tree_and_file_on_the_mac_read_with_the_detected_git_method(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """With a saved method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""
-    git_access.save_method(str(tmp_path), "gh")
+    """With the detected method in local mode, the tree and a file come from the Mac's own git, with no token (SKY-1249)."""
+    monkeypatch.setattr(git_access, "detected_method", lambda: "gh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
     monkeypatch.setattr(repository_module, "_owner_token", lambda *_: pytest.fail("used a Skynet token"))
@@ -753,7 +753,7 @@ def test_a_failed_mac_git_read_is_a_502_with_gits_reason(
     store: FakeJobStore, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """A git failure on the Mac becomes a 502 that keeps git's reason and advice (SKY-1249)."""
-    git_access.save_method(str(tmp_path), "ssh")
+    monkeypatch.setattr(git_access, "detected_method", lambda: "ssh")
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
 
@@ -1504,3 +1504,26 @@ def test_undo_on_a_run_never_applied_saves_and_logs_nothing(monkeypatch: pytest.
     assert "local_apply" not in jobs.get_job("local-run")["result"]["details"]
     assert jobs.get_log_count("local-run") == 0
     assert (folder / "src" / "main.py").read_text() == "x = 1\n"
+
+
+def test_a_run_on_a_retired_host_answers_not_found(store: FakeJobStore) -> None:
+    """A run saved with Bitbucket, a host Skynet no longer supports, answers 404, not 500."""
+    store.seed_job(
+        "bitbucket-run",
+        payload={
+            "username": "alice",
+            "target": {
+                "kind": "repo",
+                "repo": {"provider": "bitbucket", "repository": "acme/app", "commit": COMMIT, "editable_paths": ["."]},
+            },
+        },
+    )
+    client = _client(store)
+
+    tree = client.get("/optimizations/bitbucket-run/repository/tree")
+    file = client.get("/optimizations/bitbucket-run/repository/file", params={"path": "src/main.py"})
+
+    for response in (tree, file):
+        assert response.status_code == 404, response.text
+        assert response.json()["code"] == "connectors.unknown_provider"
+        assert response.json()["params"] == {"provider": "bitbucket"}

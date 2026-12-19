@@ -64,11 +64,17 @@ LINK_CODE_TTL = timedelta(seconds=60)
 # instead of tripping reuse detection. The pair it replaces is superseded, so a
 # later use of that pair's refresh token is still a theft signal.
 REFRESH_REUSE_GRACE = timedelta(seconds=30)
-MAX_LIVE_LINKS = 10
 # Matches LOW_BALANCE_USD in frontend/src/features/billing/lib/wallet.ts.
 LOW_BALANCE_CENTS = 50
 
 APP_REDIRECT = "skynet://link/callback"
+# The staging Mac app has its own URL scheme, so a link goes back to the app
+# that asked for it when both apps are installed (SKY-1303).
+APP_REDIRECTS = frozenset({APP_REDIRECT, "skynet-staging://link/callback"})
+
+# SHA-256 hex of the Mac's hardware id (SKY-1302). Older Mac apps send none.
+_DEVICE_HASH_PATTERN = r"^[0-9a-f]{64}$"
+_DEVICE_HASH_DOC = "Hashed hardware id of the Mac; a new link from the same Mac replaces its old one."
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 IdentityDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("identity"))]
@@ -77,11 +83,12 @@ BalanceDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("balance:
 
 # Consent-page request; sent with the browser session JWT.
 class LinkAuthorizeRequest(BaseModel):
-    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// callback.")
+    redirect_uri: str = Field(max_length=255, description="The Mac app's skynet:// or skynet-staging:// callback.")
     code_challenge: str = Field(pattern=r"^[A-Za-z0-9_-]{43}$", description="PKCE S256 challenge.")
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
     device_name: str = Field(min_length=1, max_length=128, description="Mac name shown in Linked Macs.")
+    device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
     image: str = Field(default="", description="Profile picture URL of the browser session, if any.")
 
 
@@ -109,6 +116,7 @@ class EmailCodeVerifyRequest(BaseModel):
     code_challenge_method: Literal["S256"] = Field(description="Only S256 is accepted.")
     scope: str = Field(max_length=255, description="Space-separated desktop scopes.")
     device_name: str = Field(min_length=1, max_length=128, description="Mac name shown in Linked Macs.")
+    device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
 
 
 class CodeGrantRequest(BaseModel):
@@ -188,7 +196,7 @@ def _canonical_scopes(raw: str) -> str:
 
 
 def _check_redirect(redirect_uri: str) -> None:
-    """Accept only the Mac app's ``skynet://`` callback.
+    """Accept only a Mac app's ``skynet://`` or ``skynet-staging://`` link callback.
 
     Args:
         redirect_uri: Redirect URI from the request.
@@ -196,7 +204,7 @@ def _check_redirect(redirect_uri: str) -> None:
     Raises:
         DomainError: 400 ``desktop.invalid_redirect`` for any other value.
     """
-    if redirect_uri != APP_REDIRECT:
+    if redirect_uri not in APP_REDIRECTS:
         raise DomainError("desktop.invalid_redirect", status=400)
 
 
@@ -252,32 +260,6 @@ def _limit(key: str, *, limit: int, window_seconds: int) -> None:
     RateLimiter(shared_redis_client()).enforce(key, limit=limit, window_seconds=window_seconds)
 
 
-def _live_link_count(session: Session, username: str, now: datetime) -> int:
-    """Count the user's live links: not revoked, not expired, not idle-expired.
-
-    Args:
-        session: Open ORM session.
-        username: Account identity.
-        now: Current UTC time.
-
-    Returns:
-        Number of live links.
-    """
-    return int(
-        session.scalar(
-            select(func.count())
-            .select_from(DesktopLinkModel)
-            .where(
-                DesktopLinkModel.username == username,
-                DesktopLinkModel.revoked_at.is_(None),
-                DesktopLinkModel.absolute_expires_at > now,
-                has_live_refresh_token(DesktopLinkModel.id, now),
-            )
-        )
-        or 0
-    )
-
-
 def _revoke_link(session: Session, link_id: str, now: datetime) -> None:
     """Mark a link revoked so every token of it fails on the next call.
 
@@ -294,6 +276,29 @@ def _revoke_link(session: Session, link_id: str, now: datetime) -> None:
         .where(DesktopLinkModel.id == link_id, DesktopLinkModel.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+
+
+def _revoke_same_mac_links(session: Session, link: DesktopLinkModel, now: datetime) -> None:
+    """Revoke the user's other live links from the Mac of ``link``.
+
+    Each Mac keeps at most one live link (SKY-1302). Links of other users and
+    links without a hash are never touched.
+
+    Args:
+        session: Open ORM session; the caller commits.
+        link: The new link; it needs a ``device_hash``.
+        now: Current UTC time.
+    """
+    old_ids = session.scalars(
+        select(DesktopLinkModel.id).where(
+            DesktopLinkModel.username == link.username,
+            DesktopLinkModel.device_hash == link.device_hash,
+            DesktopLinkModel.id != link.id,
+            DesktopLinkModel.revoked_at.is_(None),
+        )
+    ).all()
+    for old_id in old_ids:
+        _revoke_link(session, old_id, now)
 
 
 def _revoke_for_reuse(session: Session, link: DesktopLinkModel, now: datetime) -> None:
@@ -479,6 +484,7 @@ def _add_link_code(
     redirect_uri: str,
     scopes: str,
     device_name: str,
+    device_hash: str | None,
     now: datetime,
 ) -> str:
     """Add a single-use link code for ``username`` and return it.
@@ -490,16 +496,12 @@ def _add_link_code(
         redirect_uri: Checked callback of the Mac app.
         scopes: Canonical scope string.
         device_name: Mac name shown in Linked Macs.
+        device_hash: Hashed hardware id of the Mac, if the Mac sent one.
         now: Current UTC time.
 
     Returns:
         The plaintext link code; only its hash is stored.
-
-    Raises:
-        DomainError: 409 ``desktop.too_many_links`` at the live-link limit.
     """
-    if _live_link_count(session, username, now) >= MAX_LIVE_LINKS:
-        raise DomainError("desktop.too_many_links", status=409, limit=MAX_LIVE_LINKS)
     code = secrets.token_urlsafe(32)
     session.add(
         DesktopLinkCodeModel(
@@ -509,6 +511,7 @@ def _add_link_code(
             redirect_uri=redirect_uri,
             scopes=scopes,
             device_name=device_name,
+            device_hash=device_hash,
             created_at=now,
             expires_at=now + LINK_CODE_TTL,
         )
@@ -542,8 +545,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 ``desktop.invalid_grant``, 401
-                ``auth.invalid_token`` when the account is gone, 409
-                ``desktop.too_many_links``, or 429.
+                ``auth.invalid_token`` when the account is gone, or 429.
         """
         _limit(f"desktop-link-code:{_client_address(request)}", limit=30, window_seconds=60)
         now = datetime.now(UTC)
@@ -580,9 +582,6 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             if owner is None:
                 session.commit()
                 raise DomainError("auth.invalid_token", status=401)
-            if _live_link_count(session, code.username, now) >= MAX_LIVE_LINKS:
-                session.commit()
-                raise DomainError("desktop.too_many_links", status=409, limit=MAX_LIVE_LINKS)
             link = DesktopLinkModel(
                 id=f"dl_{uuid.uuid4()}",
                 username=code.username,
@@ -590,8 +589,11 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 scopes=code.scopes,
                 created_at=now,
                 absolute_expires_at=now + LINK_ABSOLUTE_TTL,
+                device_hash=code.device_hash,
             )
             session.add(link)
+            if link.device_hash is not None:
+                _revoke_same_mac_links(session, link, now)
             code.link_id = link.id
             response = _mint_pair(session, link, None, now)
             session.commit()
@@ -689,8 +691,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 403 ``desktop.session_required`` for a PAT caller,
                 400 ``desktop.invalid_redirect`` or ``desktop.invalid_scope``,
-                401 ``auth.invalid_token`` when the account is gone,
-                409 ``desktop.too_many_links``, or 429.
+                401 ``auth.invalid_token`` when the account is gone, or 429.
         """
         _require_session(request)
         _limit(f"desktop-link-authorize:{user.username}", limit=10, window_seconds=3600)
@@ -718,6 +719,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 redirect_uri=body.redirect_uri,
                 scopes=scopes,
                 device_name=device_name,
+                device_hash=body.device_hash,
                 now=now,
             )
             session.commit()
@@ -791,8 +793,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             DomainError: 400 ``desktop.invalid_code``, ``desktop.invalid_scope``
                 or ``desktop.invalid_device_name``; 401
                 ``desktop.two_factor_required`` or
-                ``accounts.invalid_second_factor``; 409 ``desktop.too_many_links``;
-                429; 503 when sign-ups or monthly users are at their cap.
+                ``accounts.invalid_second_factor``; 429; 503 when sign-ups or monthly users are at their cap.
         """
         _limit(f"desktop-email-verify:{_client_address(request)}", limit=30, window_seconds=3600)
         email = _normalise_email(body.email)
@@ -822,6 +823,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 redirect_uri=APP_REDIRECT,
                 scopes=scopes,
                 device_name=device_name,
+                device_hash=body.device_hash,
                 now=now,
             )
             session.commit()

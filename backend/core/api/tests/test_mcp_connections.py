@@ -11,9 +11,11 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
 from core.billing import mcp_broker, mcp_oauth_client
+from core.billing.mcp_oauth_client import preset_ready
 from core.billing.mcp_server_presets import PRESETS
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
@@ -255,10 +257,11 @@ def test_directory_marks_connected_presets(
     oauth_server: OAuthServerState,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """List every preset, and mark one connected only after its sign-in finishes."""
+    """List every ready preset, and mark one connected only after its sign-in finishes."""
     _tracker_preset(monkeypatch, oauth_server)
+    ready = [name for name, preset in PRESETS.items() if preset_ready(preset)]
     before = api.get("/mcp/connections/directory").json()["presets"]
-    assert [preset["name"] for preset in before] == list(PRESETS)
+    assert [preset["name"] for preset in before] == ready
     assert not any(preset["connected"] for preset in before)
 
     added = api.post("/mcp/connections", json={"preset": "tracker", "title": "My tracker"})
@@ -271,7 +274,42 @@ def test_directory_marks_connected_presets(
 
     _sign_in(api, added.json()["authorize_url"])
     after = {preset["name"]: preset["connected"] for preset in api.get("/mcp/connections/directory").json()["presets"]}
-    assert after == {name: name == "tracker" for name in PRESETS}
+    assert after == {name: name == "tracker" for name in ready}
+
+
+@pytest.mark.parametrize("name", ["github", "bigquery", "google_drive"])
+def test_a_preset_without_its_required_client_is_hidden_and_refused(
+    api: TestClient, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Hide and refuse a preset with no dynamic registration until both its client settings hold a value (SKY-1321)."""
+    monkeypatch.setattr(settings, f"mcp_{name}_client_id", "client-id")
+    monkeypatch.setattr(settings, f"mcp_{name}_client_secret", None)
+
+    listed = [preset["name"] for preset in api.get("/mcp/connections/directory").json()["presets"]]
+    added = api.post("/mcp/connections", json={"preset": name})
+
+    assert name not in listed
+    assert (added.status_code, added.json()["code"]) == (422, "mcp_connection.invalid_preset")
+
+    monkeypatch.setattr(settings, f"mcp_{name}_client_secret", SecretStr("client-secret"))
+    assert name in [preset["name"] for preset in api.get("/mcp/connections/directory").json()["presets"]]
+
+
+def test_the_data_source_presets_use_the_vendor_servers() -> None:
+    """Keep each data source preset on the vendor's documented remote MCP URL (SKY-1321)."""
+    urls = {name: PRESETS[name].url for name in ("kaggle", "gitlab", "supabase", "langsmith", "github")}
+    assert urls == {
+        "kaggle": "https://www.kaggle.com/mcp",
+        "gitlab": "https://gitlab.com/api/v4/mcp",
+        "supabase": "https://mcp.supabase.com/mcp",
+        "langsmith": "https://api.smith.langchain.com/mcp",
+        "github": "https://api.githubcopilot.com/mcp/",
+    }
+    assert {name for name, preset in PRESETS.items() if preset.requires_client} == {
+        "github",
+        "bigquery",
+        "google_drive",
+    }
 
 
 def test_add_passes_the_preset_and_title(
@@ -289,6 +327,42 @@ def test_add_passes_the_preset_and_title(
 
     [item] = api.get("/mcp/connections").json()["connections"]
     assert (item["id"], item["title"], item["status"]) == (first["id"], "Work", "connected")
+
+
+def test_a_retired_dataset_row_lists_as_needs_auth_and_its_preset_connects_it(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """List an old dataset row of a removed provider as not connected, and let its preset take the row (SKY-1321)."""
+    _tracker_preset(monkeypatch, oauth_server)
+    with Session(connections) as session:
+        session.add(
+            McpServerConnectionModel(
+                username=TEST_USER.username,
+                name="tracker",
+                title="Tracker",
+                kind="dataset",
+                preset="tracker",
+                server_url="",
+                status="connected",
+                tool_approvals={},
+            )
+        )
+        session.commit()
+
+    [old] = api.get("/mcp/connections").json()["connections"]
+    assert (old["kind"], old["status"]) == ("dataset", "needs_auth")
+    with Session(connections) as session:
+        assert session.query(McpServerConnectionModel.status).scalar() == "connected"
+
+    added = api.post("/mcp/connections", json={"preset": "tracker"})
+    assert added.status_code == 200, added.text
+    _sign_in(api, added.json()["authorize_url"])
+
+    [item] = api.get("/mcp/connections").json()["connections"]
+    assert (item["id"], item["kind"], item["status"]) == (old["id"], "remote", "connected")
 
 
 @pytest.mark.parametrize(
@@ -592,6 +666,58 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
     assert finished.json()["status"] == "connected"
     bad = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "ios"})
     assert bad.status_code == 422
+
+
+def test_the_mac_adds_and_reconnects_no_remote_server_itself(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a remote add or reconnect on the Mac before any request to the server, and keep the old row."""
+    connection_id = _connect(api, oauth_server)
+    methods_before = list(oauth_server.mcp_methods)
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    added = api.post("/mcp/connections", json={"name": "other", "url": f"{oauth_server.base}/mcp", "client": "mac"})
+    preset = api.post("/mcp/connections", json={"preset": "nowhere", "client": "mac"})
+    again = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac"})
+
+    for answer in (added, preset, again):
+        assert (answer.status_code, answer.json()["code"]) == (409, "mcp_connection.mac_uses_hosted")
+    assert oauth_server.mcp_methods == methods_before
+    assert [item["id"] for item in api.get("/mcp/connections").json()["connections"]] == [connection_id]
+    assert api.delete(f"/mcp/connections/{connection_id}").status_code == 204
+
+
+def test_staging_mac_app_gets_its_own_callback(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Send the staging Mac app's sign-in back through skynet-staging:// only (SKY-1303)."""
+    added = _add(api, oauth_server, client="mac-staging")
+    answer = api.get("/mcp/connections/callback", params=_approve(added["authorize_url"]))
+
+    assert answer.status_code == 303
+    location = urlsplit(answer.headers["location"])
+    assert f"{location.scheme}://{location.netloc}{location.path}" == "skynet-staging://connectors/callback"
+    callback = {key: values[0] for key, values in parse_qs(location.query).items()}
+    assert (callback["status"], callback["connection"]) == ("authorized", added["connection"]["id"])
+    connection_id = added["connection"]["id"]
+    finished = api.post(f"/mcp/connections/{connection_id}/finish", json={"handle": callback["handle"]})
+    assert finished.json()["status"] == "connected"
+
+    again = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac-staging"})
+    declined = api.get(
+        "/mcp/connections/callback",
+        params={"error": "access_denied", "state": _approve(again.json()["authorize_url"])["state"]},
+    )
+    assert declined.headers["location"].startswith("skynet-staging://connectors/callback?")
+
+
+@pytest.mark.parametrize("client", ["mac-dev", "skynet-staging", "MAC"])
+def test_unknown_client_app_is_refused(api: TestClient, oauth_server: OAuthServerState, client: str) -> None:  # noqa: F811
+    """Refuse a client app with no fixed callback, so no other scheme gets a sign-in result."""
+    connection_id = _connect(api, oauth_server)
+    assert api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": client}).status_code == 422
+    added = api.post("/mcp/connections", json={"name": "other", "url": f"{oauth_server.base}/mcp", "client": client})
+    assert added.status_code == 422
 
 
 def test_reconnect_without_a_body_signs_in_on_the_web(

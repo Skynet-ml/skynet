@@ -222,6 +222,10 @@ export function ByokJsonImport() {
     setBusy(true);
     let imported = 0;
     let failed = 0;
+    // One toast shows while the provider checks each key, then turns into the result.
+    const toastId = toast.loading(
+      formatMsg("settings.keys.json_checking", { count: result.connections.length }),
+    );
     try {
       for (const c of result.connections) {
         try {
@@ -236,18 +240,26 @@ export function ByokJsonImport() {
         }
       }
       if (failed === 0) {
-        toast.success(formatMsg("settings.keys.json_imported", { count: imported }));
+        toast.update(toastId, {
+          render: formatMsg("settings.keys.json_imported", { count: imported }),
+          type: "success",
+          isLoading: false,
+          autoClose: 5000,
+        });
         setText("");
         setShowResults(false);
         setOpen(false);
       } else {
-        toast.warning(
-          formatMsg("settings.keys.json_partial", {
+        toast.update(toastId, {
+          render: formatMsg("settings.keys.json_partial", {
             ok: imported,
             total: imported + failed,
             failed,
           }),
-        );
+          type: "warning",
+          isLoading: false,
+          autoClose: 5000,
+        });
       }
     } finally {
       setBusy(false);
@@ -318,13 +330,13 @@ export function ByokJsonImport() {
               </TooltipButton>
               <TooltipButton tooltip={msg("settings.keys.json_validate")}>
                 <Button
-                  variant="outline"
+                  variant="plain"
                   size="icon-sm"
                   onClick={() => setShowResults(true)}
                   disabled={!text.trim()}
                   aria-label={msg("settings.keys.json_validate")}
                 >
-                  <Check className="size-4" aria-hidden="true" />
+                  <Check className="size-4 group-hover/btn:scale-110" aria-hidden="true" />
                 </Button>
               </TooltipButton>
             </div>

@@ -15,6 +15,8 @@ import {
   mcpClientsCheckedLine,
   mcpText,
 } from "@/shared/lib/mcp-clients";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { hostedAppUrl } from "@/shared/lib/share-link";
 import { serviceUrls } from "@/shared/lib/site-config";
 
 /** The text inside rendered Markdown children. */
@@ -95,7 +97,9 @@ export function DocsMarkdown({
   chrome: DocsChrome;
 }) {
   const components: Components = {
-    a: ({ href = "", children }) => {
+    a: ({ href: rawHref = "", children }) => {
+      // The Mac app has no Downloads page (SKY-1304), so its docs link to the hosted one.
+      const href = rawHref === "/download" && isLocalMode() ? (hostedAppUrl(rawHref) ?? rawHref) : rawHref;
       if (href.startsWith("/") && !href.startsWith("//")) {
         return (
           <Link href={href} className="font-medium text-primary underline-offset-4 hover:underline">

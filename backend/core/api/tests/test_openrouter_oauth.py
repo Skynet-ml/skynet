@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...billing import openrouter_oauth
-from ...billing.byok_vault import STATUS_VERIFIED
+from ...billing.byok_vault import STATUS_UNVERIFIED, STATUS_VERIFIED
 from ...config import settings
 from ...storage.models import Base, BillingProviderKeyModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -316,6 +316,41 @@ def test_finish_surfaces_exchange_failures(
     assert finish.status_code == status
     assert finish.json()["code"] == code
     assert _stored_keys(engine) == []
+
+
+@pytest.mark.parametrize(
+    ("probes", "status", "stored"),
+    [
+        (
+            [httpx.ReadTimeout("slow"), SimpleNamespace(status_code=503, is_success=False)],
+            204,
+            [("alice", "openrouter", "wxyz", STATUS_UNVERIFIED)],
+        ),
+        (
+            [SimpleNamespace(status_code=503, is_success=False), SimpleNamespace(status_code=200, is_success=True)],
+            204,
+            [("alice", "openrouter", "wxyz", STATUS_VERIFIED)],
+        ),
+        ([SimpleNamespace(status_code=401, is_success=False)], 400, []),
+    ],
+)
+def test_finish_keeps_a_minted_key_the_probe_cannot_check(
+    client: TestClient, engine: Any, vault_key: str, probes: list[Any], status: int, stored: list[tuple[str, ...]]
+) -> None:
+    """A minted key is stored after one retry with no verdict; only a rejected key is refused."""
+    _, callback_query = _start(client)
+    with (
+        patch(
+            "core.billing.openrouter_oauth.httpx.post", return_value=_keys_response(200, {"key": "sk-or-minted-wxyz"})
+        ),
+        patch("core.billing.byok_vault.httpx.get", side_effect=probes) as probe,
+    ):
+        finish = client.post(
+            "/billing/byok/openrouter/oauth/finish", json={"state": callback_query["state"][0], "code": "c0de"}
+        )
+    assert finish.status_code == status, finish.text
+    assert probe.call_count == len(probes)
+    assert [(r.username, r.provider, r.last4, r.status) for r in _stored_keys(engine)] == stored
 
 
 def test_wallet_serves_the_current_pricing_terms(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

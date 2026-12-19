@@ -201,7 +201,6 @@
   "settings.code.markers.description": "Mostre as alterações com cores ou com sinais +/−.",
   "settings.code.markers.color": "Cor",
   "settings.code.markers.signs": "+/−",
-  "settings.code.reset": "Restaurar padrão",
   "shared.agent.media_open": "Abrir {name}",
   "shared.agent.media_play": "Reproduzir {name}",
   "shared.agent.media_pause": "Pausar {name}",
@@ -240,5 +239,12 @@
   "shared.agent.plain_text": "Texto simples",
   "shared.agent.expand_table": "Expandir tabela",
   "shared.agent.table_preview": "Prévia da tabela",
-  "shared.agent.thought": "Pensou"
+  "shared.agent.thought": "Pensou",
+  "app.update.label": "Atualizar",
+  "app.update.tooltip": "Atualizar e reiniciar",
+  "app.update.downloading": "Baixando atualização",
+  "app.update.progress": "Baixando atualização: {done} de {total} ({percent})",
+  "app.update.progress_time": "Baixando atualização: {done} de {total} ({percent}) · faltam cerca de {time}",
+  "app.update.installing": "Instalando atualização",
+  "app.update.remind_later": "Lembrar em uma hora"
 }

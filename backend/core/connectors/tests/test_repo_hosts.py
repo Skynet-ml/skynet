@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from ...api.errors import DomainError
-from .. import bitbucket, github, github_repo, gitlab, repo_hosts
+from .. import github, github_repo, gitlab, repo_hosts
 from ..github_create_repo import RepoCreateError
 from ..github_publish import PublishedChange
 from ..github_repo import RepoFetchError
@@ -17,10 +17,10 @@ def test_host_maps_each_slug_and_defaults_to_github() -> None:
     """Each slug returns its module; a missing slug is GitHub."""
     assert repo_hosts.host("github") is github
     assert repo_hosts.host("gitlab") is gitlab
-    assert repo_hosts.host("bitbucket") is bitbucket
     assert repo_hosts.host(None) is github
-    with pytest.raises(RepoFetchError, match="not a supported repository host"):
-        repo_hosts.host("azure")
+    for retired in ("bitbucket", "azure"):
+        with pytest.raises(RepoFetchError, match="not a supported repository host"):
+            repo_hosts.host(retired)
 
 
 def test_provider_of_reads_old_and_new_repo_blocks() -> None:
@@ -32,7 +32,7 @@ def test_provider_of_reads_old_and_new_repo_blocks() -> None:
 def test_git_kwargs_leave_github_calls_unchanged() -> None:
     """GitHub gets no keyword; other hosts name themselves."""
     assert repo_hosts.git_kwargs("github") == {}
-    assert repo_hosts.git_kwargs("bitbucket") == {"provider": "bitbucket"}
+    assert repo_hosts.git_kwargs("gitlab") == {"provider": "gitlab"}
 
 
 def test_host_token_uses_the_host_oauth_app(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -57,8 +57,8 @@ def test_host_token_missing_connection_is_a_fetch_error(monkeypatch: pytest.Monk
         raise DomainError("connectors.not_connected", status=404)
 
     monkeypatch.setattr(repo_hosts, "current_oauth_token", refuse)
-    with pytest.raises(RepoFetchError, match="Connect Bitbucket again"):
-        repo_hosts.host_token(object(), "alice", "bitbucket")
+    with pytest.raises(RepoFetchError, match="Connect GitLab again"):
+        repo_hosts.host_token(object(), "alice", "gitlab")
 
 
 def test_resolve_commit_dispatches_by_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -70,7 +70,7 @@ def test_resolve_commit_dispatches_by_host(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_open_change_dispatches_by_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    """GitHub opens a pull request through its publisher; Bitbucket through its module."""
+    """GitHub opens a pull request through its publisher; GitLab through its module."""
     opened: list[str] = []
 
     def fake(name: str) -> Any:
@@ -84,11 +84,11 @@ def test_open_change_dispatches_by_host(monkeypatch: pytest.MonkeyPatch) -> None
         return open_it
 
     monkeypatch.setattr(repo_hosts, "open_pull_request", fake("github"))
-    monkeypatch.setattr(bitbucket, "open_change", fake("bitbucket"))
-    for provider in ("github", "bitbucket"):
+    monkeypatch.setattr(gitlab, "open_change", fake("gitlab"))
+    for provider in ("github", "gitlab"):
         change = repo_hosts.open_change(provider, "t", "a/b", head="h", base_branch=None, title="T", body="B")
         assert change.branch == "h"
-    assert opened == ["github", "bitbucket"]
+    assert opened == ["github", "gitlab"]
 
 
 @pytest.mark.parametrize(
@@ -96,7 +96,6 @@ def test_open_change_dispatches_by_host(monkeypatch: pytest.MonkeyPatch) -> None
     [
         ("github", None, "https://github.com"),
         ("gitlab", gitlab, "https://gitlab.com"),
-        ("bitbucket", bitbucket, "https://bitbucket.org"),
     ],
 )
 def test_create_repository_with_files_uses_the_host_and_its_git_origin(
@@ -158,7 +157,7 @@ def test_create_repository_with_files_checks_paths_before_the_host(monkeypatch: 
         repo_hosts.create_repository_with_files("gitlab", "tok", "app", {"../x": "y"}, private=True)
 
 
-@pytest.mark.parametrize(("provider", "name"), [("gitlab", "GitLab"), ("bitbucket", "Bitbucket")])
+@pytest.mark.parametrize(("provider", "name"), [("gitlab", "GitLab")])
 def test_the_mac_never_reads_a_host_token_from_the_vault(
     monkeypatch: pytest.MonkeyPatch, provider: str, name: str
 ) -> None:

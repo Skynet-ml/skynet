@@ -34,7 +34,7 @@ function WorkspaceSection({
 }) {
   const header = (
     <span className="flex min-w-0 items-center gap-2">
-      <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-accent text-foreground/70">
+      <span className="flex shrink-0 items-center justify-center text-muted-foreground">
         {icon}
       </span>
       <span className="truncate text-xs font-semibold text-foreground">{title}</span>

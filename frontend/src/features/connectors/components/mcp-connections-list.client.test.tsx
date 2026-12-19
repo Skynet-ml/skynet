@@ -79,7 +79,7 @@ Object.assign(globalThis, {
 dom.window.HTMLElement.prototype.scrollIntoView = () => {};
 type TestWindow = {
   __APP_MESSAGES__: unknown;
-  __APP_ENV__?: { localMode?: true };
+  __APP_ENV__?: { localMode?: true; appUrlScheme?: string };
   skynetDesktop?: unknown;
 };
 const testWindow = dom.window as unknown as TestWindow;
@@ -108,11 +108,15 @@ interface Call {
   path: string;
   url: string;
   body: unknown;
+  // True when the Mac sent the call to the linked hosted account; `path` drops the proxy prefix.
+  hosted: boolean;
 }
 
 // Each test sets the server answers; every request is kept in `calls`.
 let calls: Call[] = [];
 let connections: McpConnection[] = [];
+// The Mac's own rows; the web and the hosted account answer with `connections`.
+let macConnections: McpConnection[] = [];
 let presets: Array<{ name: string; title: string; url: string; connected: boolean }> = [];
 // The dataset links of `GET /connectors`; none is linked unless a test says so.
 let links: ConnectorStatus[] = [];
@@ -121,11 +125,13 @@ let extra: (call: Call) => { status?: number; body: unknown } | undefined = () =
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
+  const hosted = url.pathname.startsWith("/local/hosted/");
   const call: Call = {
     method,
-    path: url.pathname,
+    path: hosted ? url.pathname.slice("/local/hosted".length) : url.pathname,
     url: url.toString(),
     body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+    hosted,
   };
   calls.push(call);
   const reply = (body: unknown, status = 200) =>
@@ -135,7 +141,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     });
   const custom = extra(call);
   if (custom) return reply(custom.body, custom.status);
-  if (method === "GET" && call.path === "/mcp/connections") return reply({ connections });
+  if (method === "GET" && call.path === "/mcp/connections")
+    return reply({
+      connections: !hosted && testWindow.__APP_ENV__?.localMode ? macConnections : connections,
+    });
   if (method === "GET" && call.path === "/mcp/connections/directory") return reply({ presets });
   if (method === "GET" && call.path === "/connectors") return reply({ connectors: links });
   throw new Error(`unexpected request ${method} ${call.path}`);
@@ -193,6 +202,7 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
+const { mergeMacConnections } = await import("../hooks/use-connectors");
 
 after(() => dom.window.close());
 
@@ -212,6 +222,7 @@ afterEach(() => {
   extra = () => undefined;
   presets = [];
   links = [];
+  macConnections = [];
   delete testWindow.__APP_ENV__;
   delete testWindow.skynetDesktop;
   dom.window.localStorage.clear();
@@ -736,6 +747,14 @@ void test("web: a blocked sign-in tab shows an error and starts nothing", async 
 
 let macFailures = 0;
 
+/** Mark the Mac as linked to a hosted account, as the cached identity does. */
+function linkMac() {
+  dom.window.localStorage.setItem(
+    "skynet.local.hosted-identity",
+    JSON.stringify({ name: "Test", email: null }),
+  );
+}
+
 /**
  * Turn on local mode, fake the Mac preload bridge and start the window-wide
  * finish handler, as the settings provider does. Returns the event sender;
@@ -744,6 +763,7 @@ let macFailures = 0;
  */
 function fakeMac(finish?: typeof finishMcpConnection) {
   testWindow.__APP_ENV__ = { localMode: true };
+  linkMac();
   const listeners = new Set<(change: McpDesktopCallback) => void>();
   const bridge = {
     onConnectorsChanged: (listener: (change: McpDesktopCallback) => void) => {
@@ -793,6 +813,12 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
     preset: "linear",
     client: "mac",
   });
+  // The remote server lives on the linked hosted account, so its token never reaches the Mac.
+  assert.ok(
+    calls
+      .filter((c) => c.path.startsWith("/mcp/connections") && c.method !== "GET")
+      .every((c) => c.hosted),
+  );
   assert.deepEqual(
     opened.map((o) => o.args),
     [["https://linear.app/auth", "_blank", "noopener,noreferrer"]],
@@ -803,11 +829,32 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
   await send({ status: "authorized", connection: LINEAR_ID, handle, error: null });
   const finishes = calls.filter((c) => c.path.endsWith("/finish"));
   assert.equal(finishes.length, 1, "only the window-wide handler finishes");
+  assert.ok(finishes[0]?.hosted, "the finish goes to the hosted account");
   const finish = finishes[0];
   assert.deepEqual(finish?.body, { handle });
   assert.ok(!finish?.url.includes(handle));
   for (const line of logged) assert.ok(!line.includes(handle), "handle in a log");
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
+});
+
+// SKY-1303: the staging app has its own URL scheme, so its sign-in comes back to it.
+void test("staging mac: connect sends client mac-staging", async () => {
+  fakeMac();
+  testWindow.__APP_ENV__ = { localMode: true, appUrlScheme: "skynet-staging" };
+  connections = [];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? { body: { connection: connection({ status: "pending" }), authorize_url: "https://linear.app/auth" } }
+      : undefined;
+  await mount();
+  await click(byLabel("Connect Linear"));
+  assert.deepEqual(calls.find((c) => c.method === "POST")?.body, {
+    preset: "linear",
+    client: "mac-staging",
+  });
 });
 
 void test("mac: a failed event refreshes the list and shows the error on the row", async () => {
@@ -824,7 +871,9 @@ void test("mac: a failed event refreshes the list and shows the error on the row
       : undefined;
   await mount();
   await click(byLabel("Reconnect Linear"));
-  const before = calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length;
+  const before = calls.filter(
+    (c) => c.method === "GET" && c.hosted && c.path === "/mcp/connections",
+  ).length;
   await send({
     status: "failed",
     connection: LINEAR_ID,
@@ -832,7 +881,7 @@ void test("mac: a failed event refreshes the list and shows the error on the row
     error: "mcp_connection.declined",
   });
   const afterCount = calls.filter(
-    (c) => c.method === "GET" && c.path === "/mcp/connections",
+    (c) => c.method === "GET" && c.hosted && c.path === "/mcp/connections",
   ).length;
   assert.equal(afterCount, before + 1);
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
@@ -894,12 +943,8 @@ void test("mac: two sign-ins open, a decline of one shows on its row and the oth
   });
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.doesNotMatch(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
-  // GitHub still waits for its sign-in: a focus with no event says so.
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
-  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.match(document.body.textContent ?? "", /Connection not finished/);
+  // GitHub still waits for its sign-in: its row shows only the short status.
+  assert.match(row(GITHUB_ID).textContent ?? "", /Not connected/);
 });
 
 void test("mac: a failure with no connection id shows only a toast", async () => {
@@ -929,7 +974,7 @@ void test("mac: a failure with no connection id shows only a toast", async () =>
   assert.equal(lists().length, before);
 });
 
-void test("mac: a focus with no event says the connection did not finish, until the next connect", async () => {
+void test("mac: a pending row shows only 'Not connected' by its dot, also after a focus", async () => {
   fakeMac();
   connections = [connection({ status: "pending" })];
   extra = (call) =>
@@ -947,15 +992,16 @@ void test("mac: a focus with no event says the connection did not finish, until 
     dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
   });
   await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.match(
-    document.body.textContent ?? "",
-    /Connection not finished\. Click Connect to try again\./,
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished|Click Connect/);
+  const badge = [...row(LINEAR_ID).querySelectorAll<HTMLElement>("span")].find(
+    (el) => el.textContent?.trim() === "Not connected",
   );
-  await click(byLabel("Reconnect Linear"));
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+  assert.ok(badge, "the status label");
+  assert.match(badge.className, /whitespace-nowrap/);
+  assert.ok(byLabel("Reconnect Linear"), "the Connect button stays");
 });
 
-void test("mac: a finish slower than the focus wait shows no 'not finished' message", async () => {
+void test("mac: a slow finish ends with the row connected", async () => {
   let answer: (() => void) | undefined;
   const send = fakeMac(async () => {
     await new Promise<void>((done) => {
@@ -965,30 +1011,14 @@ void test("mac: a finish slower than the focus wait shows no 'not finished' mess
     return connection();
   });
   connections = [connection({ status: "pending" })];
-  extra = (call) =>
-    call.method === "POST" && call.path.endsWith("/reconnect")
-      ? {
-          body: {
-            connection: connection({ status: "pending" }),
-            authorize_url: "https://linear.app/auth",
-          },
-        }
-      : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
   await send({ status: "authorized", connection: LINEAR_ID, handle: "slow-handle", error: null });
-  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
   assert.ok(answer, "the finish started");
   await React.act(async () => {
     answer?.();
   });
   await React.act(flush);
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
 });
 
 /** One dataset link of `GET /connectors`, with its OAuth path open or shut. */
@@ -1000,7 +1030,6 @@ function link(provider: string, over: Partial<ConnectorStatus> = {}): ConnectorS
     account_label: null,
     auth_method: null,
     oauth_available: false,
-    picker_available: false,
     connected_at: null,
     ...over,
   } as ConnectorStatus;
@@ -1013,132 +1042,195 @@ function dataset(provider: string, title: string, over: Partial<McpConnection> =
 
 void test("dataset rows show each status, 'Built in by Skynet' and no host", async () => {
   connections = [
-    dataset("github", "GitHub"),
+    dataset("huggingface", "Hugging Face"),
     dataset("notion", "Notion", { status: "needs_auth" }),
-    dataset("postgres", "PostgreSQL", { enabled: false }),
+    dataset("langfuse", "Langfuse", { enabled: false }),
   ];
   await mount();
-  assert.match(row("ds-github").textContent ?? "", /Connected/);
+  assert.match(row("ds-huggingface").textContent ?? "", /Connected/);
   assert.match(row("ds-notion").textContent ?? "", /Needs sign-in/);
-  assert.match(row("ds-postgres").textContent ?? "", /Off/);
-  for (const id of ["ds-github", "ds-notion", "ds-postgres"]) {
+  assert.match(row("ds-langfuse").textContent ?? "", /Off/);
+  for (const id of ["ds-huggingface", "ds-notion", "ds-langfuse"]) {
     assert.match(row(id).textContent ?? "", /Built in by Skynet/);
     assert.ok(!row(id).querySelector('[dir="ltr"]'));
   }
   // The same switch, reconnect and disconnect controls as a remote row.
-  assert.ok(byLabel("Disconnect GitHub"));
+  assert.ok(byLabel("Disconnect Hugging Face"));
   assert.ok(byLabel("Reconnect Notion"));
 });
 
-void test("web: an OAuth dataset preset opens its sign-in in a new tab", async () => {
+// SKY-1321: every data source connects as a built-in MCP server, so the
+// directory shows its preset and no separate dataset connect button.
+void test("a data source shows its MCP preset and no dataset connect button", async () => {
   connections = [];
-  links = [link("notion", { oauth_available: true })];
-  extra = (call) =>
-    call.method === "POST" && call.path === "/connectors/notion/oauth/start"
-      ? { body: { authorize_url: "https://api.notion.com/v1/oauth/authorize?x=1" } }
-      : undefined;
+  presets = [
+    { name: "notion", title: "Notion", url: "https://mcp.notion.com/mcp", connected: false },
+    { name: "kaggle", title: "Kaggle", url: "https://www.kaggle.com/mcp", connected: false },
+  ];
+  links = [
+    link("notion", { oauth_available: true }),
+    link("github", { oauth_available: true }),
+  ];
   await mount();
-  await click(byLabel("Connect Notion"));
-  assert.equal(opened.length, 1);
-  assert.deepEqual(opened[0]!.args, ["", "_blank"]);
-  assert.equal(opened[0]!.tab.opener, null);
-  assert.equal(opened[0]!.tab.location.href, "https://api.notion.com/v1/oauth/authorize?x=1");
-  // The tab finishes on its own; this tab reloads both lists when it gets focus again.
-  connections = [dataset("notion", "Notion")];
-  links = [link("notion", { oauth_available: true, connected: true, status: "connected" })];
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
-  await React.act(flush);
-  assert.match(row("ds-notion").textContent ?? "", /Connected/);
-  assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
-});
-
-// SKY-1239: the Mac copies no web link and opens no web page; a provider
-// with fields takes a pasted key there.
-void test("mac: a dataset preset with no OAuth app opens its key form and nothing else", async () => {
-  testWindow.__APP_ENV__ = { localMode: true };
-  connections = [];
-  links = [link("kaggle")];
-  await mount();
-  await click(byLabel("Connect Kaggle"));
-  assert.ok(document.querySelector('[data-dataset-form="kaggle"]'));
-  assert.equal(opened.length, 0);
-  assert.ok(!calls.some((c) => c.path.includes("/hosted-link/") || c.path.endsWith("/oauth/start")));
-});
-
-// SKY-1265: the Mac reads repository hosts with its own git and refuses their
-// tokens, so it offers no connect or key field for them. The web still does.
-void test("mac: the repository hosts offer no connect or key field", async () => {
-  const hosts = ["GitHub", "GitLab", "Bitbucket"];
-  links = [link("github"), link("gitlab"), link("bitbucket")];
-  connections = [];
-  testWindow.__APP_ENV__ = { localMode: true };
-  await mount();
-  for (const name of hosts) assert.ok(!document.querySelector(`[aria-label="Connect ${name}"]`), name);
-  assert.ok(byLabel("Connect Kaggle"));
+  assert.ok(!document.querySelector("[data-dataset-connect]"));
+  assert.equal(byLabel("Connect Notion").getAttribute("data-mcp-connect"), "notion");
+  assert.equal(byLabel("Connect Kaggle").getAttribute("data-mcp-connect"), "kaggle");
+  assert.ok(!document.querySelector('[aria-label="Connect GitHub"]'));
+  // A linked provider hides its preset: it links once.
   unmount?.();
   document.body.innerHTML = "";
-  delete testWindow.__APP_ENV__;
+  links = [link("notion", { oauth_available: true, connected: true, status: "connected" })];
   await mount();
-  for (const name of hosts) assert.ok(byLabel(`Connect ${name}`), name);
+  assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
+  assert.ok(byLabel("Connect Kaggle"));
 });
 
-void test("a credential preset opens an empty form; an error shows a toast, a save reloads", async () => {
+// SKY-1321: an old dataset row of a provider that is now a remote preset
+// serves no tools. It must not hide the preset or say it is connected.
+void test("a retired dataset row shows not connected and keeps its preset in the directory", async () => {
+  const kaggleId = "33333333-3333-4333-8333-333333333333";
+  connections = [
+    connection({
+      id: kaggleId,
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "",
+      status: "connected",
+    }),
+  ];
+  presets = [
+    { name: "kaggle", title: "Kaggle", url: "https://www.kaggle.com/mcp", connected: false },
+  ];
+  extra = (call) =>
+    call.method === "POST" && call.path === "/mcp/connections"
+      ? {
+          body: {
+            connection: connection({
+              id: kaggleId,
+              name: "kaggle",
+              title: "Kaggle",
+              server_url: "",
+            }),
+            authorize_url: "https://www.kaggle.com/oauth/authorize?x=1",
+          },
+        }
+      : undefined;
+  await mount();
+  assert.equal(byLabel("Connect Kaggle").getAttribute("data-mcp-connect"), "kaggle");
+  const text = row(kaggleId).textContent ?? "";
+  assert.doesNotMatch(text, /Connected/);
+  assert.match(text, /Not connected/);
+  assert.ok(!document.querySelector('[aria-label="Tools of Kaggle"]'));
+  // Its reconnect connects the preset, which takes the old row.
+  await click(byLabel("Reconnect Kaggle"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.deepEqual(post?.body, { preset: "kaggle", client: "web" });
+  assert.equal(opened.at(-1)!.tab.location.href, "https://www.kaggle.com/oauth/authorize?x=1");
+});
+
+// SKY-1321: on the Mac the preset connects on the hosted account, so the old
+// local row stays; it must not show next to the live row.
+void test("mac: a retired local dataset row hides once its preset connects on hosted", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "",
+      status: "connected",
+    }),
+  ];
+  connections = [
+    connection({
+      id: "55555555-5555-4555-8555-555555555555",
+      name: "kaggle",
+      title: "Kaggle",
+      server_url: "https://www.kaggle.com/mcp",
+      status: "connected",
+    }),
+  ];
+  await mount();
+  assert.ok(
+    !document.querySelector('[data-mcp-connection="44444444-4444-4444-8444-444444444444"]'),
+  );
+  assert.ok(row("55555555-5555-4555-8555-555555555555"));
+});
+
+// Langfuse's MCP server takes no OAuth sign-in, so it keeps its pasted keys.
+void test("mac: Langfuse opens its key form and nothing else", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
-  links = [link("postgres")];
+  links = [link("langfuse")];
+  await mount();
+  await click(byLabel("Add a key for Langfuse"));
+  assert.ok(document.querySelector('[data-dataset-form="langfuse"]'));
+  assert.equal(opened.length, 0);
+  // Only the read of the link state may go out; no link starts.
+  assert.ok(
+    !calls.some(
+      (c) =>
+        (c.path.includes("/hosted-link/") && c.method !== "GET") || c.path.endsWith("/oauth/start"),
+    ),
+  );
+});
+
+void test("a key provider opens an empty form; an error shows a toast, a save reloads", async () => {
+  connections = [];
+  links = [link("langfuse")];
   let fail = true;
   extra = (call) => {
-    if (call.method !== "PUT" || call.path !== "/connectors/postgres/credentials") return undefined;
-    if (fail) return { status: 400, body: { detail: "bad url" } };
-    connections = [dataset("postgres", "PostgreSQL")];
-    links = [link("postgres", { connected: true, status: "connected" })];
+    if (call.method !== "PUT" || call.path !== "/connectors/langfuse/credentials") return undefined;
+    if (fail) return { status: 400, body: { detail: "bad key" } };
+    connections = [dataset("langfuse", "Langfuse")];
+    links = [link("langfuse", { connected: true, status: "connected" })];
     return { body: { connectors: links } };
   };
   await mount();
-  await click(byLabel("Connect PostgreSQL"));
-  const form = document.querySelector<HTMLElement>('[data-dataset-form="postgres"]');
+  await click(byLabel("Add a key for Langfuse"));
+  const form = document.querySelector<HTMLElement>('[data-dataset-form="langfuse"]');
   assert.ok(form);
-  const input = form.querySelector<HTMLInputElement>("#connector-postgres-url");
-  assert.ok(input);
-  assert.equal(input.value, "");
-  await type(input, "  postgres://ro@db.example.test/app  ");
+  const publicKey = form.querySelector<HTMLInputElement>("#connector-langfuse-public_key");
+  const secretKey = form.querySelector<HTMLInputElement>("#connector-langfuse-secret_key");
+  assert.ok(publicKey && secretKey);
+  assert.equal(publicKey.value, "");
+  await type(publicKey, "  pk-test  ");
+  await type(secretKey, "sk-test");
   await click(buttonByText("Save key"));
   const put = calls.find((c) => c.method === "PUT");
-  assert.deepEqual(put?.body, { fields: { url: "postgres://ro@db.example.test/app" } });
+  assert.deepEqual(put?.body, { fields: { public_key: "pk-test", secret_key: "sk-test" } });
   assert.equal(toastErrors.length, 1);
-  assert.ok(document.querySelector('[data-dataset-form="postgres"]'));
+  assert.ok(document.querySelector('[data-dataset-form="langfuse"]'));
   fail = false;
   await click(buttonByText("Save key"));
   await React.act(flush);
-  assert.ok(!document.querySelector('[data-dataset-form="postgres"]'));
-  assert.match(row("ds-postgres").textContent ?? "", /Connected/);
+  assert.ok(!document.querySelector('[data-dataset-form="langfuse"]'));
+  assert.match(row("ds-langfuse").textContent ?? "", /Connected/);
 });
 
 void test("a dataset row reconnect with a form opens the form on the row, empty", async () => {
-  connections = [dataset("postgres", "PostgreSQL", { status: "needs_auth" })];
-  links = [link("postgres")];
+  connections = [dataset("langfuse", "Langfuse", { status: "needs_auth" })];
+  links = [link("langfuse")];
   await mount();
-  await click(byLabel("Reconnect PostgreSQL"));
-  const form = row("ds-postgres").querySelector<HTMLElement>('[data-dataset-form="postgres"]');
+  await click(byLabel("Reconnect Langfuse"));
+  const form = row("ds-langfuse").querySelector<HTMLElement>('[data-dataset-form="langfuse"]');
   assert.ok(form);
-  assert.equal(form.querySelector<HTMLInputElement>("#connector-postgres-url")?.value, "");
+  assert.equal(form.querySelector<HTMLInputElement>("#connector-langfuse-public_key")?.value, "");
 });
 
 void test("disconnect of a dataset row deletes it and the stored credential", async () => {
-  connections = [dataset("github", "GitHub")];
-  links = [link("github", { oauth_available: true, connected: true, status: "connected" })];
+  connections = [dataset("langfuse", "Langfuse")];
+  links = [link("langfuse", { connected: true, status: "connected" })];
   extra = (call) => {
     if (call.method !== "DELETE") return undefined;
     connections = [];
-    // The row delete keeps a repository host's token; only the credential delete removes it.
-    if (call.path === "/connectors/github") links = [link("github", { oauth_available: true })];
+    if (call.path === "/connectors/langfuse") links = [link("langfuse")];
     return call.path.startsWith("/connectors/")
       ? { body: { connectors: links } }
       : { status: 204, body: null };
   };
   await mount();
-  await click(byLabel("Disconnect GitHub"));
+  await click(byLabel("Disconnect Langfuse"));
   const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
   assert.ok(dialog);
   const confirm = [...dialog.querySelectorAll<HTMLElement>("button")].find(
@@ -1148,18 +1240,18 @@ void test("disconnect of a dataset row deletes it and the stored credential", as
   await click(confirm);
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/mcp/connections/ds-github", "/connectors/github"],
+    ["/mcp/connections/ds-langfuse", "/connectors/langfuse"],
   );
-  assert.ok(!document.querySelector('[data-mcp-connection="ds-github"]'));
-  // The preset comes back under the directory.
-  assert.ok(byLabel("Connect GitHub"));
+  assert.ok(!document.querySelector('[data-mcp-connection="ds-langfuse"]'));
+  // The key button comes back under the directory.
+  assert.ok(byLabel("Add a key for Langfuse"));
 });
 
-void test("a deep link to a credential provider opens its form", async () => {
+void test("a deep link to a key provider opens its form", async () => {
   connections = [];
-  links = [link("postgres")];
-  await mount("postgres");
-  assert.ok(document.querySelector('[data-dataset-form="postgres"]'));
+  links = [link("langfuse")];
+  await mount("langfuse");
+  assert.ok(document.querySelector('[data-dataset-form="langfuse"]'));
 });
 
 /** Click the danger button of the open confirm dialog. */
@@ -1183,7 +1275,7 @@ void test("a link with no dataset row (a pasted key) shows as connected and remo
   testWindow.__APP_ENV__ = { localMode: true };
   connections = [];
   links = [
-    link("kaggle", {
+    link("langfuse", {
       connected: true,
       status: "connected",
       account_label: "octo-user",
@@ -1191,45 +1283,40 @@ void test("a link with no dataset row (a pasted key) shows as connected and remo
     }),
   ];
   extra = (call) => {
-    if (call.method !== "DELETE" || call.path !== "/connectors/kaggle") return undefined;
-    links = [link("kaggle")];
+    if (call.method !== "DELETE" || call.path !== "/connectors/langfuse") return undefined;
+    links = [link("langfuse")];
     return { body: { connectors: links } };
   };
   await mount();
-  const el = linkRow("kaggle");
+  const el = linkRow("langfuse");
   assert.match(el.textContent ?? "", /Connected/);
   assert.match(el.textContent ?? "", /octo-user/);
   assert.match(el.textContent ?? "", /Built in by Skynet/);
-  assert.ok(!document.querySelector('[aria-label="Connect Kaggle"]'));
-  await click(byLabel("Disconnect Kaggle"));
+  assert.ok(!document.querySelector('[aria-label="Add a key for Langfuse"]'));
+  await click(byLabel("Disconnect Langfuse"));
   await confirmDialog();
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/connectors/kaggle"],
+    ["/connectors/langfuse"],
   );
-  assert.ok(!document.querySelector('[data-dataset-link="kaggle"]'));
-  assert.ok(byLabel("Connect Kaggle"));
+  assert.ok(!document.querySelector('[data-dataset-link="langfuse"]'));
+  assert.ok(byLabel("Add a key for Langfuse"));
 });
 
-void test("a sign-in provider with fields offers sign-in and a pasted key, also on reconnect", async () => {
-  connections = [dataset("gitlab", "GitLab", { status: "needs_auth" })];
-  links = [link("github", { oauth_available: true }), link("gitlab", { oauth_available: true })];
+void test("a sign-in provider with fields offers sign-in and a pasted key on reconnect", async () => {
+  connections = [dataset("notion", "Notion", { status: "needs_auth" })];
+  links = [link("notion", { oauth_available: true })];
   await mount();
-  // Directory: the sign-in button and the key form.
-  assert.ok(byLabel("Connect GitHub"));
-  await click(byLabel("Add a key for GitHub"));
-  assert.ok(document.querySelector('[data-dataset-form="github"]'));
+  assert.ok(byLabel("Reconnect Notion"));
+  await click(byLabel("Add a key for Notion"));
+  assert.ok(row("ds-notion").querySelector('[data-dataset-form="notion"]'));
   assert.equal(opened.length, 0);
-  // Reconnect on the row: both ways again, and the form opens on the row.
-  assert.ok(byLabel("Reconnect GitLab"));
-  await click(byLabel("Add a key for GitLab"));
-  assert.ok(row("ds-gitlab").querySelector('[data-dataset-form="gitlab"]'));
 });
 
 void test("a rejected credential shows the account, the hint and both reconnect ways", async () => {
-  connections = [dataset("github", "GitHub")];
+  connections = [dataset("notion", "Notion")];
   links = [
-    link("github", {
+    link("notion", {
       oauth_available: true,
       connected: true,
       status: "invalid",
@@ -1237,32 +1324,20 @@ void test("a rejected credential shows the account, the hint and both reconnect 
     }),
   ];
   await mount();
-  const el = row("ds-github");
+  const el = row("ds-notion");
   assert.match(el.textContent ?? "", /octo-user/);
-  assert.match(el.textContent ?? "", /GitHub rejected the stored credentials/);
-  assert.ok(byLabel("Reconnect GitHub"));
-  assert.ok(byLabel("Add a key for GitHub"));
+  assert.match(el.textContent ?? "", /Notion rejected the stored credentials/);
+  assert.ok(byLabel("Reconnect Notion"));
+  assert.ok(byLabel("Add a key for Notion"));
 });
 
 void test("a custom server with a provider's name does not hide the provider's link", async () => {
   connections = [connection({ id: GITHUB_ID, name: "notion", title: "My Notion" })];
-  links = [link("notion", { oauth_available: true })];
-  extra = (call) =>
-    call.method === "POST" && call.path === "/connectors/notion/oauth/start"
-      ? { body: { authorize_url: "https://api.notion.com/v1/oauth/authorize?x=1" } }
-      : undefined;
-  await mount();
-  await click(byLabel("Connect Notion"));
-  assert.equal(opened.length, 1);
   // The backend links the provider but makes no dataset row; the link still shows.
   links = [link("notion", { oauth_available: true, connected: true, status: "connected" })];
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
-  await React.act(flush);
+  await mount();
   assert.ok(row(GITHUB_ID));
   assert.match(linkRow("notion").textContent ?? "", /Connected/);
-  assert.ok(!document.querySelector('[aria-label="Connect Notion"]'));
 });
 
 void test("when the links fail to load, the list shows the error and a retry", async () => {
@@ -1284,35 +1359,218 @@ void test("when the links fail to load, the list shows the error and a retry", a
 });
 
 void test("a failed credential delete after the row delete shows the error and the link row, which retries", async () => {
-  connections = [dataset("github", "GitHub")];
-  const linked = link("github", { oauth_available: true, connected: true, status: "connected" });
+  connections = [dataset("notion", "Notion")];
+  const linked = link("notion", { oauth_available: true, connected: true, status: "connected" });
   links = [linked];
   let credentialFails = true;
   extra = (call) => {
     if (call.method !== "DELETE") return undefined;
-    if (call.path === "/mcp/connections/ds-github") {
+    if (call.path === "/mcp/connections/ds-notion") {
       connections = [];
       return { status: 204, body: null };
     }
     if (credentialFails) return { status: 500, body: { detail: "vault down" } };
-    links = [link("github", { oauth_available: true })];
+    links = [link("notion", { oauth_available: true })];
     return { body: { connectors: links } };
   };
   await mount();
-  await click(byLabel("Disconnect GitHub"));
+  await click(byLabel("Disconnect Notion"));
   await confirmDialog();
   await React.act(flush);
   assert.equal(toastErrors.length, 1);
   // The row is gone and the token is still stored: the link row shows it and retries.
-  assert.ok(!document.querySelector('[data-mcp-connection="ds-github"]'));
+  assert.ok(!document.querySelector('[data-mcp-connection="ds-notion"]'));
   assert.ok(!document.querySelector('[role="dialog"]'));
-  assert.match(linkRow("github").textContent ?? "", /Connected/);
+  assert.match(linkRow("notion").textContent ?? "", /Connected/);
   credentialFails = false;
-  await click(byLabel("Disconnect GitHub"));
+  await click(byLabel("Disconnect Notion"));
   await confirmDialog();
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/mcp/connections/ds-github", "/connectors/github", "/connectors/github"],
+    ["/mcp/connections/ds-notion", "/connectors/notion", "/connectors/notion"],
   );
-  assert.ok(!document.querySelector('[data-dataset-link="github"]'));
+  assert.ok(!document.querySelector('[data-dataset-link="notion"]'));
+});
+
+void test("mergeMacConnections keeps dataset rows, marks old remote rows and drops replaced ones", () => {
+  const ds = dataset("langfuse", "Langfuse");
+  const oldTavily = connection({
+    id: "old-t",
+    name: "tavily",
+    server_url: "https://mcp.tavily.com/mcp",
+  });
+  const oldExa = connection({ id: "old-e", name: "exa", server_url: "https://mcp.exa.ai/mcp" });
+  const oldLinear = connection({ id: "old-l" });
+  const hostedExa = connection({ id: "h-e", name: "exa", server_url: "https://mcp.exa.ai/mcp" });
+  const hostedLinear = connection({ id: "h-l", status: "pending" });
+  const hostedDataset = dataset("notion", "Notion", { id: "h-ds" });
+  const { rows, stale } = mergeMacConnections(
+    [ds, oldTavily, oldExa, oldLinear],
+    [hostedExa, hostedLinear, hostedDataset],
+  );
+  assert.deepEqual(
+    rows.map((c) => [c.id, Boolean(c.legacy)]),
+    [
+      ["ds-langfuse", false],
+      ["old-t", true],
+      ["h-e", false],
+      ["h-l", false],
+    ],
+  );
+  // Only an old row whose hosted row is connected goes; a pending hosted row only hides it.
+  assert.deepEqual(
+    stale.map((c) => c.id),
+    ["old-e"],
+  );
+  // An unlinked Mac marks every remote row to connect again.
+  assert.deepEqual(
+    mergeMacConnections([oldTavily], null).rows.map((c) => c.legacy),
+    [true],
+  );
+});
+
+void test("linked mac: an old Mac row shows 'Connect again to sync' and its Connect adds it on hosted", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  connections = [];
+  presets = [
+    { name: "tavily", title: "Tavily", url: "https://mcp.tavily.com/mcp", connected: false },
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || call.path !== "/mcp/connections") return undefined;
+    const fresh = connection({
+      id: "h-t",
+      name: "tavily",
+      title: "Tavily",
+      status: "pending",
+      server_url: "https://mcp.tavily.com/mcp",
+    });
+    connections = [fresh];
+    return { body: { connection: fresh, authorize_url: "https://mcp.tavily.com/auth" } };
+  };
+  await mount();
+  const old = row("old-t");
+  assert.match(old.textContent ?? "", /Connect again to sync/);
+  assert.ok(!old.querySelector('[role="switch"]'), "an old row has no on/off switch");
+  // The directory is read from hosted; the old row's name hides its preset.
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections/directory"));
+  assert.ok(!document.querySelector('[aria-label="Connect Tavily"]'));
+  await click(byLabel("Reconnect Tavily"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.ok(post?.hosted, "the add goes to the hosted account");
+  assert.deepEqual(post?.body, { preset: "tavily", client: "mac" });
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0, "no silent delete");
+  assert.ok(!document.querySelector('[data-mcp-connection="old-t"]'));
+  assert.match(row("h-t").textContent ?? "", /Not connected/);
+});
+
+void test("linked mac: a load after the hosted row connects deletes the old Mac row", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  connections = [
+    connection({
+      id: "h-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  extra = (call) => (call.method === "DELETE" ? { status: 204, body: null } : undefined);
+  await mount();
+  const deletes = calls.filter((c) => c.method === "DELETE");
+  assert.deepEqual(
+    deletes.map((c) => [c.path, c.hosted]),
+    [["/mcp/connections/old-t", false]],
+  );
+  assert.ok(!document.querySelector('[data-mcp-connection="old-t"]'));
+  assert.match(row("h-t").textContent ?? "", /Connected/);
+});
+
+void test("linked mac: a failed hosted read still shows the Mac's own rows and deletes nothing", async () => {
+  fakeMac();
+  macConnections = [
+    dataset("postgres", "PostgreSQL"),
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  extra = (call) =>
+    call.hosted && call.method === "GET" && call.path === "/mcp/connections"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections"), "the hosted read ran");
+  assert.ok(!calls.some((c) => c.method === "DELETE"), "no delete");
+  assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
+  assert.match(document.body.textContent ?? "", /PostgreSQL/);
+});
+
+void test("linked mac: an old preset row offers no connect until the hosted directory loads", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-n",
+      name: "notion",
+      title: "Notion",
+      server_url: "https://mcp.notion.com/mcp",
+    }),
+  ];
+  connections = [];
+  // Without the presets the add would go as a custom "notion", which hosted refuses as reserved.
+  extra = (call) =>
+    call.hosted && call.path === "/mcp/connections/directory"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections/directory"));
+  assert.match(row("old-n").textContent ?? "", /Connect again to sync/);
+  assert.ok(!document.querySelector('[aria-label="Reconnect Notion"]'), "no connect yet");
+  assert.ok(!calls.some((c) => c.method === "POST"), "no add request");
+});
+
+void test("unlinked mac: remote servers ask to sign in; old rows and dataset rows still show", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  macConnections = [
+    dataset("langfuse", "Langfuse"),
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  await mount();
+  assert.match(
+    document.body.textContent ?? "",
+    /Sign in to add remote servers\. They are the same on this Mac and on the web\./,
+  );
+  assert.ok(buttonByText("Sign in to sync"));
+  assert.ok(!document.querySelector('[aria-label="Connect Linear"]'), "no remote presets");
+  assert.ok(!calls.some((c) => c.hosted), "no hosted call without a link");
+  assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
+  assert.ok(
+    !document.querySelector('[aria-label="Reconnect Tavily"]'),
+    "no connect before sign-in",
+  );
+  assert.ok(row("ds-langfuse"));
 });

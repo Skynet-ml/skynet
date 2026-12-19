@@ -17,14 +17,14 @@ import {
 } from "../lib/consent";
 import { Spinner } from "@/shared/ui/spinner";
 
-type LinkError = { key: string; params?: Record<string, string | number> };
+type LinkError = { key: string };
 
 /**
  * Hand-off page of the Mac app's browser sign-in. The route is login-gated, so
  * the user is signed in here. The page asks the backend for a single-use code
- * and hands it to the Mac app's skynet:// URL at once, with no confirm step
+ * and hands it to the Mac app's URL at once, with no confirm step
  * (SKY-1223). Only the Mac app can use the code: it goes only to the fixed
- * skynet:// callback, and the Mac redeems it only with a state that its own
+ * skynet:// or skynet-staging:// callback, and the Mac redeems it only with a state that its own
  * vault key encrypted and its PKCE verifier. A request from an older Mac app's
  * Google or GitHub button first runs that provider's sign-in here; current
  * builds start it on /api/auth/desktop-link.
@@ -54,6 +54,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
       code_challenge_method: "S256",
       scope: request.scopes.join(" "),
       device_name: request.deviceName,
+      device_hash: request.deviceHash,
       image,
     })
       .then(({ code }) => {
@@ -66,11 +67,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
       })
       .catch((err: unknown) => {
         const apiError = err instanceof ApiError ? err : undefined;
-        const limit = apiError?.params?.limit;
-        setError({
-          key: errorMessageKey(apiError?.code, apiError?.status),
-          params: { limit: typeof limit === "number" ? limit : 10 },
-        });
+        setError({ key: errorMessageKey(apiError?.code, apiError?.status) });
       });
   }, [parsed, token, query, image]);
 
@@ -85,7 +82,7 @@ export function DesktopLinkConsent({ query }: { query: string }) {
             <h1 className="text-center text-lg! leading-snug! font-semibold text-foreground">
               {msg("desktop_link.error_title")}
             </h1>
-            <InlineErrorRow message={msg(problem.key as MessageKey, problem.params)} />
+            <InlineErrorRow message={msg(problem.key as MessageKey)} />
           </>
         ) : (
           <p role="status" className="flex items-center justify-center gap-2 text-sm text-muted-foreground">

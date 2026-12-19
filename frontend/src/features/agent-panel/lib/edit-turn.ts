@@ -52,3 +52,16 @@ export function retryMode(unsavedEdit: { text: string; occurrence: number } | nu
     ? { regenerate: true, editUserTurn: unsavedEdit }
     : { regenerate: true, editUserTurn: null };
 }
+
+/**
+ * Whether a chat's local CLI cannot take back turns, so an edit or a
+ * regenerate of a finished turn is refused. T3 refuses a rollback when the provider declares
+ * `canRollbackThread: false` (Muse). `caps` is null for a model that is not
+ * a local CLI, which needs no rollback. The panel refuses by the picked CLI,
+ * as T3's `ensureRollback` does. The server refuses only when the chat's
+ * stored session is that CLI's, so a client that skips this check still
+ * cannot rewind a Muse session.
+ */
+export function rollbackRefused(caps: ReadonlySet<string> | null | undefined): boolean {
+  return !!caps && !caps.has("rollback") && !caps.has("replay_rollback");
+}

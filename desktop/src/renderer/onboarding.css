@@ -164,19 +164,7 @@ input {
   inset: 0;
   inline-size: 100%;
   block-size: 100%;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 1.9;
-}
-
-.tl-icon .tl-check path:first-child {
-  stroke-width: 2.65;
-}
-
-.tl-icon .tl-check path + path {
-  opacity: 0.72;
+  fill: currentColor;
 }
 
 .tl-pending .tl-icon {
@@ -407,11 +395,7 @@ h1 {
 .icon-btn svg {
   width: 15px;
   height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.8;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+  fill: currentColor;
 }
 
 /* Tooltip above the button; shows on hover and keyboard focus. */
@@ -725,8 +709,6 @@ body[data-failed]::before {
   background: var(--primary);
   /* Slides in by --p (0 to 1) instead of growing, so no frame needs layout. */
   transform: translateX(calc((var(--p, 0) - 1) * 100% * var(--dir, 1)));
-  /* As long as the clock's tick, so the bar moves without steps. */
-  transition: transform 250ms linear;
 }
 
 [dir="rtl"] .tl-bar {
@@ -737,14 +719,19 @@ body[data-failed]::before {
   background: color-mix(in srgb, var(--primary) 55%, transparent);
 }
 
-/* Past the estimate, the broken line no longer implies a fraction. */
-.tl-over .tl-fill {
-  display: none;
+/* A finished step's bar runs from where it got to up to the end, then settles. */
+.tl-fill.tl-filling {
+  animation: tl-fill-in 560ms cubic-bezier(0.16, 1, 0.3, 1) var(--fill-delay, 0ms) both;
 }
 
-.tl-over .tl-bar {
-  background: repeating-linear-gradient(90deg, var(--primary) 0 6px, transparent 6px 10px);
-  opacity: 0.6;
+@keyframes tl-fill-in {
+  from {
+    transform: translateX(calc((var(--from, 0) - 1) * 100% * var(--dir, 1)));
+    background-color: var(--primary);
+  }
+  60% {
+    background-color: var(--primary);
+  }
 }
 
 /* Startup intro: "Starting Skynet" and a spinner in the middle of the window.
@@ -933,6 +920,12 @@ body[data-signin] .shell {
   background: color-mix(in srgb, var(--primary-fill) 65%, var(--primary-hover));
 }
 
+/* The welcome button style, kept the same while "Try again" waits. */
+.btn.offline-retry:disabled {
+  opacity: 1;
+  background: var(--primary-fill);
+}
+
 .signin-main {
   flex: none;
   height: 100vh;
@@ -944,27 +937,18 @@ body[data-signin] .shell {
   display: flex;
   align-items: baseline;
   gap: 0.25em;
-  font-size: 32px;
+  font-size: 28px;
   font-weight: 550;
-  line-height: 40px;
+  line-height: 32px;
   letter-spacing: -0.03em;
 }
 
 .signin-card {
   width: 100%;
-  max-width: 446px;
-  margin-top: 24px;
-  padding: 28px;
+  max-width: 390px;
+  margin-top: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  background: var(--surface-2);
-  border: 1px solid var(--border);
-  border-radius: 24px;
-}
-
-.signin-card:has(.signin-notice ~ .signin-error) {
-  padding-block: 20px;
   gap: 8px;
 }
 
@@ -976,7 +960,7 @@ body[data-signin] .shell {
 }
 
 .signin-card .btn-full {
-  height: 44px;
+  height: 38px;
   font-weight: 550;
   transition: none;
 }
@@ -1032,13 +1016,6 @@ body[data-signin] .shell {
   color: color-mix(in srgb, var(--danger) 85%, var(--text-1));
 }
 
-.signin-waiting {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-}
-
 .spinner {
   flex: none;
   width: 14px;
@@ -1072,9 +1049,8 @@ body[data-signin] .shell {
   display: flex;
   align-items: center;
   gap: 16px;
-  margin-block: 4px;
-  font-size: 14px;
-  line-height: 20px;
+  font-size: 13px;
+  line-height: 16px;
   color: var(--text-3);
 }
 
@@ -1087,9 +1063,9 @@ body[data-signin] .shell {
 }
 
 .signin-legal {
-  margin: 4px 0 0;
+  margin: 0;
   font-size: 12px;
-  line-height: 18px;
+  line-height: 16px;
   text-align: center;
   text-wrap: pretty;
   color: var(--text-3);
@@ -1109,12 +1085,12 @@ body[data-signin] .shell {
 .signin-form {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
 }
 
 .signin-input {
   width: 100%;
-  height: 44px;
+  height: 38px;
   padding: 0 14px;
   border: 1px solid color-mix(in srgb, var(--text-3) 60%, var(--input));
   border-radius: 10px;
@@ -1229,8 +1205,8 @@ body[data-signin] .shell {
     border-color: var(--primary);
   }
 
-  .tl-fill {
-    transition: none;
+  .tl-fill.tl-filling {
+    animation: none;
   }
 
   /* Reduced motion: the intro and the table cross-fade; nothing moves. */
@@ -1326,4 +1302,22 @@ body[data-starting] .setup {
   ::view-transition-new(signin-page) {
     animation: vt-fade-in 200ms ease 100ms both;
   }
+}
+
+/* The Feather check is two strokes; every other icon here is a filled Phosphor path. */
+.tl-icon svg.feather-check,
+.icon-btn svg.feather-check {
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.feather-check path:first-child {
+  stroke-width: 2.65;
+}
+
+.feather-check path + path {
+  stroke-width: 2;
+  opacity: 0.72;
 }

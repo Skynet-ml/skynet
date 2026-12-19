@@ -21,7 +21,7 @@ registerHooks({
   },
 });
 
-const { DEFAULT_CONTEXT_WINDOW, contextTokens, estimateTokens, sessionStats } = await import(
+const { DEFAULT_CONTEXT_WINDOW, contextTokens, estimateTokens, meterUsage, sessionStats } = await import(
   "./session-stats.ts"
 );
 
@@ -160,4 +160,21 @@ test("each non-ASCII character counts as one token", () => {
   assert.equal(estimateTokens("שלום"), 4);
   assert.equal(estimateTokens("你好ab"), 3);
   assert.equal(estimateTokens("\u{1F600}"), 1);
+});
+
+test("the meter uses a local CLI's own context report, and the estimate without one", () => {
+  const estimate = () => 900;
+  assert.deepEqual(meterUsage(estimate, 128000, { usedTokens: 50000, contextWindow: 200000 }), {
+    used: 50000,
+    window: 200000,
+  });
+  assert.deepEqual(meterUsage(estimate, 128000, { usedTokens: 50000, contextWindow: null }), {
+    used: 50000,
+    window: 128000,
+  });
+  assert.deepEqual(meterUsage(estimate, 128000, { usedTokens: null, contextWindow: 200000 }), {
+    used: 900,
+    window: 128000,
+  });
+  assert.deepEqual(meterUsage(estimate, 128000, null), { used: 900, window: 128000 });
 });

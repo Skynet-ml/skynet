@@ -40,3 +40,38 @@ export function dotColor(usage: number): string {
   if (usage >= 80) return "var(--warning)";
   return "var(--primary)";
 }
+
+/** A local CLI's reported token and cost counts, for the meter's tooltip. */
+export interface ContextBreakdown {
+  inputTokens: number | null;
+  cachedInputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+}
+
+/**
+ * The tooltip's breakdown lines, as T3 Code's context tooltip: the input
+ * tokens (with the cached part only when some are cached), the output tokens,
+ * and the cost. A count the CLI did not report gives no line.
+ */
+export function breakdownLines(
+  b: ContextBreakdown | null | undefined,
+): Array<
+  | { line: "input"; tokens: number }
+  | { line: "input_cached"; tokens: number; cached: number }
+  | { line: "output"; tokens: number }
+  | { line: "cost"; usd: number }
+> {
+  if (!b) return [];
+  const out: ReturnType<typeof breakdownLines> = [];
+  if (b.inputTokens != null) {
+    out.push(
+      b.cachedInputTokens != null && b.cachedInputTokens > 0
+        ? { line: "input_cached", tokens: b.inputTokens, cached: b.cachedInputTokens }
+        : { line: "input", tokens: b.inputTokens },
+    );
+  }
+  if (b.outputTokens != null) out.push({ line: "output", tokens: b.outputTokens });
+  if (b.costUsd != null) out.push({ line: "cost", usd: b.costUsd });
+  return out;
+}

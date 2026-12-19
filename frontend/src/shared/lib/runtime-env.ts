@@ -27,6 +27,9 @@ export interface RuntimeEnv {
   // The desktop sets it from the build's hosted target stamp; hosted deploys
   // leave it unset.
   hostedAppUrl?: string;
+  // The Mac app's URL scheme, from APP_URL_SCHEME: "skynet-staging" in the
+  // staging app. Hosted deploys leave it unset.
+  appUrlScheme?: string;
 }
 
 declare global {
@@ -50,6 +53,7 @@ export function getServerRuntimeEnv(): RuntimeEnv {
       process.env.APP_VERSION ?? process.env.NEXT_PUBLIC_APP_VERSION ?? DEFAULT_APP_VERSION,
     ...(process.env.APP_LOCAL_MODE === "1" ? { localMode: true as const } : {}),
     ...(process.env.APP_HOSTED_APP_URL ? { hostedAppUrl: process.env.APP_HOSTED_APP_URL } : {}),
+    ...(process.env.APP_URL_SCHEME ? { appUrlScheme: process.env.APP_URL_SCHEME } : {}),
   };
 }
 
@@ -72,6 +76,7 @@ export function getRuntimeEnv(): RuntimeEnv {
       injected?.appVersion ?? process.env.NEXT_PUBLIC_APP_VERSION ?? DEFAULT_APP_VERSION,
     ...(injected?.localMode === true ? { localMode: true as const } : {}),
     ...(injected?.hostedAppUrl ? { hostedAppUrl: injected.hostedAppUrl } : {}),
+    ...(injected?.appUrlScheme ? { appUrlScheme: injected.appUrlScheme } : {}),
   };
 }
 

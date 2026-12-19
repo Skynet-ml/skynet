@@ -26,11 +26,11 @@ function parsed(value: unknown): unknown {
   }
 }
 
-/** The host a repos call listed: the GitLab or Bitbucket route names it, the GitHub route does not. */
+/** The host a repos call listed: the GitLab route names it, the GitHub route does not. */
 function reposHost(call: AgentToolCall): RepoHost {
   const args = parsed(call.payload?.arguments);
   const provider = args && typeof args === "object" ? (args as Record<string, unknown>).provider : null;
-  return provider === "gitlab" || provider === "bitbucket" ? provider : "github";
+  return provider === "gitlab" ? provider : "github";
 }
 
 /** The title of a repos call's step line. */
@@ -40,7 +40,7 @@ function reposTitle(host: RepoHost): string {
     : formatMsg("agent.tool.host_repos.title", { host: REPO_HOST_NAMES[host] });
 }
 
-/** The repositories a GitHub, GitLab or Bitbucket repos call returned, or null for a refusal or an error. */
+/** The repositories a GitHub or GitLab repos call returned, or null for a refusal or an error. */
 function githubRepos(call: AgentToolCall): Repo[] | null {
   const result = parsed(call.payload?.result);
   const list =
@@ -62,7 +62,7 @@ function githubRepos(call: AgentToolCall): Repo[] | null {
 }
 
 /**
- * The setup agent's look at the user's GitHub, GitLab or Bitbucket repositories, as one step
+ * The setup agent's look at the user's GitHub or GitLab repositories, as one step
  * line: the search it ran and how many repositories came back. The line
  * opens to the repositories, private ones marked, each with its language
  * and description.

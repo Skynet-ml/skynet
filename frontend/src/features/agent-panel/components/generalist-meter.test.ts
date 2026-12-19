@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import test from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import ts from "typescript";
+
+const srcUrl = new URL("../../../", import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier.startsWith("@/")) {
+      return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const localModels = await import("../../local-runtime/lib/local-models.ts");
 
 const panel = "GeneralistPanel.tsx";
 const tree = ts.createSourceFile(
@@ -59,6 +71,7 @@ assert.match(slotCond, /^![A-Za-z_]\w*$/, "the slot hides the menu under a negat
 const setupFlag = slotCond.slice(1);
 
 const messages = [{ role: "user", content: "hi" }];
+const cliUsage = { usedTokens: 1_200, contextWindow: 200_000 };
 const meterProps: unknown[] = [];
 
 // The panel's `modelMenu` slot, run without mounting the panel around it.
@@ -69,7 +82,7 @@ function modelMenuSlot(inSetup: boolean): string {
   const context: Record<string, unknown> = {
     React,
     [setupFlag]: inSetup,
-    agent: { messages },
+    agent: { messages, contextUsage: cliUsage },
     contextWindow: 100_000,
     streaming: true,
     ChatContextUsage: (props: unknown) => {
@@ -85,14 +98,14 @@ function modelMenuSlot(inSetup: boolean): string {
 test("a chat outside the setup shows the context meter next to the model menu (SKY-736)", () => {
   meterProps.length = 0;
   assert.equal(modelMenuSlot(false), '<span data-meter=""></span><span data-model-menu=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true }]);
+  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
   assert.equal((meterProps[0] as { messages: unknown }).messages, messages, "the chat's own list");
 });
 
 test("the setup chat keeps only the meter in the slot; its model menu sits in leadingControls", () => {
   meterProps.length = 0;
   assert.equal(modelMenuSlot(true), '<span data-meter=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true }]);
+  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
   // The same menu shows on the start side under the opposite condition.
   const start = guardedNames(composerAttribute("leadingControls")).filter(
     (g) => g.name === menuName,
@@ -146,4 +159,25 @@ test("the draft originals are the shown originals of the draft's own files", () 
   assert.equal(result, "shown");
   assert.deepEqual(asked, [files]);
   assert.equal(asked[0], files, "the same array as the one draft-files memo");
+});
+
+test("/model treats a local CLI row as one, so fast mode stays where its CLI takes it", () => {
+  const code = ts.transpileModule(`return ${declaration("cliRow")};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const context: Record<string, unknown> = {
+    menuModelGroup: localModels.menuModelGroup,
+    isHostCliModelId: localModels.isHostCliModelId,
+  };
+  const cliRow = (value: string) => {
+    const picked = { value, label: value, supports_fast: true };
+    return new Function(...Object.keys(context), "value", "picked", code)(
+      ...Object.values(context),
+      value,
+      picked,
+    );
+  };
+  assert.equal(cliRow("codex-cli/gpt-6"), true);
+  assert.equal(cliRow("claude-code/claude-opus-5-5"), true);
+  assert.equal(cliRow("openrouter/openai/gpt-5.5"), false);
 });

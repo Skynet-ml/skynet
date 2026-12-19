@@ -1,0 +1,93 @@
+"""Find the user's own ``claude`` CLI and build the environment it runs with.
+
+The chat turn itself lives in ``chat_providers.claude``. Skynet never reads
+the CLI's credentials: the CLI reads its own login from its own home. Unlike
+the usage and sign-in probes, which run each vendor CLI in a VM on its login
+folder (SKY-1219), a chat turn runs the host binary, as the user asked.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+from core.local.cli_probe import cli_env
+
+# A GUI app gets launchd's short PATH, which has none of the usual install folders.
+_EXTRA_PATH = ("~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin")
+_PROBE_TIMEOUT_SECONDS = 15.0
+# An approval can wait for the user for a long time; the CLI's default MCP
+# tool timeout would end the call first.
+_MCP_TOOL_TIMEOUT_MS = str(24 * 60 * 60 * 1000)
+
+
+def search_path() -> str:
+    """Return this process's PATH with the usual CLI install folders added.
+
+    Returns:
+        A PATH string.
+    """
+    extra = [str(Path(folder).expanduser()) for folder in _EXTRA_PATH]
+    return os.pathsep.join([*filter(None, os.environ.get("PATH", "").split(os.pathsep)), *extra])
+
+
+def find_cli(name: str) -> str | None:
+    """Find a host CLI binary.
+
+    It looks on PATH and the usual install folders first, then asks the
+    user's login shell, which reads the PATH their profile sets.
+
+    Args:
+        name: The binary's name, such as ``claude`` or ``codex``.
+
+    Returns:
+        The binary's absolute path, or ``None`` when it is not installed.
+    """
+    found = shutil.which(name, path=search_path())
+    if found:
+        return found
+    shell = os.environ.get("SHELL") or "/bin/zsh"
+    try:
+        result = subprocess.run(
+            [shell, "-lc", f"command -v {name}"],
+            capture_output=True,
+            text=True,
+            timeout=_PROBE_TIMEOUT_SECONDS,
+            env=cli_env(),
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    path = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    return path if path.startswith("/") and os.access(path, os.X_OK) else None
+
+
+def find_claude() -> str | None:
+    """Find the host ``claude`` binary.
+
+    Returns:
+        The binary's absolute path, or ``None`` when it is not installed.
+    """
+    return find_cli("claude")
+
+
+def claude_env() -> dict[str, str]:
+    """Return the environment a turn's ``claude`` process gets.
+
+    It is the probe allow-list, so no provider key or Skynet secret reaches
+    the CLI, and the CLI uses its own sign-in. HOME stays, because the CLI
+    reads its login from there.
+
+    Returns:
+        The environment.
+    """
+    return {
+        **cli_env(),
+        "PATH": search_path(),
+        "MCP_TOOL_TIMEOUT": _MCP_TOOL_TIMEOUT_MS,
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "DISABLE_AUTOUPDATER": "1",
+    }

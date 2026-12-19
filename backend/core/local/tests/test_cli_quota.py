@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import threading
 import time
 from collections.abc import Callable
@@ -123,6 +125,61 @@ def _fake_codex(
     return fake
 
 
+@pytest.fixture(autouse=True)
+def _no_host_codex(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the developer's own signed-in ``codex`` out of every read."""
+    monkeypatch.setattr(cli_quota, "find_codex", lambda: None)
+
+
+def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]) -> None:
+    """Put a fake host ``codex`` in place that answers the account and rate-limit reads.
+
+    Args:
+        monkeypatch: Replaces the binary lookup.
+        tmp_path: Holds the fake binary.
+        account: The ``result`` of request 3.
+        limits: The answer to request 2, without its id.
+    """
+    lines = [json.dumps({"id": 1, "result": {}}), json.dumps({"id": 2, **limits}), json.dumps({"id": 3, "result": account})]
+    binary = tmp_path / "codex"
+    # Like the real app server, it keeps running after its answers.
+    body = "".join(f"printf '%s\\n' '{line}'\n" for line in lines)
+    binary.write_text(f"#!/bin/sh\n{body}exec sleep 30\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(cli_quota, "find_codex", lambda: str(binary))
+
+
+def test_a_signed_in_host_codex_shows_its_usage(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With the login folder signed out, the usage and account come from the user's own codex, without a reset."""
+    _fake_codex(monkeypatch, {}, {"account": None, "requiresOpenaiAuth": True})
+    _host_codex(
+        monkeypatch,
+        tmp_path,
+        {"account": {"email": "user@example.com", "planType": "pro"}},
+        {"result": {"rateLimits": CODEX_LIMITS}},
+    )
+    started = time.monotonic()
+    quota = cli_quota.read_codex_quota(Settings())
+    assert time.monotonic() - started < cli_quota._TIMEOUT_SECONDS
+    assert quota["status"] == "ok"
+    assert quota["host"] is True
+    assert quota["credits"] is None
+    assert len(quota["windows"]) == 2
+    assert quota["account"]["email"] == "user@example.com"
+
+
+def test_a_signed_out_host_codex_still_asks_to_reconnect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With neither sign-in, the usage tab asks to connect Codex."""
+    _fake_codex(monkeypatch, {}, {"account": None, "requiresOpenaiAuth": True})
+    _host_codex(
+        monkeypatch,
+        tmp_path,
+        {"account": None, "requiresOpenaiAuth": True},
+        {"error": {"message": "codex account authentication required to read rate limits"}},
+    )
+    assert cli_quota.read_codex_quota(Settings())["status"] == "reconnect"
+
+
 def test_codex_reads_both_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     """The app server's primary and secondary windows map to 5h and 7d."""
     fake = _fake_codex(monkeypatch, {"rateLimits": CODEX_LIMITS})
@@ -145,6 +202,44 @@ def test_codex_reads_both_windows(monkeypatch: pytest.MonkeyPatch) -> None:
         "account/read",
         "account/rateLimits/read",
     ]
+
+
+def test_codex_read_ends_once_codex_answers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The real read command closes codex's input once each request has an answer, not at the time limit."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # A codex that answers each request at once, then waits for end of input like the real app server.
+    (bin_dir / "codex").write_text(
+        "#!/bin/sh\n"
+        "while IFS= read -r line; do\n"
+        "  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\": *\\([0-9]*\\).*/\\1/p')\n"
+        '  [ -n "$id" ] && printf \'{"id":%s,"result":{}}\\n\' "$id"\n'
+        "done\n"
+    )
+    (bin_dir / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    for tool in ("codex", "timeout"):
+        (bin_dir / tool).chmod(0o755)
+
+    def run(_cli: str, _settings: Settings, command: str, *, seconds: float, env: dict[str, str]) -> ExecResult:
+        """Run the read command in a local shell with the fake codex."""
+        path = f"{bin_dir}{os.pathsep}{os.environ['PATH']}"
+        done = subprocess.run(
+            ["sh", "-c", command],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=seconds,
+            env={**env, "PATH": path},
+        )
+        return ExecResult(exit_code=done.returncode, stdout=done.stdout)
+
+    monkeypatch.setattr(cli_quota, "read_with_login", run)
+    started = time.monotonic()
+    answers = cli_quota._codex_requests(
+        Settings(), [{"id": 3, "method": "account/read"}, {"id": 2, "method": "account/rateLimits/read"}]
+    )
+    assert time.monotonic() - started < cli_quota._TIMEOUT_SECONDS / 2
+    assert sorted(answers) == [2, 3]
 
 
 def test_codex_without_an_answer_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -342,14 +437,58 @@ def test_concurrent_reads_share_one_read(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: slow("codex"))
     monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: slow("antigravity"))
     results: list[dict[str, Any]] = []
-    first = threading.Thread(target=lambda: results.append(cli_quota.read_cli_quotas(Settings())))
+    first = threading.Thread(target=lambda: results.append(cli_quota.read_cli_quotas(Settings(), wait_seconds=5)))
     first.start()
     started.wait(timeout=5)
-    results.append(cli_quota.read_cli_quotas(Settings()))
+    results.append(cli_quota.read_cli_quotas(Settings(), wait_seconds=5))
     first.join(timeout=5)
     assert len(results) == 2
     assert results[0] == results[1]
     assert sorted(calls) == ["antigravity", "claude", "codex"]
+
+
+def test_slow_read_answers_loading_at_once_then_the_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that runs past the wait gives ``loading`` at once, and a later request its answer."""
+    release = threading.Event()
+    calls: list[str] = []
+
+    def held() -> dict[str, Any]:
+        """Count the read, and hold it until the test releases it."""
+        calls.append("claude")
+        release.wait(timeout=5)
+        return {"status": "ok", "windows": []}
+
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: held())
+    monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: {"status": "reconnect", "windows": []})
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: {"status": "reconnect", "windows": []})
+    started = time.monotonic()
+    first = cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)
+    second = cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)
+    assert time.monotonic() - started < 1
+    assert first["claude"]["status"] == "loading"
+    assert first["claude"]["refreshing"] is True
+    assert second["claude"]["status"] == "loading"
+    assert first["codex"] == {"status": "reconnect", "windows": []}
+    release.set()
+    cli_quota._reads["claude"].result(timeout=5)
+    assert cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)["claude"] == {"status": "ok", "windows": []}
+    assert calls == ["claude"]
+
+
+def test_expired_quota_shows_while_the_new_read_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An expired cached quota answers at once, marked ``refreshing``, while its new read runs."""
+    release = threading.Event()
+    old = {"status": "ok", "windows": [], "account": {"email": None}}
+    with cli_quota._cache_lock:
+        cli_quota._cache["claude"] = (time.monotonic() - cli_quota._CACHE_SECONDS - 1, old)
+    monkeypatch.setattr(cli_quota, "read_claude_quota", lambda _s: (release.wait(timeout=5), old)[1])
+    monkeypatch.setattr(cli_quota, "read_codex_quota", lambda _s: {"status": "reconnect", "windows": []})
+    monkeypatch.setattr(cli_quota, "read_antigravity_quota", lambda _s: {"status": "reconnect", "windows": []})
+    try:
+        assert cli_quota.read_cli_quotas(Settings(), wait_seconds=0.05)["claude"] == {**old, "refreshing": True}
+    finally:
+        release.set()
+        cli_quota._reads["claude"].result(timeout=5)
 
 
 def test_clis_are_read_in_parallel(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -533,7 +672,19 @@ def test_antigravity_reads_its_quota_in_its_login_folder(monkeypatch: pytest.Mon
     assert [entry["name"] for entry in quota["models"]] == ["Claude and GPT models"]
     [(cli, command, _seconds, env)] = fake.calls
     assert (cli, env) == ("antigravity", {})
-    assert command.endswith("agy usage </dev/null")
+    assert 'agy --log-file "$d/agy.log" usage </dev/null' in command
+    assert quota["account"] is None
+
+
+@pytest.mark.parametrize(
+    ("usage", "status"), [(AGY_USAGE, "ok"), ("", "unavailable")], ids=["with_windows", "without_windows"]
+)
+def test_antigravity_gives_the_account_its_log_names(monkeypatch: pytest.MonkeyPatch, usage: str, status: str) -> None:
+    """Give the signed-in email from the run's log, also when no plan use shows."""
+    _fake_agy(monkeypatch, usage + "authenticated successfully as user@example.test\n")
+    quota = cli_quota.read_antigravity_quota(Settings())
+    assert quota["status"] == status
+    assert quota["account"] == {"email": "user@example.test", "plan": None}
 
 
 @pytest.mark.parametrize(
@@ -592,6 +743,26 @@ def _fake_claude(monkeypatch: pytest.MonkeyPatch, output: str, exit_code: int = 
     fake = FakeRead(lambda *_: ExecResult(exit_code=exit_code, stdout=output))
     monkeypatch.setattr(cli_quota, "read_with_login", fake)
     return fake
+
+
+def test_claude_setup_token_output_gives_windows_from_the_rate_limit_event() -> None:
+    """A setup-token ``/usage`` prints a cost summary; the plan windows come from the call after it."""
+    event = {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "rejected",
+            "unifiedWindows": {
+                "seven_day": {"utilization": 1, "resetsAt": 1797519600},
+                "five_hour": {"utilization": 0.18, "resetsAt": 1797519600},
+                "seven_day_opus": {"utilization": 0.4, "resetsAt": 1797519600},
+            },
+        },
+    }
+    text = "Estimated cost: $0.0000\nTotal duration (API):  0s\n" + json.dumps(event) + "\n"
+    parsed = cli_quota.parse_claude_usage(text)
+    assert parsed["status"] == "ok"
+    assert [(w["window"], w["used_percent"]) for w in parsed["windows"]] == [("5h", 18.0), ("7d", 100.0)]
+    assert [(m["name"], m["used_percent"]) for m in parsed["models"]] == [("Opus", 40.0)]
 
 
 def test_claude_usage_gives_windows_and_a_model_limit() -> None:
@@ -674,8 +845,8 @@ def test_claude_usage_of_another_format_is_unknown(text: str) -> None:
     assert cli_quota.parse_claude_usage(text)["status"] == "unknown"
 
 
-def test_claude_reads_usage_with_the_local_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The read runs ``claude -p /usage`` and names the account from the login folder's config file."""
+def test_claude_reads_usage_with_one_haiku_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The read makes one Haiku call, with no ``/usage`` run first, and names the account from the config file."""
     config = json.dumps({"oauthAccount": {"emailAddress": "user@example.com", "planDisplayName": "Max"}})
     monkeypatch.setattr(
         cli_quota,
@@ -690,7 +861,8 @@ def test_claude_reads_usage_with_the_local_command(monkeypatch: pytest.MonkeyPat
     assert quota["account"] == {"email": "user@example.com", "plan": "Max"}
     [(cli, command, _seconds, env)] = fake.calls
     assert (cli, env) == ("claude", {})
-    assert "claude -p /usage --no-session-persistence" in command
+    assert command.count("claude -p") == 1
+    assert "claude -p ok --model haiku" in command
 
 
 def test_claude_read_is_reconnect_unknown_or_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -894,3 +1066,48 @@ def test_a_read_while_a_sign_in_holds_the_lock_does_not_wait(tmp_path: Path, mon
     finally:
         sync_bridge.run(release)
     assert FakeVm.instances == []
+
+
+@pytest.mark.parametrize(("local_mode", "found"), [(True, True), (False, False)], ids=["mac_app", "server"])
+def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, local_mode: bool, found: bool
+) -> None:
+    """Name the Mac's Claude Code account when the login folder names none, in local mode only."""
+    (tmp_path / ".claude.json").write_text(
+        '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": local_mode}))
+    assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
+
+
+def test_claude_account_does_not_name_the_mac_account_for_the_skynet_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The Mac's config file can name another account than the token signed in to Skynet."""
+    (tmp_path / ".claude.json").write_text(
+        '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    monkeypatch.setattr(cli_quota, "uses_login_folder", lambda *_: True)
+    assert cli_quota.claude_account(Settings().model_copy(update={"local_mode": True})) is None
+
+
+def test_a_codex_launcher_that_never_answers_ends_at_the_time_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The npm ``codex`` is a launcher: its child holds stdout, so the time limit must end the child too.
+
+    Args:
+        monkeypatch: Shortens the time limit.
+        tmp_path: Holds the fake launcher.
+    """
+    launcher = tmp_path / "codex"
+    launcher.write_text("#!/bin/sh\n/bin/sleep 30\ntrue\n")
+    launcher.chmod(0o755)
+    monkeypatch.setattr(cli_quota, "_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    assert cli_quota._host_codex_requests(str(launcher), [{"id": 2, "method": "account/read"}]) == {}
+    assert time.monotonic() - started < 10

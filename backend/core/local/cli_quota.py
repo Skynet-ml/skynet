@@ -6,11 +6,11 @@ windows, and Antigravity for each of its model groups. This is the whole account
 Every read runs the CLI from its login folder in a helper VM (see
 :func:`.cli_login_folders.read_with_login`). No CLI runs on the host (SKY-1219).
 
-- Claude: ``claude -p /usage``, Claude Code's own local command, prints the
-  used percent of each window (see :func:`parse_claude_usage`). It starts no
-  model turn. The VM gets the setup-token only as an environment variable;
-  Skynet never logs it and never calls an Anthropic endpoint itself
-  (SKY-1209). Claude has no limit reset here.
+- Claude: a one-word Haiku call reports the used percent of each window in
+  its ``rate_limit_event`` (see :func:`parse_claude_usage`), because the
+  setup-token's ``/usage`` has no plan numbers. The VM gets the setup-token
+  only as an environment variable; Skynet never logs it and never calls an
+  Anthropic endpoint itself (SKY-1209). Claude has no limit reset here.
 - Codex: a short ``codex app-server`` session answers ``account/rateLimits/read``.
   :func:`use_codex_reset` uses one of the account's limit resets with
   ``account/rateLimitResetCredit/consume``, only when the user asks for it.
@@ -19,27 +19,39 @@ Every read runs the CLI from its login folder in a helper VM (see
   first group gives the windows; each other group shows as a model limit
   with its tightest window, like Codex's per-model limits.
 
-No read starts a model turn, so no read uses the subscription. Each answer
+Only the Claude read starts a model turn, the smallest one. Each answer
 also names the signed-in account (email and plan) when the CLI gives it, so
 the user sees which subscription the bars belong to.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
+import signal
+import subprocess
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, wait
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from ..config import Settings
-from .cli_login_folders import LoginFolderError, login_change_listeners, read_login_file, read_with_login
+from .cli_login_folders import (
+    LoginFolderError,
+    login_change_listeners,
+    read_login_file,
+    read_with_login,
+    uses_login_folder,
+)
 from .cli_probe import CLI_IDS, antigravity_signed_out
+from .codex_cli import codex_env, find_codex
 
 _CLAUDE_USAGE_LINE = re.compile(
     r"Current (session|week)(?:\s*\(([^)]*)\))?\s*:\s*(\d+(?:\.\d+)?)\s*%\s*used(.*)", re.IGNORECASE
@@ -56,9 +68,27 @@ _ANTIGRAVITY_WINDOWS = {"Five Hour Limit Remaining": "5h", "Weekly Limit Remaini
 _ANTIGRAVITY_PERCENT = re.compile(r"(\d+(?:\.\d+)?)%")
 # agy prints the Unix epoch when a window has no reset time, for example an unused window.
 _ANTIGRAVITY_NO_RESET = "1970-01-01T00:00:00Z"
+# agy has no command that prints the account; only its log names it, so the
+# read keeps that one line of this run's own log.
+_ANTIGRAVITY_READ = (
+    'd=$(mktemp -d) && cd "$d" && { agy --log-file "$d/agy.log" usage </dev/null; rc=$?; '
+    "grep -ahoE 'authenticated successfully as [^ ]+' \"$d/agy.log\"; (exit $rc); }"
+)
+_ANTIGRAVITY_ACCOUNT = re.compile(r"^authenticated successfully as (\S+@\S+)$", re.MULTILINE)
 _TIMEOUT_SECONDS = 10.0
-# Claude Code 2.1 takes about 10 s of CPU to start and print ``/usage``.
-_CLAUDE_USAGE_TIMEOUT_SECONDS = 45.0
+# Claude Code 2.1 can take about 10 s of CPU to start on a busy Mac.
+_CLAUDE_USAGE_TIMEOUT_SECONDS = 75.0
+_CLAUDE_FLAGS = "--no-session-persistence --setting-sources project --strict-mcp-config"
+# The read always signs in with the setup-token, which cannot read the
+# account's plan, so ``/usage`` prints only this session's cost. Claude Code
+# still reports the plan windows in the ``rate_limit_event`` of a model call,
+# so the read makes only the smallest possible call. A ``/usage`` run first
+# only added one more Claude Code start to every read.
+_CLAUDE_READ = (
+    f"claude -p ok --model haiku --output-format stream-json --verbose {_CLAUDE_FLAGS}"
+    ' --tools "" --system-prompt "Reply ok" </dev/null 2>&1'
+)
+_CLAUDE_WINDOWS = {"five_hour": "5h", "seven_day": "7d"}
 # Each read boots a helper VM, so the polled usage tab must not boot one
 # every 30 s. A weekly bar moves slowly.
 _CACHE_SECONDS = 180.0
@@ -79,6 +109,11 @@ _cache_generation = 0
 # Held while a CLI's read runs, so a second request waits for that read and
 # takes its cached answer instead of starting another CLI process.
 _read_locks: dict[str, threading.Lock] = {cli: threading.Lock() for cli in CLI_IDS}
+# How long a usage request waits for the reads. A cached quota answers in
+# well under this; a helper VM read takes seconds and goes on in the background.
+_WAIT_SECONDS = 0.2
+# The running or last background read of each CLI, so a poll during a read does not queue another.
+_reads: dict[str, Future[dict[str, Any]]] = {}
 
 
 def _quota(
@@ -179,16 +214,15 @@ def _account(email: Any, plan: Any) -> dict[str, str | None] | None:
     return {"email": email, "plan": plan if isinstance(plan, str) and plan else None}
 
 
-def claude_account(settings: Settings) -> dict[str, str | None] | None:
-    """Read the account that Claude Code is signed in as, from the config file in its login folder.
+def _parse_claude_account(text: str | None) -> dict[str, str | None] | None:
+    """Read the account from the text of a Claude Code config file.
 
     Args:
-        settings: Settings with the state folder.
+        text: The text of a ``.claude.json``, or ``None``.
 
     Returns:
-        ``{email, plan}``, or ``None`` when the file has no account.
+        ``{email, plan}``, or ``None`` when the text has no account.
     """
-    text = read_login_file("claude", settings, ".claude.json")
     try:
         account = json.loads(text).get("oauthAccount") if text else None
     except (ValueError, AttributeError):
@@ -196,6 +230,29 @@ def claude_account(settings: Settings) -> dict[str, str | None] | None:
     if not isinstance(account, dict):
         return None
     return _account(account.get("emailAddress"), account.get("planDisplayName"))
+
+
+def claude_account(settings: Settings) -> dict[str, str | None] | None:
+    """Read the account that Claude Code is signed in as.
+
+    The setup-token cannot read the profile, so its login folder names no
+    account. The Mac's own config file names the Mac's sign-in, which can be
+    another account than the one signed in to Skynet, so it is read only when
+    Skynet has no Claude Code sign-in of its own.
+
+    Args:
+        settings: Settings with the state folder.
+
+    Returns:
+        ``{email, plan}``, or ``None`` when no config file names the account.
+    """
+    account = _parse_claude_account(read_login_file("claude", settings, ".claude.json"))
+    if account is not None or not settings.local_mode or uses_login_folder("claude", settings):
+        return account
+    try:
+        return _parse_claude_account((Path.home() / ".claude.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return None
 
 
 def _window(window: str, used: Any, resets_at: str | None) -> dict[str, Any] | None:
@@ -258,6 +315,48 @@ def _claude_reset_at(text: str, now: datetime) -> str | None:
         return None
 
 
+def _parse_claude_rate_limits(text: str) -> dict[str, Any] | None:
+    """Read the plan windows from the ``rate_limit_event`` of a ``stream-json`` run.
+
+    Args:
+        text: Claude Code's output.
+
+    Returns:
+        ``{status, windows, models}``, or ``None`` when no event names a window.
+    """
+    found: dict[str, Any] = {}
+    for line in text.splitlines():
+        if not line.startswith("{") or "rate_limit_event" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        info = event.get("rate_limit_info") if event.get("type") == "rate_limit_event" else None
+        unified = info.get("unifiedWindows") if isinstance(info, dict) else None
+        if isinstance(unified, dict):
+            found.update(unified)
+    windows: list[dict[str, Any]] = []
+    models: list[dict[str, Any]] = []
+    for key, value in found.items():
+        used = _number(value.get("utilization")) if isinstance(value, dict) else None
+        if used is None:
+            continue
+        percent = max(0.0, min(100.0, round(used * 100, 1)))
+        resets_at = _iso(value.get("resetsAt"))
+        if key in _CLAUDE_WINDOWS:
+            entry = _window(_CLAUDE_WINDOWS[key], percent, resets_at)
+            if entry is not None:
+                windows.append(entry)
+        elif key.startswith("seven_day_"):
+            name = key.removeprefix("seven_day_").replace("_", " ").title()
+            models.append({"name": name, "used_percent": percent, "resets_at": resets_at})
+    if not windows and not models:
+        return None
+    windows.sort(key=lambda item: item["window"] != "5h")
+    return {"status": "ok", "windows": windows, "models": models}
+
+
 def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, Any]:
     """Read the used percent of each window from ``claude -p /usage`` output.
 
@@ -275,6 +374,9 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
         line matched, ``reconnect`` when Claude Code asks for a sign-in, and
         ``unknown`` for any other output. It never raises.
     """
+    limits = _parse_claude_rate_limits(text)
+    if limits is not None:
+        return limits
     current = now or datetime.now(UTC)
     windows: list[dict[str, Any]] = []
     models: list[dict[str, Any]] = []
@@ -302,10 +404,10 @@ def parse_claude_usage(text: str, *, now: datetime | None = None) -> dict[str, A
 
 
 def read_claude_quota(settings: Settings) -> dict[str, Any]:
-    """Read Claude Code's used percent for each window with ``claude -p /usage``.
+    """Read Claude Code's used percent for each window from a one-word Haiku call.
 
-    ``/usage`` is a local command, so it starts no model turn and uses no
-    subscription.
+    With a setup-token ``/usage`` has no plan numbers, so the call's
+    rate-limit event gives them.
 
     Args:
         settings: Settings with the image and state folder.
@@ -315,10 +417,7 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
         signed out, ``unavailable`` when it cannot run, and ``unknown`` when it
         prints output this module cannot read.
     """
-    command = (
-        f"{_IN_TEMP_DIR}claude -p /usage --no-session-persistence --setting-sources project --strict-mcp-config"
-        " </dev/null"
-    )
+    command = f"{_IN_TEMP_DIR}{_CLAUDE_READ}"
     try:
         result = read_with_login("claude", settings, command, seconds=_CLAUDE_USAGE_TIMEOUT_SECONDS)
     except LoginFolderError:
@@ -331,12 +430,104 @@ def read_claude_quota(settings: Settings) -> dict[str, Any]:
     return _quota(parsed["status"], parsed["windows"], claude_account(settings), models=parsed["models"])
 
 
+def _codex_rpc(requests: list[dict[str, Any]]) -> str:
+    """Build the input of one ``codex app-server`` session.
+
+    Args:
+        requests: JSON-RPC requests, each with an ``id`` other than 1.
+
+    Returns:
+        The handshake and the requests, one JSON message on each line.
+    """
+    messages = [
+        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "skynet", "version": "1"}}},
+        {"method": "initialized"},
+        *requests,
+    ]
+    return "".join(json.dumps(message) + "\n" for message in messages)
+
+
+def _codex_answer(line: str, wanted: set[Any], answers: dict[Any, dict[str, Any]]) -> None:
+    """Keep one output line of ``codex app-server`` when it answers a wanted request.
+
+    Args:
+        line: One line of codex output.
+        wanted: The request ids to keep.
+        answers: Gets the message under its id.
+    """
+    try:
+        message = json.loads(line)
+    except ValueError:
+        return
+    if isinstance(message, dict) and message.get("id") in wanted:
+        answers[message["id"]] = message
+
+
+def _kill_group(process: subprocess.Popen[str]) -> None:
+    """Kill a process that leads its own process group, with its children.
+
+    Args:
+        process: A process started with ``start_new_session=True``.
+    """
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(process.pid, signal.SIGKILL)
+
+
+def _host_codex_requests(binary: str, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
+    """Send requests to a short ``codex app-server`` session of the user's own ``codex``.
+
+    codex uses its own sign-in from HOME, as it does for a Local chat turn.
+    Skynet reads no credential file.
+
+    Args:
+        binary: The host ``codex`` binary.
+        requests: JSON-RPC requests, each with an ``id`` other than 1.
+
+    Returns:
+        ``{id: message}`` for each answer that came in within the time limit.
+    """
+    wanted = {request["id"] for request in requests}
+    answers: dict[Any, dict[str, Any]] = {}
+    try:
+        process = subprocess.Popen(
+            [binary, "app-server"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            env=codex_env(),
+            start_new_session=True,
+        )
+    except OSError:
+        return answers
+    # The npm ``codex`` is a launcher whose child holds stdout, so only a kill of the group ends the read below.
+    timer = threading.Timer(_TIMEOUT_SECONDS, _kill_group, (process,))
+    timer.start()
+    try:
+        assert process.stdin is not None
+        assert process.stdout is not None
+        process.stdin.write(_codex_rpc(requests))
+        process.stdin.flush()
+        for line in process.stdout:
+            _codex_answer(line, wanted, answers)
+            if len(answers) == len(wanted):
+                break
+    except OSError:
+        pass
+    finally:
+        timer.cancel()
+        _kill_group(process)
+        process.communicate()
+    return answers
+
+
 def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
     """Send requests to a short ``codex app-server`` session in a helper VM and collect the answers.
 
     The requests go in through an environment variable, which the provider
-    sends on stdin. stdin stays open until the time limit, because codex
-    stops at end of input, so the session always lasts ``_TIMEOUT_SECONDS``.
+    sends on stdin. codex stops at end of input, so stdin stays open until
+    codex wrote an answer line for each request, or until ``_TIMEOUT_SECONDS``.
+    A fixed wait to the time limit made every read last 10 s.
 
     Args:
         settings: Settings with the image and state folder.
@@ -346,35 +537,32 @@ def _codex_requests(settings: Settings, requests: list[dict[str, Any]]) -> dict[
         ``{id: message}`` for each answer that came in. A message has a
         ``result`` or an ``error``.
     """
-    messages = [
-        {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "skynet", "version": "1"}}},
-        {"method": "initialized"},
-        *requests,
-    ]
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
     seconds = int(_TIMEOUT_SECONDS)
+    # codex writes one JSON message on each line.
+    answered = "|".join(str(request["id"]) for request in requests)
     command = (
-        f"{_IN_TEMP_DIR}{{ printf '%s' \"$SKYNET_CODEX_RPC\"; sleep {seconds}; }}"
-        f" | timeout {seconds} codex app-server 2>/dev/null"
+        f"{_IN_TEMP_DIR}: > out; {{ printf '%s' \"$SKYNET_CODEX_RPC\"; i=0; "
+        f"while [ $i -lt {seconds * 10} ] && "
+        f'[ "$(grep -cE \'"id": ?({answered})[,}}]\' out)" -lt {len(requests)} ]; do sleep 0.1; i=$((i+1)); done; }}'
+        f" | timeout {seconds} codex app-server >out 2>/dev/null; cat out"
     )
-    rpc = "".join(json.dumps(message) + "\n" for message in messages)
-    result = read_with_login("codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": rpc})
+    result = read_with_login(
+        "codex", settings, command, seconds=_TIMEOUT_SECONDS + 5, env={"SKYNET_CODEX_RPC": _codex_rpc(requests)}
+    )
     for line in (result.stdout if result is not None else "").splitlines():
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(message, dict) and message.get("id") in wanted:
-            answers[message["id"]] = message
+        _codex_answer(line, wanted, answers)
     return answers
 
 
-def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
+def _codex_rate_limits(
+    send: Callable[[list[dict[str, Any]]], dict[Any, dict[str, Any]]],
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, bool]:
     """Ask Codex for the account and its rate limits.
 
     Args:
-        settings: Settings with the image and state folder.
+        send: Sends requests to a ``codex app-server`` session and returns the answers.
 
     Returns:
         The rate-limit read's ``result`` object and the ``account`` object,
@@ -382,10 +570,7 @@ def _codex_rate_limits(settings: Settings) -> tuple[dict[str, Any] | None, dict[
         An older codex answers the account read with an error, which only
         loses the account.
     """
-    answers = _codex_requests(
-        settings,
-        [{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}],
-    )
+    answers = send([{"id": 3, "method": "account/read", "params": {}}, {"id": 2, "method": "account/rateLimits/read"}])
     limits = answers.get(2, {}).get("result")
     error = answers.get(2, {}).get("error")
     message = error.get("message") if isinstance(error, dict) else None
@@ -438,6 +623,7 @@ def use_codex_reset(settings: Settings) -> str:
         _cache_generation += 1
         _cache.pop("codex", None)
         _last_good.pop("codex", None)
+        _reads.pop("codex", None)
     result = answers.get(2, {}).get("result")
     outcome = result.get("outcome") if isinstance(result, dict) else None
     return outcome if outcome in _CODEX_RESET_OUTCOMES else "error"
@@ -470,9 +656,34 @@ def read_codex_quota(settings: Settings) -> dict[str, Any]:
 
     Returns:
         The quota document; ``reconnect`` when Codex is signed out, and
-        ``unavailable`` when codex cannot answer.
+        ``unavailable`` when codex cannot answer. When only the user's own
+        ``codex`` is signed in, the document comes from it and has
+        ``host: true``: Local chat can use that sign-in, and runs cannot.
     """
-    result, account_info, signed_out = _codex_rate_limits(settings)
+    vm = _codex_quota(*_codex_rate_limits(lambda requests: _codex_requests(settings, requests)))
+    binary = find_codex() if vm["status"] != "ok" else None
+    if binary is None:
+        return vm
+    host = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests)))
+    if host["status"] != "ok":
+        return vm
+    # The reset button acts on the login folder's account, so a host read offers none.
+    return {**host, "credits": None, "host": True}
+
+
+def _codex_quota(
+    result: dict[str, Any] | None, account_info: dict[str, Any] | None, signed_out: bool
+) -> dict[str, Any]:
+    """Build Codex's quota document from one ``codex app-server`` read.
+
+    Args:
+        result: The rate-limit read's ``result`` object, or ``None``.
+        account_info: The ``account`` object, or ``None``.
+        signed_out: Whether Codex answered that it is signed out.
+
+    Returns:
+        The quota document.
+    """
     if signed_out:
         return _quota("reconnect")
     account = _account(account_info.get("email"), account_info.get("planType")) if account_info else None
@@ -575,15 +786,17 @@ def read_antigravity_quota(settings: Settings) -> dict[str, Any]:
         The quota document; ``reconnect`` when agy asks for a sign-in, and
         ``unavailable`` when agy cannot answer or prints no known row.
     """
-    result = read_with_login("antigravity", settings, f"{_IN_TEMP_DIR}agy usage </dev/null", seconds=_TIMEOUT_SECONDS)
+    result = read_with_login("antigravity", settings, _ANTIGRAVITY_READ, seconds=_TIMEOUT_SECONDS)
     if result is None:
         return _quota("unavailable")
     if antigravity_signed_out(result.stdout + result.stderr):
         return _quota("reconnect")
+    found = _ANTIGRAVITY_ACCOUNT.findall(result.stdout)
+    account = _account(found[-1] if found else None, None)
     parsed = parse_antigravity_usage(result.stdout) if result.ok else {"windows": [], "models": []}
     if not parsed["windows"]:
-        return _quota("unavailable")
-    return _quota("ok", parsed["windows"], models=parsed["models"])
+        return _quota("unavailable", account=account)
+    return _quota("ok", parsed["windows"], account, models=parsed["models"])
 
 
 def _cached_quota(cli: str, reader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
@@ -646,27 +859,73 @@ def _reset_passed(quota: dict[str, Any]) -> bool:
     return False
 
 
-def read_cli_quotas(settings: Settings) -> dict[str, dict[str, Any]]:
-    """Read every CLI's quota, cached for a short time.
+def _start_read(cli: str, reader: Callable[[], dict[str, Any]]) -> Future[dict[str, Any]]:
+    """Start one CLI's cached read in a background thread.
+
+    The thread is a daemon, so a long Claude read never holds the backend's
+    exit.
+
+    Args:
+        cli: The CLI id.
+        reader: Reads that CLI's quota.
+
+    Returns:
+        The future of :func:`_cached_quota`.
+    """
+    future: Future[dict[str, Any]] = Future()
+    future.set_running_or_notify_cancel()
+
+    def run() -> None:
+        """Run the read and settle the future."""
+        try:
+            future.set_result(_cached_quota(cli, reader))
+        except BaseException as error:
+            future.set_exception(error)
+
+    threading.Thread(target=run, name=f"cli-quota-{cli}", daemon=True).start()
+    return future
+
+
+def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
+    """Read every CLI's quota, cached for a short time, without waiting for a helper VM.
 
     A failed read is cached too, so a page refresh never starts a burst of
-    helper VMs. The CLIs are read in parallel, so the
-    slowest read, not the sum of all reads, sets the response time.
+    helper VMs. Each CLI read runs in the background, at most one per CLI. A
+    read that does not end within ``wait_seconds`` gives the last served
+    quota, or ``loading`` when there is none, with ``refreshing: true``; the
+    next request gets the new answer. A helper VM read takes 2 to 10 s, so
+    the usage tab must not wait for it.
 
     Args:
         settings: Application settings.
+        wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
-        ``{cli: {status, windows}}`` for each CLI in :data:`CLI_IDS`.
+        ``{cli: {status, windows, ...}}`` for each CLI in :data:`CLI_IDS`.
     """
     readers: dict[str, Callable[[], dict[str, Any]]] = {
         "claude": lambda: read_claude_quota(settings),
         "codex": lambda: read_codex_quota(settings),
         "antigravity": lambda: read_antigravity_quota(settings),
     }
-    with ThreadPoolExecutor(max_workers=len(CLI_IDS), thread_name_prefix="cli-quota") as pool:
-        futures = {cli: pool.submit(_cached_quota, cli, readers[cli]) for cli in CLI_IDS}
-        return {cli: future.result() for cli, future in futures.items()}
+    futures: dict[str, Future[dict[str, Any]]] = {}
+    with _cache_lock:
+        for cli in CLI_IDS:
+            future = _reads.get(cli)
+            if future is None or future.done():
+                future = _start_read(cli, readers[cli])
+                _reads[cli] = future
+            futures[cli] = future
+    wait(futures.values(), timeout=wait_seconds)
+    quotas: dict[str, dict[str, Any]] = {}
+    for cli, future in futures.items():
+        if future.done():
+            quotas[cli] = future.result()
+            continue
+        with _cache_lock:
+            cached = _cache.get(cli)
+        quotas[cli] = {**(cached[1] if cached is not None else _quota("loading")), "refreshing": True}
+    return quotas
 
 
 def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
@@ -696,6 +955,7 @@ def clear_quota_cache() -> None:
         _cache_generation += 1
         _cache.clear()
         _last_good.clear()
+        _reads.clear()
 
 
 # cli_login_folders cannot import this module (it is imported here), so it calls this hook instead.

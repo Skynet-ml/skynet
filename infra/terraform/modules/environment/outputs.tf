@@ -53,3 +53,8 @@ output "nat_public_ips" {
   description = "Outbound IP addresses of the tasks (for provider allow lists)."
   value       = aws_eip.nat[*].public_ip
 }
+
+output "desktop_releases_bucket" {
+  description = "Private S3 bucket for the Mac app releases. `just desktop-release` uploads here."
+  value       = aws_s3_bucket.desktop_releases.id
+}

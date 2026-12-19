@@ -363,7 +363,9 @@ export function ModelConfigModal({
 
           {(mode === "byok" || localKeysEmpty) && (
             <div className="flex items-center gap-2 rounded-md bg-muted/30 px-2.5 py-1.5 text-xs text-muted-foreground">
-              <span className="min-w-0 flex-1">{msg("billing.mode.byok_hint")}</span>
+              <span className="min-w-0 flex-1">
+                {msg(localKeysEmpty ? "billing.mode.byok_hint_local_empty" : "billing.mode.byok_hint")}
+              </span>
               {/* The Mac app cannot manage the web account's keys. */}
               {!remote && (
                 <Tooltip>

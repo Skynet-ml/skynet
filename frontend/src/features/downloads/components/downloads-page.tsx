@@ -18,7 +18,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
-import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { cn } from "@/shared/lib/utils";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
@@ -66,9 +65,7 @@ function FeaturedCard({
       aria-labelledby={`platform-${id}-title`}
       className="flex scroll-mt-20 flex-col rounded-2xl border border-primary/35 bg-primary/5 p-6"
     >
-      <span className="mb-6 flex size-11 items-center justify-center rounded-xl border border-border bg-background">
-        {icon}
-      </span>
+      <span className="mb-6 flex size-11 items-center justify-start">{icon}</span>
       <h3 id={`platform-${id}-title`} className="text-xl font-semibold">
         <bdi>{title}</bdi>
       </h3>
@@ -78,15 +75,7 @@ function FeaturedCard({
   );
 }
 
-function DownloadsContent({
-  headingId,
-  compact = false,
-  onNavigate,
-}: {
-  headingId: string;
-  compact?: boolean;
-  onNavigate?: () => void;
-}) {
+function DownloadsContent({ headingId }: { headingId: string }) {
   const { locale } = useLocale();
   const local = isLocalMode();
   // The Mac app's own /explore is not the web app, so it opens the hosted app in the browser.
@@ -94,15 +83,11 @@ function DownloadsContent({
   const actionClass =
     "h-auto min-h-10 w-full whitespace-normal py-2 text-center max-lg:min-h-[44px]";
   const display = { fontFamily: "var(--font-display)" };
-  const Heading = compact ? "h2" : "h1";
 
   return (
     <>
       <section
-        className={cn(
-          "relative text-center",
-          compact ? "px-10 pt-10 pb-8" : "pt-12 pb-10 sm:pt-16 sm:pb-12",
-        )}
+        className="relative text-center pt-12 pb-10 sm:pt-16 sm:pb-12"
         aria-labelledby={headingId}
       >
         <div
@@ -110,22 +95,16 @@ function DownloadsContent({
           className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,var(--primary)_0%,transparent_65%)] opacity-[0.06]"
         />
         <div className="relative mx-auto max-w-3xl">
-          <Heading
+          <h1
             id={headingId}
-            className={cn(
-              "text-balance font-semibold leading-[1.08] tracking-tight",
-              compact ? "text-3xl sm:text-4xl" : "text-4xl sm:text-6xl",
-            )}
+            className="text-balance font-semibold leading-[1.08] tracking-tight text-4xl sm:text-6xl"
             style={display}
           >
             {msg("downloads.hero")}
-          </Heading>
+          </h1>
         </div>
       </section>
-      <section
-        id={compact ? undefined : "platforms"}
-        className={cn("scroll-mt-20", compact ? "pb-6" : "pb-12 sm:pb-16")}
-      >
+      <section id="platforms" className="scroll-mt-20 pb-12 sm:pb-16">
         <div className="grid gap-4 md:grid-cols-3">
           <FeaturedCard
             id="web"
@@ -135,17 +114,12 @@ function DownloadsContent({
           >
             <Button asChild size="lg" className={actionClass}>
               {hostedWebApp ? (
-                <a
-                  href={hostedWebApp}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={onNavigate}
-                >
+                <a href={hostedWebApp} target="_blank" rel="noopener noreferrer">
                   {msg("downloads.browser")}
                   <ArrowRight className="rtl:-scale-x-100" aria-hidden="true" />
                 </a>
               ) : (
-                <Link href="/explore" onClick={onNavigate}>
+                <Link href="/explore">
                   {msg("downloads.browser")}
                   <ArrowRight className="rtl:-scale-x-100" aria-hidden="true" />
                 </Link>
@@ -187,10 +161,7 @@ function DownloadsContent({
             description={msg("downloads.agents_description")}
           >
             <Button asChild size="lg" className={actionClass}>
-              <Link
-                href={docsPathForLocale(locale, "mcp")}
-                onClick={onNavigate}
-              >
+              <Link href={docsPathForLocale(locale, "mcp")}>
                 {msg("downloads.connect_agent")}
                 <ArrowRight className="rtl:-scale-x-100" aria-hidden="true" />
               </Link>
@@ -263,33 +234,5 @@ export function DownloadsPage() {
         <DownloadsContent headingId="download-title" />
       </main>
     </div>
-  );
-}
-
-// The desktop app shows Downloads in a dialog over the app instead of leaving the window.
-export function DownloadsDialog({
-  open,
-  onOpenChange,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        aria-describedby={undefined}
-        className="w-[calc(100vw-2rem)] gap-0 overflow-hidden p-0 sm:max-w-5xl"
-      >
-        {/* No visible header bar: the hero heading names the dialog, and the X floats in the corner. */}
-        <DialogTitle className="sr-only">{msg("downloads.title")}</DialogTitle>
-        <div className="max-h-[calc(100dvh-2rem)] overflow-y-auto overscroll-contain px-5 sm:px-8">
-          <DownloadsContent
-            headingId="downloads-dialog-hero"
-            compact
-            onNavigate={() => onOpenChange(false)}
-          />
-        </div>
-      </DialogContent>
-    </Dialog>
   );
 }

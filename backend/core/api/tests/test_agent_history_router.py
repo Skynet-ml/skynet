@@ -17,6 +17,7 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
@@ -28,7 +29,9 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import settings
 from ...local.picked_folders import PICKED_FOLDERS_FILE
-from ...service_gateway.agents.generalist import WizardState
+from ...service_gateway.agents.attachment_sandbox import local_workspace
+from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
+from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
 from ...service_gateway.agents.scratch_tools import scratch_tools
 from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
 from ...storage.remote import RemoteDBJobStore
@@ -36,7 +39,7 @@ from ...storage.scratch_files import ScratchFiles
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question
+from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
 from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
@@ -430,6 +433,274 @@ def test_fork_checks_the_owner() -> None:
     assert client.post("/agent/conversations/c-bob/fork", json={"user_turns": 0}).status_code == 403
     assert client.post("/agent/conversations/nope/fork", json={"user_turns": 0}).status_code == 404
     assert _ids(store) == {"c-bob"}
+
+
+def _tag(store: _MemStore, conversation_id: str, metas: dict[str, dict[str, Any]]) -> None:
+    """Add keys to the metadata of the turns with the given texts.
+
+    Args:
+        store: The in-memory store.
+        conversation_id: The conversation that holds the turns.
+        metas: The keys to add, by turn text.
+    """
+    with store._session_factory() as session:
+        for m in session.query(AgentMessageModel).filter(AgentMessageModel.conversation_id == conversation_id):
+            if m.content in metas:
+                m.router_metadata = {**(m.router_metadata or {}), **metas[m.content]}
+        session.commit()
+
+
+def _cli(turns: int, session: str = "k") -> dict[str, Any]:
+    """Build the session turn index that a CLI turn saves on its user row.
+
+    Args:
+        turns: The session's completed turns after the turn.
+        session: The count's key.
+
+    Returns:
+        The metadata keys.
+    """
+    return {"cli_session": {"session": session, "turns": turns}}
+
+
+def _source_session(state: dict[str, Any]) -> Path:
+    """Write the source chat's CLI session file.
+
+    Args:
+        state: The file's object.
+
+    Returns:
+        The file.
+    """
+    source_file = local_workspace("c-1") / CLI_SESSION_FILE
+    source_file.parent.mkdir(parents=True, exist_ok=True)
+    source_file.write_text(json.dumps(state), encoding="utf-8")
+    return source_file
+
+
+@pytest.mark.parametrize(
+    ("local_mode", "has_session", "copied"),
+    [(True, True, True), (True, False, False), (False, True, False)],
+    ids=["local-with-session", "local-no-session", "hosted"],
+)
+def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, local_mode: bool, has_session: bool, copied: bool
+) -> None:
+    """A Mac fork gets its source's CLI session file and a marker; a hosted fork and a chat with none get no file.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        local_mode: Whether the backend runs in the Mac app.
+        has_session: Whether the source chat has a session file.
+        copied: Whether the fork must get the files.
+    """
+    monkeypatch.setattr(settings, "local_mode", local_mode)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    session = {"provider": "claude", "cwd": "/repo", "resume_id": "s-1", "session": "k", "turns": 2}
+    source_file = _source_session(session) if has_session else local_workspace("c-1") / CLI_SESSION_FILE
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second"), ("assistant", "two")])
+    _tag(store, "c-1", {"first": _cli(1), "second": _cli(2)})
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 200, resp.text
+    fork_file = local_workspace(resp.json()["id"]) / CLI_SESSION_FILE
+    marker = fork_file.with_name(CLI_FORK_FILE)
+    assert fork_file.is_file() is copied
+    assert marker.is_file() is copied
+    if copied:
+        assert json.loads(fork_file.read_text(encoding="utf-8")) == session
+        assert json.loads(marker.read_text(encoding="utf-8")) == {
+            "resume_id": "s-1",
+            "session": "k",
+            "keep_turns": 1,
+            "source": str(source_file),
+        }
+
+
+def test_fork_keeps_the_session_turns_of_its_last_kept_cli_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn before the CLI, and a steer, add no session turn, so the fork counts the saved index, not user rows.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _source_session({"provider": "codex", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 3})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    turns = ["before the CLI", "q1", "q2", "steer", "q3"]
+    _seed_turns(store, "c-1", [turn for text in turns for turn in (("user", text), ("assistant", f"a-{text}"))])
+    _tag(store, "c-1", {"q1": _cli(1), "q2": _cli(2), "steer": {"steer": True}, "q3": _cli(3)})
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 4})
+
+    assert resp.status_code == 200, resp.text
+    marker = json.loads((local_workspace(resp.json()["id"]) / CLI_FORK_FILE).read_text(encoding="utf-8"))
+    assert marker["keep_turns"] == 2
+
+
+@pytest.mark.parametrize(
+    ("user_turns", "metas"),
+    [
+        (1, {"q2": _cli(1)}),
+        (1, {"q1": _cli(1, "old")}),
+        (1, {"q1": {"cli_session": {"session": "k", "turns": "1"}}}),
+        (0, {"q1": _cli(1)}),
+    ],
+    ids=["turn-before-the-cli", "older-session", "bad-index", "no-kept-turn"],
+)
+def test_a_fork_with_no_trusted_session_count_copies_no_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_turns: int, metas: dict[str, dict[str, Any]]
+) -> None:
+    """With no trusted index, the fork's first turn starts a new session with the kept history.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        user_turns: How many user turns the fork keeps.
+        metas: The saved indexes, by turn text.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _source_session({"provider": "codex", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 1})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("assistant", "a2")])
+    _tag(store, "c-1", metas)
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": user_turns}).json()["id"]
+
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
+    assert not (local_workspace(fork_id) / CLI_FORK_FILE).exists()
+
+
+@pytest.mark.parametrize("user_turns", [1, 2], ids=["before-the-steered-turn", "at-the-steer"])
+def test_a_fork_that_drops_a_steer_copies_no_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, user_turns: int
+) -> None:
+    """OpenCode and Pi cut by user messages and a steer is one more, so a dropped steer replays the history.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        user_turns: How many user turns the fork keeps.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    _source_session({"provider": "opencode", "cwd": "/repo", "resume_id": "o-1", "session": "k", "turns": 2})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(
+        store, "c-1", [("user", "q1"), ("assistant", "a1"), ("user", "q2"), ("user", "s2"), ("assistant", "a2")]
+    )
+    _tag(store, "c-1", {"q1": _cli(1), "q2": _cli(2), "s2": {"steer": True}})
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": user_turns}).json()["id"]
+
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
+    assert not (local_workspace(fork_id) / CLI_FORK_FILE).exists()
+
+
+def test_fork_copies_no_session_when_the_session_file_changes_while_it_reads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source turn that ends between the reads of the session file and the marker gives no copy.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder, and changes the file between reads.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    source_file = _source_session({"provider": "codex", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 1})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "q1"), ("assistant", "a1")])
+    _tag(store, "c-1", {"q1": _cli(1)})
+    read = agent_history.read_cli_file
+
+    def read_then_finish_a_turn(path: Path) -> dict[str, Any] | None:
+        """Read a file; the source's turn ends after the first read of its session file.
+
+        Args:
+            path: The file.
+
+        Returns:
+            Its object.
+        """
+        value = read(path)
+        if path == source_file and value is not None and value["turns"] == 1:
+            source_file.write_text(json.dumps({**value, "resume_id": "t-2", "turns": 2}), encoding="utf-8")
+        return value
+
+    monkeypatch.setattr(agent_history, "read_cli_file", read_then_finish_a_turn)
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()["id"]
+
+    assert not (local_workspace(fork_id) / CLI_SESSION_FILE).exists()
+
+
+def test_fork_of_a_scratch_folder_chat_runs_in_its_own_scratch_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A source with no picked folder gives the fork the fork's scratch folder, never the source's.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    state = {
+        "provider": "pi",
+        "cwd": str(cli_scratch_folder("c-1")),
+        "resume_id": "/s/one.jsonl",
+        "session": "k",
+        "turns": 1,
+    }
+    source_file = _source_session(state)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+    _tag(store, "c-1", {"first": _cli(1)})
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()["id"]
+
+    copied = json.loads((local_workspace(fork_id) / CLI_SESSION_FILE).read_text(encoding="utf-8"))
+    assert copied == {**state, "cwd": str(cli_scratch_folder(fork_id))}
+    assert json.loads(source_file.read_text(encoding="utf-8")) == state
+
+
+def test_fork_of_a_fork_that_ran_no_turn_counts_from_the_first_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The copied session is still the first source's session, so the second marker names that source.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    source_file = _source_session({"provider": "codex", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 2})
+    pending = {"resume_id": "t-1", "session": "k", "keep_turns": 2, "source": "/first/cli-session.json"}
+    source_file.with_name(CLI_FORK_FILE).write_text(json.dumps(pending))
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one"), ("user", "second")])
+    _tag(store, "c-1", {"first": _cli(1), "second": _cli(2)})
+
+    fork_id = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()["id"]
+
+    marker = json.loads((local_workspace(fork_id) / CLI_FORK_FILE).read_text(encoding="utf-8"))
+    assert marker == {**pending, "keep_turns": 1}
 
 
 def test_fork_metadata_keeps_each_document_original_card() -> None:
@@ -993,3 +1264,31 @@ def test_deleting_a_chat_deletes_only_its_setup_draft() -> None:
 
     with store._session_factory() as session:
         assert {row.conversation_id for row in session.query(SetupDraftModel)} == {"c-3"}
+
+
+def test_a_chat_bound_to_a_retired_host_reads_as_unbound() -> None:
+    """A chat saved with Bitbucket, a host Skynet no longer supports, loads with no binding instead of failing."""
+    row = AgentConversationModel(id="c-old", username="alice", title="", repo_provider="bitbucket", repository="a/b")
+
+    assert row_workspace(row) is None
+
+
+def test_a_turn_on_a_retired_host_gets_no_repository() -> None:
+    """A Bitbucket chat gives the agent no binding; GitHub, GitLab and local chats still give theirs."""
+    _, store = _client(_ALICE)
+    rows = {
+        "c-bb": {"repo_provider": "bitbucket", "repository": "a/b"},
+        "c-gh": {"repo_provider": "github", "repository": "octo/app"},
+        "c-gl": {"repo_provider": "gitlab", "repository": "group/app"},
+        "c-lo": {"repo_provider": "local", "repo_path": "/tmp/app"},
+    }
+    with store._session_factory() as session:
+        session.add_all(
+            AgentConversationModel(id=cid, username="alice", title=cid, **fields) for cid, fields in rows.items()
+        )
+        session.commit()
+
+    assert _chat_environment(store, "c-bb") == {}
+    assert _chat_environment(store, "c-gh") == {"repo_provider": "github", "repository": "octo/app"}
+    assert _chat_environment(store, "c-gl") == {"repo_provider": "gitlab", "repository": "group/app"}
+    assert _chat_environment(store, "c-lo") == {"repo_provider": "local", "repo_path": "/tmp/app"}
