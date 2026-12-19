@@ -697,15 +697,16 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
   }
 
   const toolbar = (
-    <div className="flex items-center justify-between gap-3">
-      <RangePicker
-        range={range}
-        customFrom={customFrom}
-        customTo={customTo}
-        locale={locale}
-        onPreset={setRange}
-        onCustom={onCustomRange}
-      />
+    <div className="flex items-start gap-3">
+      <div className="min-w-0 flex-1">
+        <RangePicker
+          range={range}
+          customFrom={customFrom}
+          customTo={customTo}
+          onPreset={setRange}
+          onCustom={onCustomRange}
+        />
+      </div>
       {controls}
     </div>
   );

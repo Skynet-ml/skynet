@@ -1,7 +1,8 @@
-"""Tests for the ``POST /local/cli-usage/{cli}/reset`` route (SKY-1209)."""
+"""Tests for the local CLI usage routes (SKY-1209)."""
 
 from __future__ import annotations
 
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -137,3 +138,42 @@ def test_models_route_answers_the_cli_model_list(monkeypatch: pytest.MonkeyPatch
     assert client.get("/local/cli-usage/codex/models").json() == listed
     assert calls == ["codex"]
     assert client.get("/local/cli-usage/gemini/models").status_code == 422
+
+
+def test_token_usage_route_passes_period_and_zone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tokens route reads the asked period in the viewer's zone, and refuses other periods."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[tuple[int, str, object]] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "read_token_usage",
+        lambda days, tz, *, state_dir, span=None: calls.append((days, tz, span)) or {"days": days},
+    )
+    client = _client()
+    assert client.get("/local/cli-usage/tokens?days=30&tz=Asia/Jerusalem").json() == {"days": 30}
+    assert calls == [(30, "Asia/Jerusalem", None)]
+    assert client.get("/local/cli-usage/tokens?days=3").status_code == 422
+
+
+def test_token_usage_route_passes_a_picked_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A from/to range overrides the period; a half, reversed or too long range is refused."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    spans: list[object] = []
+    monkeypatch.setattr(
+        local_cli_usage_router,
+        "read_token_usage",
+        lambda days, tz, *, state_dir, span=None: spans.append(span) or {},
+    )
+    client = _client()
+    assert client.get("/local/cli-usage/tokens?since=2026-03-01&until=2026-03-10").status_code == 200
+    assert spans == [(date(2026, 3, 1), date(2026, 3, 10))]
+    for query in ("since=2026-03-01", "since=2026-03-10&until=2026-03-01", "since=2025-01-01&until=2026-03-01"):
+        assert client.get(f"/local/cli-usage/tokens?{query}").status_code == 422
+    assert len(spans) == 1
+
+
+def test_token_usage_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hosted deployments never read local transcripts."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("read ran"))
+    assert _client().get("/local/cli-usage/tokens").status_code == 404

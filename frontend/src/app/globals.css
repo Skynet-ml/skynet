@@ -3009,3 +3009,54 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
     animation: none;
   }
 }
+/* A new usage period draws its chart line in from the left (time runs left to right). */
+.usage-chart-draw {
+  animation: usage-chart-draw 500ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes usage-chart-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
+  }
+  to {
+    clip-path: inset(0 0 0 0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-chart-draw {
+    animation: title-fade 150ms ease-out both;
+  }
+}
+.usage-bar-grow {
+  transform-origin: bottom;
+  animation: usage-bar-grow 600ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes usage-bar-grow {
+  from {
+    transform: scaleY(0);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-bar-grow {
+    animation: title-fade 150ms ease-out both;
+  }
+}
+/* A usage label or row that a new period brings in comes into focus. */
+.usage-swap {
+  animation: usage-swap 420ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes usage-swap {
+  from {
+    opacity: 0;
+    filter: blur(3px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .usage-swap {
+    animation: title-fade 150ms ease-out both;
+  }
+}
+@keyframes title-fade {
+  from {
+    opacity: 0;
+  }
+}
