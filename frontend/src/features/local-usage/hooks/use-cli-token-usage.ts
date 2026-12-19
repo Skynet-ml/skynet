@@ -78,7 +78,11 @@ export function useCliTokenUsage(): {
         : customFrom && customTo
           ? new URLSearchParams({ since: customFrom, until: customTo, tz: timeZone() })
           : null;
-    if (!query) return;
+    // A half-set range reads nothing; the cleanup of a read in flight left `loading` on.
+    if (!query) {
+      setLoading(false);
+      return;
+    }
     let current = true;
     setLoading(true);
     fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/tokens?${query}`, {

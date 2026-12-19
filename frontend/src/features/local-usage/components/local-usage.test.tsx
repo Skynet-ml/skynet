@@ -184,6 +184,15 @@ void describe("LocalCliUsageView", () => {
     assert.doesNotMatch(render({ report }), /data-usage-tokens/);
   });
 
+  void it("renders no empty token box, which would add a gap, when no read runs or failed", () => {
+    const html = render({ report, tokens: tokens({ report: null }) });
+    assert.doesNotMatch(html, /data-usage-tokens/);
+    const panel = new JSDOM(html).window.document.getElementById("local-cli-usage-panel");
+    assert.ok(panel, "no usage box");
+    const empty = [...panel.children].filter((child) => child.childNodes.length === 0);
+    assert.equal(empty.length, 0, "an empty child adds a gap under the limits");
+  });
+
   void it("says when the token report fails or the prices are offline", () => {
     assert.match(
       render({ report, tokens: tokens({ report: null, failed: true }) }),
@@ -679,6 +688,46 @@ void describe("useCliTokenUsage after a custom range", () => {
       globalThis.fetch = realFetch;
     }
   });
+
+  void it("stops loading when the user clears one day while a read is in flight", async () => {
+    const realFetch = globalThis.fetch;
+    const answer = () => new Response(JSON.stringify(tokenReport), { status: 200 });
+    let release: (() => void) | null = null;
+    let hang = false;
+    globalThis.fetch = () =>
+      hang
+        ? new Promise<Response>((resolve) => {
+            release = () => resolve(answer());
+          })
+        : Promise.resolve(answer());
+    try {
+      await inDom(async ({ mount, click, container }) => {
+        window.__APP_ENV__ = { apiUrl: "https://api.test", appVersion: "0", localMode: true };
+        const Probe = () => {
+          const { loading, setDays, setCustom } = useCliTokenUsage();
+          return (
+            <>
+              <p>{loading ? "loading" : "idle"}</p>
+              <button onClick={() => setDays(30)}>30</button>
+              <button onClick={() => setCustom(null, "2026-11-07")}>-7</button>
+              <button onClick={() => release?.()}>+</button>
+            </>
+          );
+        };
+        const text = () => container.querySelector("p")?.textContent;
+        await mount(<Probe />);
+        assert.equal(text(), "idle");
+        hang = true;
+        await click("30");
+        assert.equal(text(), "loading");
+        await click("-7");
+        await click("+");
+        assert.equal(text(), "idle");
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
 });
 
 void describe("providerUsage", () => {
@@ -1114,10 +1163,7 @@ void describe("LocalCliUsageView review fixes", () => {
       );
       const id = pi?.getAttribute("aria-controls");
       assert.ok(id, "the Pi segment controls no region");
-      const box = container.querySelector(`[id="${id}"]`);
-      assert.ok(box?.querySelector('[data-usage-tokens="pi"]'));
-      // The box stays in the DOM when empty, so it must not add a gap under the switcher.
-      assert.ok(box?.classList.contains("empty:-mt-4"), "an empty box keeps the column gap");
+      assert.ok(container.querySelector(`[id="${id}"]`)?.querySelector('[data-usage-tokens="pi"]'));
     });
   });
 

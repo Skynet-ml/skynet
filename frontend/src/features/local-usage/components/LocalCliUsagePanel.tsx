@@ -577,6 +577,8 @@ function TokenParts({
   const malformed = (report?.sources ?? [])
     .filter((item) => item.provider === provider)
     .reduce((sum, item) => sum + item.malformed_records, 0);
+  // An empty box would still add the column gap.
+  if (!report && !tokens.loading && !tokens.failed) return null;
   return (
     <div className="flex flex-col gap-4" data-usage-tokens={provider}>
       {/* The range filter waits for the first report, so it does not show over an empty part. */}
@@ -745,9 +747,8 @@ export function LocalCliUsageView({
           )}
         </div>
       )}
-      {/* The switcher controls this box, so it renders for a log-only CLI too.
-          When it is empty, the negative margin cancels the column gap above it. */}
-      <div id={PANEL_ID} className="flex flex-col gap-4 empty:-mt-4">
+      {/* The switcher controls this box, so it renders for a log-only CLI too. */}
+      <div id={PANEL_ID} className="flex flex-col gap-4">
         {cli && (
           <ComposerLoader active={!report && loading} radius={8}>
             <motion.div
