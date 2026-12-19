@@ -1518,7 +1518,11 @@ class ClaudeCodeSession:
                 {
                     "type": "control_request",
                     "request_id": self._new_request_id(),
-                    "request": {"subtype": "initialize"},
+                    "request": {
+                        "subtype": "initialize",
+                        # CLI 2.1.353 drops a claim's appendSystemPrompt; only initialize applies it.
+                        **({"appendSystemPrompt": config.system_prompt} if claimed and config.system_prompt else {}),
+                    },
                 }
             )
         if claimed:
@@ -1718,13 +1722,9 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir = spare.proc, spare.home
         self._stderr_task = asyncio.create_task(self._drain_stderr())
-        # The spare started with no system prompt. The claim applies the per-session prompt
-        # options; an initialize after it does not set the system prompt again.
-        request = {
-            "subtype": "claim_session",
-            "cwd": str(config.cwd),
-            **({"appendSystemPrompt": config.system_prompt} if config.system_prompt else {}),
-        }
+        # The spare started with no system prompt. CLI 2.1.353 drops a claim's appendSystemPrompt,
+        # so only the initialize after the claim sends it.
+        request = {"subtype": "claim_session", "cwd": str(config.cwd)}
         if await self._await_answer(request, _SPARE_CLAIM_SECONDS):
             return True
         _spare_misses.append(time.monotonic())
