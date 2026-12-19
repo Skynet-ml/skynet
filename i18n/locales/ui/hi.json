@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Notion के साथ जारी रखें",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP सर्वर",
-  "connectors.mcp.subtitle": "MCP सर्वर कनेक्ट करें ताकि एजेंट और रन उनके टूल इस्तेमाल कर सकें।",
   "connectors.tabs.local": "लोकल सर्वर",
   "connectors.tabs.remote": "रिमोट सर्वर",
   "connectors.mcp.error": "आपके MCP सर्वर लोड नहीं हो सके।",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "विफल",
   "connectors.mcp.status.disabled": "बंद",
   "connectors.mcp.status.pending": "कनेक्ट नहीं",
-  "connectors.mcp.not_finished": "कनेक्शन पूरा नहीं हुआ। फिर से कोशिश करने के लिए कनेक्ट करें पर क्लिक करें।",
   "connectors.mcp.popup_blocked": "ब्राउज़र ने साइन-इन टैब को ब्लॉक कर दिया। इस साइट के लिए पॉप-अप की अनुमति दें और फिर से कोशिश करें।",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "उत्तर भेजें",
   "agent.input.submit_all": "उत्तर भेजें",
   "agent.input.show": "प्रश्न और उसके विकल्प दिखाएँ",
-  "agent.input.hide": "प्रश्न और उसके विकल्प छिपाएँ"
+  "agent.input.hide": "प्रश्न और उसके विकल्प छिपाएँ",
+  "connectors.mcp.status.sync": "सिंक करने के लिए फिर से कनेक्ट करें",
+  "connectors.mcp.link_prompt": "रिमोट सर्वर जोड़ने के लिए साइन इन करें। ये इस Mac और वेब पर एक जैसे रहते हैं।"
 }

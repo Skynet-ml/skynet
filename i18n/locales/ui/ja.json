@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Notion で続ける",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP サーバー",
-  "connectors.mcp.subtitle": "MCP サーバーを接続すると、エージェントと実行がそのツールを使えます。",
   "connectors.tabs.local": "ローカルサーバー",
   "connectors.tabs.remote": "リモートサーバー",
   "connectors.mcp.error": "MCP サーバーを読み込めませんでした。",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "失敗",
   "connectors.mcp.status.disabled": "オフ",
   "connectors.mcp.status.pending": "未接続",
-  "connectors.mcp.not_finished": "接続が完了していません。もう一度試すには「接続」をクリックしてください。",
   "connectors.mcp.popup_blocked": "ブラウザーがサインインのタブをブロックしました。このサイトのポップアップを許可して、もう一度お試しください。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "回答を送信",
   "agent.input.submit_all": "回答を送信",
   "agent.input.show": "質問と選択肢を表示",
-  "agent.input.hide": "質問と選択肢を隠す"
+  "agent.input.hide": "質問と選択肢を隠す",
+  "connectors.mcp.status.sync": "同期するには再接続",
+  "connectors.mcp.link_prompt": "リモートサーバーを追加するにはサインインしてください。この Mac と Web で同じサーバーが使われます。"
 }

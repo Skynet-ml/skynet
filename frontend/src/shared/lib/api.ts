@@ -3630,6 +3630,17 @@ export interface McpConnection {
   /** An i18n error key, or null. */
   last_error: string | null;
   tool_approvals: Record<string, McpToolApproval>;
+  /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
+  legacy?: boolean;
+}
+
+/**
+ * The backend that owns a connection. On the Mac a remote server lives on the
+ * linked hosted account; dataset links and old remote rows stay on the Mac.
+ * The web app always resolves to its own API.
+ */
+export function mcpConnectionSource(connection: McpConnection): ApiSource {
+  return connection.server_url && !connection.legacy ? "hosted" : "local";
 }
 
 /** One preset of the connectors directory. */
@@ -3654,63 +3665,75 @@ export interface McpConnectionStart {
 }
 
 /** List the caller's MCP server connections. */
-export function listMcpConnections() {
-  return request<{ connections: McpConnection[] }>("/mcp/connections");
+export function listMcpConnections(source?: ApiSource) {
+  return request<{ connections: McpConnection[] }>("/mcp/connections", undefined, source);
 }
 
 /** List the MCP server presets, each marked connected or not. */
-export function getMcpDirectory() {
-  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory");
+export function getMcpDirectory(source?: ApiSource) {
+  return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory", undefined, source);
 }
 
 /** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
 export function addMcpConnection(
-  body: { preset: string; client: McpClientApp } | { name: string; url: string; client: McpClientApp },
+  body:
+    | { preset: string; client: McpClientApp }
+    | { name: string; url: string; client: McpClientApp },
+  source?: ApiSource,
 ) {
-  return request<McpConnectionStart>("/mcp/connections", {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<McpConnectionStart>(
+    "/mcp/connections",
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /** Start a new sign-in for one connection. */
-export function reconnectMcpConnection(id: string, client: McpClientApp) {
-  return request<McpConnectionStart>(`/mcp/connections/${encodeURIComponent(id)}/reconnect`, {
-    method: "POST",
-    body: JSON.stringify({ client }),
-  });
+export function reconnectMcpConnection(id: string, client: McpClientApp, source?: ApiSource) {
+  return request<McpConnectionStart>(
+    `/mcp/connections/${encodeURIComponent(id)}/reconnect`,
+    { method: "POST", body: JSON.stringify({ client }) },
+    source,
+  );
 }
 
 /**
  * Finish a sign-in with the one-time handle from the callback. The handle goes
  * only in the body, never in the URL, so no server log keeps it.
  */
-export function finishMcpConnection(id: string, handle: string) {
-  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}/finish`, {
-    method: "POST",
-    body: JSON.stringify({ handle }),
-  });
+export function finishMcpConnection(id: string, handle: string, source?: ApiSource) {
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}/finish`,
+    { method: "POST", body: JSON.stringify({ handle }) },
+    source,
+  );
 }
 
 /** Turn a connection on or off, or set the approval mode of some tools. */
 export function updateMcpConnection(
   id: string,
   patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+  source?: ApiSource,
 ) {
-  return request<McpConnection>(`/mcp/connections/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    body: JSON.stringify(patch),
-  });
+  return request<McpConnection>(
+    `/mcp/connections/${encodeURIComponent(id)}`,
+    { method: "PATCH", body: JSON.stringify(patch) },
+    source,
+  );
 }
 
 /** Ask the server for its tools, each with its approval mode. */
-export function listMcpTools(id: string) {
-  return request<{ tools: McpTool[] }>(`/mcp/connections/${encodeURIComponent(id)}/tools`);
+export function listMcpTools(id: string, source?: ApiSource) {
+  return request<{ tools: McpTool[] }>(
+    `/mcp/connections/${encodeURIComponent(id)}/tools`,
+    undefined,
+    source,
+  );
 }
 
 /** Revoke the tokens when the server allows it, and delete the connection. */
-export function deleteMcpConnection(id: string) {
-  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" });
+export function deleteMcpConnection(id: string, source?: ApiSource) {
+  return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
 
 /** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */

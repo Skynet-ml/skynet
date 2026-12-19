@@ -284,6 +284,7 @@ class I18nKey(StrEnum):
     MCP_CONNECTION_INVALID_URL = 'mcp_connection.invalid_url'
     MCP_CONNECTION_ISSUER_MISMATCH = 'mcp_connection.issuer_mismatch'
     MCP_CONNECTION_ISSUER_MISSING = 'mcp_connection.issuer_missing'
+    MCP_CONNECTION_MAC_USES_HOSTED = 'mcp_connection.mac_uses_hosted'
     MCP_CONNECTION_NAME_RESERVED = 'mcp_connection.name_reserved'
     MCP_CONNECTION_NEEDS_AUTH = 'mcp_connection.needs_auth'
     MCP_CONNECTION_NOT_CONNECTED = 'mcp_connection.not_connected'

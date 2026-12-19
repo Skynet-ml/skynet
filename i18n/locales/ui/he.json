@@ -2992,7 +2992,6 @@
   "connectors.category.databases": "מסדי נתונים ומחסני נתונים",
   "connectors.category.traces": "טרייסים והערכות של LLM",
   "connectors.mcp.heading": "שרתי MCP",
-  "connectors.mcp.subtitle": "חברו שרתי MCP כדי שסוכנים והרצות יוכלו להשתמש בכלים שלהם.",
   "connectors.tabs.local": "שרתים מקומיים",
   "connectors.tabs.remote": "שרתים מרוחקים",
   "connectors.mcp.error": "לא הצלחנו לטעון את שרתי ה-MCP שלכם.",
@@ -3022,7 +3021,6 @@
   "connectors.mcp.status.failed": "נכשל",
   "connectors.mcp.status.disabled": "כבוי",
   "connectors.mcp.status.pending": "לא מחובר",
-  "connectors.mcp.not_finished": "החיבור לא הושלם. לחצו על חיבור כדי לנסות שוב.",
   "connectors.mcp.popup_blocked": "הדפדפן חסם את לשונית ההתחברות. אפשרו חלונות קופצים לאתר זה ונסו שוב.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "שליחת התשובה",
   "agent.input.submit_all": "שליחת התשובות",
   "agent.input.show": "הצגת השאלה והאפשרויות שלה",
-  "agent.input.hide": "הסתרת השאלה והאפשרויות שלה"
+  "agent.input.hide": "הסתרת השאלה והאפשרויות שלה",
+  "connectors.mcp.status.sync": "חברו שוב לסנכרון",
+  "connectors.mcp.link_prompt": "התחברו כדי להוסיף שרתים מרוחקים. אותם שרתים מופיעים ב-Mac הזה ובאתר."
 }

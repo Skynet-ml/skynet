@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "用 Notion 繼續",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP 伺服器",
-  "connectors.mcp.subtitle": "連接 MCP 伺服器，等代理同執行可以用佢哋嘅工具。",
   "connectors.tabs.local": "本機伺服器",
   "connectors.tabs.remote": "遠端伺服器",
   "connectors.mcp.error": "載入唔到你嘅 MCP 伺服器。",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "失敗",
   "connectors.mcp.status.disabled": "已關閉",
   "connectors.mcp.status.pending": "未連接",
-  "connectors.mcp.not_finished": "連接未完成。撳「連接」再試一次。",
   "connectors.mcp.popup_blocked": "瀏覽器封鎖咗登入分頁。請允許呢個網站嘅彈出視窗，再試一次。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "例如：https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "提交答案",
   "agent.input.submit_all": "提交答案",
   "agent.input.show": "顯示問題同選項",
-  "agent.input.hide": "隱藏問題同選項"
+  "agent.input.hide": "隱藏問題同選項",
+  "connectors.mcp.status.sync": "重新連接嚟同步",
+  "connectors.mcp.link_prompt": "登入之後先可以加遠端伺服器。呢部 Mac 同網頁版會用同一批伺服器。"
 }

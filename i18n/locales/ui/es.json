@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Continuar con Notion",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "Servidores MCP",
-  "connectors.mcp.subtitle": "Conecta servidores MCP para que los agentes y las ejecuciones usen sus herramientas.",
   "connectors.tabs.local": "Servidores locales",
   "connectors.tabs.remote": "Servidores remotos",
   "connectors.mcp.error": "No se pudieron cargar tus servidores MCP.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "Error",
   "connectors.mcp.status.disabled": "Desactivado",
   "connectors.mcp.status.pending": "No conectado",
-  "connectors.mcp.not_finished": "La conexión no terminó. Haz clic en Conectar para intentarlo de nuevo.",
   "connectors.mcp.popup_blocked": "El navegador bloqueó la pestaña de inicio de sesión. Permite las ventanas emergentes de este sitio e inténtalo de nuevo.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "Enviar respuesta",
   "agent.input.submit_all": "Enviar respuestas",
   "agent.input.show": "Mostrar la pregunta y sus opciones",
-  "agent.input.hide": "Ocultar la pregunta y sus opciones"
+  "agent.input.hide": "Ocultar la pregunta y sus opciones",
+  "connectors.mcp.status.sync": "Vuelve a conectar para sincronizar",
+  "connectors.mcp.link_prompt": "Inicia sesión para añadir servidores remotos. Son los mismos en este Mac y en la web."
 }

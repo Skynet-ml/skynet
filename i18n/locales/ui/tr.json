@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Notion ile devam et",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP sunucuları",
-  "connectors.mcp.subtitle": "Aracıların ve çalıştırmaların araçlarını kullanabilmesi için MCP sunucularını bağlayın.",
   "connectors.tabs.local": "Yerel sunucular",
   "connectors.tabs.remote": "Uzak sunucular",
   "connectors.mcp.error": "MCP sunucularınız yüklenemedi.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "Başarısız",
   "connectors.mcp.status.disabled": "Kapalı",
   "connectors.mcp.status.pending": "Bağlı değil",
-  "connectors.mcp.not_finished": "Bağlantı tamamlanmadı. Tekrar denemek için Bağla'ya tıklayın.",
   "connectors.mcp.popup_blocked": "Tarayıcı oturum açma sekmesini engelledi. Bu site için açılır pencerelere izin verip tekrar deneyin.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "Yanıtı gönder",
   "agent.input.submit_all": "Yanıtları gönder",
   "agent.input.show": "Soruyu ve seçeneklerini göster",
-  "agent.input.hide": "Soruyu ve seçeneklerini gizle"
+  "agent.input.hide": "Soruyu ve seçeneklerini gizle",
+  "connectors.mcp.status.sync": "Eşitlemek için yeniden bağlayın",
+  "connectors.mcp.link_prompt": "Uzak sunucu eklemek için giriş yapın. Bu Mac'te ve web'de aynı sunucular görünür."
 }

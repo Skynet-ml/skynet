@@ -2,12 +2,15 @@
 
 import * as React from "react";
 import {
+  deleteMcpConnection,
   getConnectors,
   listMcpConnections,
   type ConnectorProvider,
   type ConnectorStatus,
   type McpConnection,
 } from "@/shared/lib/api";
+import { onLinkChange, wasLinked } from "@/shared/hooks/use-linked-account";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 
 /** Fired when a connector changes (Connectors tab or wizard host link), so every open list reads it again. */
 export const CONNECTORS_CHANGED_EVENT = "skynet:connectors-changed";
@@ -91,8 +94,59 @@ export interface UseMcpConnectionsResult {
 }
 
 /**
- * Fetch the caller's MCP server connections (`GET /mcp/connections`). The
- * list loads again on {@link CONNECTORS_CHANGED_EVENT}. A reload keeps the old
+ * Merge the Mac's own connections with the linked hosted account's.
+ *
+ * Remote servers live only on the hosted account, so the Mac and the web show
+ * the same ones and no remote token is kept on the Mac. The Mac's own list
+ * gives its dataset links, and its old remote rows marked `legacy`: the user
+ * connects each one again on the hosted account. A hosted row with the same
+ * name hides the old row, and a connected one makes it `stale`, to delete.
+ *
+ * Args:
+ *     own: The Mac's own connections.
+ *     hosted: The hosted account's connections, or null when the Mac is not linked.
+ *
+ * Returns:
+ *     The rows to show, and the old rows that a hosted connection replaced.
+ */
+export function mergeMacConnections(
+  own: McpConnection[],
+  hosted: McpConnection[] | null,
+): { rows: McpConnection[]; stale: McpConnection[] } {
+  const remote = (hosted ?? []).filter((c) => c.server_url);
+  const hostedByName = new Map(remote.map((c) => [c.name, c]));
+  const rows: McpConnection[] = [];
+  const stale: McpConnection[] = [];
+  for (const c of own) {
+    if (!c.server_url) {
+      rows.push(c);
+      continue;
+    }
+    const replacement = hostedByName.get(c.name);
+    if (!replacement) rows.push({ ...c, legacy: true });
+    else if (replacement.status === "connected") stale.push(c);
+  }
+  return { rows: [...rows, ...remote], stale };
+}
+
+/** Load the connections; on the Mac, merge its own list with the hosted one and drop replaced old rows. */
+async function loadMcpConnections(): Promise<McpConnection[]> {
+  if (!isLocalMode()) return (await listMcpConnections()).connections;
+  const linked = wasLinked();
+  const [own, hosted] = await Promise.all([
+    listMcpConnections("local"),
+    linked ? listMcpConnections("hosted") : Promise.resolve(null),
+  ]);
+  const { rows, stale } = mergeMacConnections(own.connections, hosted?.connections ?? null);
+  // The hosted row serves the name now; a failed delete only leaves the hidden old row for the next load.
+  for (const c of stale) void deleteMcpConnection(c.id, "local").catch(() => {});
+  return rows;
+}
+
+/**
+ * Fetch the caller's MCP server connections (`GET /mcp/connections`); the Mac
+ * app also reads its linked hosted account (see {@link mergeMacConnections}). The
+ * list loads again on {@link CONNECTORS_CHANGED_EVENT} and on a link change. A reload keeps the old
  * list while it runs and after it fails, so the rows do not flash.
  *
  * Args:
@@ -112,9 +166,9 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
     let cancelled = false;
     setLoading(true);
     setError(false);
-    listMcpConnections()
-      .then((res) => {
-        if (!cancelled) setConnections(res.connections);
+    loadMcpConnections()
+      .then((rows) => {
+        if (!cancelled) setConnections(rows);
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -130,7 +184,11 @@ export function useMcpConnections(enabled = true): UseMcpConnectionsResult {
   React.useEffect(() => {
     if (!enabled) return;
     window.addEventListener(CONNECTORS_CHANGED_EVENT, refetch);
-    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, refetch);
+    const stopLink = isLocalMode() ? onLinkChange(refetch) : () => {};
+    return () => {
+      window.removeEventListener(CONNECTORS_CHANGED_EVENT, refetch);
+      stopLink();
+    };
   }, [enabled, refetch]);
 
   const replace = React.useCallback((id: string, next: McpConnection | null) => {

@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "سجّل الدخول إلى خادم MCP {name} مرة أخرى لترى أدواته.",
     "mcp_connection.issuer_missing": "لم يذكر خادم OAuth جهة الإصدار في رد تسجيل الدخول.",
     "mcp_connection.tools_unavailable": "لم يرسل خادم MCP {name} قائمة أدواته. حاول مرة أخرى.",
+    "mcp_connection.mac_uses_hosted": "يضيف تطبيق Mac خوادم MCP البعيدة إلى حساب {term.appName} المرتبط. سجّل الدخول للمزامنة، ثم اربط الخادم مجددًا.",
     "artifacts.not_found": "هذا العنصر غير موجود أو لا يخصّك.",
     "artifacts.content_too_large": "محتوى العنصر يتجاوز حد 1 ميغابايت.",
     "artifacts.text_unstorable": "يحتوي النص على حرف لا يمكن حفظه.",

@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "ادامه با Notion",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "سرورهای MCP",
-  "connectors.mcp.subtitle": "سرورهای MCP را وصل کنید تا عامل‌ها و اجراها بتوانند از ابزارهایشان استفاده کنند.",
   "connectors.tabs.local": "سرورهای محلی",
   "connectors.tabs.remote": "سرورهای راه‌دور",
   "connectors.mcp.error": "بارگیری سرورهای MCP شما ممکن نشد.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "ناموفق",
   "connectors.mcp.status.disabled": "خاموش",
   "connectors.mcp.status.pending": "وصل نیست",
-  "connectors.mcp.not_finished": "اتصال کامل نشد. برای تلاش دوباره روی اتصال کلیک کنید.",
   "connectors.mcp.popup_blocked": "مرورگر زبانه ورود را مسدود کرد. پنجره‌های بازشو را برای این سایت مجاز کنید و دوباره تلاش کنید.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "ارسال پاسخ",
   "agent.input.submit_all": "ارسال پاسخ‌ها",
   "agent.input.show": "نمایش پرسش و گزینه‌های آن",
-  "agent.input.hide": "پنهان کردن پرسش و گزینه‌های آن"
+  "agent.input.hide": "پنهان کردن پرسش و گزینه‌های آن",
+  "connectors.mcp.status.sync": "برای همگام‌سازی دوباره وصل کن",
+  "connectors.mcp.link_prompt": "برای افزودن سرورهای راه‌دور وارد شو. همین سرورها روی این Mac و در وب هستند."
 }

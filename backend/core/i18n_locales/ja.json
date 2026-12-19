@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "ツールを表示するには、MCP サーバー {name} にもう一度サインインしてください。",
     "mcp_connection.issuer_missing": "OAuth サーバーがサインインの応答で発行者を示しませんでした。",
     "mcp_connection.tools_unavailable": "MCP サーバー {name} がツールの一覧を送信しませんでした。もう一度お試しください。",
+    "mcp_connection.mac_uses_hosted": "Mac アプリはリモート MCP サーバーをリンク済みの {term.appName} アカウントに追加します。サインインして同期してから、サーバーを再接続してください。",
     "artifacts.not_found": "このアーティファクトは存在しないか、あなたのものではありません。",
     "artifacts.content_too_large": "アーティファクトの内容が 1 MB の上限を超えています。",
     "artifacts.text_unstorable": "テキストに保存できない文字が含まれています。",

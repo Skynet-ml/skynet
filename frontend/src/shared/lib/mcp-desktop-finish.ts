@@ -77,7 +77,8 @@ function publish(message: McpDesktopMessage): void {
  * Args:
  *   bridge: The Mac preload bridge.
  *   onFailure: Called after a failed sign-in, so the user can see the error.
- *   finish: The finish request. Tests replace it.
+ *   finish: The finish request. Tests replace it. A remote sign-in on the
+ *     Mac runs on the linked hosted account, so the finish goes there too.
  *
  * Returns:
  *   A function that stops the subscription.
@@ -85,7 +86,8 @@ function publish(message: McpDesktopMessage): void {
 export function startMcpDesktopFinish(
   bridge: DesktopConnectorsBridge,
   onFailure: () => void,
-  finish: typeof finishMcpConnection = finishMcpConnection,
+  finish: (id: string, handle: string) => Promise<McpConnection> = (id, handle) =>
+    finishMcpConnection(id, handle, "hosted"),
 ): () => void {
   const unsubscribe = bridge.onConnectorsChanged?.((change) => {
     void (async () => {

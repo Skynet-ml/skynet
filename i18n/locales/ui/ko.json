@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Notion으로 계속하기",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP 서버",
-  "connectors.mcp.subtitle": "MCP 서버를 연결하면 에이전트와 실행이 해당 도구를 사용할 수 있습니다.",
   "connectors.tabs.local": "로컬 서버",
   "connectors.tabs.remote": "원격 서버",
   "connectors.mcp.error": "MCP 서버를 불러오지 못했습니다.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "실패",
   "connectors.mcp.status.disabled": "꺼짐",
   "connectors.mcp.status.pending": "연결 안 됨",
-  "connectors.mcp.not_finished": "연결이 완료되지 않았습니다. 다시 시도하려면 연결을 클릭하세요.",
   "connectors.mcp.popup_blocked": "브라우저가 로그인 탭을 차단했습니다. 이 사이트의 팝업을 허용한 후 다시 시도하세요.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "답변 보내기",
   "agent.input.submit_all": "답변 보내기",
   "agent.input.show": "질문과 선택지 표시",
-  "agent.input.hide": "질문과 선택지 숨기기"
+  "agent.input.hide": "질문과 선택지 숨기기",
+  "connectors.mcp.status.sync": "동기화하려면 다시 연결",
+  "connectors.mcp.link_prompt": "원격 서버를 추가하려면 로그인하세요. 이 Mac과 웹에서 같은 서버를 사용합니다."
 }

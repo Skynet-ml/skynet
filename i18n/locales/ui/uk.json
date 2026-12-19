@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Продовжити з Notion",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP-сервери",
-  "connectors.mcp.subtitle": "Підключіть MCP-сервери, щоб агенти та запуски могли використовувати їхні інструменти.",
   "connectors.tabs.local": "Локальні сервери",
   "connectors.tabs.remote": "Віддалені сервери",
   "connectors.mcp.error": "Не вдалося завантажити ваші MCP-сервери.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "Помилка",
   "connectors.mcp.status.disabled": "Вимкнено",
   "connectors.mcp.status.pending": "Не підключено",
-  "connectors.mcp.not_finished": "Підключення не завершено. Натисніть «Підключити», щоб спробувати ще раз.",
   "connectors.mcp.popup_blocked": "Браузер заблокував вкладку входу. Дозвольте спливні вікна для цього сайту й спробуйте ще раз.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "Надіслати відповідь",
   "agent.input.submit_all": "Надіслати відповіді",
   "agent.input.show": "Показати питання та варіанти",
-  "agent.input.hide": "Сховати питання та варіанти"
+  "agent.input.hide": "Сховати питання та варіанти",
+  "connectors.mcp.status.sync": "Підключіть знову для синхронізації",
+  "connectors.mcp.link_prompt": "Увійдіть, щоб додати віддалені сервери. Вони однакові на цьому Mac і у веб-версії."
 }

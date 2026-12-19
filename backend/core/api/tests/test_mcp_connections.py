@@ -594,6 +594,27 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
     assert bad.status_code == 422
 
 
+def test_the_mac_adds_and_reconnects_no_remote_server_itself(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Refuse a remote add or reconnect on the Mac before any request to the server, and keep the old row."""
+    connection_id = _connect(api, oauth_server)
+    methods_before = list(oauth_server.mcp_methods)
+    monkeypatch.setattr(settings, "local_mode", True)
+
+    added = api.post("/mcp/connections", json={"name": "other", "url": f"{oauth_server.base}/mcp", "client": "mac"})
+    preset = api.post("/mcp/connections", json={"preset": "nowhere", "client": "mac"})
+    again = api.post(f"/mcp/connections/{connection_id}/reconnect", json={"client": "mac"})
+
+    for answer in (added, preset, again):
+        assert (answer.status_code, answer.json()["code"]) == (409, "mcp_connection.mac_uses_hosted")
+    assert oauth_server.mcp_methods == methods_before
+    assert [item["id"] for item in api.get("/mcp/connections").json()["connections"]] == [connection_id]
+    assert api.delete(f"/mcp/connections/{connection_id}").status_code == 204
+
+
 def test_staging_mac_app_gets_its_own_callback(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
     """Send the staging Mac app's sign-in back through skynet-staging:// only (SKY-1303)."""
     added = _add(api, oauth_server, client="mac-staging")

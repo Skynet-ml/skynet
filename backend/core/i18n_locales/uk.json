@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "Увійдіть у MCP-сервер {name} ще раз, щоб побачити його інструменти.",
     "mcp_connection.issuer_missing": "OAuth-сервер не вказав свого видавця у відповіді на вхід.",
     "mcp_connection.tools_unavailable": "MCP-сервер {name} не надіслав список інструментів. Спробуйте ще раз.",
+    "mcp_connection.mac_uses_hosted": "Застосунок для Mac додає віддалені MCP-сервери до прив'язаного акаунта {term.appName}. Увійдіть для синхронізації, потім підключіть сервер знову.",
     "artifacts.not_found": "Цей артефакт не існує або не належить вам.",
     "artifacts.content_too_large": "Вміст артефакту перевищує ліміт 1 МБ.",
     "artifacts.text_unstorable": "Текст містить символ, який не можна зберегти.",

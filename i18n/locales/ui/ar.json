@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "المتابعة باستخدام Notion",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "خوادم MCP",
-  "connectors.mcp.subtitle": "اربط خوادم MCP حتى تتمكن الوكلاء والتشغيلات من استخدام أدواتها.",
   "connectors.tabs.local": "خوادم محلية",
   "connectors.tabs.remote": "خوادم بعيدة",
   "connectors.mcp.error": "تعذّر تحميل خوادم MCP الخاصة بك.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "فشل",
   "connectors.mcp.status.disabled": "متوقف",
   "connectors.mcp.status.pending": "غير متصل",
-  "connectors.mcp.not_finished": "لم يكتمل الاتصال. انقر على ربط للمحاولة مرة أخرى.",
   "connectors.mcp.popup_blocked": "حظر المتصفح علامة تبويب تسجيل الدخول. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مرة أخرى.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "إرسال الإجابة",
   "agent.input.submit_all": "إرسال الإجابات",
   "agent.input.show": "إظهار السؤال وخياراته",
-  "agent.input.hide": "إخفاء السؤال وخياراته"
+  "agent.input.hide": "إخفاء السؤال وخياراته",
+  "connectors.mcp.status.sync": "اربط مجددًا للمزامنة",
+  "connectors.mcp.link_prompt": "سجّل الدخول لإضافة خوادم بعيدة. تظهر الخوادم نفسها على جهاز Mac هذا وعلى الويب."
 }

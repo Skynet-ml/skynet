@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "Mit Notion fortfahren",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP-Server",
-  "connectors.mcp.subtitle": "Verbinde MCP-Server, damit Agenten und Läufe ihre Tools nutzen können.",
   "connectors.tabs.local": "Lokale Server",
   "connectors.tabs.remote": "Remote-Server",
   "connectors.mcp.error": "Deine MCP-Server konnten nicht geladen werden.",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "Fehlgeschlagen",
   "connectors.mcp.status.disabled": "Aus",
   "connectors.mcp.status.pending": "Nicht verbunden",
-  "connectors.mcp.not_finished": "Verbindung nicht abgeschlossen. Klicke auf Verbinden, um es erneut zu versuchen.",
   "connectors.mcp.popup_blocked": "Der Browser hat den Anmelde-Tab blockiert. Erlaube Pop-ups für diese Website und versuche es erneut.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "Antwort senden",
   "agent.input.submit_all": "Antworten senden",
   "agent.input.show": "Frage und Optionen anzeigen",
-  "agent.input.hide": "Frage und Optionen ausblenden"
+  "agent.input.hide": "Frage und Optionen ausblenden",
+  "connectors.mcp.status.sync": "Zum Synchronisieren neu verbinden",
+  "connectors.mcp.link_prompt": "Melde dich an, um Remote-Server hinzuzufügen. Sie sind auf diesem Mac und im Web gleich."
 }

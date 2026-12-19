@@ -518,7 +518,6 @@
   "connectors.notion.oauth_button": "使用 Notion 继续",
   "connectors.notion.name": "Notion",
   "connectors.mcp.heading": "MCP 服务器",
-  "connectors.mcp.subtitle": "连接 MCP 服务器，让代理和运行可以使用其工具。",
   "connectors.tabs.local": "本地服务器",
   "connectors.tabs.remote": "远程服务器",
   "connectors.mcp.error": "无法加载你的 MCP 服务器。",
@@ -548,7 +547,6 @@
   "connectors.mcp.status.failed": "失败",
   "connectors.mcp.status.disabled": "已关闭",
   "connectors.mcp.status.pending": "未连接",
-  "connectors.mcp.not_finished": "连接未完成。点击“连接”重试。",
   "connectors.mcp.popup_blocked": "浏览器拦截了登录标签页。请允许此网站的弹出窗口，然后重试。",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "提交答案",
   "agent.input.submit_all": "提交答案",
   "agent.input.show": "显示问题及其选项",
-  "agent.input.hide": "隐藏问题及其选项"
+  "agent.input.hide": "隐藏问题及其选项",
+  "connectors.mcp.status.sync": "重新连接以同步",
+  "connectors.mcp.link_prompt": "登录后才能添加远程服务器。此 Mac 和网页版使用相同的服务器。"
 }

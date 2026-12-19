@@ -2992,7 +2992,6 @@
   "connectors.category.databases": "Databases & warehouses",
   "connectors.category.traces": "LLM traces & evals",
   "connectors.mcp.heading": "MCP servers",
-  "connectors.mcp.subtitle": "Connect MCP servers so agents and runs can use their tools.",
   "connectors.tabs.local": "Local servers",
   "connectors.tabs.remote": "Remote servers",
   "connectors.mcp.error": "Couldn't load your MCP servers.",
@@ -3022,7 +3021,6 @@
   "connectors.mcp.status.failed": "Failed",
   "connectors.mcp.status.disabled": "Off",
   "connectors.mcp.status.pending": "Not connected",
-  "connectors.mcp.not_finished": "Connection not finished. Click Connect to try again.",
   "connectors.mcp.popup_blocked": "The browser blocked the sign-in tab. Allow pop-ups for this site and try again.",
   "connectors.mcp.field.name_placeholder": "my-server",
   "connectors.mcp.field.url_placeholder": "https://mcp.example.com/mcp",
@@ -4884,5 +4882,7 @@
   "agent.input.submit_one": "Submit answer",
   "agent.input.submit_all": "Submit answers",
   "agent.input.show": "Show the question and its options",
-  "agent.input.hide": "Hide the question and its options"
+  "agent.input.hide": "Hide the question and its options",
+  "connectors.mcp.status.sync": "Connect again to sync",
+  "connectors.mcp.link_prompt": "Sign in to add remote servers. They are the same on this Mac and on the web."
 }
