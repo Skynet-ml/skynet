@@ -2241,7 +2241,6 @@ _NOT_TOOLS = frozenset(
         "auto",
         "autoresearch",
         "best_of_n",
-        "bitbucket",
         "brief",
         "budget",
         "cases",

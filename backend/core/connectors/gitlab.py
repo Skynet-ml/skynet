@@ -44,20 +44,18 @@ SCP_URL = re.compile(r"^[\w.-]+@([^:/\s]+):(.+)$")
 LEGACY_PAGES = frozenset({"tree", "blob", "commits", "merge_requests"})
 
 
-def repo_path(value: str, web_url: str, provider: str, segments: int | None = None) -> str:
+def repo_path(value: str, web_url: str, provider: str) -> str:
     """Turn a pasted web or clone URL into the host's repository path.
 
     The host name is compared without case and without its port. A trailing
     ``.git`` and outer slashes are dropped, and so is any page, query or
     fragment after the repository in a URL (``/-/tree/...`` or the older
-    ``/tree/...`` on GitLab, ``/src/...`` on Bitbucket). Percent-encoded URL
-    paths are decoded.
+    ``/tree/...`` on GitLab). Percent-encoded URL paths are decoded.
 
     Args:
         value: What the user or an agent gave: a path or a URL.
         web_url: The host's web address, for example ``https://gitlab.com``.
         provider: Connector name for the refusal.
-        segments: Keep at most this many URL path segments; ``None`` keeps all.
 
     Returns:
         The repository path, for example ``group/sub/project``.
@@ -87,7 +85,7 @@ def repo_path(value: str, web_url: str, provider: str, segments: int | None = No
                 "connectors.other_repo_host", status=400, provider=label(provider), host=host_name, expected=expected
             )
         text = path.split("/-/")[0]
-        text = "/".join(text.strip("/").split("/")[:segments]) if segments is not None else _drop_legacy_page(text)
+        text = _drop_legacy_page(text)
     return text.strip("/").removesuffix(".git")
 
 

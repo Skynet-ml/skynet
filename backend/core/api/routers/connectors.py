@@ -115,7 +115,7 @@ _HUB_ANONYMOUS_CODES = frozenset(
 # The record connectors read at most ``connector_import_max_rows`` rows
 # (``records.row_cap``); a file provider has only the byte cap.
 RECORD_PROVIDERS = frozenset({"langfuse", "notion"})
-OtherRepoHost = Literal["gitlab", "bitbucket"]
+OtherRepoHost = Literal["gitlab"]
 HubAnswer = TypeVar("HubAnswer")
 
 
@@ -1272,17 +1272,17 @@ def create_connectors_router(*, job_store) -> APIRouter:
         "/connectors/{provider}/repos",
         response_model=GithubCreatedRepository,
         status_code=201,
-        summary="Create a GitLab or Bitbucket repository seeded with the run's objective, scorer and cases",
+        summary="Create a GitLab repository seeded with the run's objective, scorer and cases",
     )
     def create_host_repository(
         provider: OtherRepoHost,
         body: GithubCreateRepositoryRequest,
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
     ) -> GithubCreatedRepository:
-        """Create a repository in the linked GitLab or Bitbucket account, seeded like the GitHub one.
+        """Create a repository in the linked GitLab account, seeded like the GitHub one.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             body: Name, visibility, optional description, the objective text,
                 and the optional scorer code and cases.
             user: Authenticated caller.
@@ -1485,7 +1485,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/repos",
         response_model=GithubRepositoriesResponse,
-        summary="List the caller's GitLab or Bitbucket repositories for the repository picker",
+        summary="List the caller's GitLab repositories for the repository picker",
         tags=["agent"],
     )
     def list_host_repositories(
@@ -1493,10 +1493,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
         user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
         search: str = Query(default="", max_length=200),
     ) -> GithubRepositoriesResponse:
-        """List repositories the linked GitLab or Bitbucket account can see, most recently updated first.
+        """List repositories the linked GitLab account can see, most recently updated first.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             search: Optional path filter; a full path also offers that public repository.
 
@@ -1510,7 +1510,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/branches",
         response_model=GithubBranchesResponse,
-        summary="List a GitLab or Bitbucket repository's branches",
+        summary="List a GitLab repository's branches",
     )
     def list_host_branches(
         provider: OtherRepoHost,
@@ -1520,7 +1520,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a repository's branch names with its default branch.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path; GitLab paths may include subgroups.
 
@@ -1533,7 +1533,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/commits",
         response_model=RepoCommitsResponse,
-        summary="List a GitLab or Bitbucket branch's newest commits",
+        summary="List a GitLab branch's newest commits",
     )
     def list_host_commits(
         provider: OtherRepoHost,
@@ -1544,7 +1544,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a branch's newest commits, for pinning the commit a run starts from.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path; GitLab paths may include subgroups.
             branch: Branch name; empty for the default branch.
@@ -1559,7 +1559,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/tree",
         response_model=GithubTreeResponse,
-        summary="List every file and folder of a GitLab or Bitbucket repository at a branch",
+        summary="List every file and folder of a GitLab repository at a branch",
     )
     def host_repository_tree(
         provider: OtherRepoHost,
@@ -1570,7 +1570,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """List a repository's whole tree, for choosing the paths an agent may edit.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path.
             branch: Branch name or commit id; empty for the default branch.
@@ -1584,7 +1584,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
     @router.get(
         "/connectors/{provider}/file",
         response_model=GithubFileResponse,
-        summary="Read one file of a GitLab or Bitbucket repository at a branch or commit",
+        summary="Read one file of a GitLab repository at a branch or commit",
     )
     def host_repository_file(
         provider: OtherRepoHost,
@@ -1596,7 +1596,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """Read one repository file for the read-only code view.
 
         Args:
-            provider: ``gitlab`` or ``bitbucket``.
+            provider: ``gitlab``.
             user: Authenticated caller.
             repo: The repository path.
             path: File path inside the repository.

@@ -1226,7 +1226,7 @@ def test_deleting_a_shared_preset_row_of_an_unlinked_connector_leaves_no_row(
     assert _rows(connections) == []
 
 
-@pytest.mark.parametrize("provider", ["github", "gitlab", "bitbucket"])
+@pytest.mark.parametrize("provider", ["github", "gitlab"])
 def test_deleting_a_repository_host_dataset_row_keeps_its_credential(
     api: TestClient,
     connections: Any,  # noqa: F811

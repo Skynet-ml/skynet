@@ -1813,7 +1813,7 @@ class WizardState(TypedDict, total=False):
     starting_version: str | dict[str, str]
     # The repository the run optimizes, as ``owner/name`` (GitLab adds subgroups).
     repository: str
-    # Host of ``repository``: ``github``, ``gitlab`` or ``bitbucket``, or
+    # Host of ``repository``: ``github`` or ``gitlab``, or
     # ``local`` for a local folder in the desktop app. The user picks it in
     # the repository picker; the agent only reads it.
     repo_provider: str
@@ -1891,7 +1891,7 @@ class WizardState(TypedDict, total=False):
 
 # The repository picker's own listing; it answers 409 when GitHub is not linked.
 GITHUB_REPOS_TOOL = "list_github_repositories_connectors_github_repos_get"
-# The picker's listing for GitLab and Bitbucket; ``provider`` names the host.
+# The picker's listing for GitLab; ``provider`` names the host.
 HOST_REPOS_TOOL = "list_host_repositories_connectors"
 # The picker's "create a repository" route. The wizard marks a repository it
 # made this way, so the run request sends ``created_by_skynet``.
@@ -3789,13 +3789,13 @@ Rules:
        described the task in prose, so the run always has a name.
     2. Task — set ``task_objective`` (what "better" means, in the
        user's words) and ``task_background`` (context). Every run
-       optimizes a repository on GitHub, GitLab or Bitbucket: set
+       optimizes a repository on GitHub or GitLab: set
        ``repository`` (``owner/name``); there is no starting version.
        Call
        ``list_github_repositories_connectors_github_repos_get`` to find
        the user's repository, or
        ``list_host_repositories_connectors`` with
-       the ``repo_provider`` for GitLab and Bitbucket. When the user has none, offer
+       the ``repo_provider`` for GitLab. When the user has none, offer
        ``create_github_repository_connectors_github_repos_post`` with a
        name they agree to; it sets the repository on the wizard. Get the
        repository and the objective from the user; never invent them.
@@ -4425,11 +4425,11 @@ _LOCAL_FOLDER = (
 _LOCAL_FOLDER_SCREENS = frozenset({"artifact", "metric", "check", "overview"})
 # The Mac reads repositories with its own git and links no host (SKY-1265).
 _LOCAL_REPO_HOSTS = (
-    "* This is the Mac app. It does not link GitHub, GitLab or Bitbucket and has no Connect button for them. "
+    "* This is the Mac app. It does not link GitHub or GitLab and has no Connect button for them. "
     "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
     "never ask for a token. The run reads a private GitHub repository with this Mac's git sign-in: tell them to run "
     "``gh auth login``, or set up git credentials or an SSH key for github.com, and to check the method under "
-    "Settings, Connectors, Git on this Mac. A private GitLab or Bitbucket repository cannot run from the Mac "
+    "Settings, Connectors, Git on this Mac. A private GitLab repository cannot run from the Mac "
     "app; offer a local folder or the web app."
 )
 # A Mac with no saved OpenRouter key lists no models; the agent asked for the list again and again.
@@ -4474,13 +4474,13 @@ SCREEN_FOCUS: dict[str, str] = {
         "accept in ``task_objective``; the screen is not complete until they accept one."
     ),
     "artifact": (
-        "Repository: every run optimizes a repository on GitHub, GitLab or Bitbucket. Set ``repository`` as "
+        "Repository: every run optimizes a repository on GitHub or GitLab. Set ``repository`` as "
         "``owner/name`` (GitLab can add subgroups); there is no starting version. "
         "The user picks the host in the picker, and ``repo_provider`` shows it; never change it. "
-        "When ``repo_provider`` is ``gitlab`` or ``bitbucket``, find the repository with "
+        "When ``repo_provider`` is ``gitlab``, find the repository with "
         "``list_host_repositories_connectors`` (pass ``repo_provider`` as ``provider`` and the name as ``search``), copy "
         "its ``full_name``, and tell the user to connect that host on this screen when the listing says it "
-        "is not linked. You create new repositories only on GitHub; on GitLab or Bitbucket, tell the user to use "
+        "is not linked. You create new repositories only on GitHub; on GitLab, tell the user to use "
         "Create a new repository on this screen. "
         "When ``repo_provider`` is ``github`` or absent and ``github_connected`` is true, find the repository the user names with "
         "``list_github_repositories`` (pass its name as ``search``) and copy its ``full_name``; do this also "

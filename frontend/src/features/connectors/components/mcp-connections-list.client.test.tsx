@@ -1042,20 +1042,20 @@ function dataset(provider: string, title: string, over: Partial<McpConnection> =
 
 void test("dataset rows show each status, 'Built in by Skynet' and no host", async () => {
   connections = [
-    dataset("bitbucket", "Bitbucket"),
+    dataset("huggingface", "Hugging Face"),
     dataset("notion", "Notion", { status: "needs_auth" }),
     dataset("langfuse", "Langfuse", { enabled: false }),
   ];
   await mount();
-  assert.match(row("ds-bitbucket").textContent ?? "", /Connected/);
+  assert.match(row("ds-huggingface").textContent ?? "", /Connected/);
   assert.match(row("ds-notion").textContent ?? "", /Needs sign-in/);
   assert.match(row("ds-langfuse").textContent ?? "", /Off/);
-  for (const id of ["ds-bitbucket", "ds-notion", "ds-langfuse"]) {
+  for (const id of ["ds-huggingface", "ds-notion", "ds-langfuse"]) {
     assert.match(row(id).textContent ?? "", /Built in by Skynet/);
     assert.ok(!row(id).querySelector('[dir="ltr"]'));
   }
   // The same switch, reconnect and disconnect controls as a remote row.
-  assert.ok(byLabel("Disconnect Bitbucket"));
+  assert.ok(byLabel("Disconnect Hugging Face"));
   assert.ok(byLabel("Reconnect Notion"));
 });
 
@@ -1070,14 +1070,12 @@ void test("a data source shows its MCP preset and no dataset connect button", as
   links = [
     link("notion", { oauth_available: true }),
     link("github", { oauth_available: true }),
-    link("bitbucket", { oauth_available: true }),
   ];
   await mount();
   assert.ok(!document.querySelector("[data-dataset-connect]"));
   assert.equal(byLabel("Connect Notion").getAttribute("data-mcp-connect"), "notion");
   assert.equal(byLabel("Connect Kaggle").getAttribute("data-mcp-connect"), "kaggle");
-  for (const name of ["GitHub", "Bitbucket"])
-    assert.ok(!document.querySelector(`[aria-label="Connect ${name}"]`), name);
+  assert.ok(!document.querySelector('[aria-label="Connect GitHub"]'));
   // A linked provider hides its preset: it links once.
   unmount?.();
   document.body.innerHTML = "";
@@ -1306,19 +1304,19 @@ void test("a link with no dataset row (a pasted key) shows as connected and remo
 });
 
 void test("a sign-in provider with fields offers sign-in and a pasted key on reconnect", async () => {
-  connections = [dataset("bitbucket", "Bitbucket", { status: "needs_auth" })];
-  links = [link("bitbucket", { oauth_available: true })];
+  connections = [dataset("notion", "Notion", { status: "needs_auth" })];
+  links = [link("notion", { oauth_available: true })];
   await mount();
-  assert.ok(byLabel("Reconnect Bitbucket"));
-  await click(byLabel("Add a key for Bitbucket"));
-  assert.ok(row("ds-bitbucket").querySelector('[data-dataset-form="bitbucket"]'));
+  assert.ok(byLabel("Reconnect Notion"));
+  await click(byLabel("Add a key for Notion"));
+  assert.ok(row("ds-notion").querySelector('[data-dataset-form="notion"]'));
   assert.equal(opened.length, 0);
 });
 
 void test("a rejected credential shows the account, the hint and both reconnect ways", async () => {
-  connections = [dataset("bitbucket", "Bitbucket")];
+  connections = [dataset("notion", "Notion")];
   links = [
-    link("bitbucket", {
+    link("notion", {
       oauth_available: true,
       connected: true,
       status: "invalid",
@@ -1326,11 +1324,11 @@ void test("a rejected credential shows the account, the hint and both reconnect 
     }),
   ];
   await mount();
-  const el = row("ds-bitbucket");
+  const el = row("ds-notion");
   assert.match(el.textContent ?? "", /octo-user/);
-  assert.match(el.textContent ?? "", /Bitbucket rejected the stored credentials/);
-  assert.ok(byLabel("Reconnect Bitbucket"));
-  assert.ok(byLabel("Add a key for Bitbucket"));
+  assert.match(el.textContent ?? "", /Notion rejected the stored credentials/);
+  assert.ok(byLabel("Reconnect Notion"));
+  assert.ok(byLabel("Add a key for Notion"));
 });
 
 void test("a custom server with a provider's name does not hide the provider's link", async () => {
@@ -1361,41 +1359,41 @@ void test("when the links fail to load, the list shows the error and a retry", a
 });
 
 void test("a failed credential delete after the row delete shows the error and the link row, which retries", async () => {
-  connections = [dataset("bitbucket", "Bitbucket")];
-  const linked = link("bitbucket", { oauth_available: true, connected: true, status: "connected" });
+  connections = [dataset("notion", "Notion")];
+  const linked = link("notion", { oauth_available: true, connected: true, status: "connected" });
   links = [linked];
   let credentialFails = true;
   extra = (call) => {
     if (call.method !== "DELETE") return undefined;
-    if (call.path === "/mcp/connections/ds-bitbucket") {
+    if (call.path === "/mcp/connections/ds-notion") {
       connections = [];
       return { status: 204, body: null };
     }
     if (credentialFails) return { status: 500, body: { detail: "vault down" } };
-    links = [link("bitbucket", { oauth_available: true })];
+    links = [link("notion", { oauth_available: true })];
     return { body: { connectors: links } };
   };
   await mount();
-  await click(byLabel("Disconnect Bitbucket"));
+  await click(byLabel("Disconnect Notion"));
   await confirmDialog();
   await React.act(flush);
   assert.equal(toastErrors.length, 1);
   // The row is gone and the token is still stored: the link row shows it and retries.
-  assert.ok(!document.querySelector('[data-mcp-connection="ds-bitbucket"]'));
+  assert.ok(!document.querySelector('[data-mcp-connection="ds-notion"]'));
   assert.ok(!document.querySelector('[role="dialog"]'));
-  assert.match(linkRow("bitbucket").textContent ?? "", /Connected/);
+  assert.match(linkRow("notion").textContent ?? "", /Connected/);
   credentialFails = false;
-  await click(byLabel("Disconnect Bitbucket"));
+  await click(byLabel("Disconnect Notion"));
   await confirmDialog();
   assert.deepEqual(
     calls.filter((c) => c.method === "DELETE").map((c) => c.path),
-    ["/mcp/connections/ds-bitbucket", "/connectors/bitbucket", "/connectors/bitbucket"],
+    ["/mcp/connections/ds-notion", "/connectors/notion", "/connectors/notion"],
   );
-  assert.ok(!document.querySelector('[data-dataset-link="bitbucket"]'));
+  assert.ok(!document.querySelector('[data-dataset-link="notion"]'));
 });
 
 void test("mergeMacConnections keeps dataset rows, marks old remote rows and drops replaced ones", () => {
-  const ds = dataset("bitbucket", "Bitbucket");
+  const ds = dataset("langfuse", "Langfuse");
   const oldTavily = connection({
     id: "old-t",
     name: "tavily",
@@ -1413,7 +1411,7 @@ void test("mergeMacConnections keeps dataset rows, marks old remote rows and dro
   assert.deepEqual(
     rows.map((c) => [c.id, Boolean(c.legacy)]),
     [
-      ["ds-bitbucket", false],
+      ["ds-langfuse", false],
       ["old-t", true],
       ["h-e", false],
       ["h-l", false],

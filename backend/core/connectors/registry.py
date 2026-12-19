@@ -2,7 +2,7 @@
 
 Every module here exposes ``PROVIDER``, ``verify_credentials``, ``browse``,
 ``preview`` and ``import_ref``; the OAuth-capable ones (GitHub, GitLab,
-Bitbucket, Notion) additionally expose ``oauth_app``, ``oauth_available`` and
+Notion) additionally expose ``oauth_app``, ``oauth_available`` and
 ``fetch_account_label``. Hugging Face keeps its own module and routes.
 
 Kaggle, Supabase, LangSmith, BigQuery and Google Drive connect as remote MCP
@@ -17,7 +17,6 @@ from types import ModuleType
 from ..api.errors import DomainError
 from ..config import settings
 from . import (
-    bitbucket,
     github,
     gitlab,
     langfuse,
@@ -27,7 +26,6 @@ from . import (
 PROVIDERS: dict[str, ModuleType] = {
     github.PROVIDER: github,
     gitlab.PROVIDER: gitlab,
-    bitbucket.PROVIDER: bitbucket,
     langfuse.PROVIDER: langfuse,
     notion.PROVIDER: notion,
 }
@@ -35,7 +33,6 @@ OAUTH_PROVIDERS = frozenset(
     {
         github.PROVIDER,
         gitlab.PROVIDER,
-        bitbucket.PROVIDER,
         notion.PROVIDER,
     }
 )

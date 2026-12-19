@@ -78,7 +78,7 @@ ACTIVITY_STALE_SECONDS = 90
 # The repository or local folder a chat is about. A ``local`` binding names the
 # folder in ``repo_path``; a host binding names ``owner/name`` in ``repository``.
 class ConversationWorkspace(BaseModel):
-    repo_provider: Literal["github", "gitlab", "bitbucket", "local"]
+    repo_provider: Literal["github", "gitlab", "local"]
     repository: str | None = Field(default=None, max_length=255)
     repo_path: str | None = Field(default=None, max_length=4096)
     repo_branch: str | None = Field(default=None, max_length=255)
@@ -333,18 +333,22 @@ def row_workspace(row: AgentConversationModel) -> ConversationWorkspace | None:
         row: Loaded ``AgentConversationModel``.
 
     Returns:
-        The binding, or ``None`` for an unbound chat.
+        The binding, or ``None`` for an unbound chat or a host that Skynet no longer supports.
     """
     if not row.repo_provider:
         return None
-    return ConversationWorkspace.model_validate(
-        {
-            "repo_provider": row.repo_provider,
-            "repository": row.repository,
-            "repo_path": row.repo_path,
-            "repo_branch": row.repo_branch,
-        }
-    )
+    try:
+        return ConversationWorkspace.model_validate(
+            {
+                "repo_provider": row.repo_provider,
+                "repository": row.repository,
+                "repo_path": row.repo_path,
+                "repo_branch": row.repo_branch,
+            }
+        )
+    except ValidationError:
+        # A chat saved with a retired host must still load and list.
+        return None
 
 
 def bind_workspace(row: AgentConversationModel, workspace: ConversationWorkspace | None) -> None:

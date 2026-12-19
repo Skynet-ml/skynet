@@ -38,7 +38,7 @@ export interface WizardState {
   /** The repository a repository run optimizes, as `owner/name`. */
   repository?: string;
   /** The host of `repository`, or `local` for a folder on this computer; the user picks it, the agent only reads it. */
-  repo_provider?: "github" | "gitlab" | "bitbucket" | "local";
+  repo_provider?: "github" | "gitlab" | "local";
   /** The absolute path of the folder a `local` run uses; the user picks it, the agent only reads it. */
   repo_path?: string;
   /** The ref the run starts from: its pinned commit, else its branch; unset for the default branch. */

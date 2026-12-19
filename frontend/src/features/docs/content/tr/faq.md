@@ -8,7 +8,7 @@ Skynet, depoları kendi verilerinize ve puanlayıcınıza göre optimize eden bi
 
 ### Skynet neyi optimize edebilir?
 
-Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. Elinizde olan bir GitHub, GitLab veya Bitbucket deposunu kullanın veya Skynet'in görevinizden ve verinizden yeni bir depo oluşturmasına izin verin. Kod herhangi bir kütüphaneyi kullanabilir.
+Skynet, Optimize Anything'dir: her çalıştırma bir depoyu optimize eder. Elinizde olan bir GitHub veya GitLab deposunu kullanın veya Skynet'in görevinizden ve verinizden yeni bir depo oluşturmasına izin verin. Kod herhangi bir kütüphaneyi kullanabilir.
 
 Her motor depolar üzerinde çalışır: GEPA, Best-of-N, AutoResearch ve ShinkaEvolve.
 

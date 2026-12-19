@@ -576,7 +576,7 @@ void test("an empty draft picks the source, then the host, with nothing preselec
     assert.equal(container.querySelectorAll("button[aria-pressed]").length, 2);
     assert.equal(cards[0]!.getAttribute("aria-pressed"), "true");
     const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    assert.equal(hosts.length, 3);
+    assert.equal(hosts.length, 2);
     assert.ok(hosts.every((h) => h.getAttribute("aria-checked") === "false"));
     // GitHub is linked, so the pick sets the host and starts no sign-in.
     await React.act(async () => hosts[0]!.click());
@@ -612,11 +612,11 @@ void test("Create new offers every host, starts no sign-in, and signs in to an u
       [],
     );
     const hosts = [...container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
-    assert.equal(hosts.length, 3);
+    assert.equal(hosts.length, 2);
     assert.ok(hosts.every((h) => h.getAttribute("aria-checked") === "false"));
     assert.deepEqual(
       hosts.map((h) => h.disabled),
-      [false, false, false],
+      [false, false],
     );
     assert.equal(container.querySelector("#v2-repo-new-name"), null);
     // GitLab is not linked, so picking it starts its sign-in.
@@ -663,7 +663,7 @@ void test("Create new reopens on the host the user signed in to", async () => {
       const hosts = [...back.container.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
       assert.deepEqual(
         hosts.map((h) => h.getAttribute("aria-checked")),
-        ["false", "true", "false"],
+        ["false", "true"],
       );
       assert.equal(dom.window.sessionStorage.getItem("skynet.submit.repo-new-host.v1"), null);
     } finally {
@@ -675,7 +675,7 @@ void test("Create new reopens on the host the user signed in to", async () => {
   }
 });
 
-for (const host of ["gitlab", "bitbucket"] as const) {
+for (const host of ["gitlab"] as const) {
   void test(`a linked ${host} account creates the new repository on ${host}`, async () => {
     const linkedFetch = globalThis.fetch;
     const posts: Array<{ url: string; body: unknown }> = [];
@@ -1347,7 +1347,6 @@ void test("the Continue toast names only a picked host that has no linked accoun
   };
   const draft = (next: Partial<RepoDraft>): RepoDraft => ({ ...repo, repository: "", ...next });
   assert.equal(unlinkedRepoHost(issue, draft({ provider: "gitlab" }), accounts), "gitlab");
-  assert.equal(unlinkedRepoHost(issue, draft({ provider: "bitbucket" }), accounts), "bitbucket");
   assert.equal(unlinkedRepoHost(issue, draft({ provider: "github" }), accounts), null);
   // No host picked yet: the toast asks for a repository, and names no host.
   assert.equal(unlinkedRepoHost(issue, draft({ provider: undefined }), accounts), null);
