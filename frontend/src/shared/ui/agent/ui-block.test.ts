@@ -9,6 +9,18 @@ const el = (node: UiNode | undefined): UiElement => {
 };
 
 void describe("parseUiBlock", () => {
+  void it("drops the indent and the line breaks around indented markup", () => {
+    const nodes = parseUiBlock(
+      "<stack>\n  <text>\n    Hello there\n    second line\n  </text>\n  <table><tr>\n    <td>\n      a\n    </td>\n  </tr></table>\n</stack>",
+    );
+    const stack = el(nodes[0]);
+    assert.deepEqual(el(stack.children[0]).children, [
+      { kind: "text", text: "Hello there\nsecond line" },
+    ]);
+    const td = el(el(el(stack.children[1]).children[0]).children[0]);
+    assert.deepEqual(td.children, [{ kind: "text", text: "a" }]);
+  });
+
   void it("reads a complete block into a tree", () => {
     const nodes = parseUiBlock(
       '<row><stat label="Score" value="0.82" delta="+0.05"/><badge tone="success">best</badge></row>',

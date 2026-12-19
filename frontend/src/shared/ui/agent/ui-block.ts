@@ -109,7 +109,13 @@ export function parseUiBlock(source: string, streaming = false): UiNode[] {
   const textOpen = new Map<string, number>();
   let text = "";
   const flush = () => {
-    if (text.trim()) stack[stack.length - 1]?.children.push({ kind: "text", text: decode(text) });
+    // Models indent their markup. As in JSX, whitespace that holds a line break at either end
+    // drops, and each line keeps no indent; the text draws with pre-wrap.
+    const kept = text
+      .replace(/^\s*\n\s*/, "")
+      .replace(/\s*\n\s*$/, "")
+      .replace(/\n[ \t]+/g, "\n");
+    if (kept.trim()) stack[stack.length - 1]?.children.push({ kind: "text", text: decode(kept) });
     text = "";
   };
   let i = 0;

@@ -344,6 +344,7 @@ void describe("MessageMarkdown", () => {
       for (const cls of [
         "h-auto",
         "min-h-8",
+        "py-1.5",
         "max-w-full",
         "whitespace-normal",
         "break-words",
