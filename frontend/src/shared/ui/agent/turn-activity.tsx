@@ -165,13 +165,14 @@ export function TurnActivity({
       joined,
     };
   };
-  const liveRow = liveThinking(thinking);
   // The segments that streamed live in this turn, by turn index. Until the
   // turn ends, such a row stays a row of its own: joined into a burst or into
   // the row before it, it would lose its node and vanish with no fold.
   const [wasLive, setWasLive] = React.useState<ReadonlySet<string>>(() => new Set());
-  const liveKey = liveRow && `${earlier.length}:${liveRow.order}`;
-  if (liveKey && !wasLive.has(liveKey)) setWasLive(new Set(wasLive).add(liveKey));
+  const lastKey = `${earlier.length}:${thinking.length - 1}`;
+  // A message_reset empties a live segment; its row stays and folds shut.
+  const liveRow = liveThinking(thinking, wasLive.has(lastKey));
+  if (liveRow && !wasLive.has(lastKey)) setWasLive(new Set(wasLive).add(lastKey));
   const apart = (row: Row) => isLive && wasLive.has(`${earlier.length}:${row.order}`);
   const thinkingRows = finishedThinking(thinking);
   const current = layOut(thinkingRows, steps, apart);
@@ -460,11 +461,21 @@ export function withoutRepeatedReply<T extends { reasoning: string }>(
  * The segment still being thought, as a row, once it has a line of text to
  * show. Until then (only a fence or bare markup) the thinking line stands
  * in, so the row never opens on a blank line.
+ *
+ * Args:
+ *   thinking: The turn's thinking segments.
+ *   shown: Whether the segment already showed as a row. Such a row stays
+ *     while the segment is live, also with no text, so it can fold shut.
+ *
+ * Returns:
+ *   The live row, or null.
  */
-function liveThinking(thinking: readonly TurnThinking[]): Row | null {
+function liveThinking(thinking: readonly TurnThinking[], shown: boolean): Row | null {
   const order = thinking.length - 1;
   const last = thinking[order];
-  return last?.streaming && last.endedAt === null && lastLine(last.reasoning) ? { ...last, order } : null;
+  return last?.streaming && last.endedAt === null && (shown || lastLine(last.reasoning))
+    ? { ...last, order }
+    : null;
 }
 
 /** Codex's exploration: reading and searching, which fold together into one "Exploring" unit. */

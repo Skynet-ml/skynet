@@ -64,8 +64,11 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
   const hasReasoning = Boolean(reasoning);
   // Empty when no line has text yet (only a fence or bare markup): the row
   // then stays shut under its "Thinking" label, never open on a blank line.
-  const live = isThinking ? liveTail(lastLine(reasoning)) : "";
-  const liveRtl = rtlText(live);
+  const line = isThinking ? lastLine(reasoning) : "";
+  const live = liveTail(line);
+  // The whole line decides, not its cut tail, so a long line does not flip
+  // direction when the tail starts inside a word in another script.
+  const liveRtl = rtlText(line);
   const open = choice ?? Boolean(live);
 
   React.useEffect(() => {
@@ -244,19 +247,24 @@ export function growTransition(reduce: boolean | null) {
   return reduce ? { duration: 0 } : GROW;
 }
 
+// The right-to-left blocks: Hebrew through Arabic Extended-A (Arabic,
+// Syriac, Thaana, NKo, Samaritan, Mandaic and the supplements), the Hebrew
+// and Arabic presentation forms, and the RTL supplementary planes.
+const RTL_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF\u{10800}-\u{10FFF}\u{1E800}-\u{1EFFF}]/u;
+
 /**
- * Whether a line reads right to left, by its first strong letter, as
+ * Whether a line reads right to left, by its first letter, as
  * ``dir="auto"`` decides.
  *
  * Args:
  *   line: The text.
  *
  * Returns:
- *   True when the first letter is Hebrew or Arabic.
+ *   True when the first letter is in a right-to-left script.
  */
 export function rtlText(line: string): boolean {
   const first = /\p{L}/u.exec(line)?.[0];
-  return first !== undefined && /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(first);
+  return first !== undefined && RTL_LETTER.test(first);
 }
 
 /**
@@ -267,7 +275,7 @@ export function rtlText(line: string): boolean {
  *
  * Returns:
  *   That line, trimmed and without markdown markup (fences, headings, list
- *   and quote markers, bold, code ticks); empty when there is none.
+ *   and quote markers, "**" bold, code ticks); empty when there is none.
  */
 export function lastLine(text: string): string {
   let end = text.length;
@@ -297,7 +305,8 @@ function plainLine(line: string): string {
     .replace(/^#{1,6}\s+/, "")
     .replace(/^>\s*/, "")
     .replace(/^(?:[-*+]|\d+[.)])\s+/, "")
-    .replace(/\*\*|__|`/g, "")
+    // Not "__": it is also part of names such as __init__.py.
+    .replace(/\*\*|`/g, "")
     .trim();
   return /^[-*_+=#>\s]*$/.test(plain) ? "" : plain;
 }

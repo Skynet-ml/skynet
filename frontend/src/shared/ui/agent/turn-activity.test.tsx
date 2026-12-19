@@ -1177,7 +1177,51 @@ void it("lays a short live line at the start and clips a long one at its start",
   }
 });
 
+void it("keeps a long Hebrew line right to left when its tail starts in an English word", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    // The 160-character tail starts at "onfig", inside "config".
+    const line = `${`${HEBREW} `.repeat(40)}config${` ${HEBREW}`.repeat(31)}`;
+    await render({ thinking: [live(line)] });
+    const p = host.querySelector<HTMLElement>("[data-live-reasoning]")!;
+    const text = p.querySelector("bdi")!;
+    assert.ok(text.textContent?.startsWith("…onfig"), text.textContent ?? "");
+    assert.equal(text.getAttribute("dir"), "rtl", "the whole line decides the direction");
+    assert.equal(p.querySelector("[data-live-clip]")?.getAttribute("dir"), "ltr");
+  } finally {
+    await unmount();
+  }
+});
+
+void it("keeps dunder names in the live line", () => {
+  assert.equal(lastLine("Open __init__.py"), "Open __init__.py");
+  assert.equal(lastLine("Run __main__ now, **then** `test`"), "Run __main__ now, then test");
+});
+
+void it("keeps the live row and folds it shut when a reset empties its segment", async () => {
+  const { host, render, unmount } = liveTurn();
+  try {
+    await render({ thinking: [live("Plan it.")] });
+    const row = liveRows(host)[0];
+    assert.equal(row?.getAttribute("aria-expanded"), "true", host.innerHTML);
+    await render({ thinking: [live("")] });
+    const rows = liveRows(host);
+    assert.equal(rows.length, 1, host.innerHTML);
+    assert.ok(rows[0] === row, "the same row stays, it does not unmount");
+    assert.equal(rows[0]!.getAttribute("aria-expanded"), "false", "its Reveal closes");
+    assert.equal(host.querySelector("[data-live-reasoning]"), null, host.innerHTML);
+    await render({ thinking: [live("New plan.")] });
+    assert.ok(liveRows(host)[0] === row, "new text opens the same row again");
+    assert.equal(host.querySelector("[data-live-reasoning]")?.textContent, "New plan.");
+  } finally {
+    await unmount();
+  }
+});
+
 void it("reads a line's direction from its first letter", () => {
+  // Syriac, from code points.
+  assert.equal(rtlText(String.fromCharCode(0x72b, 0x720, 0x721)), true);
+  assert.equal(rtlText(String.fromCodePoint(0x10900)), true, "Phoenician, an RTL supplementary plane");
   assert.equal(rtlText(`${HEBREW} world`), true);
   assert.equal(rtlText(`… 42 hello ${HEBREW}`), false);
   assert.equal(rtlText("123"), false);
