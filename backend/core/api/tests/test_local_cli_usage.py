@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from ...config import Settings, settings
 from ...local import cli_quota
+from ...service_gateway.agents.cli_turn import CliTurnSettings
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers import local_cli_usage as local_cli_usage_router
 from ..routers.local_cli_usage import create_local_cli_usage_router
@@ -177,3 +178,61 @@ def test_token_usage_route_is_404_outside_local_mode(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(local_cli_usage_router, "read_token_usage", lambda *_a, **_k: pytest.fail("read ran"))
     assert _client().get("/local/cli-usage/tokens").status_code == 404
+
+
+def test_prewarm_route_passes_the_composer_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The prewarm route hands the draft's model, mode and options to the CLI spare."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    seen: list[tuple[str, object, CliTurnSettings]] = []
+
+    async def fake_prewarm(model: str, mode: object, turn: CliTurnSettings) -> bool:
+        """Record one prewarm call.
+
+        Args:
+            model: The model.
+            mode: The chat mode.
+            turn: The turn settings.
+
+        Returns:
+            True: a spare is parked.
+        """
+        seen.append((model, mode, turn))
+        return True
+
+    monkeypatch.setattr(local_cli_usage_router, "prewarm_host_cli", fake_prewarm)
+    body = {"model": "claude-opus-5-5", "reasoning_effort": "high", "fast_mode": True, "interaction_mode": "plan"}
+    response = _client().post("/local/cli-usage/prewarm", json=body)
+    assert response.status_code == 200
+    assert response.json() == {"ready": True}
+    [(model, _mode, turn)] = seen
+    assert model == "claude-opus-5-5"
+    assert (turn.effort, turn.fast_mode, turn.interaction_mode) == ("high", True, "plan")
+
+
+def test_prewarm_route_refuses_an_unknown_mode(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trust mode the app does not know gets a validation error and starts no CLI."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(local_cli_usage_router, "prewarm_host_cli", lambda *_a: pytest.fail("prewarm ran"))
+    response = _client().post("/local/cli-usage/prewarm", json={"model": "m", "trust_mode": "nope"})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize(("cli", "stops"), [("claude", True), ("codex", False)])
+def test_a_claude_sign_out_stops_the_kept_claude_processes(
+    cli: str, stops: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Claude Code sign-out stops the spare and kept ``claude`` processes; other CLIs leave them."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    calls: list[str] = []
+
+    async def fake_stop() -> None:
+        """Record one stop call."""
+        calls.append("stop")
+
+    monkeypatch.setattr(local_cli_usage_router, "stop_kept_clis", fake_stop)
+    monkeypatch.setattr(
+        local_cli_usage_router, "sign_out_cli", lambda *_a: calls.append("sign_out") or {"status": "ok"}
+    )
+    response = _client().post(f"/local/cli-usage/{cli}/logout")
+    assert response.status_code == 200
+    assert calls == (["sign_out", "stop"] if stops else ["sign_out"])

@@ -374,6 +374,28 @@ export async function stopCliSubagent(callId: string, source: ApiSource = "local
   }
 }
 
+/** The composer options a draft's CLI starts with; they must match the first turn's. */
+export type CliPrewarmRequest = Pick<
+  GeneralistAgentRequest,
+  "trust_mode" | "reasoning_effort" | "fast_mode" | "interaction_mode"
+> & { model: string };
+
+/**
+ * Start a new chat's CLI while the user writes the first message, as Claude
+ * Desktop does for a draft. A failure only means the first turn starts cold.
+ */
+export async function prewarmHostCli(body: CliPrewarmRequest): Promise<void> {
+  try {
+    await fetchWithAuthRetry(`${apiBase()}/local/cli-usage/prewarm`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    // Nothing to do: the turn starts its own CLI.
+  }
+}
+
 /** Send the user's answers to a local CLI's questions; false only when the answer may not have arrived. */
 export async function submitUserInput(
   requestId: string,
