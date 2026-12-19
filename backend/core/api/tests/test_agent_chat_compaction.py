@@ -100,6 +100,7 @@ def compaction_env(
     monkeypatch.setattr(agent_mod, "run_generalist_agent", capture_stream)
     monkeypatch.setattr(agent_mod, "build_turn_lm", lambda _config: lm)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 60_000)
+    monkeypatch.setattr(agent_mod, "_byok_entry_cache", {})
     monkeypatch.setattr(helpers_mod, "meter_llm_run", capture_meter)
     return {"client": client, "engine": engine, "lm": lm, "seen": seen}
 
@@ -1415,6 +1416,57 @@ def test_a_byok_turn_takes_the_window_of_its_vendor_listing(
     assert events["compaction"]["context_window"] == 60_000
     assert windows == [60_000]
     assert asked
+
+
+def test_byok_turns_read_the_user_catalog_once_in_the_cache_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BYOK turn keeps its catalog entry, also a missing one, so the next turns skip the vault and the vendor.
+
+    Args:
+        monkeypatch: Replaces the user's BYOK catalog and the static tables.
+    """
+    listed = ModelConfig(name="openai/gpt-test", token_source="byok", byok_provider="openai")
+    custom = ModelConfig(name="custom/local-model", token_source="byok", byok_provider="custom")
+    served = SimpleNamespace(
+        models=[SimpleNamespace(value="openai/gpt-test", max_input_tokens=60_000, max_output_tokens=4_096)]
+    )
+    asked: list[str] = []
+
+    def user_catalog(_vault: Any, username: str) -> Any:
+        """Count the reads of the user's narrowed BYOK catalog.
+
+        Args:
+            _vault: Unused.
+            username: The caller.
+
+        Returns:
+            A catalog that lists only the vendor model.
+        """
+        asked.append(username)
+        return served
+
+    cache: dict[tuple[str, str], tuple[float, Any]] = {}
+    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", user_catalog)
+    monkeypatch.setattr(agent_mod, "_byok_entry_cache", cache)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: None)
+    engine = object()
+
+    assert agent_mod._turn_limits(engine, "alice", listed) == (60_000, 4_096)
+    assert agent_mod._turn_limits(engine, "alice", listed) == (60_000, 4_096)
+    assert asked == ["alice"]
+    # A custom endpoint model the catalog does not list is kept as missing, so it is not read again.
+    assert agent_mod._turn_limits(engine, "alice", custom) == (None, None)
+    assert agent_mod._turn_limits(engine, "alice", custom) == (None, None)
+    assert asked == ["alice", "alice"]
+    assert agent_mod._turn_limits(engine, "bob", listed) == (60_000, 4_096)
+    assert asked == ["alice", "alice", "bob"]
+
+    # Once the cache time passes, the turn reads the catalog again and drops the other old entries.
+    for key, (at, entry) in list(cache.items()):
+        cache[key] = (at - agent_mod._BYOK_ENTRY_TTL_SECONDS, entry)
+    assert agent_mod._turn_limits(engine, "alice", listed) == (60_000, 4_096)
+    assert asked == ["alice", "alice", "bob", "alice"]
+    assert set(cache) == {("alice", "openai/gpt-test")}
 
 
 @pytest.mark.parametrize("managed", [None, SimpleNamespace(models=[])], ids=["cold-catalog", "custom-endpoint"])

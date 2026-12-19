@@ -120,7 +120,11 @@ _CONTEXT_USAGE_WAIT_SECONDS = 3.0
 # A CLI version that does not answer never will, and each cold start is a new session object, so the
 # provider remembers it by binary (SKY-1334). One slow answer on a busy machine does not silence it.
 _CONTEXT_TIMEOUTS_TO_SILENCE = 2
-_silent_context_binaries: set[str] = set()
+# How long a silenced binary stays silent. Only a kept CLI can answer late, so a binary whose chats
+# all cold start would stay silent until a restart; after this time one request is tried again.
+_CONTEXT_SILENCE_SECONDS = 10 * 60.0
+# The silenced binaries, with the ``time.monotonic()`` of their silence.
+_silent_context_binaries: dict[str, float] = {}
 # The waits in a row that ran out, by binary.
 _context_timeouts: dict[str, int] = {}
 # The timed-out request ids, with their binary: a late answer to one shows the CLI does answer.
@@ -1174,7 +1178,7 @@ def _note_context_answer(binary: str | None, request_id: object) -> None:
     late = _late_context_requests.pop(request_id, None) if isinstance(request_id, str) else None
     for name in {binary, late} - {None}:
         _context_timeouts.pop(name, None)
-        _silent_context_binaries.discard(name)
+        _silent_context_binaries.pop(name, None)
 
 
 def _note_context_timeout(binary: str | None, request_id: str) -> None:
@@ -1189,7 +1193,27 @@ def _note_context_timeout(binary: str | None, request_id: str) -> None:
     _late_context_requests[request_id] = binary
     _context_timeouts[binary] = _context_timeouts.get(binary, 0) + 1
     if _context_timeouts[binary] >= _CONTEXT_TIMEOUTS_TO_SILENCE:
-        _silent_context_binaries.add(binary)
+        _silent_context_binaries[binary] = time.monotonic()
+
+
+def _context_silenced(binary: str | None) -> bool:
+    """Tell whether a binary is still silenced; a silence that is over lets one request try again.
+
+    Args:
+        binary: The CLI binary the session runs.
+
+    Returns:
+        Whether the session must not send ``get_context_usage``.
+    """
+    since = _silent_context_binaries.get(binary) if binary is not None else None
+    if binary is None or since is None:
+        return False
+    if time.monotonic() - since < _CONTEXT_SILENCE_SECONDS:
+        return True
+    del _silent_context_binaries[binary]
+    # One more timeout silences the binary again, so a CLI that never answers costs one wait per period.
+    _context_timeouts[binary] = _CONTEXT_TIMEOUTS_TO_SILENCE - 1
+    return False
 
 
 def _is_idle_output(line: bytes) -> bool:
@@ -1199,13 +1223,22 @@ def _is_idle_output(line: bytes) -> bool:
         line: One line of the CLI's stdout.
 
     Returns:
-        Whether the line is a ``control_response`` or a ``prompt_suggestion`` message.
+        Whether the line is a ``control_response``, a ``prompt_suggestion`` or
+        a ``session_state_changed`` message whose state is ``idle``.
     """
     try:
         record = json.loads(line)
     except ValueError:
         return False
-    return isinstance(record, dict) and record.get("type") in ("control_response", "prompt_suggestion")
+    if not isinstance(record, dict):
+        return False
+    # The Agent SDK types (0.3.286) say that system messages such as task notifications, session state
+    # changes and prompt suggestions can follow a result. Only the idle state change and the suggestion
+    # are proven harmless: a task notification or a ``running`` state can start a turn by itself, and any
+    # other line is not known to follow a result, so it counts as a stray turn and the next turn starts cold.
+    if record.get("type") == "system":
+        return record.get("subtype") == "session_state_changed" and record.get("state") == "idle"
+    return record.get("type") in ("control_response", "prompt_suggestion")
 
 
 @dataclass
@@ -1702,8 +1735,8 @@ class ClaudeCodeSession:
         """Take a kept CLI for this turn and give it the turn's MCP server; a failure stops it.
 
         The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. Any
-        line before the answer other than a ``control_response`` or a ``prompt_suggestion``
-        (a ``system`` line included) can start a turn that the CLI began by itself after the
+        line before the answer that :func:`_is_idle_output` does not accept (a ``system``
+        line other than the idle state change included) can start a turn that the CLI began by itself after the
         last one ended. Its output would end this turn early, so the CLI is stopped.
 
         Args:
@@ -1797,10 +1830,11 @@ class ClaudeCodeSession:
         The question goes out after the result, not during the stream, so it
         never delays a reply. The answer comes with the title and suggestion
         lines, so no line of a later turn is read here. A CLI binary that let
-        two waits in a row run out is not asked again, until it answers late.
+        two waits in a row run out is not asked again, until it answers late
+        or :data:`_CONTEXT_SILENCE_SECONDS` pass.
         """
         proc = self._proc
-        if self._binary in _silent_context_binaries or proc is None or proc.stdin is None or proc.stdin.is_closing():
+        if _context_silenced(self._binary) or proc is None or proc.stdin is None or proc.stdin.is_closing():
             return
         request_id = self._new_request_id()
         try:

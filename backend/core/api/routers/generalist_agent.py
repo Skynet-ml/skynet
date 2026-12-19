@@ -25,6 +25,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -150,6 +151,13 @@ logger = logging.getLogger(__name__)
 # The chat title call uses this timeout too (_ai_title → _next_prompt_lm).
 # Keep in sync with TITLE_RELOAD_GAPS_MS in frontend/src/features/agent-panel/lib/title-reload.ts.
 _SUGGEST_TIMEOUT_SECONDS = 30.0
+# A BYOK turn's catalog entry, by (username, model), with its ``time.monotonic()``. The user's BYOK
+# catalog reads the key vault each time, and does not cache a custom endpoint that lists no models, so
+# without this each turn could ask that endpoint again before its stream starts (SKY-1334).
+_BYOK_ENTRY_TTL_SECONDS = 60.0
+_byok_entry_cache: dict[tuple[str, str], tuple[float, Any]] = {}
+# Turns read the cache in worker threads.
+_byok_entry_lock = threading.Lock()
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -2103,8 +2111,9 @@ def _byok_user_entry(engine: Any, username: str, model_name: str) -> Any:
 
     That catalog puts the vendor listing's window on each model; the static
     BYOK table has none for a model that LiteLLM's registry does not size
-    (SKY-1334). It is cached for each user, so a turn probes the vendor only
-    when the billing route's cache would too.
+    (SKY-1334). The result, also a missing entry, is kept for
+    :data:`_BYOK_ENTRY_TTL_SECONDS` for each user and model, so the turns of
+    one chat do not read the vault or ask the vendor again.
 
     Args:
         engine: The database engine of the key vault, or ``None``.
@@ -2117,13 +2126,24 @@ def _byok_user_entry(engine: Any, username: str, model_name: str) -> Any:
     """
     if engine is None:
         return None
+    now = time.monotonic()
+    with _byok_entry_lock:
+        hit = _byok_entry_cache.get((username, model_name))
+    if hit is not None and now - hit[0] < _BYOK_ENTRY_TTL_SECONDS:
+        return hit[1]
     try:
         catalog = _byok_catalog_for_user(ProviderKeyVault(engine=engine), username)
     except Exception:
         # The window only sizes the meter and compaction; the static table stands in.
         logger.warning("Could not read the BYOK catalog of %s", username, exc_info=True)
         return None
-    return next((m for m in catalog.models if m.value == model_name), None)
+    entry = next((m for m in catalog.models if m.value == model_name), None)
+    with _byok_entry_lock:
+        for key in [key for key, (at, _old) in _byok_entry_cache.items() if now - at >= _BYOK_ENTRY_TTL_SECONDS]:
+            del _byok_entry_cache[key]
+        # A missing entry is kept too: it is the case that the user's catalog does not cache.
+        _byok_entry_cache[(username, model_name)] = (now, entry)
+    return entry
 
 
 def _turn_limits(engine: Any, username: str, model_config: ModelConfig) -> tuple[int | None, int | None]:

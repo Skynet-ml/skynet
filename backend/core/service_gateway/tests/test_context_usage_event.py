@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -545,7 +546,7 @@ async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monke
     proc: Any = type("Proc", (), {"stdin": _Stdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
     monkeypatch.setattr(session, "_proc", proc)
     monkeypatch.setattr(session, "_send", send)
-    monkeypatch.setattr(claude, "_silent_context_binaries", set())
+    monkeypatch.setattr(claude, "_silent_context_binaries", {})
     monkeypatch.setattr(claude, "_context_timeouts", {})
     monkeypatch.setattr(claude, "_late_context_requests", {})
     session._keep_key = ("kept",)
@@ -593,7 +594,7 @@ async def test_a_late_context_answer_takes_the_cli_off_the_silent_list(monkeypat
         """
         sent.append(message)
 
-    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude"})
+    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude": time.monotonic()})
     monkeypatch.setattr(claude, "_context_timeouts", {"/fake/claude": 2})
     monkeypatch.setattr(claude, "_late_context_requests", {"old-id": "/fake/claude"})
     session = claude.ClaudeCodeSession()
@@ -604,11 +605,155 @@ async def test_a_late_context_answer_takes_the_cli_off_the_silent_list(monkeypat
 
     late = {"type": "control_response", "response": {"subtype": "success", "request_id": "old-id", "response": {}}}
     assert await session._handle(late) == []
-    assert claude._silent_context_binaries == set()
+    assert claude._silent_context_binaries == {}
     assert claude._context_timeouts == {}
     assert claude._late_context_requests == {}
     await session._ask_context_usage()
     assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+
+
+class _QuietStdin:
+    """A stdin that stays open."""
+
+    def is_closing(self) -> bool:
+        """Report an open pipe.
+
+        Returns:
+            ``False``.
+        """
+        return False
+
+
+def _quiet_session(monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]) -> claude.ClaudeCodeSession:
+    """Build a kept Claude session on ``/fake/claude`` whose CLI never answers ``get_context_usage``.
+
+    Args:
+        monkeypatch: Replaces the session's process and writer.
+        sent: Gets each request the session sends.
+
+    Returns:
+        The session.
+    """
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request; the CLI never answers it.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    session = claude.ClaudeCodeSession()
+    proc: Any = type("Proc", (), {"stdin": _QuietStdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    session._keep_key = ("kept",)
+    session._binary = "/fake/claude"
+    return session
+
+
+async def _ask_and_time_out(session: claude.ClaudeCodeSession) -> None:
+    """Ask for the context report and let the wait run out.
+
+    Args:
+        session: The session to ask.
+    """
+    await session._ask_context_usage()
+    assert await session._read_after_result("Hi", False) == []
+    if session._reader is not None:
+        session._reader.cancel()
+
+
+async def test_timeouts_in_two_sessions_on_one_binary_silence_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One timeout each in two sessions on one CLI binary silences it; a third session does not ask.
+
+    Args:
+        monkeypatch: Shortens the waits and resets the module's timeout records.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    monkeypatch.setattr(claude, "_silent_context_binaries", {})
+    monkeypatch.setattr(claude, "_context_timeouts", {})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
+    sent: list[dict[str, Any]] = []
+
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert "/fake/claude" not in claude._silent_context_binaries
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert "/fake/claude" in claude._silent_context_binaries
+
+    await _quiet_session(monkeypatch, sent)._ask_context_usage()
+    assert len(sent) == 2
+
+
+async def test_the_silence_ends_after_its_time_limit_and_one_request_tries_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A binary silenced longer than the limit is asked once more; one more timeout silences it again.
+
+    Args:
+        monkeypatch: Shortens the waits and sets the module's timeout records.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    old = time.monotonic() - claude._CONTEXT_SILENCE_SECONDS
+    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude": old})
+    monkeypatch.setattr(claude, "_context_timeouts", {"/fake/claude": 2})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
+    sent: list[dict[str, Any]] = []
+
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert len(sent) == 1
+    assert claude._silent_context_binaries["/fake/claude"] > old
+
+    await _quiet_session(monkeypatch, sent)._ask_context_usage()
+    assert len(sent) == 1
+
+
+def test_an_idle_state_change_after_the_result_is_idle_output() -> None:
+    """The idle ``session_state_changed`` that the CLI sends after a result keeps the CLI; other lines do not."""
+
+    def line(record: dict[str, Any]) -> bytes:
+        """Encode one stdout line.
+
+        Args:
+            record: The message.
+
+        Returns:
+            Its JSON bytes.
+        """
+        return json.dumps(record).encode()
+
+    idle = {"type": "system", "subtype": "session_state_changed", "state": "idle", "session_id": "s"}
+    assert claude._is_idle_output(line(idle))
+    assert claude._is_idle_output(line({"type": "prompt_suggestion", "suggestion": "Next"}))
+    assert not claude._is_idle_output(line({**idle, "state": "running"}))
+    assert not claude._is_idle_output(line({"type": "system", "subtype": "task_notification", "task_id": "t"}))
+    assert not claude._is_idle_output(line({"type": "assistant", "message": {}}))
+    assert not claude._is_idle_output(b"not json")
+
+
+def test_a_gemini_byok_listing_keeps_the_output_limit() -> None:
+    """Gemini's ``outputTokenLimit`` is stored as ``max_output_tokens``, as Anthropic's ``max_tokens`` is."""
+    body = {
+        "models": [
+            {
+                "name": "models/gemini-test",
+                "supportedGenerationMethods": ["generateContent"],
+                "inputTokenLimit": 1_048_576,
+                "outputTokenLimit": 65_536,
+            },
+            {"name": "models/gemini-nolimit", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_catalog, "_fetch_json", lambda *_args: body)
+        index = model_catalog.probe_byok_provider_models("gemini", "g-key")
+
+    assert index is not None
+    assert index["gemini-test"]["max_output_tokens"] == 65_536
+    assert model_catalog._probe_item_max_output_tokens(index["gemini-test"]) == 65_536
+    assert "max_output_tokens" not in index["gemini-nolimit"]
 
 
 class _Provider:
@@ -936,3 +1081,76 @@ async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkey
             lm=_ScriptedLM([""]),
             reply_language="English",
         )
+
+
+async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Pi turn cancelled after a model call emits that call's ``context_usage`` and ``context_state``.
+
+    A stop closes the chat stream, so the router does not read these events and the stopped
+    reply is stored without its context state; the next turn measures again.
+
+    Args:
+        monkeypatch: Fakes the MCP session and the Pi turn.
+    """
+    called = asyncio.Event()
+
+    @asynccontextmanager
+    async def session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an empty fake session.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _Session([])
+
+    async def hanging_turn(_react: Any, _inputs: Any, lm: Any, **_kwargs: Any) -> str:
+        """Record one model call, then wait until the turn stops.
+
+        Args:
+            _react: Ignored.
+            _inputs: Ignored.
+            lm: The turn's LM, whose history hook the turn wraps.
+            **_kwargs: Ignored.
+
+        Returns:
+            Nothing; the wait never ends.
+        """
+        lm.update_history(
+            {
+                "messages": [{"role": "system", "content": "s" * 400}, {"role": "user", "content": "go"}],
+                "kwargs": {},
+                "usage": {"prompt_tokens": 1_200},
+                "cost": 0.0,
+            }
+        )
+        called.set()
+        await asyncio.Event().wait()
+        return ""
+
+    events: list[dict[str, Any]] = []
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(generalist, "run_react_turn_on_pi", hanging_turn)
+    task = asyncio.create_task(
+        generalist._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=events.append,
+            lm=_ScriptedLM([""]),
+            reply_language="English",
+            context_window=100_000,
+        )
+    )
+    await asyncio.wait_for(called.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    names = [event["event"] for event in events]
+    assert names[-2:] == ["context_usage", "context_state"]
+    assert events[-2]["data"]["used_tokens"] == 1_200
+    assert events[-2]["data"]["context_window"] == 100_000

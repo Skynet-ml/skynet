@@ -1492,10 +1492,13 @@ def _fetch_native_models_index(provider_slug: str, api_key: str) -> dict[str, di
                 continue
             if _GEMINI_NON_CHAT_RE.search(model_id):
                 continue
+            # The output cap sizes the BYOK compaction reserve, as Anthropic's ``max_tokens`` does (SKY-1334).
+            output = item.get("outputTokenLimit")
             items[model_id] = {
                 "type": "chat",
                 "supports_reasoning": bool(item.get("thinking")),
                 "context_length": item.get("inputTokenLimit"),
+                **({"max_output_tokens": output} if isinstance(output, int) and output > 0 else {}),
             }
         return items
     if provider_slug == "cohere_chat":
