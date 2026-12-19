@@ -658,7 +658,7 @@ export function ProviderSetupList() {
                     >
                       {msg("local_providers.configure")}
                     </Button>
-                    {provider.kind === "acp" && provider.added && (
+                    {provider.kind === "acp" && (
                       <Button
                         variant="ghost"
                         size="xs"

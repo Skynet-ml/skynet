@@ -59,7 +59,14 @@ class _FakeCli:
 class _FakeAgent(acp_registry.RegistryProviderFactory):
     """A registry agent with a fixed install state and no catalog."""
 
-    def __init__(self, agent_id: str, installed: bool, available: bool = True, any_version: bool | None = None) -> None:
+    def __init__(
+        self,
+        agent_id: str,
+        installed: bool,
+        available: bool = True,
+        any_version: bool | None = None,
+        website: Any = None,
+    ) -> None:
         """Build the fake.
 
         Args:
@@ -67,6 +74,7 @@ class _FakeAgent(acp_registry.RegistryProviderFactory):
             installed: Whether Skynet installed its current version.
             available: Whether its runner is on this host.
             any_version: Whether Skynet installed any version; ``None`` follows ``installed``.
+            website: The raw registry ``website`` value.
         """
         self.provider_id = f"acp:{agent_id}"
         self.label = agent_id.title()
@@ -76,6 +84,7 @@ class _FakeAgent(acp_registry.RegistryProviderFactory):
         self._any_version = installed if any_version is None else any_version
         self._available = available
         self._id = agent_id
+        self._website = website
 
     def available(self) -> bool:
         """Return the fixed runner state.
@@ -107,7 +116,7 @@ class _FakeAgent(acp_registry.RegistryProviderFactory):
         Returns:
             The entry.
         """
-        return {"id": self._id, "name": self.label, "description": f"The {self._id} agent.", "website": None}
+        return {"id": self._id, "name": self.label, "description": f"The {self._id} agent.", "website": self._website}
 
     async def list_models(self) -> list[ProviderModel]:
         """Return the default model.
@@ -288,6 +297,27 @@ async def test_version_bump_keeps_an_installed_agent_found(state: Path, monkeypa
     assert [(row["id"], row["installed"]) for row in await registry.registry_agents("bumped")] == [
         ("acp:bumped", False)
     ]
+
+
+@pytest.mark.parametrize(
+    ("website", "expected"),
+    [("https://example.com/agent", "https://example.com/agent"), ("javascript:alert(1)", None), ({}, None)],
+)
+async def test_registry_website_is_https_only(
+    state: Path, monkeypatch: pytest.MonkeyPatch, website: Any, expected: str | None
+) -> None:
+    """Only an HTTPS registry website becomes an install link, because the UI renders it as a link.
+
+    Args:
+        state: The choices file.
+        monkeypatch: The pytest monkeypatch.
+        website: The raw registry ``website`` value.
+        expected: The install link the rows must carry.
+    """
+    monkeypatch.setitem(registry.PROVIDERS, "acp:site", _FakeAgent("site", True, website=website))
+    listed = {entry["id"]: entry for entry in await registry.provider_list()}
+    assert listed["acp:site"]["install_url"] == expected
+    assert [row["install_url"] for row in await registry.registry_agents("site")] == [expected]
 
 
 @pytest.mark.parametrize("enabled", [None, True, False])

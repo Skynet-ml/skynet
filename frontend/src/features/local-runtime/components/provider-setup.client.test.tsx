@@ -166,6 +166,42 @@ void test("a failed save unlocks every row", async () => {
   await list.unmount();
 });
 
+void test("an installed agent with no saved choice still offers Remove", async () => {
+  let rows = [{ ...row("acp:devin", "Devin", "acp"), added: false }];
+  const deletes: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method === "DELETE") {
+      const id = decodeURIComponent(String(input).split("/").pop() ?? "");
+      deletes.push(id);
+      rows = rows.filter((p) => p.id !== id);
+    }
+    return new Response(JSON.stringify({ providers: rows }), { status: 200 });
+  };
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flush = () =>
+    act(async () => {
+      for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+  const remove = () =>
+    [...host.querySelectorAll("button")].find(
+      (b) => b.getAttribute("aria-label") === "Remove Devin",
+    );
+  try {
+    await act(async () => root.render(<ProviderSetupList />));
+    await flush();
+    const button = remove();
+    assert.ok(button, 'no "Remove Devin" button');
+    await act(async () => button.click());
+    await flush();
+    assert.deepEqual(deletes, ["acp:devin"]);
+    assert.equal(remove(), undefined);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
 void test("the arrow keys move the provider choice and its one Tab stop", async () => {
   globalThis.fetch = async () =>
     new Response(JSON.stringify({ agents: [], providers: [] }), { status: 200 });

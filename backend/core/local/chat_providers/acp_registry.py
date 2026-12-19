@@ -211,6 +211,21 @@ def _valid_binary_target(value: Any) -> bool:
     )
 
 
+def website(agent: dict[str, Any] | None) -> str | None:
+    """Return an agent's registry ``website`` when it is a safe HTTPS link.
+
+    The UI renders it as a link, and the registry is remote data, so any other value gives ``None``.
+
+    Args:
+        agent: The registry agent, or ``None``.
+
+    Returns:
+        The HTTPS URL, or ``None``.
+    """
+    value = (agent or {}).get("website")
+    return value if _is_https(value) else None
+
+
 def parse_agent(value: Any) -> dict[str, Any] | None:
     """Validate one registry agent as T3's ``AcpRegistryAgent`` schema does.
 
