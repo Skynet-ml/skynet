@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "건너뛰기",
   "agent.secret_card.save_failed": "시크릿을 저장하지 못했습니다. 다시 시도하세요.",
   "settings.secrets.title": "저장된 시크릿",
-  "settings.secrets.subtitle": "실행에 필요한 API 키와 기타 시크릿입니다. 저장된 값은 다시 표시되지 않으며 에이전트도 절대 볼 수 없습니다.",
+  "settings.secrets.subtitle": "실행에 필요한 API 키와 기타 시크릿입니다.",
   "settings.secrets.load_failed": "저장된 시크릿을 불러오지 못했습니다.",
   "settings.secrets.name_label": "이름",
   "settings.secrets.value_label": "값",

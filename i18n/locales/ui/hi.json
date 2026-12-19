@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "छोड़ें",
   "agent.secret_card.save_failed": "सीक्रेट सेव नहीं हो सका। फिर से कोशिश करें।",
   "settings.secrets.title": "सेव किए गए सीक्रेट",
-  "settings.secrets.subtitle": "API कुंजियाँ और अन्य सीक्रेट जिनकी आपके रन को ज़रूरत है। सेव किया गया मान फिर कभी नहीं दिखता, और एजेंट उसे कभी नहीं देखते।",
+  "settings.secrets.subtitle": "API कुंजियाँ और अन्य सीक्रेट जिनकी आपके रन को ज़रूरत है।",
   "settings.secrets.load_failed": "आपके सेव किए गए सीक्रेट लोड नहीं हो सके।",
   "settings.secrets.name_label": "नाम",
   "settings.secrets.value_label": "मान",

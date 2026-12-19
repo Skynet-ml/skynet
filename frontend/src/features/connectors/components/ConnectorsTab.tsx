@@ -8,6 +8,7 @@ import { finishOAuth } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { forgetOAuthReturn, takeOAuthReturn } from "@/shared/lib/oauth-return";
 import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { Desktop, Plug } from "@/shared/ui/icons";
 import {
@@ -149,7 +150,13 @@ function ServerTabs({ remote, remoteFirst }: { remote: React.ReactNode; remoteFi
     : { type: "tween" as const, duration: 0.2, ease: [0.2, 0.8, 0.2, 1] as const };
 
   const trigger = (value: ServerTab, Icon: typeof Plug, label: string) => (
-    <TabsTrigger value={value} className={UNDERLINE_TABS_TRIGGER_CLASS}>
+    <TabsTrigger
+      value={value}
+      className={cn(
+        UNDERLINE_TABS_TRIGGER_CLASS,
+        "group-data-[orientation=vertical]/tabs:justify-center",
+      )}
+    >
       {tab === value && (
         <motion.span
           layoutId="connectorsTabPill"
@@ -167,7 +174,10 @@ function ServerTabs({ remote, remoteFirst }: { remote: React.ReactNode; remoteFi
 
   return (
     <Tabs value={tab} onValueChange={(value) => setTab(value as ServerTab)} className="gap-4">
-      <TabsList className={UNDERLINE_TABS_LIST_CLASS}>
+      {/* The Settings window's vertical tabs share this group name, so the row must be set here. */}
+      <TabsList
+        className={cn(UNDERLINE_TABS_LIST_CLASS, "group-data-[orientation=vertical]/tabs:flex-row")}
+      >
         {trigger("local", Desktop, msg("connectors.tabs.local"))}
         {trigger("remote", Plug, msg("connectors.tabs.remote"))}
       </TabsList>

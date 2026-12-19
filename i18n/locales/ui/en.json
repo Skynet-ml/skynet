@@ -769,7 +769,7 @@
   "agent.secret_card.skip": "Skip",
   "agent.secret_card.save_failed": "Couldn't save the secret. Try again.",
   "settings.secrets.title": "Saved secrets",
-  "settings.secrets.subtitle": "API keys and other secrets your runs need. A saved value never shows again, and agents never see it.",
+  "settings.secrets.subtitle": "API keys and other secrets your runs need.",
   "settings.secrets.load_failed": "Couldn't load your saved secrets.",
   "settings.secrets.name_label": "Name",
   "settings.secrets.value_label": "Value",

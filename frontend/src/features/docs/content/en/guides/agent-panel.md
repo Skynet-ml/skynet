@@ -73,8 +73,6 @@ If you do not answer within 15 minutes, the agent treats the action as declined.
 
 When the chat runs on a CLI on your Mac, the card shows the command or the files, and the answers the CLI offers: **Approve**, **Always allow this session**, **Decline** or **Cancel turn**. Click an answer. When an answer has focus, you can also press its number key. When the CLI asks you a question, the panel shows a question card. Pick an option, or type your own answer in the composer.
 
-When the chat runs on a CLI that has a plan mode, turn on **Plan mode** in the composer to get a plan first. When the plan is ready, click **Run this plan** to carry it out.
-
 ## Attach a file
 
 You can attach files to a message. Each file can be up to 20 MB. You can attach one dataset at a time.

@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Ignorer",
   "agent.secret_card.save_failed": "Impossible d'enregistrer le secret. Réessayez.",
   "settings.secrets.title": "Secrets enregistrés",
-  "settings.secrets.subtitle": "Les clés API et autres secrets dont vos exécutions ont besoin. Une valeur enregistrée n'est plus jamais affichée, et les agents ne la voient jamais.",
+  "settings.secrets.subtitle": "Les clés API et autres secrets dont vos exécutions ont besoin.",
   "settings.secrets.load_failed": "Impossible de charger vos secrets enregistrés.",
   "settings.secrets.name_label": "Nom",
   "settings.secrets.value_label": "Valeur",

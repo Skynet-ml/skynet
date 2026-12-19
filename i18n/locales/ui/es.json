@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Omitir",
   "agent.secret_card.save_failed": "No se pudo guardar el secreto. Inténtalo de nuevo.",
   "settings.secrets.title": "Secretos guardados",
-  "settings.secrets.subtitle": "Claves de API y otros secretos que necesitan tus ejecuciones. Un valor guardado no se vuelve a mostrar y los agentes nunca lo ven.",
+  "settings.secrets.subtitle": "Claves de API y otros secretos que necesitan tus ejecuciones.",
   "settings.secrets.load_failed": "No se pudieron cargar tus secretos guardados.",
   "settings.secrets.name_label": "Nombre",
   "settings.secrets.value_label": "Valor",

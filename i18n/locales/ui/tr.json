@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Atla",
   "agent.secret_card.save_failed": "Gizli anahtar kaydedilemedi. Tekrar deneyin.",
   "settings.secrets.title": "Kayıtlı gizli anahtarlar",
-  "settings.secrets.subtitle": "Çalıştırmalarınızın ihtiyaç duyduğu API anahtarları ve diğer gizli anahtarlar. Kayıtlı bir değer bir daha gösterilmez ve ajanlar onu asla görmez.",
+  "settings.secrets.subtitle": "Çalıştırmalarınızın ihtiyaç duyduğu API anahtarları ve diğer gizli anahtarlar.",
   "settings.secrets.load_failed": "Kayıtlı gizli anahtarlarınız yüklenemedi.",
   "settings.secrets.name_label": "Ad",
   "settings.secrets.value_label": "Değer",

@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Pular",
   "agent.secret_card.save_failed": "Não foi possível salvar o segredo. Tente novamente.",
   "settings.secrets.title": "Segredos salvos",
-  "settings.secrets.subtitle": "Chaves de API e outros segredos de que suas execuções precisam. Um valor salvo nunca é mostrado de novo, e os agentes nunca o veem.",
+  "settings.secrets.subtitle": "Chaves de API e outros segredos de que suas execuções precisam.",
   "settings.secrets.load_failed": "Não foi possível carregar seus segredos salvos.",
   "settings.secrets.name_label": "Nome",
   "settings.secrets.value_label": "Valor",

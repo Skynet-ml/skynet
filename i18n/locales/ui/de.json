@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Überspringen",
   "agent.secret_card.save_failed": "Das Secret konnte nicht gespeichert werden. Versuche es erneut.",
   "settings.secrets.title": "Gespeicherte Secrets",
-  "settings.secrets.subtitle": "API-Schlüssel und andere Secrets, die deine Läufe brauchen. Ein gespeicherter Wert wird nie wieder angezeigt, und Agents sehen ihn nie.",
+  "settings.secrets.subtitle": "API-Schlüssel und andere Secrets, die deine Läufe brauchen.",
   "settings.secrets.load_failed": "Deine gespeicherten Secrets konnten nicht geladen werden.",
   "settings.secrets.name_label": "Name",
   "settings.secrets.value_label": "Wert",

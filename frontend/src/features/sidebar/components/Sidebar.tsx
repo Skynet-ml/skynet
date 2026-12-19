@@ -686,6 +686,12 @@ export function Sidebar() {
               badge={item.href === "/" && activeCount > 0 ? activeCount : null}
             />
           ))}
+          {/* The lists, with their New chat button, are hidden in the rail. */}
+          {isCollapsed && chatsEnabled && (
+            <div className="flex justify-center">
+              <NewChatButton />
+            </div>
+          )}
         </nav>
 
         <div

@@ -1459,7 +1459,7 @@
   "agent.secret_card.skip": "略過",
   "agent.secret_card.save_failed": "儲存唔到密鑰，請再試。",
   "settings.secrets.title": "已儲存嘅密鑰",
-  "settings.secrets.subtitle": "運行需要嘅 API 密鑰同其他密鑰。已儲存嘅值唔會再顯示，智能助手亦永遠睇唔到。",
+  "settings.secrets.subtitle": "運行需要嘅 API 密鑰同其他密鑰。",
   "settings.secrets.load_failed": "載入唔到你已儲存嘅密鑰。",
   "settings.secrets.name_label": "名稱",
   "settings.secrets.value_label": "值",

@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "Пропустить",
   "agent.secret_card.save_failed": "Не удалось сохранить секрет. Попробуйте ещё раз.",
   "settings.secrets.title": "Сохранённые секреты",
-  "settings.secrets.subtitle": "Ключи API и другие секреты, нужные вашим запускам. Сохранённое значение больше не показывается, и агенты никогда его не видят.",
+  "settings.secrets.subtitle": "Ключи API и другие секреты, нужные вашим запускам.",
   "settings.secrets.load_failed": "Не удалось загрузить сохранённые секреты.",
   "settings.secrets.name_label": "Имя",
   "settings.secrets.value_label": "Значение",

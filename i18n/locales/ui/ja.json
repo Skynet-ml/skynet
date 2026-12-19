@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "スキップ",
   "agent.secret_card.save_failed": "シークレットを保存できませんでした。もう一度お試しください。",
   "settings.secrets.title": "保存済みのシークレット",
-  "settings.secrets.subtitle": "実行に必要な API キーなどのシークレットです。保存した値が再び表示されることはなく、エージェントが見ることもありません。",
+  "settings.secrets.subtitle": "実行に必要な API キーなどのシークレットです。",
   "settings.secrets.load_failed": "保存済みのシークレットを読み込めませんでした。",
   "settings.secrets.name_label": "名前",
   "settings.secrets.value_label": "値",

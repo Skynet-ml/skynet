@@ -625,7 +625,7 @@
   "agent.secret_card.skip": "דילוג",
   "agent.secret_card.save_failed": "לא הצלחנו לשמור את הסוד. נסו שוב.",
   "settings.secrets.title": "סודות שמורים",
-  "settings.secrets.subtitle": "מפתחות API וסודות אחרים שהאופטימיזציות שלכם צריכות. ערך שמור לא מוצג שוב, וסוכנים אף פעם לא רואים אותו.",
+  "settings.secrets.subtitle": "מפתחות API וסודות אחרים שהאופטימיזציות שלכם צריכות.",
   "settings.secrets.load_failed": "לא הצלחנו לטעון את הסודות השמורים.",
   "settings.secrets.name_label": "שם",
   "settings.secrets.value_label": "ערך",

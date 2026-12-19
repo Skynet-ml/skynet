@@ -1104,7 +1104,7 @@
   "agent.secret_card.skip": "تخطٍّ",
   "agent.secret_card.save_failed": "تعذّر حفظ السر. حاول مرة أخرى.",
   "settings.secrets.title": "الأسرار المحفوظة",
-  "settings.secrets.subtitle": "مفاتيح API وأسرار أخرى تحتاجها عمليات التشغيل. لا تظهر القيمة المحفوظة مرة أخرى، ولا يراها الوكلاء أبدًا.",
+  "settings.secrets.subtitle": "مفاتيح API وأسرار أخرى تحتاجها عمليات التشغيل.",
   "settings.secrets.load_failed": "تعذّر تحميل أسرارك المحفوظة.",
   "settings.secrets.name_label": "الاسم",
   "settings.secrets.value_label": "القيمة",
