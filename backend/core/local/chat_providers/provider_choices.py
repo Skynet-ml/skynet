@@ -35,6 +35,9 @@ INSTALL_URLS = {
     "copilot": "https://github.com/github/copilot-cli",
     "opencode": "https://opencode.ai",
     "kiro": "https://kiro.dev",
+    "pi": "https://pi.dev",
+    "muse": "https://dev.meta.ai/docs/muse-code",
+    "fx": "https://fx.sh/docs",
 }
 
 

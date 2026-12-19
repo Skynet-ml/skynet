@@ -319,7 +319,9 @@ export function AddProviderWizard({
 
       {step === 2 && selected && isAcp && (
         <p className="text-sm leading-relaxed text-muted-foreground">
-          {msg("local_providers.wizard.acp_sign_in", { name: label.trim() || selected.name })}
+          {selected.installed
+            ? msg("local_providers.wizard.found", { binary: label.trim() || selected.name })
+            : msg("local_providers.wizard.acp_sign_in", { name: label.trim() || selected.name })}
         </p>
       )}
 

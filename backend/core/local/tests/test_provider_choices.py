@@ -316,3 +316,8 @@ def test_provider_routes_are_local_only(state: Path, monkeypatch: pytest.MonkeyP
     assert client.put("/local/host-cli/providers/kiro", json={"label": "x" * 65}).status_code == 422
     removed = client.delete("/local/host-cli/providers/acp:goose")
     assert "acp:goose" not in {p["id"] for p in removed.json()["providers"]}
+
+
+def test_every_built_in_cli_has_an_install_link() -> None:
+    """Add provider can link to the install page of each built-in CLI."""
+    assert set(registry.PROVIDERS) <= set(provider_choices.INSTALL_URLS)
