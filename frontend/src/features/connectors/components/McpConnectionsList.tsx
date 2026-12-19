@@ -567,17 +567,13 @@ function McpConnectionRow({
               onClick={() => setToolsOpen((open) => !open)}
               aria-expanded={toolsOpen}
               className={cn(
-                "text-muted-foreground hover:text-foreground",
+                // On the button: its icon-button [&_svg] timing beats a class on the icon itself.
+                "text-muted-foreground hover:text-foreground [&_svg]:duration-300 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)]",
                 toolsOpen && "text-foreground",
               )}
               aria-label={formatMsg("connectors.mcp.tools", { name: connection.title })}
             >
-              <Wrench
-                className={cn(
-                  "size-4 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none",
-                  toolsOpen && "-rotate-45",
-                )}
-              />
+              <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
             </Button>
           )}
           {!legacy && (

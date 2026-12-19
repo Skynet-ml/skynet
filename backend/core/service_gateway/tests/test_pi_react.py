@@ -1552,7 +1552,7 @@ async def test_host_that_refuses_tools_raises_its_own_message() -> None:
         ('"auto" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set', True),
         ("Function calling is not enabled for this model", True),
         ("Unrecognized request argument supplied: tools", True),
-        ("Unrecognized request argument supplied: parallel_tool_calls", True),
+        ("Unrecognized request argument supplied: parallel_tool_calls", False),
         ("tools.0.function.parameters: invalid JSON schema", True),
         ("messages with role 'tool' must be a response to a preceding message with 'tool_calls'", False),
         ("Invalid tool_call_id: c1", False),
@@ -1579,6 +1579,44 @@ def test_only_a_tools_refusal_is_called_one(message: str, refused: bool) -> None
     error = litellm.BadRequestError(message, model="byok", llm_provider="openai")
 
     assert pi_react._tools_refused(error) is refused
+
+
+class _RefusesParallelLM(_ScriptedLM):
+    """An OpenAI-compatible BYOK host that answers 400 to ``parallel_tool_calls``."""
+
+    def forward(self, prompt=None, messages=None, **kwargs):
+        """Refuse a request with the field, and answer one without it.
+
+        Args:
+            prompt: Unused legacy prompt.
+            messages: The rendered chat messages.
+            **kwargs: Provider kwargs.
+
+        Returns:
+            The next scripted message.
+
+        Raises:
+            litellm.BadRequestError: When the request has ``parallel_tool_calls``.
+        """
+        if "parallel_tool_calls" in kwargs:
+            self.requests.append({"messages": messages, **kwargs})
+            raise litellm.BadRequestError(
+                "Unrecognized request argument supplied: parallel_tool_calls", model="byok", llm_provider="openai"
+            )
+        return super().forward(prompt=prompt, messages=messages, **kwargs)
+
+
+async def test_host_that_refuses_parallel_tool_calls_gets_one_retry_without_it() -> None:
+    """A host that rejects ``parallel_tool_calls`` still runs tools; the turn is not called tool-less (SKY-1330)."""
+    lm = _RefusesParallelLM([("_lookup", {"name": "a"}), ("_lookup", {"name": "b"})])
+    handlers, _ = _handlers(lm)
+
+    first = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+    second = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+
+    assert _merge(first)["tool_calls"][0]["function"]["name"] == "_lookup"
+    assert _merge(second)["tool_calls"][0]["function"]["name"] == "_lookup"
+    assert [("parallel_tool_calls" in request) for request in lm.requests] == [True, False, False]
 
 
 async def test_other_bad_request_is_not_called_a_tool_refusal() -> None:

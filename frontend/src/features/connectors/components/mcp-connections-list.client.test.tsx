@@ -646,6 +646,76 @@ void test("in RTL, ArrowRight moves back and ArrowLeft moves forward", async () 
   }
 });
 
+void test("while a save is pending, the slider is locked and sends no second PATCH", async () => {
+  const group = await mountModeSlider();
+  const serve = globalThis.fetch;
+  // Each PATCH waits for the test to answer it; `sent` counts them as they start.
+  let sent = 0;
+  let answer: () => void = () => undefined;
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PATCH") {
+      sent += 1;
+      await new Promise<void>((done) => (answer = done));
+    }
+    return serve(input, init);
+  }) as typeof fetch;
+  try {
+    const [auto, , approve] = radios(group);
+    await click(approve!);
+    assert.equal(sent, 1);
+    assert.deepEqual(
+      radios(group).map((r) => r.getAttribute("aria-disabled")),
+      ["true", "true", "true"],
+    );
+    await click(auto!);
+    const keys = ["ArrowLeft", "ArrowRight", "Home", "End"].map((key) => {
+      const event = new dom.window.KeyboardEvent("keydown", {
+        key,
+        bubbles: true,
+        cancelable: true,
+      });
+      approve!.dispatchEvent(event);
+      return event.defaultPrevented;
+    });
+    // The keys do not scroll the page, and they change nothing.
+    assert.deepEqual(keys, [true, true, true, true]);
+    await React.act(flush);
+    assert.equal(sent, 1);
+    assert.equal(checkedLabel(group), "Approve");
+    await React.act(async () => {
+      answer();
+      await flush();
+    });
+    await React.act(flush);
+    assert.deepEqual(
+      calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+      [{ tool_approvals: { create_issue: "approve" } }],
+    );
+    assert.deepEqual(
+      radios(group).map((r) => r.getAttribute("aria-disabled")),
+      [null, null, null],
+    );
+  } finally {
+    globalThis.fetch = serve;
+  }
+});
+
+void test("a mode the slider does not know still leaves one tab stop", async () => {
+  connections = [connection()];
+  extra = (call) => {
+    if (call.method === "GET" && call.path === `/mcp/connections/${LINEAR_ID}/tools`) {
+      return { body: { tools: [{ name: "create_issue", description: null, approval: "later" }] } };
+    }
+    return undefined;
+  };
+  await mount();
+  await click(byLabel("Tools of Linear"));
+  assert.deepEqual(
+    radios(byLabel("How runs call create_issue")).map((r) => r.tabIndex),
+    [0, -1, -1],
+  );
+});
+
 void test("screen readers read the tool totals of each mode", async () => {
   connections = [connection()];
   extra = (call) => {

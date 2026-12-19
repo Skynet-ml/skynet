@@ -62,8 +62,8 @@ function toolTitle(name: string): string {
  *   value: The tool's mode.
  *   onChange: Called with the mode the user picks.
  *   label: The accessible name of the group.
- *   disabled: Lock every mode while a save runs. The group gets
- *     ``aria-disabled`` and the handlers ignore input, so focus stays on the
+ *   disabled: Lock every mode while a save runs. The group and each radio
+ *     get ``aria-disabled`` and the handlers ignore input, so focus stays on the
  *     selected radio (a ``disabled`` button would drop focus to the body).
  */
 function ModeSlider({
@@ -83,10 +83,11 @@ function ModeSlider({
   const segment = `((100% - ${2 * inset + inset * (MODES.length - 1)}px) / ${MODES.length})`;
 
   const move = (from: number, key: string, target: HTMLElement) => {
-    if (disabled) return false;
     const next = radioNavigationIndex(key, from, MODES.length, getActiveDir() === "rtl");
     const mode = next === null ? undefined : MODES[next];
     if (next === null || mode === undefined) return false;
+    // A locked group still owns its navigation keys, so they do not scroll the page.
+    if (disabled) return true;
     onChange(mode);
     target.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
     return true;
@@ -118,8 +119,9 @@ function ModeSlider({
                 type="button"
                 role="radio"
                 aria-checked={selected}
+                aria-disabled={disabled || undefined}
                 aria-label={name}
-                tabIndex={selected ? 0 : -1}
+                tabIndex={i === index ? 0 : -1}
                 onKeyDown={(event) => {
                   if (move(i, event.key, event.currentTarget)) event.preventDefault();
                 }}
@@ -129,7 +131,9 @@ function ModeSlider({
                 className={cn(
                   "relative z-10 flex min-h-7 w-8 items-center justify-center rounded-md transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                   disabled ? "cursor-default" : "cursor-pointer",
-                  selected ? "text-primary-foreground" : "text-foreground/50 hover:text-foreground",
+                  selected
+                    ? "text-primary-foreground"
+                    : cn("text-foreground/50", !disabled && "hover:text-foreground"),
                 )}
               >
                 <motion.span
@@ -194,6 +198,8 @@ export function McpToolApprovals({
   const [tools, setTools] = React.useState<McpTool[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [nonce, setNonce] = React.useState(0);
+  // One save at a time, as in the local list: quick changes never send two PATCHes at once.
+  const [saving, setSaving] = React.useState(false);
   const source = mcpConnectionSource(connection);
 
   React.useEffect(() => {
@@ -215,6 +221,7 @@ export function McpToolApprovals({
     const before = tools?.find((t) => t.name === tool)?.approval;
     if (before === mode) return;
     setTools((list) => list?.map((t) => (t.name === tool ? { ...t, approval: mode } : t)) ?? list);
+    setSaving(true);
     try {
       onChange(
         await updateMcpConnection(connection.id, { tool_approvals: { [tool]: mode } }, source),
@@ -230,6 +237,8 @@ export function McpToolApprovals({
         );
       }
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -257,6 +266,7 @@ export function McpToolApprovals({
       label={formatMsg("connectors.mcp.tools", { name: connection.title })}
       tools={tools}
       onModeChange={(tool, mode) => void setMode(tool, mode)}
+      disabled={saving}
     />
   );
 }
