@@ -169,6 +169,24 @@ async def test_native_reasoning_is_not_replayed() -> None:
     assert "<think>" not in (replayed[-1]["content"] or "")
 
 
+async def test_only_the_inline_part_goes_back_when_a_reply_has_both() -> None:
+    """Pi returns native and inline thinking in one field; only the inline part goes back inline."""
+    lm = _DeltaNativeLM([Delta(reasoning_content="Native plan. "), Delta(content="<think>I need a.</think>Looking")])
+    lm._script.append("Done")
+    handlers, _ = _handlers(lm)
+    _ = [chunk async for chunk in handlers.complete({"messages": [], "tools": []})]
+    pi_history = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "Looking", "reasoning_content": "Native plan. I need a.", "tool_calls": _CALL},
+        {"role": "tool", "tool_call_id": "c1", "content": "a"},
+    ]
+
+    _ = [chunk async for chunk in handlers.complete({"messages": pi_history, "tools": []})]
+
+    replayed = [m for m in lm.requests[1]["messages"] if m.get("role") == "assistant" and m.get("tool_calls")]
+    assert replayed[-1]["content"] == "<think>I need a.</think>\nLooking"
+
+
 async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
     """A reply with no ``<think>`` block reaches Pi as it came."""
     relayed = await _deltas(_DeltaNativeLM([Delta(content="Plain "), Delta(content="answer")]))

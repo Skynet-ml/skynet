@@ -129,7 +129,9 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     ``reasoning_content`` so that Pi shows it as thinking, and Pi sends it
     back in that field. The block goes back in front of the content, as the
     model wrote it: hosts that send inline thinking expect it in the
-    history (SKY-1330). Native reasoning is not replayed.
+    history (SKY-1330). Native reasoning is not replayed. A reply with
+    native and inline thinking comes back with both in one field, the
+    inline part last, so only that part goes back.
 
     Args:
         message: A message from Pi's request.
@@ -143,12 +145,10 @@ def _wire_message(message: dict[str, Any], inline_thoughts: Collection[str] = ()
     if role == "assistant":
         content = message.get("content") or None
         thought = message.get("reasoning_content")
-        if (
-            isinstance(thought, str)
-            and thought.strip() in inline_thoughts
-            and (content is None or isinstance(content, str))
-        ):
-            content = f"<think>{thought}</think>\n" + (content or "")
+        if isinstance(thought, str) and (content is None or isinstance(content, str)):
+            inline = max((part for part in inline_thoughts if thought.strip().endswith(part)), key=len, default="")
+            if inline:
+                content = f"<think>{inline}</think>\n" + (content or "")
         kept: dict[str, Any] = {"role": "assistant", "content": content}
         if message.get("tool_calls"):
             kept["tool_calls"] = message["tool_calls"]
@@ -195,8 +195,8 @@ def _with_user_text(messages: list[dict[str, Any]], text: str) -> list[dict[str,
 def _join_user_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Join each run of user messages into one user message.
 
-    A steer and the call-count note can give user messages in a row; a call
-    never sends that. Each part keeps its own text.
+    A steer after a user message, or user messages in Pi's own tail, can
+    give user messages in a row; a call never sends that. Each part keeps its own text.
 
     Args:
         messages: The chat messages.
@@ -594,8 +594,10 @@ def stop_chunk() -> str:
 # still names its real cause.
 _TOOLS_MENTION = re.compile(r"tool|function.?call", re.IGNORECASE)
 # A broken tool message in the history names tools too, but any host
-# rejects it, so the hint would mislead.
-_TOOL_HISTORY_ERROR = re.compile(r"tool_call_id|tool_use_id|tool_result|role\W+tool\b|tool messages?\b", re.IGNORECASE)
+# rejects it, so the hint would mislead. Gemini says "function response".
+_TOOL_HISTORY_ERROR = re.compile(
+    r"tool_call_id|tool_use_id|tool_result|role\W+tool\b|tool messages?\b|function.?response", re.IGNORECASE
+)
 
 
 def _tools_refused(error: BaseException) -> bool:
@@ -895,7 +897,7 @@ class ReactOnPi:
                 if thinking:
                     joined = "\n".join(part for part in (output.get("reasoning_content"), thinking) if part)
                     output = {**output, "text": text, "reasoning_content": joined}
-                    self._inline_thoughts.add(joined.strip())
+                    self._inline_thoughts.add(thinking.strip())
             calls = (output.get("tool_calls") or []) if isinstance(output, dict) else []
             if self._forcing and isinstance(output, dict):
                 kept = [call for call in calls if _wire_call(0, call)["function"]["name"] == SUBMIT_TOOL]

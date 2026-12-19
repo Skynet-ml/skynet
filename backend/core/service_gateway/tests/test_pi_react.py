@@ -1525,6 +1525,12 @@ async def test_host_that_refuses_tools_raises_its_own_message() -> None:
             " block must have a corresponding `tool_use` block in the previous message.",
             False,
         ),
+        ("Please ensure that function response turn comes immediately after a function call turn.", False),
+        (
+            "Please ensure that the number of function response parts is equal to the number of function call"
+            " parts of the function call turn.",
+            False,
+        ),
         ("temperature out of range", False),
     ],
 )
