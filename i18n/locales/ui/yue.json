@@ -4117,7 +4117,6 @@
   "agent.tools.tour.edit_workspace_file": "只改 metric.py 或 ascent.toml 入面一個準確嘅部分，其餘保持不變。",
   "agent.tools.tour.check_setup": "用運行讀取嘅方式檢查你嘅 ascent.toml 設定，並列出每個錯誤同警告。",
   "agent.tools.tour.search_docs": "根據文件解答你嘅問題，並附上頁面連結。",
-  "agent.tools.tour.web_search": "喺網上搜尋，並閱讀你傳嚟嘅連結。",
   "agent.tools.tour.ask_user": "問你一條問題，附幾個選項俾你揀。",
   "agent.tools.tour.repositories": "列出你喺 GitHub、GitLab 同 Bitbucket 嘅代碼庫，或者為運行建立一個新嘅。",
   "submit.setup_check.invalid": "繼續之前請先修正 ascent.toml。{p1}",

@@ -25,9 +25,8 @@ import pytest
 from anyio.from_thread import run as run_from_thread
 from litellm.types.utils import Delta, ModelResponseStream, StreamingChoices, Usage
 
-from core.config import settings
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents import pi_react, web_tools
+from core.service_gateway.agents import pi_react
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.code import AgentStoppedError
 from core.service_gateway.agents.generalist import (
@@ -1337,7 +1336,6 @@ async def _setup_turn(
         """
         yield _Session(names)
 
-    monkeypatch.setattr(settings, "firecrawl_api_key", None)
     monkeypatch.setattr(generalist_module, "_mcp_session", session)
     monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(_recording_mcp_tool))
     monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
@@ -2364,7 +2362,6 @@ async def test_setup_prompt_names_only_tools_of_the_turn(monkeypatch: pytest.Mon
         monkeypatch: Pytest's monkeypatch fixture.
         screen: The wizard screen, or ``None`` for the chat with no screen.
     """
-    monkeypatch.setattr(web_tools, "web_tools_enabled", lambda: True)
     state = _READY if screen is None else {**_READY, "wizard_screen": screen}
     _, _, lm = await _setup_turn(monkeypatch, state, "share_plan", {"plan": "Look."})
     prompt = lm.requests[0]["messages"][0]["content"]
