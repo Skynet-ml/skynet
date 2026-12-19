@@ -89,7 +89,7 @@ const ICONS = {
   folder: ["M248.23,112.31A20,20,0,0,0,232,104H220V88a20,20,0,0,0-20-20H132L105.34,48a20.12,20.12,0,0,0-12-4H40A20,20,0,0,0,20,64V208a12,12,0,0,0,12,12H211.1a12,12,0,0,0,11.33-8l28.49-81.47.06-.17A20,20,0,0,0,248.23,112.31ZM92,68l28.8,21.6A12,12,0,0,0,128,92h68v12H69.77a20,20,0,0,0-18.94,13.58L44,137.15V68ZM202.59,196H48.89l23.72-68H226.37Z"],
 };
 
-// The Feather check, the web app's `Check` (frontend/src/shared/ui/icons.tsx). Stroked, unlike the Phosphor icons.
+// The Feather check. The web app moved to a one-stroke check; the startup screen keeps this one. Stroked, unlike the Phosphor icons.
 const CHECK_PATHS = ["M3 11.4Q6.6 12.4 9.1 18.3C12.2 12.8 16.2 7.7 21 5.3", "M14.8 17.8Q17 14.1 20.4 12"];
 
 function checkIcon(): SVGSVGElement {

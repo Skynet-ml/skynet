@@ -51,6 +51,8 @@ export interface ConversationListProps {
   sortBy?: ConversationSortField;
   /** The empty-state title; the default says that no chat exists. */
   emptyTitle?: string;
+  /** An icon for the empty state. With one, the empty state matches the sidebar's optimizations list. */
+  emptyIcon?: React.ComponentType<{ className?: string }>;
   /**
    * Set when the user orders the rows by hand. The list then shows the rows in the given
    * order with no day groups, and a drag or Alt+Arrow moves a row inside its group.
@@ -153,6 +155,7 @@ export function ConversationList({
   waitingIds,
   sortBy = "updatedAt",
   emptyTitle,
+  emptyIcon,
   onReorder,
   flat = false,
   hideWorkspace = false,
@@ -180,7 +183,13 @@ export function ConversationList({
   if (conversations.length === 0) {
     return (
       <EmptyState
-        variant="list"
+        {...(emptyIcon
+          ? {
+              icon: emptyIcon,
+              iconWrap: "tile" as const,
+              className: "px-1 py-10 [&_p]:text-balance",
+            }
+          : { variant: "list" as const })}
         title={emptyTitle ?? msg("auto.features.agent.panel.components.conversationdrawer.empty")}
       />
     );
@@ -419,6 +428,13 @@ function ConversationRow({
   onDelete,
 }: RowProps) {
   const [menuOpen, setMenuOpen] = React.useState(false);
+  // A right-click opens the same menu at the pointer; the dots button opens it under itself.
+  const [menuAtPointer, setMenuAtPointer] = React.useState(false);
+  const pointer = React.useRef({ getBoundingClientRect: () => new DOMRect() });
+  const openMenu = (open: boolean) => {
+    setMenuOpen(open);
+    if (!open) setMenuAtPointer(false);
+  };
   const controls = useDragControls();
   // A drag that ends on the row also sends a click; that click must not open the chat.
   const dragged = React.useRef(false);
@@ -455,6 +471,13 @@ function ConversationRow({
         onClick={() => {
           if (!dragged.current) onPick(row.id);
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const point = new DOMRect(e.clientX, e.clientY, 0, 0);
+          pointer.current = { getBoundingClientRect: () => point };
+          setMenuAtPointer(true);
+          setMenuOpen(true);
+        }}
         onPointerDown={onMove ? (e) => controls.start(e) : undefined}
         onKeyDown={
           onMove
@@ -490,7 +513,8 @@ function ConversationRow({
           <PushPin className="size-2.5 shrink-0 text-muted-foreground/60" aria-hidden="true" />
         )}
       </button>
-      <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+      <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
+        {menuAtPointer && <PopoverPrimitive.Anchor virtualRef={pointer} />}
         <PopoverPrimitive.Trigger asChild>
           <Button
             type="button"
@@ -514,9 +538,9 @@ function ConversationRow({
         </PopoverPrimitive.Trigger>
         <PopoverPrimitive.Portal>
           <PopoverPrimitive.Content
-            align="end"
+            align={menuAtPointer ? "start" : "end"}
             side="bottom"
-            sideOffset={6}
+            sideOffset={menuAtPointer ? 2 : 6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
             onClick={(e) => e.stopPropagation()}

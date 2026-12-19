@@ -172,9 +172,18 @@ function AccountTab() {
 /** Docs and the AGPL source link as Account rows. A link that stays in the app closes settings first. */
 function HelpRows({ onLeave }: { onLeave: () => void }) {
   const { locale } = useLocale();
+  // The Mac app opens the docs in the browser; the web app keeps them in its own tab.
+  const docsExternal = isLocalMode();
   return (
     <>
-      <HelpRow icon={BookOpen} label={msg("app.shell.account.docs")} href={docsPathForLocale(locale)} onLeave={onLeave} />
+      <HelpRow
+        icon={BookOpen}
+        label={msg("app.shell.account.docs")}
+        href={docsPathForLocale(locale)}
+        target={docsExternal ? "_blank" : undefined}
+        rel={docsExternal ? "noopener noreferrer" : undefined}
+        onLeave={onLeave}
+      />
       <HelpRow
         icon={GithubLogo}
         label={msg("legal.source_link")}
@@ -1120,10 +1129,6 @@ function ApiTab() {
             </span>
           </div>
         </div>
-      )}
-
-      {loaded && !revealed && !info && !loadError && (
-        <p className="text-xs text-muted-foreground">{msg("settings.api.none")}</p>
       )}
 
       <SettingsRow

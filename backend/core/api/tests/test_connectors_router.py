@@ -1097,7 +1097,7 @@ def mac_git(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def test_the_mac_lists_github_repositories_with_its_own_git(mac_git: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no saved method, the Mac picker lists and reads GitHub with the Mac's git, never a token (SKY-1265)."""
+    """The Mac picker lists and reads GitHub with the Mac's git, never a token (SKY-1265)."""
     client, store = mac_git
     ConnectorVault(store.engine).save("alice", "github", access_token="old", auth_method="token", account_label=None)
     calls: list[tuple[str, str, str]] = []

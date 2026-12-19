@@ -108,11 +108,15 @@ interface Call {
   path: string;
   url: string;
   body: unknown;
+  // True when the Mac sent the call to the linked hosted account; `path` drops the proxy prefix.
+  hosted: boolean;
 }
 
 // Each test sets the server answers; every request is kept in `calls`.
 let calls: Call[] = [];
 let connections: McpConnection[] = [];
+// The Mac's own rows; the web and the hosted account answer with `connections`.
+let macConnections: McpConnection[] = [];
 let presets: Array<{ name: string; title: string; url: string; connected: boolean }> = [];
 // The dataset links of `GET /connectors`; none is linked unless a test says so.
 let links: ConnectorStatus[] = [];
@@ -121,11 +125,13 @@ let extra: (call: Call) => { status?: number; body: unknown } | undefined = () =
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
+  const hosted = url.pathname.startsWith("/local/hosted/");
   const call: Call = {
     method,
-    path: url.pathname,
+    path: hosted ? url.pathname.slice("/local/hosted".length) : url.pathname,
     url: url.toString(),
     body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+    hosted,
   };
   calls.push(call);
   const reply = (body: unknown, status = 200) =>
@@ -135,7 +141,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     });
   const custom = extra(call);
   if (custom) return reply(custom.body, custom.status);
-  if (method === "GET" && call.path === "/mcp/connections") return reply({ connections });
+  if (method === "GET" && call.path === "/mcp/connections")
+    return reply({
+      connections: !hosted && testWindow.__APP_ENV__?.localMode ? macConnections : connections,
+    });
   if (method === "GET" && call.path === "/mcp/connections/directory") return reply({ presets });
   if (method === "GET" && call.path === "/connectors") return reply({ connectors: links });
   throw new Error(`unexpected request ${method} ${call.path}`);
@@ -193,6 +202,7 @@ const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { McpConnectionsList } = await import("./McpConnectionsList");
 const { startMcpDesktopFinish } = await import("@/shared/lib/mcp-desktop-finish");
+const { mergeMacConnections } = await import("../hooks/use-connectors");
 
 after(() => dom.window.close());
 
@@ -212,6 +222,7 @@ afterEach(() => {
   extra = () => undefined;
   presets = [];
   links = [];
+  macConnections = [];
   delete testWindow.__APP_ENV__;
   delete testWindow.skynetDesktop;
   dom.window.localStorage.clear();
@@ -736,6 +747,14 @@ void test("web: a blocked sign-in tab shows an error and starts nothing", async 
 
 let macFailures = 0;
 
+/** Mark the Mac as linked to a hosted account, as the cached identity does. */
+function linkMac() {
+  dom.window.localStorage.setItem(
+    "skynet.local.hosted-identity",
+    JSON.stringify({ name: "Test", email: null }),
+  );
+}
+
 /**
  * Turn on local mode, fake the Mac preload bridge and start the window-wide
  * finish handler, as the settings provider does. Returns the event sender;
@@ -744,6 +763,7 @@ let macFailures = 0;
  */
 function fakeMac(finish?: typeof finishMcpConnection) {
   testWindow.__APP_ENV__ = { localMode: true };
+  linkMac();
   const listeners = new Set<(change: McpDesktopCallback) => void>();
   const bridge = {
     onConnectorsChanged: (listener: (change: McpDesktopCallback) => void) => {
@@ -793,6 +813,12 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
     preset: "linear",
     client: "mac",
   });
+  // The remote server lives on the linked hosted account, so its token never reaches the Mac.
+  assert.ok(
+    calls
+      .filter((c) => c.path.startsWith("/mcp/connections") && c.method !== "GET")
+      .every((c) => c.hosted),
+  );
   assert.deepEqual(
     opened.map((o) => o.args),
     [["https://linear.app/auth", "_blank", "noopener,noreferrer"]],
@@ -803,6 +829,7 @@ void test("mac: connect sends client mac, opens the system browser and finishes 
   await send({ status: "authorized", connection: LINEAR_ID, handle, error: null });
   const finishes = calls.filter((c) => c.path.endsWith("/finish"));
   assert.equal(finishes.length, 1, "only the window-wide handler finishes");
+  assert.ok(finishes[0]?.hosted, "the finish goes to the hosted account");
   const finish = finishes[0];
   assert.deepEqual(finish?.body, { handle });
   assert.ok(!finish?.url.includes(handle));
@@ -844,7 +871,9 @@ void test("mac: a failed event refreshes the list and shows the error on the row
       : undefined;
   await mount();
   await click(byLabel("Reconnect Linear"));
-  const before = calls.filter((c) => c.method === "GET" && c.path === "/mcp/connections").length;
+  const before = calls.filter(
+    (c) => c.method === "GET" && c.hosted && c.path === "/mcp/connections",
+  ).length;
   await send({
     status: "failed",
     connection: LINEAR_ID,
@@ -852,7 +881,7 @@ void test("mac: a failed event refreshes the list and shows the error on the row
     error: "mcp_connection.declined",
   });
   const afterCount = calls.filter(
-    (c) => c.method === "GET" && c.path === "/mcp/connections",
+    (c) => c.method === "GET" && c.hosted && c.path === "/mcp/connections",
   ).length;
   assert.equal(afterCount, before + 1);
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
@@ -914,12 +943,8 @@ void test("mac: two sign-ins open, a decline of one shows on its row and the oth
   });
   assert.match(row(LINEAR_ID).textContent ?? "", /The sign-in did not complete\./);
   assert.doesNotMatch(row(GITHUB_ID).textContent ?? "", /The sign-in did not complete\./);
-  // GitHub still waits for its sign-in: a focus with no event says so.
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
-  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.match(document.body.textContent ?? "", /Connection not finished/);
+  // GitHub still waits for its sign-in: its row shows only the short status.
+  assert.match(row(GITHUB_ID).textContent ?? "", /Not connected/);
 });
 
 void test("mac: a failure with no connection id shows only a toast", async () => {
@@ -949,7 +974,7 @@ void test("mac: a failure with no connection id shows only a toast", async () =>
   assert.equal(lists().length, before);
 });
 
-void test("mac: a focus with no event says the connection did not finish, until the next connect", async () => {
+void test("mac: a pending row shows only 'Not connected' by its dot, also after a focus", async () => {
   fakeMac();
   connections = [connection({ status: "pending" })];
   extra = (call) =>
@@ -967,15 +992,16 @@ void test("mac: a focus with no event says the connection did not finish, until 
     dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
   });
   await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.match(
-    document.body.textContent ?? "",
-    /Connection not finished\. Click Connect to try again\./,
+  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished|Click Connect/);
+  const badge = [...row(LINEAR_ID).querySelectorAll<HTMLElement>("span")].find(
+    (el) => el.textContent?.trim() === "Not connected",
   );
-  await click(byLabel("Reconnect Linear"));
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
+  assert.ok(badge, "the status label");
+  assert.match(badge.className, /whitespace-nowrap/);
+  assert.ok(byLabel("Reconnect Linear"), "the Connect button stays");
 });
 
-void test("mac: a finish slower than the focus wait shows no 'not finished' message", async () => {
+void test("mac: a slow finish ends with the row connected", async () => {
   let answer: (() => void) | undefined;
   const send = fakeMac(async () => {
     await new Promise<void>((done) => {
@@ -985,30 +1011,14 @@ void test("mac: a finish slower than the focus wait shows no 'not finished' mess
     return connection();
   });
   connections = [connection({ status: "pending" })];
-  extra = (call) =>
-    call.method === "POST" && call.path.endsWith("/reconnect")
-      ? {
-          body: {
-            connection: connection({ status: "pending" }),
-            authorize_url: "https://linear.app/auth",
-          },
-        }
-      : undefined;
   await mount();
-  await click(byLabel("Reconnect Linear"));
-  await React.act(async () => {
-    dom.window.dispatchEvent(new dom.window.FocusEvent("focus"));
-  });
   await send({ status: "authorized", connection: LINEAR_ID, handle: "slow-handle", error: null });
-  await React.act(() => new Promise((done) => setTimeout(done, 1700)));
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
   assert.ok(answer, "the finish started");
   await React.act(async () => {
     answer?.();
   });
   await React.act(flush);
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
-  assert.doesNotMatch(document.body.textContent ?? "", /Connection not finished/);
 });
 
 /** One dataset link of `GET /connectors`, with its OAuth path open or shut. */
@@ -1084,7 +1094,13 @@ void test("mac: a dataset preset with no OAuth app opens its key form and nothin
   await click(byLabel("Connect Kaggle"));
   assert.ok(document.querySelector('[data-dataset-form="kaggle"]'));
   assert.equal(opened.length, 0);
-  assert.ok(!calls.some((c) => c.path.includes("/hosted-link/") || c.path.endsWith("/oauth/start")));
+  // Only the read of the link state may go out; no link starts.
+  assert.ok(
+    !calls.some(
+      (c) =>
+        (c.path.includes("/hosted-link/") && c.method !== "GET") || c.path.endsWith("/oauth/start"),
+    ),
+  );
 });
 
 // SKY-1265: the Mac reads repository hosts with its own git and refuses their
@@ -1335,4 +1351,187 @@ void test("a failed credential delete after the row delete shows the error and t
     ["/mcp/connections/ds-github", "/connectors/github", "/connectors/github"],
   );
   assert.ok(!document.querySelector('[data-dataset-link="github"]'));
+});
+
+void test("mergeMacConnections keeps dataset rows, marks old remote rows and drops replaced ones", () => {
+  const ds = dataset("github", "GitHub");
+  const oldTavily = connection({
+    id: "old-t",
+    name: "tavily",
+    server_url: "https://mcp.tavily.com/mcp",
+  });
+  const oldExa = connection({ id: "old-e", name: "exa", server_url: "https://mcp.exa.ai/mcp" });
+  const oldLinear = connection({ id: "old-l" });
+  const hostedExa = connection({ id: "h-e", name: "exa", server_url: "https://mcp.exa.ai/mcp" });
+  const hostedLinear = connection({ id: "h-l", status: "pending" });
+  const hostedDataset = dataset("notion", "Notion", { id: "h-ds" });
+  const { rows, stale } = mergeMacConnections(
+    [ds, oldTavily, oldExa, oldLinear],
+    [hostedExa, hostedLinear, hostedDataset],
+  );
+  assert.deepEqual(
+    rows.map((c) => [c.id, Boolean(c.legacy)]),
+    [
+      ["ds-github", false],
+      ["old-t", true],
+      ["h-e", false],
+      ["h-l", false],
+    ],
+  );
+  // Only an old row whose hosted row is connected goes; a pending hosted row only hides it.
+  assert.deepEqual(
+    stale.map((c) => c.id),
+    ["old-e"],
+  );
+  // An unlinked Mac marks every remote row to connect again.
+  assert.deepEqual(
+    mergeMacConnections([oldTavily], null).rows.map((c) => c.legacy),
+    [true],
+  );
+});
+
+void test("linked mac: an old Mac row shows 'Connect again to sync' and its Connect adds it on hosted", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  connections = [];
+  presets = [
+    { name: "tavily", title: "Tavily", url: "https://mcp.tavily.com/mcp", connected: false },
+  ];
+  extra = (call) => {
+    if (call.method !== "POST" || call.path !== "/mcp/connections") return undefined;
+    const fresh = connection({
+      id: "h-t",
+      name: "tavily",
+      title: "Tavily",
+      status: "pending",
+      server_url: "https://mcp.tavily.com/mcp",
+    });
+    connections = [fresh];
+    return { body: { connection: fresh, authorize_url: "https://mcp.tavily.com/auth" } };
+  };
+  await mount();
+  const old = row("old-t");
+  assert.match(old.textContent ?? "", /Connect again to sync/);
+  assert.ok(!old.querySelector('[role="switch"]'), "an old row has no on/off switch");
+  // The directory is read from hosted; the old row's name hides its preset.
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections/directory"));
+  assert.ok(!document.querySelector('[aria-label="Connect Tavily"]'));
+  await click(byLabel("Reconnect Tavily"));
+  const post = calls.find((c) => c.method === "POST");
+  assert.ok(post?.hosted, "the add goes to the hosted account");
+  assert.deepEqual(post?.body, { preset: "tavily", client: "mac" });
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0, "no silent delete");
+  assert.ok(!document.querySelector('[data-mcp-connection="old-t"]'));
+  assert.match(row("h-t").textContent ?? "", /Not connected/);
+});
+
+void test("linked mac: a load after the hosted row connects deletes the old Mac row", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  connections = [
+    connection({
+      id: "h-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  extra = (call) => (call.method === "DELETE" ? { status: 204, body: null } : undefined);
+  await mount();
+  const deletes = calls.filter((c) => c.method === "DELETE");
+  assert.deepEqual(
+    deletes.map((c) => [c.path, c.hosted]),
+    [["/mcp/connections/old-t", false]],
+  );
+  assert.ok(!document.querySelector('[data-mcp-connection="old-t"]'));
+  assert.match(row("h-t").textContent ?? "", /Connected/);
+});
+
+void test("linked mac: a failed hosted read still shows the Mac's own rows and deletes nothing", async () => {
+  fakeMac();
+  macConnections = [
+    dataset("postgres", "PostgreSQL"),
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  extra = (call) =>
+    call.hosted && call.method === "GET" && call.path === "/mcp/connections"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections"), "the hosted read ran");
+  assert.ok(!calls.some((c) => c.method === "DELETE"), "no delete");
+  assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
+  assert.match(document.body.textContent ?? "", /PostgreSQL/);
+});
+
+void test("linked mac: an old preset row offers no connect until the hosted directory loads", async () => {
+  fakeMac();
+  macConnections = [
+    connection({
+      id: "old-n",
+      name: "notion",
+      title: "Notion",
+      server_url: "https://mcp.notion.com/mcp",
+    }),
+  ];
+  connections = [];
+  // Without the presets the add would go as a custom "notion", which hosted refuses as reserved.
+  extra = (call) =>
+    call.hosted && call.path === "/mcp/connections/directory"
+      ? { status: 503, body: { detail: "down" } }
+      : undefined;
+  await mount();
+  assert.ok(calls.some((c) => c.hosted && c.path === "/mcp/connections/directory"));
+  assert.match(row("old-n").textContent ?? "", /Connect again to sync/);
+  assert.ok(!document.querySelector('[aria-label="Reconnect Notion"]'), "no connect yet");
+  assert.ok(!calls.some((c) => c.method === "POST"), "no add request");
+});
+
+void test("unlinked mac: remote servers ask to sign in; old rows and dataset rows still show", async () => {
+  testWindow.__APP_ENV__ = { localMode: true };
+  macConnections = [
+    dataset("postgres", "PostgreSQL"),
+    connection({
+      id: "old-t",
+      name: "tavily",
+      title: "Tavily",
+      server_url: "https://mcp.tavily.com/mcp",
+    }),
+  ];
+  presets = [
+    { name: "linear", title: "Linear", url: "https://mcp.linear.app/mcp", connected: false },
+  ];
+  await mount();
+  assert.match(
+    document.body.textContent ?? "",
+    /Sign in to add remote servers\. They are the same on this Mac and on the web\./,
+  );
+  assert.ok(buttonByText("Sign in to sync"));
+  assert.ok(!document.querySelector('[aria-label="Connect Linear"]'), "no remote presets");
+  assert.ok(!calls.some((c) => c.hosted), "no hosted call without a link");
+  assert.match(row("old-t").textContent ?? "", /Connect again to sync/);
+  assert.ok(
+    !document.querySelector('[aria-label="Reconnect Tavily"]'),
+    "no connect before sign-in",
+  );
+  assert.ok(row("ds-postgres"));
 });

@@ -481,6 +481,7 @@
     "mcp_connection.needs_auth": "请重新登录 MCP 服务器 {name} 以查看其工具。",
     "mcp_connection.issuer_missing": "OAuth 服务器未在登录响应中说明其签发者。",
     "mcp_connection.tools_unavailable": "MCP 服务器 {name} 未发送其工具列表。请重试。",
+    "mcp_connection.mac_uses_hosted": "Mac 应用会把远程 MCP 服务器添加到你关联的 {term.appName} 账号。请先登录以同步，再重新连接服务器。",
     "artifacts.not_found": "此产物不存在或不属于你。",
     "artifacts.content_too_large": "产物内容超过 1 MB 的上限。",
     "artifacts.text_unstorable": "文本包含无法保存的字符。",
