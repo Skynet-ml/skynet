@@ -98,6 +98,7 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from ...local.chat_providers.claude import login_generation
 from ...local.cli_login_folders import claude_login_token
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import path_name
@@ -1251,6 +1252,8 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
     if prewarm is None or not await asyncio.to_thread(factory.available):
         return False
     env: dict[str, str] = {}
+    # Read before the token: a sign-out between the two reads then keeps no spare with the old token.
+    generation = login_generation()
     # The same account as the turn: the spare's environment is part of its key.
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
@@ -1264,6 +1267,7 @@ async def prewarm_host_cli(model: str, mode: ChatMode, turn: CliTurnSettings) ->
         env=env,
         options=_options(capabilities, turn),
         interaction_mode=turn.interaction_mode if "plan_mode" in capabilities else "default",
+        login_generation=generation,
     )
     return await prewarm(config)
 
@@ -1500,6 +1504,8 @@ async def _run_host_cli_turn(
         if "fork" not in capabilities or (rollback and "rollback" not in capabilities):
             resume_id = None
     env: dict[str, str] = {}
+    # Read before the token: a sign-out between the two reads then keeps no CLI with the old token.
+    generation = login_generation()
     # The plan-use read uses the Claude Code account signed in to Skynet; the chat must use the same one.
     if factory.binary == "claude" and (login_token := await asyncio.to_thread(claude_login_token, settings)):
         env["CLAUDE_CODE_OAUTH_TOKEN"] = login_token
@@ -1558,6 +1564,7 @@ async def _run_host_cli_turn(
                     title_message=turn.title_message if turn.on_title is not None else "",
                     # Only a stored chat resumes its session, so only its CLI is worth keeping up.
                     keep_alive=state_file is not None,
+                    login_generation=generation,
                 )
                 provider = factory.create()
                 try:

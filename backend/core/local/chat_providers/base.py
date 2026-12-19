@@ -138,6 +138,8 @@ class SessionConfig:
         rollback_turns: Drop this many of the last turns from ``resume_id`` before the prompt.
         title_message: The first message of a new chat, for a CLI that names its sessions; empty asks no title.
         keep_alive: Keep the CLI up after the turn for the chat's next turn, where the provider can.
+        login_generation: The Claude Code sign-out count read before the login token in ``env``;
+            ``None`` reads the current count. A CLI started under an older count is not kept.
     """
 
     model: str
@@ -154,6 +156,7 @@ class SessionConfig:
     rollback_turns: int = 0
     title_message: str = ""
     keep_alive: bool = False
+    login_generation: int | None = None
 
 
 @dataclass(frozen=True)

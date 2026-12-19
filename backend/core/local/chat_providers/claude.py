@@ -1034,7 +1034,7 @@ async def prewarm(config: SessionConfig) -> bool:
         Whether a spare that fits the config is parked.
     """
     global _spare
-    generation = _generation
+    generation = _generation if config.login_generation is None else config.login_generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
@@ -1098,20 +1098,20 @@ async def _take_spare(key: tuple[Any, ...]) -> _Spare | None:
     return None
 
 
-def _is_turn_output(line: bytes) -> bool:
-    """Tell whether a stdout line belongs to a model turn.
+def _is_idle_output(line: bytes) -> bool:
+    """Tell whether a stdout line is one that an idle kept CLI writes between turns.
 
     Args:
         line: One line of the CLI's stdout.
 
     Returns:
-        Whether the line is an ``assistant``, ``stream_event`` or ``result`` message.
+        Whether the line is a ``control_response`` or a ``prompt_suggestion`` message.
     """
     try:
         record = json.loads(line)
     except ValueError:
         return False
-    return isinstance(record, dict) and record.get("type") in ("assistant", "stream_event", "result")
+    return isinstance(record, dict) and record.get("type") in ("control_response", "prompt_suggestion")
 
 
 @dataclass
@@ -1249,6 +1249,18 @@ def _kill_all_live() -> None:
 atexit.register(_kill_all_live)
 
 
+def login_generation() -> int:
+    """Return the Claude Code sign-out count.
+
+    A caller reads it before the login token and passes it as ``SessionConfig.login_generation``,
+    so a sign-out between the two reads keeps no CLI with the old token.
+
+    Returns:
+        The count.
+    """
+    return _generation
+
+
 async def stop_kept_clis() -> None:
     """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
 
@@ -1324,7 +1336,7 @@ class ClaudeCodeSession:
             Provider events, ending with exactly one ``TurnCompleted``.
         """
         self._session_id = config.resume_id
-        self._generation = _generation
+        self._generation = _generation if config.login_generation is None else config.login_generation
         self._title_message = title_input(config.title_message)
         self._permission_mode = "plan" if config.interaction_mode == "plan" else PERMISSION_MODES[config.mode]
         binary = await asyncio.to_thread(find_claude)
@@ -1585,9 +1597,10 @@ class ClaudeCodeSession:
     async def _reuse(self, entry: _Live, config: SessionConfig) -> bool:
         """Take a kept CLI for this turn and give it the turn's MCP server; a failure stops it.
 
-        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. A CLI
-        that wrote turn output before the answer started a turn by itself after the last one
-        ended. That output would end this turn early, so the CLI is stopped.
+        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. Any
+        line before the answer other than a ``control_response`` or a ``prompt_suggestion``
+        (a ``system`` line included) can start a turn that the CLI began by itself after the
+        last one ended. Its output would end this turn early, so the CLI is stopped.
 
         Args:
             entry: The kept CLI that ``_take_live`` gave.
@@ -1598,7 +1611,7 @@ class ClaudeCodeSession:
         """
         self._adopt(entry)
         request = {"subtype": "mcp_set_servers", "servers": mcp_config(config)["mcpServers"]}
-        if await self._await_answer(request, _LIVE_REUSE_SECONDS) and not any(map(_is_turn_output, self._early)):
+        if await self._await_answer(request, _LIVE_REUSE_SECONDS) and all(map(_is_idle_output, self._early)):
             return True
         await self._stop_process()
         return False

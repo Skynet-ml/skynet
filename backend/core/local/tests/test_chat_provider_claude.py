@@ -332,6 +332,11 @@ elif scenario == "multi":
         time.sleep(0.3)
         delta("text_delta", "text", "stale")
         result(text="stale")
+    stale_after = bool(os.environ.get("FAKE_STALE_SYSTEM"))
+    if stale_after:
+        # A self-started turn whose only line before the next mcp_set_servers answer is its init.
+        time.sleep(0.3)
+        out({"type": "system", "subtype": "init", "session_id": "sess-1"})
     while True:
         message = read()
         if message.get("type") == "user":
@@ -346,6 +351,10 @@ elif scenario == "multi":
                 log("mcp", {"mcpServers": message["request"]["servers"]})
             out({"type": "control_response", "response": {"subtype": "success",
                  "request_id": message["request_id"], "response": {}}})
+            if stale_after and message["request"]["subtype"] == "mcp_set_servers":
+                stale_after = False
+                delta("text_delta", "text", "stale")
+                result(text="stale")
 elif scenario == "sleep":
     delta("text_delta", "text", "working")
     time.sleep(600)
@@ -1709,6 +1718,61 @@ async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
     _, second = _log(fake_cli, "argv")
     assert second[second.index("--resume") + 1] == "sess-1"
     assert await _gone(pid)
+
+
+async def test_a_kept_cli_with_a_system_line_before_the_answer_starts_cold(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """A ``system`` line before the ``mcp_set_servers`` answer stops the kept CLI; its later output is not shown.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    env = {"FAKE_SCENARIO": "multi", "FAKE_STALE_SYSTEM": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env))
+    await session.close()
+    pid = claude._live["sess-1"].proc.pid
+    # The init line reaches the pipe before the next turn starts.
+    await asyncio.sleep(0.6)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", env=env))
+    await session.close()
+    assert TextDelta(text="stale") not in events
+    assert TextDelta(text="turn 1") in events
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    _, second = _log(fake_cli, "argv")
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+async def test_a_turn_and_a_prewarm_that_read_the_token_before_a_sign_out_keep_no_cli(
+    fake_cli: Path, tmp_path: Path, no_spare: None, no_live: None
+) -> None:
+    """A turn or prewarm whose sign-out count is older than the current one keeps no CLI.
+
+    The caller reads the count before the login token; a sign-out between the two reads raises
+    the count, so the CLI that got the old token does not stay up.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_spare: Clears the parked spare.
+        no_live: Clears the kept CLIs.
+    """
+    before = claude.login_generation()
+    await claude.stop_kept_clis()
+    assert not await claude.prewarm(_config(tmp_path, "text", login_generation=before))
+    assert claude._spare is None
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, login_generation=before))
+    await session.close()
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    assert not claude._live
+    assert await _gone(_log(fake_cli, "pid")[0])
 
 
 @pytest.mark.parametrize(("task", "kept"), [("open", False), ("done", True)])

@@ -175,9 +175,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             ``{status}`` from :func:`sign_out_cli`.
         """
         del user
-        if cli == "claude":
-            await stop_kept_clis()
-        return await asyncio.to_thread(sign_out_cli, cli, settings)
+        try:
+            return await asyncio.to_thread(sign_out_cli, cli, settings)
+        finally:
+            # After the token files are gone: a turn or prewarm that read the old token before
+            # then has an older sign-out count and keeps no CLI.
+            if cli == "claude":
+                await stop_kept_clis()
 
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]

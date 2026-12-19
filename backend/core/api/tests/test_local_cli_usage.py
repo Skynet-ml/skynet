@@ -235,4 +235,4 @@ def test_a_claude_sign_out_stops_the_kept_claude_processes(
     )
     response = _client().post(f"/local/cli-usage/{cli}/logout")
     assert response.status_code == 200
-    assert calls == (["stop", "sign_out"] if stops else ["sign_out"])
+    assert calls == (["sign_out", "stop"] if stops else ["sign_out"])
