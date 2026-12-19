@@ -12,6 +12,7 @@ export type UiValue = string | number | boolean | null | UiValue[] | { [key: str
 const LAYOUT = [
   "align",
   "justify",
+  "direction",
   "gap",
   "padding",
   "wrap",
@@ -27,12 +28,15 @@ const LAYOUT = [
   "border",
   "radius",
   "scrollable",
+  "clip",
   "ariaLabel",
 ] as const;
 
-const TEXT_STYLE = ["color", "tone", "size", "weight", "align", "maxLines"] as const;
+/** The props that every text element reads; each element adds its own. */
+const TEXT_STYLE = ["color", "size", "weight", "textAlign", "truncate"] as const;
 
-const FIELD = ["name", "label", "defaultValue"] as const;
+/** A control's name, label and start value; `value` is a start value too, as nothing binds it. */
+const FIELD = ["name", "label", "defaultValue", "value", "disabled"] as const;
 
 interface UiElementSpec {
   props: readonly string[];
@@ -43,26 +47,57 @@ interface UiElementSpec {
 
 /** Each element the chat draws. The keys are the canonical tag names. */
 export const UI_ELEMENTS = {
-  box: { props: [...LAYOUT, "direction"], defaults: { direction: "col", gap: 2 } },
-  col: { props: LAYOUT, defaults: { gap: 2 } },
-  row: { props: LAYOUT, defaults: { gap: 2, align: "center", wrap: true } },
+  box: { props: [...LAYOUT, "rowGap", "columnGap"], defaults: { direction: "col", gap: 2 } },
+  col: { props: [...LAYOUT, "columnGap"], defaults: { gap: 2 } },
+  row: { props: [...LAYOUT, "rowGap"], defaults: { gap: 2, align: "center", wrap: true } },
   // The first ui block version used stack for a column; old chats still draw it.
   stack: { props: LAYOUT, defaults: { gap: 2 } },
   card: {
-    props: LAYOUT,
-    defaults: { gap: 3, padding: 4, radius: "lg", border: true, background: "surface" },
+    props: [
+      "background",
+      "gap",
+      "padding",
+      "radius",
+      "justify",
+      "width",
+      "height",
+      "size",
+      "variant",
+      "shadow",
+      "ariaLabel",
+    ],
+    defaults: { gap: 3, padding: 4, radius: "lg", variant: "outline", background: "surface" },
   },
-  grid: { props: [...LAYOUT, "columns"], defaults: { columns: 2, gap: 2 } },
-  "grid-item": { props: [...LAYOUT, "span"], defaults: { span: 1 } },
-  spacer: { props: ["size"] },
-  divider: { props: [] },
+  grid: {
+    props: ["columns", "rows", "minChildWidth", "gap", "rowGap", "columnGap"],
+    defaults: { columns: 2, gap: 2 },
+  },
+  "grid-item": { props: [...LAYOUT, "span", "rowSpan"], defaults: { span: 1 } },
+  spacer: { props: ["minSize"] },
+  divider: { props: ["color", "size", "spacing"] },
   form: { props: LAYOUT, defaults: { gap: 3 } },
   fragment: { props: [] },
-  text: { props: TEXT_STYLE },
-  title: { props: TEXT_STYLE, defaults: { size: "lg", weight: "semibold" } },
-  caption: { props: TEXT_STYLE, defaults: { size: "sm", color: "secondary" } },
+  text: {
+    props: [
+      ...TEXT_STYLE,
+      // The first ui block version's color prop.
+      "tone",
+      "maxLines",
+      "italic",
+      "strong",
+      "underline",
+      "lineThrough",
+      "tabularNums",
+      "headingLevel",
+    ],
+  },
+  title: {
+    props: [...TEXT_STYLE, "maxLines", "italic", "strong", "tabularNums"],
+    defaults: { size: "lg", weight: "semibold" },
+  },
+  caption: { props: [...TEXT_STYLE, "maxLines"], defaults: { size: "sm", color: "secondary" } },
   label: { props: TEXT_STYLE, defaults: { size: "sm", weight: "medium" } },
-  bold: { props: [] },
+  bold: { props: ["weight"] },
   italic: { props: [] },
   underline: { props: [] },
   strikethrough: { props: [] },
@@ -70,10 +105,10 @@ export const UI_ELEMENTS = {
   code: { props: [], raw: true },
   escape: { props: [], raw: true },
   markdown: { props: [], raw: true },
-  math: { props: [], raw: true },
-  link: { props: ["href"] },
-  list: { props: ["ordered"] },
-  "list-item": { props: [] },
+  math: { props: ["value"], raw: true },
+  link: { props: ["href", "title"] },
+  list: { props: ["ordered", "marker", "start", "gap"] },
+  "list-item": { props: ["label", "description"] },
   stat: { props: ["label", "value", "delta"] },
   progress: { props: ["label", "value", "max"], defaults: { max: 100 } },
   badge: { props: ["tone", "color"] },
@@ -81,16 +116,36 @@ export const UI_ELEMENTS = {
   tr: { props: [] },
   th: { props: [] },
   td: { props: [] },
-  button: { props: ["copy", "variant", "label"], defaults: { variant: "outline" } },
-  input: { props: [...FIELD, "placeholder", "type"], defaults: { type: "text" } },
+  button: {
+    props: [
+      "copy",
+      "variant",
+      "color",
+      "label",
+      "size",
+      "block",
+      "pill",
+      "disabled",
+      "loading",
+      "submit",
+    ],
+    defaults: { variant: "outline" },
+  },
+  input: {
+    props: [...FIELD, "placeholder", "type", "inputType"],
+    defaults: { type: "text" },
+  },
   textarea: { props: [...FIELD, "placeholder", "rows"], defaults: { rows: 3 } },
-  checkbox: { props: FIELD, defaults: { defaultValue: false } },
-  "radio-group": { props: [...FIELD, "options"], defaults: { options: [] } },
-  select: { props: [...FIELD, "options"], defaults: { options: [] } },
-  slider: { props: [...FIELD, "min", "max", "step"], defaults: { min: 0, max: 100, step: 1 } },
-  "segmented-control": { props: [...FIELD, "options"], defaults: { options: [] } },
-  "date-picker": { props: [...FIELD, "min", "max"] },
-  loading: { props: ["label"] },
+  checkbox: { props: [...FIELD, "checked", "defaultChecked"] },
+  "radio-group": { props: [...FIELD, "options", "direction"], defaults: { options: [] } },
+  select: { props: [...FIELD, "options", "block"], defaults: { options: [] } },
+  slider: {
+    props: [...FIELD, "min", "max", "step"],
+    defaults: { min: 0, max: 100, step: 1 },
+  },
+  "segmented-control": { props: [...FIELD, "options", "block"], defaults: { options: [] } },
+  "date-picker": { props: [...FIELD, "min", "max", "placeholder"] },
+  loading: { props: ["label", "size"] },
 } as const satisfies Record<string, UiElementSpec>;
 
 export type UiTag = keyof typeof UI_ELEMENTS;
@@ -173,6 +228,15 @@ export function num<T>(value: UiValue | undefined, fallback: T): number | T {
         ? Number(value)
         : NaN;
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/**
+ * A control's start value: `defaultValue`, else `value`.
+ *
+ * Nothing binds `value` to state in a static block, so it only sets where the control starts.
+ */
+export function startValue(props: Readonly<Record<string, UiValue>>): UiValue | undefined {
+  return props.defaultValue ?? props.value;
 }
 
 /** A prop as an on or off flag: bare, `{true}` and `"true"` are on. */

@@ -591,3 +591,102 @@ void describe("parseUiBlock", () => {
     assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`);
   });
 });
+
+void describe("parseUiSource prop and text forms", () => {
+  void it("reads an unquoted prop value as a string", () => {
+    const nodes = parseUiBlock("<title size=lg weight=bold>Hi</title><divider size=2/>");
+    assert.deepEqual(el(nodes[0]).props, { size: "lg", weight: "bold" });
+    assert.deepEqual(el(nodes[1]).props, { size: "2" });
+  });
+
+  void it("keeps an unquoted value on a short name only when the element reads the prop", () => {
+    const nodes = parseUiBlock("<b weight=bold>x</b> and a<b c=d>e");
+    assert.deepEqual(el(nodes[0]).props, { weight: "bold" });
+    assert.equal(
+      uiText({ kind: "element", tag: "fragment", props: {}, children: nodes, closed: true }),
+      "x and a<b c=d>e",
+    );
+  });
+
+  void it("holds back an unquoted value that may still grow", () => {
+    assert.deepEqual(parseUiBlock("<title size=l", true), []);
+  });
+
+  void it("reads the escapes of a double-quoted value as JSON does", () => {
+    const nodes = parseUiBlock(
+      String.raw`<text>a</text><button label="Say \"hi\"\n\u0041 \\ \q"/><button label='a\"b'/>`,
+    );
+    assert.equal(el(nodes[1]).props.label, 'Say "hi"\nA \\ q');
+    // A single-quoted value is raw: its backslash stays, and its quote ends it.
+    assert.equal(el(nodes[2]).props.label, 'a\\"b');
+  });
+
+  void it("drops a hidden character that an escape spells", () => {
+    const nodes = parseUiBlock(String.raw`<button label="ok\u202Eetaled"/>`);
+    assert.equal(el(nodes[0]).props.label, "oketaled");
+  });
+
+  void it("drops an event prop of any value form, with a diagnostic", () => {
+    const { nodes, diagnostics } = parseUiSource(
+      '<button onClick="send" on-hover onSubmit={1} label="Go"/>',
+    );
+    assert.deepEqual(el(nodes[0]).props, { label: "Go" });
+    assert.equal(diagnostics.filter((d) => d.code === "unsupported_expression").length, 3);
+  });
+
+  void it("shows a string or number expression in text as its text", () => {
+    const nodes = parseUiBlock('<text>a {"<b>&lt;"} {42} b</text>');
+    assert.deepEqual(el(nodes[0]).children, [{ kind: "text", text: "a <b>&lt; 42 b" }]);
+  });
+
+  void it("drops a comment expression in text, with a diagnostic", () => {
+    const { nodes, diagnostics } = parseUiSource("<text>a{/* note } */}b</text>");
+    assert.equal(uiText(el(nodes[0])), "ab");
+    assert.deepEqual(
+      diagnostics.map((d) => d.code),
+      ["unsupported_comment"],
+    );
+  });
+
+  void it("shows any other expression in text as typed, with a diagnostic", () => {
+    const { nodes, diagnostics } = parseUiSource("<text>{user.name} {a</text><text>b</text>");
+    assert.equal(uiText(el(nodes[0])), "{user.name} {a");
+    assert.equal(uiText(el(nodes[1])), "b");
+    assert.deepEqual(
+      diagnostics.map((d) => d.code),
+      ["unsupported_expression"],
+    );
+  });
+
+  void it("holds back an open expression while the block streams", () => {
+    assert.equal(uiText(el(parseUiBlock('<text>a {"half', true)[0])), "a");
+  });
+
+  void it("keeps tags in code spans, fences and math as text", () => {
+    const nodes = parseUiBlock(
+      "<text>Use `<b>x</b>` and ``a`<i>`` or \\(x<y>z\\) and \\[{1}\\]</text>\n```\n<button>Hi</button>\n```\n<text>{1}</text>",
+    );
+    assert.equal(uiText(el(nodes[0])), "Use `<b>x</b>` and ``a`<i>`` or \\(x<y>z\\) and \\[{1}\\]");
+    assert.equal(el(nodes[0]).children.length, 1);
+    assert.equal(nodes[1]?.kind, "text");
+    assert.match(uiText(nodes[1]!), /<button>Hi<\/button>/);
+    assert.equal(uiText(el(nodes[2])), "1");
+  });
+
+  void it("treats a code span or math with no close as plain marks", () => {
+    const nodes = parseUiBlock("<text>a ` b \\( c</text><b>d</b>");
+    assert.equal(uiText(el(nodes[0])), "a ` b \\( c");
+    assert.equal(el(nodes[1]).tag, "bold");
+  });
+
+  void it("scans many stray backticks and braces in near linear time", () => {
+    const source = `<text>${"`a``b```c ".repeat(20_000)}${"{ \\( \\[ ".repeat(20_000)}</text>`;
+    const start = performance.now();
+    parseUiBlock(source);
+    assert.ok(performance.now() - start < 1000, `${performance.now() - start} ms`);
+  });
+
+  void it("allows nesting to the SPEC depth of 64", () => {
+    assert.equal(MAX_DEPTH, 64);
+  });
+});

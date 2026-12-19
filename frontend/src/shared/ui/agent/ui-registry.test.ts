@@ -1,7 +1,14 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { canonicalProp, canonicalTag, isRawTag, UI_ELEMENTS, withDefaults } from "./ui-registry.ts";
+import {
+  canonicalProp,
+  canonicalTag,
+  isRawTag,
+  startValue,
+  UI_ELEMENTS,
+  withDefaults,
+} from "./ui-registry.ts";
 
 void describe("ui registry", () => {
   void it("maps aliases and any case to the canonical tag", () => {
@@ -30,7 +37,7 @@ void describe("ui registry", () => {
       gap: 3,
       padding: 1,
       radius: "lg",
-      border: true,
+      variant: "outline",
       background: "surface",
     });
     assert.deepEqual(withDefaults("text", {}), {});
@@ -41,5 +48,26 @@ void describe("ui registry", () => {
       Object.keys(UI_ELEMENTS).filter((tag) => isRawTag(tag as keyof typeof UI_ELEMENTS)),
       ["code", "escape", "markdown", "math"],
     );
+  });
+
+  void it("reads the SPEC prop names of each element", () => {
+    assert.equal(canonicalProp("text", "text-align"), "textAlign");
+    assert.equal(canonicalProp("text", "align"), null);
+    assert.equal(canonicalProp("text", "heading_level"), "headingLevel");
+    assert.equal(canonicalProp("title", "headingLevel"), null);
+    assert.equal(canonicalProp("spacer", "minSize"), "minSize");
+    assert.equal(canonicalProp("spacer", "size"), null);
+    assert.equal(canonicalProp("input", "inputType"), "inputType");
+    assert.equal(canonicalProp("checkbox", "defaultChecked"), "defaultChecked");
+    assert.equal(canonicalProp("grid-item", "rowSpan"), "rowSpan");
+    assert.equal(canonicalProp("card", "border"), null);
+    // A select draws no placeholder text: in a closed select it would look like a chosen value.
+    assert.equal(canonicalProp("select", "placeholder"), null);
+  });
+
+  void it("starts a control from defaultValue, else value", () => {
+    assert.equal(startValue({ value: "a" }), "a");
+    assert.equal(startValue({ value: "a", defaultValue: "b" }), "b");
+    assert.equal(startValue({}), undefined);
   });
 });

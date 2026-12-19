@@ -1,7 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-import { boxStyle, clampStyle, length, space, textClass } from "./ui-style.ts";
+import {
+  boxStyle,
+  clampStyle,
+  dividerStyle,
+  headingLevel,
+  length,
+  space,
+  textClass,
+  truncateClass,
+} from "./ui-style.ts";
 
 void describe("ui style", () => {
   void it("maps spacing steps to rem, clamped to the scale", () => {
@@ -82,9 +91,11 @@ void describe("ui style", () => {
 
   void it("styles text from color or the old tone, size, weight and alignment", () => {
     assert.equal(
-      textClass({ tone: "danger", size: "lg", weight: "bold", align: "end" }),
+      textClass({ tone: "danger", size: "lg", weight: "bold", textAlign: "end" }),
       "text-destructive text-base font-bold text-end",
     );
+    // Text alignment has its own prop name; align is a box prop.
+    assert.equal(textClass({ align: "end" }), "");
     assert.equal(textClass({ color: "secondary", tone: "danger" }), "text-muted-foreground");
     assert.equal(textClass({ color: "red; x" }), "");
   });
@@ -94,5 +105,44 @@ void describe("ui style", () => {
     assert.equal(clampStyle(0), undefined);
     assert.equal(clampStyle("2")?.WebkitLineClamp, 2);
     assert.equal(clampStyle("all"), undefined);
+  });
+
+  void it("sizes a text from its heading level when it sets no size", () => {
+    assert.equal(textClass({ headingLevel: 1 }), "text-lg");
+    assert.equal(textClass({ headingLevel: 6 }), textClass({ headingLevel: 4 }));
+    assert.equal(textClass({ headingLevel: 2, size: "xs" }), textClass({ size: "xs" }));
+    assert.equal(headingLevel(3), 3);
+    assert.equal(headingLevel("2"), 2);
+    for (const bad of [0, 7, 1.5, "h1", true]) assert.equal(headingLevel(bad), undefined);
+  });
+
+  void it("adds the text marks, and strong is semibold only without a weight", () => {
+    assert.equal(
+      textClass({ italic: true, underline: true, lineThrough: true, tabularNums: true }),
+      "italic underline line-through tabular-nums",
+    );
+    assert.equal(textClass({ strong: true }), "font-semibold");
+    assert.equal(textClass({ strong: true, weight: "light" }), "font-light");
+    assert.equal(textClass({ italic: "false" }), "");
+    assert.equal(truncateClass(true), "truncate whitespace-nowrap");
+    assert.equal(truncateClass(undefined), undefined);
+  });
+
+  void it("draws a divider in a known color, 1 to 4 px thick, with spacing from the scale", () => {
+    assert.deepEqual(dividerStyle({}), {
+      className: "border-border",
+      style: { borderTopWidth: "1px", marginBlock: "0.25rem" },
+    });
+    assert.deepEqual(dividerStyle({ color: "danger", size: 9, spacing: 4 }), {
+      className: "border-destructive",
+      style: { borderTopWidth: "4px", marginBlock: "1rem" },
+    });
+    assert.equal(dividerStyle({ color: "red; x" }).className, "border-border");
+  });
+
+  void it("sets the row and column gaps apart, and clips on request", () => {
+    const { className, style } = boxStyle({ rowGap: 1, columnGap: 3, clip: true });
+    assert.deepEqual(style, { rowGap: "0.25rem", columnGap: "0.75rem" });
+    assert.match(className, /overflow-clip/);
   });
 });

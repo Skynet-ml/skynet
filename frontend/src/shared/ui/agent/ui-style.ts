@@ -178,6 +178,8 @@ export function boxStyle(props: Readonly<Record<string, UiValue>>): {
   const scrollable = flag(props.scrollable);
   const style: React.CSSProperties = {
     gap: space(props.gap),
+    rowGap: space(props.rowGap),
+    columnGap: space(props.columnGap),
     padding: space(props.padding),
     alignItems: token(ALIGN, props.align),
     justifyContent: token(JUSTIFY, props.justify),
@@ -201,22 +203,75 @@ export function boxStyle(props: Readonly<Record<string, UiValue>>): {
     // A box smaller than its content would spill it over the box before, which may hold a field.
     scrollable
       ? "overflow-auto"
-      : (style.width ?? style.height ?? style.maxWidth ?? style.maxHeight ?? style.aspectRatio) !==
-          undefined && "overflow-clip",
+      : (flag(props.clip) ||
+          (style.width ??
+            style.height ??
+            style.maxWidth ??
+            style.maxHeight ??
+            style.aspectRatio) !== undefined) &&
+        "overflow-clip",
   ];
   return { className: classes.filter(Boolean).join(" "), style: dropUndefined(style) };
 }
 
-/** The classes of a text element: color (or the old tone), size, weight and alignment. */
+/** The text size of each heading level; levels past 4 draw as small as level 4. */
+const HEADING_SIZE = ["xl", "lg", "md", "sm", "sm", "sm"];
+
+/** The heading level 1 to 6 that `value` names, or undefined. */
+export function headingLevel(value: UiValue | undefined): number | undefined {
+  const level = num(value, 0);
+  return Number.isInteger(level) && level >= 1 && level <= 6 ? level : undefined;
+}
+
+/**
+ * The classes of a text element: color (or the old tone), size, weight, alignment and marks.
+ *
+ * A heading level sets the size when the element sets none, and `strong` is semibold when
+ * it sets no weight.
+ */
 export function textClass(props: Readonly<Record<string, UiValue>>): string {
+  const level = headingLevel(props.headingLevel);
   return [
     token(COLOR, props.color) ?? token(COLOR, props.tone),
-    token(SIZE, props.size),
-    token(WEIGHT, props.weight),
-    token(TEXT_ALIGN, props.align),
+    token(SIZE, props.size) ?? (level ? SIZE[HEADING_SIZE[level - 1]!] : undefined),
+    token(WEIGHT, props.weight) ?? (flag(props.strong) ? WEIGHT.semibold : undefined),
+    token(TEXT_ALIGN, props.textAlign),
+    flag(props.italic) && "italic",
+    flag(props.underline) && "underline",
+    flag(props.lineThrough) && "line-through",
+    flag(props.tabularNums) && "tabular-nums",
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+/** The class a text gets for `truncate`: one line that ends in an ellipsis. */
+export function truncateClass(value: UiValue | undefined): string | undefined {
+  return flag(value) ? "truncate whitespace-nowrap" : undefined;
+}
+
+/** A divider's line color. */
+const LINE_COLOR: Record<string, string> = {
+  default: "border-border",
+  subtle: "border-border/50",
+  strong: "border-foreground/40",
+  primary: "border-primary",
+  danger: "border-destructive",
+};
+
+/**
+ * The class and style of a divider: its color, its thickness of 1 to 4 px, and the space
+ * above and below it as a step of the gap scale.
+ */
+export function dividerStyle(props: Readonly<Record<string, UiValue>>): {
+  className: string;
+  style: React.CSSProperties;
+} {
+  const thickness = Math.max(1, Math.min(4, Math.round(num(props.size, 1))));
+  return {
+    className: token(LINE_COLOR, props.color) ?? LINE_COLOR.default!,
+    style: { borderTopWidth: `${thickness}px`, marginBlock: space(props.spacing) ?? "0.25rem" },
+  };
 }
 
 /** The inline style that clamps a text to `maxLines` lines, when set. */

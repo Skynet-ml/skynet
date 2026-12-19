@@ -92,40 +92,50 @@ are more specific than a rule here, follow them: they know your situation.
   comparison, a few metrics, a list of steps, a short form or a choice
   for the user, because a reader scans those faster than prose. Use plain
   text for a plain answer, and keep each block small.
-- Write tags like JSX. A prop is a bare name (true), a quoted string, or
-  a literal in braces: a number, true, false, null, an array or an object.
-  Write numbers and true or false in braces. Braces hold data only, never
-  code or other tags. `key="id"` keeps an
+- Write tags like JSX. A prop is a bare name (true), a quoted string, a
+  plain word (`size=sm`), or a literal in braces: a number, true, false,
+  null, an array or an object. Write numbers and true or false in braces.
+  Braces hold data only, never code, handlers or other tags. In text,
+  `{"x"}` shows x and `{/* note */}` shows nothing. `key="id"` keeps an
   element's state while the block streams. Every prop is optional.
 - Layout: `<card>`, `<col>`, `<row>`, `<box direction>` (row or col),
-  `<grid columns>` with `<grid-item span>`, and `<form>`. They take gap,
-  padding, align (start, center, end, stretch or baseline), justify
-  (start, center, end, between, around or evenly), wrap, width, height,
-  background, border and radius. Spacing is a step from 0 to 16 (4 px
-  each). Background is surface, surface-secondary, surface-tertiary,
-  primary, success, warning or danger. Radius is none, sm, md, lg, xl or
-  full. A box that holds a control ignores its sizes. `<spacer size/>`
-  adds space and `<divider/>` draws a line.
-- Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold>`,
+  `<grid columns>` with `<grid-item span rowSpan>`, and `<form>`. They
+  take gap, rowGap, columnGap, padding, align (start, center, end,
+  stretch or baseline), justify (start, center, end, between, around or
+  evenly), wrap, width, height, background, border, radius and clip.
+  Spacing is a step from 0 to 16 (4 px each). Background is surface,
+  surface-secondary, surface-tertiary, primary, success, warning or
+  danger. Radius is none, sm, md, lg, xl or full. A card takes variant
+  (outline, soft or ghost) and shadow. A grid takes rows and
+  minChildWidth. A box that holds a control ignores its sizes.
+  `<spacer minSize/>` fills free space, and `<divider color size
+  spacing/>` draws a line.
+- Text: `<title>`, `<text>`, `<caption>`, `<label>`, `<bold weight>`,
   `<italic>`, `<underline>`, `<strikethrough>`, `<blockquote>`,
-  `<link href>`, `<code>`, `<markdown>`, `<math>` (TeX) and `<escape>`
-  (shows tags as text). Text takes color (primary, secondary, muted,
-  success, warning or danger), size (xs, sm, md, lg or xl), weight
-  (normal, medium, semibold or bold), align (start, center or end) and
-  maxLines.
+  `<link href title>`, `<code>`, `<markdown>`, `<math>` (TeX, or a value
+  prop) and `<escape>` (shows tags as text). Text takes color (primary,
+  secondary, muted, success, warning or danger), size (xs, sm, md, lg or
+  xl), weight (normal, medium, semibold or bold), textAlign (start,
+  center or end), maxLines and truncate. `<text>` also takes italic,
+  strong, underline, lineThrough, tabularNums and headingLevel (1 to 6).
+  Text in backticks, fences or TeX shows as typed.
 - Data: `<stat label value delta/>`, `<table>` with `<tr>`, `<th>` and
-  `<td>`, `<list ordered>` with `<list-item>`, `<progress label value
-  max/>`, `<badge color>` and `<loading label/>`.
-- Controls: `<input>`, `<textarea>`, `<checkbox>`, `<select>`,
-  `<radio-group>`, `<segmented-control>`, `<slider min max step>` and
-  `<date-picker>`. Each takes a label, which a form message uses, and a
-  defaultValue. End each control tag with "/>": `<input label="Name"/>`.
-  A choice takes `options={["A", {label: "B", value: "b"}]}`, and its
-  defaultValue is an option's value.
+  `<td>`, `<list ordered start marker gap>` with `<list-item label
+  description>`, `<progress label value max/>`, `<badge color>` and
+  `<loading label size/>`.
+- Controls: `<input inputType>`, `<textarea rows>`, `<checkbox
+  defaultChecked>`, `<select>`, `<radio-group direction>`,
+  `<segmented-control>`, `<slider min max step>` and `<date-picker min
+  max>`. Each takes a label, which a form message uses, a defaultValue
+  (or value) and disabled. End each control tag with "/>":
+  `<input label="Name"/>`. A choice takes
+  `options={["A", {label: "B", value: "b"}]}`, and its defaultValue is an
+  option's value.
 - `<button>Label</button>` sends its label as the user's next message,
   so write the label as that message. Inside a `<form>`, a button sends
   its label and then one "Label: value" line for each field.
-  `<button copy>Label</button>` copies its label. A button sends or
+  `<button copy>Label</button>` copies its label. A button takes variant,
+  color, size, block, pill, disabled and loading. A button sends or
   copies only the text it shows. Offer a button only for a step the user
   can safely take next. For example:
   `<card><row><stat label="Score" value={0.82} delta="+0.05"/></row><button>Compare the top two candidates</button></card>`

@@ -270,3 +270,24 @@ void test("a button with a label prop that is not text waits for its close tag",
   assert.equal(buttonByText(view.container, "Delete all").disabled, false);
   await view.unmount();
 });
+
+void test("a form sends the start values that value and defaultChecked set", async () => {
+  const view = await mount(
+    `<form>
+      <input label="Name" value="Ada" inputType="email"/>
+      <checkbox label="Notify" defaultChecked/>
+      <radio-group label="Plan" options={["a","b"]} value="b" direction="row"/>
+      <button>Go</button>
+    </form>`,
+  );
+  await click(buttonByText(view.container, "Go"));
+  assert.deepEqual(view.sent, ["Go\nName: Ada\nNotify: Yes\nPlan: b"]);
+  await view.unmount();
+});
+
+void test("a disabled or loading button sends nothing", async () => {
+  const view = await mount("<button disabled>Go</button><button loading>Wait</button>");
+  assert.equal(buttonByText(view.container, "Go").disabled, true);
+  assert.equal(buttonByText(view.container, "Wait").disabled, true);
+  await view.unmount();
+});

@@ -8,9 +8,10 @@ import { useCopyToClipboard } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Spinner } from "@/shared/ui/spinner";
 
 import { uiText, type UiElement } from "./ui-block";
-import { flag, num, str, withDefaults, type UiValue } from "./ui-registry";
+import { flag, num, startValue, str, withDefaults, type UiValue } from "./ui-registry";
 
 /**
  * What a ui block's button may do. Only a chat that provides it draws ui blocks.
@@ -180,8 +181,31 @@ const BUTTON_VARIANT = {
   danger: "destructive",
 } as const;
 
+const BUTTON_SIZE = { xs: "xs", sm: "sm", md: "default", lg: "lg" } as const;
+
 // A long label wraps, so the whole text that the button sends or copies stays in view.
 const BUTTON_CLASS = "h-auto min-h-8 py-1.5 max-w-full whitespace-normal break-words text-start";
+
+/** The variant, size and classes of a ui button from its props. */
+function buttonLook(props: Record<string, UiValue>) {
+  const name = str(props.variant) ?? "";
+  const variant =
+    str(props.color) === "danger"
+      ? "destructive"
+      : Object.hasOwn(BUTTON_VARIANT, name)
+        ? BUTTON_VARIANT[name as keyof typeof BUTTON_VARIANT]
+        : "outline";
+  const sizeName = str(props.size) ?? "sm";
+  const size = Object.hasOwn(BUTTON_SIZE, sizeName)
+    ? BUTTON_SIZE[sizeName as keyof typeof BUTTON_SIZE]
+    : "sm";
+  const className = cn(
+    BUTTON_CLASS,
+    flag(props.block) && "w-full",
+    flag(props.pill) && "rounded-full",
+  );
+  return { variant, size, className };
+}
 
 /**
  * A button. It sends or copies only what it shows, so model text cannot hide a different
@@ -197,21 +221,21 @@ export function UiButton({ node }: { node: UiElement }) {
   const open = React.useContext(OpenContext) || (!node.closed && str(props.label) === undefined);
   const { copied, copy } = useCopyToClipboard();
   const label = oneLine(str(props.label) ?? uiText(node)).trim();
-  const name = str(props.variant) ?? "";
-  const variant = Object.hasOwn(BUTTON_VARIANT, name)
-    ? BUTTON_VARIANT[name as keyof typeof BUTTON_VARIANT]
-    : "outline";
+  const look = buttonLook(props);
+  const loading = flag(props.loading);
+  // A loading button waits for work that a static block never does, so it stays off.
+  const off = flag(props.disabled) || loading;
+  const spinner = loading ? <Spinner size="xs" /> : null;
   if (props.copy !== undefined && props.copy !== false && props.copy !== "false") {
     return (
       <Button
         type="button"
-        variant={variant}
-        size="sm"
+        {...look}
         dir="auto"
-        className={BUTTON_CLASS}
-        disabled={open || !label}
+        disabled={open || off || !label}
         onClick={() => void copy(label)}
       >
+        {spinner}
         {copied ? msg("shared.agent.copied") : label}
       </Button>
     );
@@ -220,13 +244,12 @@ export function UiButton({ node }: { node: UiElement }) {
   return (
     <Button
       type="button"
-      variant={variant}
-      size="sm"
+      {...look}
       dir="auto"
-      className={BUTTON_CLASS}
-      disabled={open || (fields !== null && formOpen) || !actions || actions.busy || !label}
+      disabled={open || off || (fields !== null && formOpen) || !actions || actions.busy || !label}
       onClick={send}
     >
+      {spinner}
       {label}
     </Button>
   );
@@ -268,12 +291,17 @@ function useFitHeight(ref: React.RefObject<HTMLTextAreaElement | null>, value: s
   }, [ref, value]);
 }
 
+/** An input's type: `inputType`, else the shorter `type`. */
+function inputType(props: Record<string, UiValue>): string | undefined {
+  return str(props.inputType) ?? str(props.type);
+}
+
 /** A one-line or multi-line text field. */
 export function UiTextField({ node }: { node: UiElement }) {
   const id = React.useId();
   const props = withDefaults(node.tag, node.props);
   const [value, setValue] = React.useState(() => {
-    const start = str(props.defaultValue) ?? "";
+    const start = str(startValue(props)) ?? "";
     // A field shows little, so runs of spaces or blank lines cannot push model text out of view.
     return node.tag === "textarea"
       ? start.replace(/^\s*\n/, "").replace(/\n\s*\n/g, "\n")
@@ -284,7 +312,7 @@ export function UiTextField({ node }: { node: UiElement }) {
     () =>
       node.tag === "textarea" ||
       // A date field shows its whole value or clears it, so it keeps its picker.
-      (node.tag === "input" && str(props.type) !== "date" && !SHORT_DEFAULT.test(value)),
+      (node.tag === "input" && inputType(props) !== "date" && !SHORT_DEFAULT.test(value)),
   );
   const ref = React.useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   useFitHeight(ref, value);
@@ -301,6 +329,7 @@ export function UiTextField({ node }: { node: UiElement }) {
     name: str(props.name),
     placeholder: str(props.placeholder),
     "aria-label": shownLabel(props) ? undefined : fieldLabel(props),
+    disabled: flag(props.disabled),
     value,
   };
   if (wraps)
@@ -317,7 +346,7 @@ export function UiTextField({ node }: { node: UiElement }) {
         />
       </Field>
     );
-  const type = node.tag === "date-picker" ? "date" : str(props.type);
+  const type = node.tag === "date-picker" ? "date" : inputType(props);
   return (
     <Field id={id} label={shownLabel(props)}>
       <Input
@@ -338,7 +367,9 @@ export function UiTextField({ node }: { node: UiElement }) {
 export function UiCheckbox({ node }: { node: UiElement }) {
   const id = React.useId();
   const props = withDefaults("checkbox", node.props);
-  const [checked, setChecked] = React.useState(flag(props.defaultValue));
+  const [checked, setChecked] = React.useState(() =>
+    flag(props.defaultChecked ?? props.checked ?? startValue(props)),
+  );
   const label = oneLine(str(props.label) ?? uiText(node));
   const ref = React.useRef<HTMLInputElement>(null);
   useFormField(label.trim() || fieldLabel(props), ref, () =>
@@ -353,6 +384,7 @@ export function UiCheckbox({ node }: { node: UiElement }) {
         name={str(props.name)}
         aria-label={label.trim() ? undefined : fieldLabel(props)}
         checked={checked}
+        disabled={flag(props.disabled)}
         onChange={(e) => setChecked(e.target.checked)}
         className="size-4 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
       />
@@ -374,13 +406,14 @@ export function UiChoice({ node }: { node: UiElement }) {
   const choices = options(props.options);
   // A default that matches no option shows the empty placeholder, as the form then sends.
   const [value, setValue] = React.useState(() => {
-    const start = str(props.defaultValue);
+    const start = str(startValue(props));
     return choices.some((choice) => choice.value === start) ? start! : "";
   });
   const shown = choices.find((choice) => choice.value === value)?.label ?? "";
   const ref = React.useRef<HTMLElement>(null);
   useFormField(fieldLabel(props), ref, () => shown);
   const label = shownLabel(props);
+  const disabled = flag(props.disabled);
   if (node.tag === "select")
     return (
       <Field id={id} label={label}>
@@ -391,6 +424,7 @@ export function UiChoice({ node }: { node: UiElement }) {
           name={str(props.name)}
           aria-label={label ? undefined : fieldLabel(props)}
           value={value}
+          disabled={disabled}
           onChange={(e) => setValue(e.target.value)}
           className="h-9 w-full min-w-32 rounded-xl border border-input/90 bg-background/75 px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
         >
@@ -423,13 +457,17 @@ export function UiChoice({ node }: { node: UiElement }) {
           role="group"
           aria-labelledby={label ? id : undefined}
           aria-label={label ? undefined : fieldLabel(props)}
-          className="inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg bg-muted p-0.5"
+          className={cn(
+            "inline-flex max-w-full flex-wrap gap-0.5 rounded-lg bg-muted p-0.5",
+            flag(props.block) ? "w-full *:flex-1" : "w-fit",
+          )}
         >
           {choices.map((choice, i) => (
             <button
               key={i}
               type="button"
               aria-pressed={choice.value === value}
+              disabled={disabled}
               dir="auto"
               onClick={() => setValue(choice.value)}
               className={cn(
@@ -449,10 +487,14 @@ export function UiChoice({ node }: { node: UiElement }) {
     <fieldset
       ref={ref as React.RefObject<HTMLFieldSetElement | null>}
       aria-label={label ? undefined : fieldLabel(props)}
-      className="flex min-w-0 flex-col gap-1.5"
+      disabled={disabled}
+      className={cn(
+        "flex min-w-0 gap-1.5",
+        str(props.direction) === "row" ? "flex-row flex-wrap gap-x-4" : "flex-col",
+      )}
     >
       {label && (
-        <legend dir="auto" className="mb-1.5 text-sm font-medium">
+        <legend dir="auto" className="mb-1.5 w-full text-sm font-medium">
           {label}
         </legend>
       )}
@@ -490,7 +532,7 @@ export function UiSlider({ node }: { node: UiElement }) {
   const [value, setValue] = React.useState(() => {
     // toFixed takes up to 100 places; fewer would move the start off the step grid.
     const places = Math.min(100, Math.max(decimals(step), decimals(min)));
-    const start = Math.min(max, Math.max(min, num(props.defaultValue, min)));
+    const start = Math.min(max, Math.max(min, num(startValue(props), min)));
     // Round before the compare: 0 + 7 * 0.1 is 0.7000000000000001, which is above a max of 0.7.
     const at = (steps: number) => Number((min + steps * step).toFixed(places));
     let steps = Math.round((start - min) / step);
@@ -512,6 +554,7 @@ export function UiSlider({ node }: { node: UiElement }) {
           max={max}
           step={step}
           value={value}
+          disabled={flag(props.disabled)}
           onChange={(e) => setValue(Number(e.target.value))}
           className="min-w-0 flex-1 accent-primary-fill outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
         />

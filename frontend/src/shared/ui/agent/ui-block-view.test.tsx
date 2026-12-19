@@ -94,13 +94,13 @@ void describe("UiBlock layout", () => {
 
   void it("keeps spacing small beside a control and draws no empty filler there", () => {
     const html = render(
-      '<form padding={16} gap={16}><card padding={16}><text>a</text></card><spacer size={16}/><col gap={2}/><text> \u2800 </text><divider/><input label="b"/></form>',
+      '<form padding={16} gap={16}><card padding={16}><text>a</text></card><spacer minSize={16}/><col gap={2}/><text> \u2800 </text><divider/><input label="b"/></form>',
     );
     assert.match(html, /style="gap:1rem;padding:1rem"/);
     assert.equal(html.split("padding:").length - 1, 1);
     assert.doesNotMatch(html, /aria-hidden|gap:0.5rem|\u2800/);
     assert.equal(html.split("<hr").length - 1, 1);
-    assert.match(render("<col><spacer size={4}/><text>a</text></col>"), /aria-hidden/);
+    assert.match(render("<col><spacer minSize={4}/><text>a</text></col>"), /aria-hidden/);
   });
 
   void it("keeps content beside a control that only a child element shows", () => {
@@ -429,5 +429,102 @@ void describe("UiBlock controls", () => {
       '<button onClick="alert(1)" dangerouslySetInnerHTML={{__html: "<img>"}}>Go</button>',
     );
     assert.doesNotMatch(html, /onclick|alert|<img/i);
+  });
+});
+
+void describe("UiBlock SPEC props", () => {
+  void it("frames a card by its variant, with a shadow on request", () => {
+    assert.match(render("<card>a</card>"), /border border-border bg-card/);
+    // The block's own frame has a border too, so the checks look at the card's class only.
+    const card = (html: string) =>
+      /<div class="min-w-0 flex flex-col([^"]*)"/.exec(html)?.[1] ?? "";
+    const soft = render("<card variant=soft shadow>a</card>");
+    assert.doesNotMatch(card(soft), /border/);
+    assert.match(card(soft), /shadow-sm bg-muted\/50/);
+    const ghost = render('<card variant="ghost">a</card>');
+    assert.doesNotMatch(card(ghost), /bg-|border/);
+    assert.doesNotMatch(ghost, /padding/);
+  });
+
+  void it("lays out a grid by rows, min child width and row span", () => {
+    const html = render(
+      "<grid rows={2} minChildWidth={160} rowGap={1}><grid-item rowSpan={2}>a</grid-item><grid-item>b</grid-item></grid>",
+    );
+    assert.match(
+      html,
+      /grid-template-columns:repeat\(auto-fill, minmax\(min\(160px, 100%\), 1fr\)\)/,
+    );
+    assert.match(html, /grid-template-rows:repeat\(2, auto\)/);
+    assert.match(html, /row-gap:0.25rem/);
+    assert.match(html, /grid-row:span 2 \/ span 2/);
+  });
+
+  void it("makes a text a heading from its level, and title stays level 3", () => {
+    assert.match(render("<text headingLevel={2}>A</text>"), /role="heading" aria-level="2"/);
+    assert.doesNotMatch(render("<text headingLevel={9}>A</text>"), /role="heading"/);
+    assert.match(render("<title>A</title>"), /role="heading" aria-level="3"/);
+  });
+
+  void it("aligns, marks and cuts text by its SPEC props", () => {
+    const html = render('<text textAlign="center" italic truncate>A</text>');
+    assert.match(html, /text-center/);
+    assert.match(html, /italic/);
+    assert.match(html, /truncate/);
+    // A cut hides text, so a text that holds a block element is never cut.
+    assert.doesNotMatch(render("<text truncate><row>a</row></text>"), /truncate/);
+  });
+
+  void it("draws a spacer that grows, a divider by its props, and a bold weight", () => {
+    assert.match(render("<row><spacer minSize={2}/>a</row>"), /flex:1 1 0%;min-width:0.5rem/);
+    const hr = render('<divider color="danger" size={2} spacing={2}/>');
+    assert.match(hr, /border-destructive/);
+    assert.match(hr, /border-top-width:2px;margin-block:0.5rem/);
+    assert.match(render('<bold weight="medium">a</bold>'), /<strong class="font-medium">/);
+    assert.match(render('<bold weight="x">a</bold>'), /<strong class="font-semibold">/);
+  });
+
+  void it("numbers a list from start, hides its marker, and shows item labels", () => {
+    const html = render(
+      '<list start={3} gap={2}><list-item label="One" description="first">x</list-item></list>',
+    );
+    assert.match(html, /<ol[^>]*start="3"/);
+    assert.match(html, /gap:0.5rem/);
+    assert.match(html, />One<\/div><span[^>]*>x<\/span><div[^>]*>first</);
+    assert.match(render('<list marker="none"><item>a</item></list>'), /<ul[^>]*list-none/);
+  });
+
+  void it("shows a link title, math from its value, and a sized spinner", () => {
+    assert.match(render('<link href="https://a.example" title="Docs">a</link>'), /title="Docs"/);
+    assert.match(render('<math value="x^2"></math>'), /<code dir="ltr">x\^2<\/code>/);
+    assert.match(render('<loading size="lg"/>'), /size-6/);
+  });
+
+  void it("styles a button by size, block, pill and color, and keeps a loading one off", () => {
+    const html = render('<button size="lg" block pill color="danger">Delete</button>');
+    assert.match(html, /data-variant="destructive"/);
+    assert.match(html, /data-size="lg"/);
+    assert.match(html, /w-full/);
+    assert.match(html, /rounded-full/);
+    assert.match(render("<button loading>Go</button>"), /disabled=""/);
+    assert.match(render("<button disabled>Go</button>"), /disabled=""/);
+    assert.doesNotMatch(render("<button>Go</button>"), /disabled=""/);
+  });
+
+  void it("starts fields from value, reads inputType and defaultChecked, and turns fields off", () => {
+    const html = render(
+      '<input label="A" value="Ada" inputType="email" disabled/><checkbox label="B" defaultChecked/><select label="C" options={["x","y"]} value="y"/>',
+    );
+    assert.match(html, /type="email"/);
+    assert.match(html, /value="Ada"/);
+    assert.match(html, /disabled=""/);
+    assert.match(html, /type="checkbox"[^>]*checked=""/);
+    assert.match(html, /<option value="y" selected="">/);
+  });
+
+  void it("lays a radio group in a row on request", () => {
+    assert.match(
+      render('<radio-group direction="row" options={["a","b"]}/>'),
+      /flex-row flex-wrap/,
+    );
   });
 });

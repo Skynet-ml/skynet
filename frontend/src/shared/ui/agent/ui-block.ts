@@ -5,8 +5,9 @@
  * It reads the half-typed text of a streaming reply too. A tag that is not
  * complete yet waits for its ">", an unclosed tag closes at the end, and a tag
  * or prop outside the fixed set stays plain text or drops. It never throws and
- * never runs code: a `{...}` prop must be a literal value, and the result is
- * data that the view draws as React elements.
+ * never runs code: a `{...}` prop must be a literal value, a `{...}` in text
+ * shows only a string or number literal, and the result is data that the view
+ * draws as React elements.
  */
 
 import {
@@ -46,7 +47,8 @@ export type UiDiagnosticCode =
   | "unterminated_tag"
   | "invalid_attribute"
   | "unclosed_block"
-  | "unsupported_expression";
+  | "unsupported_expression"
+  | "unsupported_comment";
 
 export interface UiDiagnostic {
   code: UiDiagnosticCode;
@@ -56,7 +58,7 @@ export interface UiDiagnostic {
 
 // A model that loops can write a block without end; past these limits the
 // rest shows as text, so one reply cannot draw an unbounded tree.
-export const MAX_DEPTH = 24;
+export const MAX_DEPTH = 64;
 export const MAX_ELEMENTS = 2000;
 export const MAX_SOURCE = 262_144;
 const MAX_LITERAL_DEPTH = 64;
@@ -177,8 +179,46 @@ const isSpace = (c: string) => c === " " || c === "\t" || c === "\n" || c === "\
 type RawProp = { name: string; at: number } & (
   | { kind: "bare" }
   | { kind: "string"; value: string }
+  // An unquoted value, as in `size=sm`.
+  | { kind: "token"; value: string }
   | { kind: "braced"; source: string }
 );
+
+const JSON_ESCAPES: Record<string, string> = {
+  '"': '"',
+  "\\": "\\",
+  "/": "/",
+  b: "\b",
+  f: "\f",
+  n: "\n",
+  r: "\r",
+  t: "\t",
+};
+
+/**
+ * Read the escapes of a double-quoted prop as JSON does: `\"`, `\n`, `\u0041` and the rest.
+ *
+ * An escape that JSON does not know keeps its character and drops the backslash.
+ */
+function unescapeJson(text: string): string {
+  return text.replace(/\\(u[0-9A-Fa-f]{4}|[\s\S])/g, (_, code: string) =>
+    code.length === 5
+      ? String.fromCharCode(parseInt(code.slice(1), 16))
+      : (JSON_ESCAPES[code] ?? code),
+  );
+}
+
+/** The end of the quote that opens at `start`; a double quote skips its escapes. */
+function quoteEnd(source: string, start: number): number {
+  const q = source.charAt(start);
+  if (q === "'") return source.indexOf(q, start + 1);
+  for (let i = start + 1; i < source.length; i++) {
+    const c = source.charAt(i);
+    if (c === "\\") i++;
+    else if (c === q) return i;
+  }
+  return -1;
+}
 
 /**
  * One scanned tag. `partial` means the source ends inside it, so more text may complete it;
@@ -267,9 +307,16 @@ function scanTag(source: string, lt: number): Scan {
     if (j >= source.length) return { kind: "partial" };
     const q = at(j);
     if (q === '"' || q === "'") {
-      const close = source.indexOf(q, j + 1);
+      const close = quoteEnd(source, j);
       if (close < 0) return { kind: "partial" };
-      props.push({ kind: "string", name: propName, at: propAt, value: source.slice(j + 1, close) });
+      const raw = source.slice(j + 1, close);
+      props.push({
+        kind: "string",
+        name: propName,
+        at: propAt,
+        // An escape can spell a character that clean() drops, so the value is cleaned again.
+        value: q === '"' ? clean(unescapeJson(raw)) : raw,
+      });
       i = close + 1;
     } else if (q === "{") {
       const close = bracedEnd(source, j);
@@ -281,6 +328,13 @@ function scanTag(source: string, lt: number): Scan {
         source: source.slice(j + 1, close - 1),
       });
       i = close;
+    } else if (/[^\s<>"'=`{}/]/.test(q)) {
+      // An unquoted value runs to a space or the tag's end, as in HTML.
+      let k = j;
+      while (k < source.length && /[^\s<>"'=`{}]/.test(at(k)) && !source.startsWith("/>", k)) k++;
+      if (k >= source.length) return { kind: "partial" };
+      props.push({ kind: "token", name: propName, at: propAt, value: source.slice(j, k) });
+      i = k;
     } else return { kind: "invalid", at: j };
   }
 }
@@ -416,6 +470,116 @@ export function parseLiteral(text: string): UiValue | undefined {
 // so while streaming, a last line of marks only may still be that closing run.
 const HALF_FENCE = /(?:^|\n)[ \t]{0,3}(?:`+|~+)$/;
 
+/**
+ * Finds the next "<" or "{" in text that may start a tag or an expression.
+ *
+ * As in Markdown, code spans, code fences and `\(...\)` or `\[...\]` math hold their text as
+ * typed, so a "<" or "{" in them is text. A code span or math without its close is text too.
+ */
+class TextSkipper {
+  // Backtick run lengths with no later run of the same length: each such search runs once,
+  // so the scan stays near linear on text with many stray backticks.
+  private readonly unmatched = new Set<number>();
+  // Math closes ("\\)" or "\\]") that no longer occur: a later open searches for them no more.
+  private readonly unclosed = new Set<string>();
+
+  private readonly source: string;
+
+  constructor(source: string) {
+    this.source = source;
+  }
+
+  /**
+   * The offset of the next "<" or "{" at or after `from` outside code and math, or -1.
+   *
+   * Args:
+   *   from: Where the search starts.
+   *
+   * Returns:
+   *   The offset, or -1 when the text has no more.
+   */
+  next(from: number): number {
+    const source = this.source;
+    const special = /[<{`~\\]/g;
+    special.lastIndex = from;
+    for (let m = special.exec(source); m; m = special.exec(source)) {
+      const at = m.index;
+      const c = source.charAt(at);
+      if (c === "<" || c === "{") return at;
+      if (c === "\\") {
+        const pair = source.charAt(at + 1);
+        const end = pair === "(" ? "\\)" : pair === "[" ? "\\]" : null;
+        const close = end && !this.unclosed.has(end) ? source.indexOf(end, at + 2) : -1;
+        if (end && close < 0) this.unclosed.add(end);
+        special.lastIndex = close >= 0 ? close + 2 : at + 1;
+        continue;
+      }
+      let runEnd = at;
+      while (source.charAt(runEnd) === c) runEnd++;
+      const run = runEnd - at;
+      // A fence starts a line, after at most 3 spaces. Four characters back are enough to
+      // tell, and a longer look back would make the scan quadratic. "^" can only match when
+      // the slice is the start of the source.
+      const before = source.slice(Math.max(0, at - 4), at);
+      if (run >= 3 && /(?:^|\n)[ \t]{0,3}$/.test(before)) {
+        special.lastIndex = this.fenceEnd(at, c, run);
+        continue;
+      }
+      if (c === "`") {
+        special.lastIndex = this.spanEnd(runEnd, run);
+        continue;
+      }
+      special.lastIndex = runEnd;
+    }
+    return -1;
+  }
+
+  /** The end of a fence that opens at `at`: after its closing line, or the end of the text. */
+  private fenceEnd(at: number, mark: string, run: number): number {
+    const close = new RegExp(
+      `\\n[ \\t]{0,3}${mark === "`" ? "`" : "~"}{${run},}[ \\t]*(?=\\n|$)`,
+      "g",
+    );
+    close.lastIndex = at + run;
+    const found = close.exec(this.source);
+    return found ? found.index + found[0].length : this.source.length;
+  }
+
+  /** The end of a code span whose opening run of `run` backticks ends at `from`. */
+  private spanEnd(from: number, run: number): number {
+    if (this.unmatched.has(run)) return from;
+    const runs = /`+/g;
+    runs.lastIndex = from;
+    for (let m = runs.exec(this.source); m; m = runs.exec(this.source))
+      if (m[0].length === run) return m.index + run;
+    this.unmatched.add(run);
+    return from;
+  }
+}
+
+/**
+ * The end of a `{...}` expression in text that opens at `start`, or -1 when nothing closes it.
+ *
+ * Only a string literal or a comment can hold a "}" that does not close it. Any other content
+ * shows as typed, so its first "}" ends it.
+ */
+function expressionEnd(source: string, start: number): number {
+  let i = start + 1;
+  while (isSpace(source.charAt(i))) i++;
+  const c = source.charAt(i);
+  if (c === '"' || c === "'") {
+    const close = quoteEnd(source, i);
+    if (close < 0) return -1;
+    i = close + 1;
+  } else if (source.startsWith("/*", i)) {
+    const close = source.indexOf("*/", i + 2);
+    if (close < 0) return -1;
+    i = close + 2;
+  }
+  const end = source.indexOf("}", i);
+  return end < 0 ? -1 : end + 1;
+}
+
 /** The root that holds the top-level nodes while the parser runs. */
 const rootElement = (): UiElement => ({
   kind: "element",
@@ -491,9 +655,14 @@ export function parseUiSource(
     const props: Record<string, UiValue> = {};
     let key: string | undefined;
     for (const prop of raw) {
+      // In HTML and JSX each on* name is an event handler, which is code whatever its value.
+      if (/^on/i.test(prop.name)) {
+        report("unsupported_expression", prop.at);
+        continue;
+      }
       let value: UiValue | undefined;
       if (prop.kind === "bare") value = true;
-      else if (prop.kind === "string") value = decode(prop.value);
+      else if (prop.kind === "string" || prop.kind === "token") value = decode(prop.value);
       else {
         value = parseLiteral(prop.source);
         if (value === undefined) {
@@ -514,14 +683,44 @@ export function parseUiSource(
     }
     return { props, key };
   };
+  const skips = new TextSkipper(source);
+  // The first "{" in text that found no close: each later "{" is text without a search.
+  let noExpression = Infinity;
   let i = 0;
   while (i < source.length) {
-    const lt = source.indexOf("<", i);
+    const lt = skips.next(i);
     if (lt < 0) {
       text += source.slice(i);
       break;
     }
     text += source.slice(i, lt);
+    if (source.charAt(lt) === "{") {
+      const close = lt < noExpression ? expressionEnd(source, lt) : -1;
+      if (close < 0) {
+        if (streaming) break;
+        // Nothing after this point closes an expression of this kind; a later "{" is text too.
+        noExpression = Math.min(noExpression, lt);
+        text += "{";
+        i = lt + 1;
+        continue;
+      }
+      const inner = source.slice(lt + 1, close - 1).trim();
+      i = close;
+      if (/^\/\*[\s\S]*\*\/$/.test(inner)) {
+        report("unsupported_comment", lt);
+        continue;
+      }
+      // A string or number literal is its text, as in JSX; anything else shows as typed.
+      const value = parseLiteral(inner);
+      if (typeof value === "string" || typeof value === "number") {
+        // Escape the text, as flush() decodes entities once more.
+        text += String(value).replace(/&/g, "&amp;");
+        continue;
+      }
+      report("unsupported_expression", lt);
+      text += source.slice(lt, close);
+      continue;
+    }
     const scan = scanTag(source, lt);
     if (scan.kind === "partial") {
       if (streaming) break;
@@ -547,7 +746,10 @@ export function parseUiSource(
     // text is a tag only when each bare prop on it is one that the element reads.
     if (
       tag !== scan.name.toLowerCase() &&
-      scan.props.some((prop) => prop.kind === "bare" && canonicalProp(tag, prop.name) === null)
+      scan.props.some(
+        (prop) =>
+          (prop.kind === "bare" || prop.kind === "token") && canonicalProp(tag, prop.name) === null,
+      )
     ) {
       text += whole;
       continue;

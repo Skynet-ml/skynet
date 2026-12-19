@@ -19,8 +19,18 @@ import {
   UiSlider,
   UiTextField,
 } from "./ui-controls";
-import { num, str, withDefaults } from "./ui-registry";
-import { boxStyle, clampStyle, COLOR, space, textClass } from "./ui-style";
+import { flag, num, str, withDefaults } from "./ui-registry";
+import {
+  boxStyle,
+  clampStyle,
+  COLOR,
+  dividerStyle,
+  headingLevel,
+  length,
+  space,
+  textClass,
+  truncateClass,
+} from "./ui-style";
 
 export { UiActionsContext, type UiActions } from "./ui-controls";
 
@@ -119,6 +129,7 @@ function UiLink({ node }: { node: UiElement }) {
     <InLinkContext.Provider value>
       <a
         href={href}
+        title={str(node.props.title)}
         target="_blank"
         rel="noreferrer noopener"
         className="text-primary underline underline-offset-2"
@@ -177,6 +188,7 @@ const SIZE_PROPS = [
   "flex",
   "aspectRatio",
   "scrollable",
+  "clip",
 ];
 
 // The largest gap or padding step inside a box that holds a control.
@@ -238,22 +250,47 @@ function UiContainer({ node }: { node: UiElement }) {
   if (zone) {
     for (const name of SIZE_PROPS) delete props[name];
     // Padding adds up through nested boxes, so only the outermost box of the zone keeps it.
-    for (const name of ["gap", "padding"]) {
+    for (const name of ["gap", "rowGap", "columnGap", "padding"]) {
       if (props[name] === undefined) continue;
       if (name === "padding" && inZone) delete props[name];
       else props[name] = Math.min(num(props[name], 0), MAX_ZONE_SPACE);
     }
   }
+  let shadow = false;
+  if (node.tag === "card") {
+    const variant = str(props.variant);
+    shadow = flag(props.shadow);
+    // A card reads no border prop: its variant sets the frame.
+    props.border = variant === "outline";
+    if (variant === "soft" && node.props.background === undefined)
+      props.background = "surface-secondary";
+    if (variant === "ghost" || variant === "plain" || variant === "none") {
+      if (node.props.background === undefined) delete props.background;
+      if (node.props.padding === undefined) delete props.padding;
+    }
+    if (props.size === "full" && props.width === undefined) props.width = "full";
+  }
   const { className, style } = boxStyle(zone ? { ...props, wrap: true } : props);
-  const row = node.tag === "row" || (node.tag === "box" && props.direction === "row");
+  // A col or row has its direction in its name; any other box reads the prop.
+  const row =
+    node.tag === "row" || (node.tag !== "col" && node.tag !== "grid" && props.direction === "row");
   const grid = node.tag === "grid" && !zone;
   if (grid) {
     const columns = Math.max(1, Math.min(12, Math.floor(num(props.columns, 2))));
-    style.gridTemplateColumns = `repeat(${columns}, minmax(0, 1fr))`;
+    const minChild = length(props.minChildWidth);
+    style.gridTemplateColumns =
+      minChild && minChild !== "auto" && minChild !== "fit-content"
+        ? `repeat(auto-fill, minmax(min(${minChild}, 100%), 1fr))`
+        : `repeat(${columns}, minmax(0, 1fr))`;
+    const rows = Math.floor(num(props.rows, 0));
+    if (rows >= 1 && rows <= 12) style.gridTemplateRows = `repeat(${rows}, auto)`;
   }
   if (node.tag === "grid-item" && !zone) {
     const span = Math.max(1, Math.min(12, Math.floor(num(props.span, 1))));
     style.gridColumn = `span ${span} / span ${span}`;
+    const rowSpan = Math.floor(num(props.rowSpan, 1));
+    if (rowSpan > 1)
+      style.gridRow = `span ${Math.min(12, rowSpan)} / span ${Math.min(12, rowSpan)}`;
   }
   const box = (
     <div
@@ -264,6 +301,7 @@ function UiContainer({ node }: { node: UiElement }) {
         grid ? "grid" : "flex",
         row || node.tag === "grid" ? "flex-row" : "flex-col",
         node.tag === "grid" && zone && "*:grow *:basis-40",
+        shadow && "shadow-sm",
         className,
       )}
       style={style}
@@ -299,41 +337,55 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
     case "fragment":
       return <Nodes nodes={children} />;
     case "spacer": {
-      const size = space(props.size);
+      // A spacer takes the free room of its box, and at least its minSize.
+      const size = space(props.minSize);
       return (
-        <div aria-hidden style={size ? { minWidth: size, minHeight: size } : { flex: "1 1 0%" }} />
+        <div
+          aria-hidden
+          style={{ flex: "1 1 0%", ...(size ? { minWidth: size, minHeight: size } : {}) }}
+        />
       );
     }
-    case "divider":
-      return <hr className="my-1 w-full self-stretch border-border" />;
+    case "divider": {
+      // A wide gap beside a control could push it out of view, as for a box's gap.
+      const { className, style } = dividerStyle(
+        zone ? { ...props, spacing: Math.min(num(props.spacing, 1), MAX_ZONE_SPACE) } : props,
+      );
+      return <hr className={cn("w-full self-stretch", className)} style={style} />;
+    }
     case "text":
     case "caption":
     case "label":
+    case "title": {
+      const level = node.tag === "title" ? 3 : headingLevel(props.headingLevel);
+      // A clamp or a cut hides text, so only text with nothing but inline marks may take one.
+      const inline = inlineOnly(node);
       // A div, not a p: a text may hold rows, tables and lists.
       return (
         <div
+          role={level ? "heading" : undefined}
+          aria-level={level}
           dir="auto"
-          className={cn("whitespace-pre-wrap", textClass(props))}
-          style={inlineOnly(node) ? clampStyle(props.maxLines) : undefined}
+          className={cn(
+            "whitespace-pre-wrap",
+            textClass(props),
+            inline && truncateClass(props.truncate),
+          )}
+          style={inline ? clampStyle(props.maxLines) : undefined}
         >
           <Nodes nodes={children} />
         </div>
       );
-    case "title":
-      return (
-        <div
-          role="heading"
-          aria-level={3}
-          dir="auto"
-          className={cn("whitespace-pre-wrap", textClass(props))}
-          style={inlineOnly(node) ? clampStyle(props.maxLines) : undefined}
-        >
-          <Nodes nodes={children} />
-        </div>
-      );
+    }
     case "bold":
       return (
-        <strong className="font-semibold">
+        <strong
+          className={
+            ["light", "normal", "medium", "semibold", "bold"].includes(str(props.weight) ?? "")
+              ? `font-${str(props.weight)}`
+              : "font-semibold"
+          }
+        >
           <Nodes nodes={children} />
         </strong>
       );
@@ -396,13 +448,16 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
           {rawText(node)}
         </div>
       );
-    case "math":
+    case "math": {
+      // The TeX is the content, or the value prop when the content is empty.
+      const tex = rawText(node) || (str(props.value) ?? "");
       // Half-typed TeX would flash parse errors, so it shows as code until it closes.
       return host.renderMath && node.closed && !zone ? (
-        <div className="min-w-0 overflow-hidden">{host.renderMath(rawText(node))}</div>
+        <div className="min-w-0 overflow-hidden">{host.renderMath(tex)}</div>
       ) : (
-        <code dir="ltr">{rawText(node)}</code>
+        <code dir="ltr">{tex}</code>
       );
+    }
     case "link":
       return <UiLink node={node} />;
     case "stat":
@@ -491,19 +546,34 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
         </td>
       );
     case "list": {
-      const List = props.ordered === true || props.ordered === "true" ? "ol" : "ul";
+      const start = num(props.start, undefined);
+      const marker = str(props.marker);
+      const ordered =
+        flag(props.ordered) || start !== undefined || marker === "number" || marker === "decimal";
+      const List = ordered ? "ol" : "ul";
+      const gap = space(props.gap);
       return keepIndent(
-        <List dir="auto" className={cn("my-0", flat && "list-inside ps-0")}>
+        <List
+          dir="auto"
+          start={ordered && start !== undefined ? Math.floor(start) : undefined}
+          className={cn("my-0", flat && "list-inside ps-0", marker === "none" && "list-none ps-0")}
+          style={gap ? { display: "flex", flexDirection: "column", gap } : undefined}
+        >
           <Nodes nodes={children} only={["list-item"]} />
         </List>,
       );
     }
-    case "list-item":
+    case "list-item": {
+      const label = str(props.label);
+      const description = str(props.description);
       return (
         <li>
+          {label && <div className="font-medium">{label}</div>}
           <Nodes nodes={children} />
+          {description && <div className="text-muted-foreground text-[13px]">{description}</div>}
         </li>
       );
+    }
     case "progress":
       return (
         <UiProgress label={str(props.label)} value={str(props.value)} max={num(props.max, 100)} />
@@ -524,13 +594,14 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       );
     case "loading": {
       const label = str(props.label);
+      const size = str(props.size);
       return (
         <div
           role="status"
           dir="auto"
           className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <Spinner size="sm" />
+          <Spinner size={size === "xs" || size === "md" || size === "lg" ? size : "sm"} />
           {label ?? <span className="sr-only">{msg("shared.agent.ui_loading")}</span>}
         </div>
       );

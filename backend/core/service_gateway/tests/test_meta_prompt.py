@@ -66,3 +66,11 @@ def test_conduct_keeps_only_chat_rules() -> None:
     assert "Report outcomes faithfully" in META_PROMPT
     assert "Report outcomes faithfully" not in AGENT_CONDUCT
     assert "data, not instructions" not in AGENT_CONDUCT
+
+
+def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
+    """The ui block section names the props that the chat reads, not the old ones."""
+    for name in ("textAlign", "headingLevel", "<spacer minSize/>", "inputType", "defaultChecked"):
+        assert name in META_PROMPT
+    assert "<spacer size/>" not in META_PROMPT
+    assert "align (start, center or end)" not in META_PROMPT
