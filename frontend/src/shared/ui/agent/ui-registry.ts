@@ -117,18 +117,7 @@ export const UI_ELEMENTS = {
   th: { props: [] },
   td: { props: [] },
   button: {
-    props: [
-      "copy",
-      "variant",
-      "color",
-      "label",
-      "size",
-      "block",
-      "pill",
-      "disabled",
-      "loading",
-      "submit",
-    ],
+    props: ["copy", "variant", "color", "label", "size", "block", "pill", "disabled", "loading"],
     defaults: { variant: "outline" },
   },
   input: {

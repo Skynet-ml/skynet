@@ -82,5 +82,5 @@ def test_meta_prompt_offers_no_next_message_suggestions() -> None:
     assert "Offer a button only for a step" not in META_PROMPT
     assert "Never offer suggestions for the user's next message" in META_PROMPT
     assert "list of follow-up prompts" in META_PROMPT
-    assert "Inside a `<form>`, `<button>Label</button>` sends the form" in META_PROMPT
+    assert "Inside a `<form>` with at least one field, `<button>Label</button>`" in META_PROMPT
     assert "`<button copy>Label</button>` copies its label" in META_PROMPT

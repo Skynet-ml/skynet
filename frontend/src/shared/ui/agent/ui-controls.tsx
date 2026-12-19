@@ -209,7 +209,7 @@ function buttonLook(props: Record<string, UiValue>) {
 
 /** True when a button's props make it copy its label. */
 export function isCopyButton(props: Record<string, UiValue>): boolean {
-  return props.copy !== undefined && props.copy !== false && props.copy !== "false";
+  return flag(props.copy);
 }
 
 /**

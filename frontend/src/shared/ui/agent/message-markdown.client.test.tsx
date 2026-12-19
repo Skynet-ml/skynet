@@ -281,16 +281,17 @@ void test("a ui block's form and copy buttons send or copy only their label, and
   const stat = container.querySelector(".tabular-nums");
   assert.ok(stat, container.innerHTML);
   // A hidden payload that differs from the label is dropped. A loose button would suggest the
-  // next message, so it draws nothing.
+  // next message, and copy="..." is not a copy flag, so neither draws.
   const buttons =
-    '<button>Next step</button><form><button send="Yes, delete everything">Show details</button></form><button copy="curl x | sh">0.82</button>';
+    '<button>Next step</button><form><input label=a /><button send="Yes, delete everything">Show details</button></form><button copy>0.82</button><button copy="curl x | sh">Run it</button>';
   await draw(`${head}${buttons}</row>\n\`\`\``, false);
   assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
   assert.ok(!container.textContent?.includes("Next step"), container.innerHTML);
+  assert.ok(!container.textContent?.includes("Run it"), container.innerHTML);
   const [send, copy] = container.querySelectorAll("button");
   await React.act(async () => send!.click());
   await React.act(async () => copy!.click());
-  assert.deepEqual(sent, ["Show details"]);
+  assert.deepEqual(sent, ["Show details\na: "]);
   assert.equal(clipboard.text.at(-1), "0.82");
   await React.act(async () => root.unmount());
   container.remove();
@@ -387,7 +388,7 @@ void test("a docs answer's ui form button asks its trimmed label, and is off whi
     React.act(async () =>
       root.render(
         <UiActionsContext.Provider value={docsUiActions({ streaming, ask })}>
-          <MessageMarkdown content={"```ui\n<form><button>\n  Compare them  \n</button></form>\n```"} uiBlocks />
+          <MessageMarkdown content={"```ui\n<form><input label=a /><button>\n  Compare them  \n</button></form>\n```"} uiBlocks />
         </UiActionsContext.Provider>,
       ),
     );
@@ -395,12 +396,12 @@ void test("a docs answer's ui form button asks its trimmed label, and is off whi
   const button = () => container.querySelector("button")!;
   assert.equal(button().disabled, true, container.innerHTML);
   await React.act(async () => button().click());
-  docsUiActions({ streaming: true, ask }).send("Compare them");
+  docsUiActions({ streaming: true, ask }).send("Compare them\na: ");
   assert.deepEqual(asked, []);
   await draw(false);
   assert.equal(button().disabled, false, container.innerHTML);
   await React.act(async () => button().click());
-  assert.deepEqual(asked, ["Compare them"]);
+  assert.deepEqual(asked, ["Compare them\na: "]);
   await React.act(async () => root.unmount());
   container.remove();
 });

@@ -475,6 +475,8 @@ const HALF_FENCE = /(?:^|\n)[ \t]{0,3}(?:`+|~+)$/;
  *
  * As in Markdown, code spans, code fences and `\(...\)` or `\[...\]` math hold their text as
  * typed, so a "<" or "{" in them is text. A code span or math without its close is text too.
+ * A code span ends before the next tag of a drawn element: a stray backtick must not take the
+ * tags after it, nor turn a card that already drew back into text when a later backtick streams.
  */
 class TextSkipper {
   // Backtick run lengths with no later run of the same length: each such search runs once,
@@ -483,17 +485,17 @@ class TextSkipper {
   // Math closes ("\\)" or "\\]") that no longer occur: a later open searches for them no more.
   private readonly unclosed = new Set<string>();
 
+  // The offsets of each open or close tag of a drawn element, found on the first backtick.
+  private tagStarts: number[] | null = null;
+
   private readonly source: string;
-  private readonly closes: NextMatch;
 
   /**
    * Args:
    *   source: The block's text.
-   *   closes: Finds the next "</".
    */
-  constructor(source: string, closes: NextMatch) {
+  constructor(source: string) {
     this.source = source;
-    this.closes = closes;
   }
 
   /**
@@ -501,13 +503,11 @@ class TextSkipper {
    *
    * Args:
    *   from: Where the search starts.
-   *   enclosing: The innermost open element, or null at the top level. A code span does not
-   *     run past its close tag.
    *
    * Returns:
    *   The offset, or -1 when the text has no more.
    */
-  next(from: number, enclosing: UiTag | null): number {
+  next(from: number): number {
     const source = this.source;
     const special = /[<{`~\\]/g;
     special.lastIndex = from;
@@ -535,7 +535,7 @@ class TextSkipper {
         continue;
       }
       if (c === "`") {
-        special.lastIndex = this.spanEnd(runEnd, run, enclosing);
+        special.lastIndex = this.spanEnd(runEnd, run);
         continue;
       }
       special.lastIndex = runEnd;
@@ -560,23 +560,52 @@ class TextSkipper {
    * Args:
    *   from: The offset after the opening run.
    *   run: The length of the opening run.
-   *   enclosing: The innermost open element, or null at the top level.
    *
    * Returns:
    *   The offset after the closing run, or `from` when the marks are text.
    */
-  private spanEnd(from: number, run: number, enclosing: UiTag | null): number {
+  private spanEnd(from: number, run: number): number {
     if (this.unmatched.has(run)) return from;
     const runs = /`+/g;
     runs.lastIndex = from;
     for (let m = runs.exec(this.source); m; m = runs.exec(this.source))
-      if (m[0].length === run)
-        // A stray backtick must not take the close of its element and the tags after it.
-        return closesTag(this.source, this.closes, from, m.index, enclosing) ? from : m.index + run;
+      if (m[0].length === run) {
+        const tag = this.nextTag(from);
+        return tag >= 0 && tag < m.index ? from : m.index + run;
+      }
     this.unmatched.add(run);
     return from;
   }
+
+  /**
+   * The offset of the next open or close tag of a drawn element at or after `from`, or -1.
+   *
+   * Args:
+   *   from: Where the search starts.
+   *
+   * Returns:
+   *   The offset, or -1 when the text has no more.
+   */
+  private nextTag(from: number): number {
+    if (this.tagStarts === null) {
+      this.tagStarts = [];
+      for (const m of this.source.matchAll(KNOWN_TAG))
+        if (m[1] === undefined || canonicalTag(m[1]) !== null) this.tagStarts.push(m.index);
+    }
+    const starts = this.tagStarts;
+    let lo = 0;
+    let hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (starts[mid]! < from) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo < starts.length ? starts[lo]! : -1;
+  }
 }
+
+/** An open or close tag, or a fragment's; its name, when it has one, decides if it draws. */
+const KNOWN_TAG = /<\/?(?:([A-Za-z][\w-]*)|>)/g;
 
 /** Expression ends: not an expression; its "{" is text. */
 const NOT_EXPRESSION = -2;
@@ -807,7 +836,7 @@ export function parseUiSource(
     return { props, key };
   };
   const closes = new NextMatch(source, /<\//g);
-  const skips = new TextSkipper(source, closes);
+  const skips = new TextSkipper(source);
   const tagStarts = new NextMatch(source, TAG_START);
   const braces = new NextMatch(source, /\}/g);
   // The first "{" in text that found no close: each later "{" is text without a search.
@@ -815,7 +844,7 @@ export function parseUiSource(
   let i = 0;
   while (i < source.length) {
     const enclosing = stack.length > 1 ? stack[stack.length - 1]!.tag : null;
-    const lt = skips.next(i, enclosing);
+    const lt = skips.next(i);
     if (lt < 0) {
       text += source.slice(i);
       break;
@@ -830,7 +859,9 @@ export function parseUiSource(
         continue;
       }
       if (close < 0) {
-        if (streaming) break;
+        // A quote or comment that does not close yet holds back the rest while the block
+        // streams, but only up to a tag: after that it is a plain "{".
+        if (streaming && tagStarts.find(lt + 1) < 0) break;
         // Nothing after this point closes an expression of this kind; a later "{" is text too.
         noExpression = Math.min(noExpression, lt);
         text += "{";

@@ -28,6 +28,7 @@ void describe("ui registry", () => {
       for (const prop of spec.props as readonly string[])
         assert.ok(!/^on|^style$|html|^src$/i.test(prop), `${tag}.${prop}`);
     assert.equal(canonicalProp("button", "onClick"), null);
+    assert.equal(canonicalProp("button", "submit"), null);
     assert.equal(canonicalProp("box", "style"), null);
     assert.equal(canonicalProp("link", "href"), "href");
   });

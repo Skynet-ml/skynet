@@ -626,20 +626,42 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
   return null;
 }
 
+/** True when `node` holds a field that a form sends: a control that is not a button. */
+function holdsField(node: UiElement): boolean {
+  return node.children.some(
+    (child) =>
+      child.kind === "element" &&
+      ((CONTROLS.has(child.tag) && child.tag !== "button") || holdsField(child)),
+  );
+}
+
 /**
- * The nodes without buttons that are outside a form and do not copy.
+ * The nodes without buttons that only send their label, and without the boxes that held only
+ * such buttons.
  *
- * Such a button sent its label as the user's next message: a suggestion chip. The composer's
- * Tab suggestion is the chat's one next-message suggestion (SKY-1328), and old chats still hold
- * such buttons, so they drop before they can send or count as a control.
+ * A button that is not a copy button and not in a form with a field sent its label as the
+ * user's next message: a suggestion chip. The composer's Tab suggestion is the chat's one
+ * next-message suggestion (SKY-1328), and old chats still hold such buttons, so they drop
+ * before they can send or count as a control.
+ *
+ * Args:
+ *   nodes: The nodes to filter.
+ *   inForm: The nodes are in a form that has a field.
+ *
+ * Returns:
+ *   The nodes that stay.
  */
 function withoutLooseButtons(nodes: UiNode[], inForm: boolean): UiNode[] {
   return nodes.flatMap((node): UiNode[] => {
     if (node.kind === "text") return [node];
     if (node.tag === "button" && !inForm && !isCopyButton(node.props)) return [];
-    return [
-      { ...node, children: withoutLooseButtons(node.children, inForm || node.tag === "form") },
-    ];
+    const children = withoutLooseButtons(
+      node.children,
+      node.tag === "form" ? holdsField(node) : inForm,
+    );
+    // A cell or item keeps its place; any other box that held only dropped buttons goes too.
+    if (children.length === 0 && node.children.length > 0 && !KEEPS_PLACE.has(node.tag)) return [];
+    return [{ ...node, children }];
   });
 }
 
@@ -665,6 +687,9 @@ export function UiBlock({
     [source, open],
   );
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
+  // A block that held only suggestion buttons must not leave an empty box behind. The parser
+  // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.
+  if (nodes.length === 0) return null;
   return (
     <HostContext.Provider value={host ?? NO_HOST}>
       <OpenContext.Provider value={open}>

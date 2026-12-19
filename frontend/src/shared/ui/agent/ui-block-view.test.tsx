@@ -414,7 +414,7 @@ void describe("UiBlock controls", () => {
   });
 
   void it("keeps send buttons off while the block streams or the chat is busy", () => {
-    const form = "<form><button>Go</button></form>";
+    const form = "<form><input label=a /><button>Go</button></form>";
     assert.match(render(form, { open: true }), /disabled=""/);
     assert.match(render(form, { busy: true }), /disabled=""/);
     assert.doesNotMatch(render(form), /disabled=""/);
@@ -424,7 +424,36 @@ void describe("UiBlock controls", () => {
     const html = render('<row><button>Compare the top two</button><button label="Next"/></row>');
     assert.doesNotMatch(html, /<button|Compare|Next/);
     assert.match(render("<button copy>abc</button>"), /<button[^>]*>abc<\/button>/);
-    assert.match(render("<form><button>Send</button></form>"), /<button[^>]*>Send<\/button>/);
+    assert.match(
+      render("<form><input label=a /><button>Send</button></form>"),
+      /<button[^>]*>Send<\/button>/,
+    );
+  });
+
+  void it("draws no box for a block that held only suggestion buttons", () => {
+    assert.equal(render("<row><button>Compare</button><button>Next</button></row>"), "");
+    assert.equal(render("<button>Compare</button>"), "");
+    const html = render("<card><text>Pick one</text><row><button>A</button></row></card>");
+    assert.match(html, /Pick one/);
+    assert.doesNotMatch(html, /<button|flex-row/);
+  });
+
+  void it("drops a form with no field, as its button only sends its label", () => {
+    assert.equal(render("<form><button>Compare the top two</button></form>"), "");
+    const html = render("<card><text>Hi</text><form><row><button>Go</button></row></form></card>");
+    assert.match(html, /Hi/);
+    assert.doesNotMatch(html, /<button|<form/);
+    assert.match(
+      render("<form><row><input label=a /></row><button>Go</button></form>"),
+      />Go<\/button>/,
+    );
+  });
+
+  void it("reads copy as a flag, so only copy or copy={true} makes a copy button", () => {
+    for (const value of ["={0}", "={null}", '=""', '="0"', '="no"', "={false}"])
+      assert.equal(render(`<button copy${value}>abc</button>`), "", value);
+    for (const value of ["", "={true}", '="true"'])
+      assert.match(render(`<button copy${value}>abc</button>`), />abc<\/button>/, value);
   });
 
   void it("keeps a form's buttons off until the form closes", () => {
@@ -432,13 +461,16 @@ void describe("UiBlock controls", () => {
       render('<form><input label="a"/><button>Send</button>', { open: true }),
       /disabled=""/,
     );
-    assert.match(render("<form><button>Send</button>"), /disabled=""/);
-    assert.doesNotMatch(render("<form><button>Send</button></form>"), /disabled=""/);
+    assert.match(render("<form><input label=a /><button>Send</button>"), /disabled=""/);
+    assert.doesNotMatch(
+      render("<form><input label=a /><button>Send</button></form>"),
+      /disabled=""/,
+    );
   });
 
   void it("draws no event handler or html from the source", () => {
     const html = render(
-      '<form><button onClick="alert(1)" dangerouslySetInnerHTML={{__html: "<img>"}}>Go</button></form>',
+      '<form><input label=a /><button onClick="alert(1)" dangerouslySetInnerHTML={{__html: "<img>"}}>Go</button></form>',
     );
     assert.match(html, />Go<\/button>/);
     assert.doesNotMatch(html, /onclick|alert|<img/i);
@@ -518,9 +550,15 @@ void describe("UiBlock SPEC props", () => {
     assert.match(html, /data-size="lg"/);
     assert.match(html, /w-full/);
     assert.match(html, /rounded-full/);
-    assert.match(render("<form><button loading>Go</button></form>"), /disabled=""/);
-    assert.match(render("<form><button disabled>Go</button></form>"), /disabled=""/);
-    assert.doesNotMatch(render("<form><button>Go</button></form>"), /disabled=""/);
+    assert.match(
+      render("<form><input label=a /><button loading>Go</button></form>"),
+      /disabled=""/,
+    );
+    assert.match(
+      render("<form><input label=a /><button disabled>Go</button></form>"),
+      /disabled=""/,
+    );
+    assert.doesNotMatch(render("<form><input label=a /><button>Go</button></form>"), /disabled=""/);
   });
 
   void it("starts fields from value, reads inputType and defaultChecked, and turns fields off", () => {

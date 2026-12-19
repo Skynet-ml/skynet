@@ -131,8 +131,9 @@ are more specific than a rule here, follow them: they know your situation.
   `<input label="Name"/>`. A choice takes
   `options={["A", {label: "B", value: "b"}]}`, and its defaultValue is an
   option's value.
-- Inside a `<form>`, `<button>Label</button>` sends the form: its label
-  and then one "Label: value" line for each field.
+- Inside a `<form>` with at least one field, `<button>Label</button>`
+  sends the form: its label and then one "Label: value" line for each
+  field.
   `<button copy>Label</button>` copies its label. The chat does not show
   any other button. A button takes variant, color, size, block, pill,
   disabled and loading. A button sends or copies only the text it shows.

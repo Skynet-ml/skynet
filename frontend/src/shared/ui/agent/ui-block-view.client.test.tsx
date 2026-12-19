@@ -287,7 +287,7 @@ void test("a form sends the start values that value and defaultChecked set", asy
 
 void test("a disabled or loading button sends nothing", async () => {
   const view = await mount(
-    "<form><button disabled>Go</button><button loading>Wait</button></form>",
+    "<form><input label=a /><button disabled>Go</button><button loading>Wait</button></form>",
   );
   assert.equal(buttonByText(view.container, "Go").disabled, true);
   assert.equal(buttonByText(view.container, "Wait").disabled, true);
