@@ -161,6 +161,18 @@ void describe("UiBlock layout", () => {
     assert.doesNotMatch(render('<box height="64px" scrollable>x</box>'), /overflow-clip/);
   });
 
+  void it("gives a full card in a control zone no width and no clip", () => {
+    for (const source of [
+      '<card size="full" width={300}><form><input label="a"/><button>Go</button></form></card>',
+      '<form><card size="full"><input label="a"/></card><button>Go</button></form>',
+    ]) {
+      const html = render(source);
+      assert.doesNotMatch(html, /width:/, source);
+      assert.doesNotMatch(html, /overflow-clip/, source);
+    }
+    assert.match(render('<card size="full">x</card>'), /width:100%/);
+  });
+
   void it("sets the block direction from its first letter", () => {
     const hebrew = String.fromCodePoint(0x5e9, 0x5dc, 0x5d7);
     assert.match(render(`<form><checkbox label="${hebrew}"/></form>`), /^<div dir="rtl"/);

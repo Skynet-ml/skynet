@@ -272,7 +272,8 @@ function UiContainer({ node }: { node: UiElement }) {
       if (node.props.background === undefined) delete props.background;
       if (node.props.padding === undefined) delete props.padding;
     }
-    if (props.size === "full" && props.width === undefined) props.width = "full";
+    // In a control zone the card takes no size, so size full gives it no width.
+    if (!zone && props.size === "full" && props.width === undefined) props.width = "full";
   }
   const { className, style } = boxStyle(zone ? { ...props, wrap: true } : props);
   // A col or row has its direction in its name; any other box reads the prop.
