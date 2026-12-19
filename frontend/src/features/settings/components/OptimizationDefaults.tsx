@@ -19,7 +19,6 @@ import {
 } from "@/shared/types/unified-run";
 import { ArrowCounterClockwise, Cpu, Engine } from "@/shared/ui/icons";
 import { ModelChip } from "@/shared/ui/model-chip";
-import { PanelHeading } from "@/shared/ui/panel-heading";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -28,7 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { useUserPrefs } from "../hooks/use-user-prefs";
@@ -102,9 +101,7 @@ export function OptimizationDefaults() {
 
   return (
     <section id="settings-optimization" className="space-y-1 pt-4">
-      <PanelHeading className="mb-0 pb-1">
-        {msg("settings.optimization.title")}
-      </PanelHeading>
+      <SettingsHeading>{msg("settings.optimization.title")}</SettingsHeading>
       <SettingsRow
         icon={Engine}
         label={msg("settings.optimization.engine.label")}

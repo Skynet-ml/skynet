@@ -26,7 +26,7 @@ import {
 } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
-import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS } from "@/shared/ui/settings-row";
+import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import {
   ink,
   linePath,
@@ -679,7 +679,7 @@ export function TokenUsageBlocks({
       </div>
       <ModelTable usage={usage} color={color} locale={locale} />
       <section className="flex flex-col gap-3">
-        <h4 className="text-sm font-medium">{msg("localUsage.totals")}</h4>
+        <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
         <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
           {totals.map(({ key, value, format, icon: TotalIcon, share }, index) => (
             <div
