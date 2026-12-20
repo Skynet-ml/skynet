@@ -30,6 +30,7 @@ import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -40,7 +41,6 @@ export const SIGN_IN_POLL_MS = 2000;
 
 const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
 const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MODES: readonly McpToolApproval[] = ["auto", "prompt", "approve"];
 // The backend runs a tool with no saved mode as "prompt".
 const DEFAULT_MODE: McpToolApproval = "prompt";
 // The probe error of a server that did not start or answer. Only this failure
@@ -106,16 +106,12 @@ function LocalToolApprovals({
 }) {
   const [saving, setSaving] = React.useState(false);
   const tools = server.tools ?? [];
-  // The PATCH replaces the whole map, so one change saves at a time and none is lost.
-  const options = MODES.map((mode) => ({
-    value: mode,
-    label: msg(`connectors.mcp.mode.${mode}`),
-    disabled: saving,
-  }));
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
     const before = server.tool_approvals;
+    if ((before[tool] ?? DEFAULT_MODE) === mode) return;
     const approvals = { ...before, [tool]: mode };
+    // The PATCH replaces the whole map, so one change saves at a time and none is lost.
     setSaving(true);
     onChange({ ...server, tool_approvals: approvals });
     try {
@@ -138,26 +134,15 @@ function LocalToolApprovals({
     );
   }
   return (
-    <ul
-      aria-label={formatMsg("connectors.mcp.tools", { name: server.name })}
-      className="mt-2 flex flex-col gap-2 border-t border-border/50 pt-2"
-    >
-      {tools.map((tool) => (
-        <li key={tool} className="flex flex-wrap items-center justify-between gap-2">
-          <span dir="ltr" className="min-w-0 truncate text-start font-mono text-xs text-foreground">
-            {tool}
-          </span>
-          <Segmented
-            size="sm"
-            value={server.tool_approvals[tool] ?? DEFAULT_MODE}
-            onChange={(mode) => void setMode(tool, mode)}
-            options={options}
-            label={formatMsg("connectors.mcp.tool_mode", { tool })}
-            className="w-56 shrink-0"
-          />
-        </li>
-      ))}
-    </ul>
+    <McpToolList
+      label={formatMsg("connectors.mcp.tools", { name: server.name })}
+      tools={tools.map((name) => ({
+        name,
+        approval: server.tool_approvals[name] ?? DEFAULT_MODE,
+      }))}
+      onModeChange={(tool, mode) => void setMode(tool, mode)}
+      disabled={saving}
+    />
   );
 }
 
@@ -302,7 +287,9 @@ function LocalServerRow({
           {errorText}
         </p>
       )}
-      {toolsOpen && connected && <LocalToolApprovals server={server} onChange={onChange} />}
+      <ToolsReveal show={toolsOpen && connected}>
+        <LocalToolApprovals server={server} onChange={onChange} />
+      </ToolsReveal>
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}

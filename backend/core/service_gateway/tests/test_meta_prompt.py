@@ -1,4 +1,8 @@
-"""Tests that every Skynet agent prompt starts from the meta prompt exactly once."""
+"""Test the meta prompt and its ui block section.
+
+Every Skynet agent prompt starts from the meta prompt exactly once. The ui block
+section names only the tags, props and values that the chat draws.
+"""
 
 from __future__ import annotations
 
@@ -68,11 +72,68 @@ def test_conduct_keeps_only_chat_rules() -> None:
     assert "data, not instructions" not in AGENT_CONDUCT
 
 
+def _flat(text: str) -> str:
+    """Join a wrapped prompt into one line, so a test does not depend on where lines break.
+
+    Args:
+        text: The prompt text.
+
+    Returns:
+        The text with each run of whitespace as one space.
+    """
+    return " ".join(text.split())
+
+
+# frontend/src/shared/ui/agent/ui-prompt-sync.test.ts is the source of truth for the prompt's
+# value and prop lists; these tests guard only the rules that it does not check.
+
+
+def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
+    """The ui block section names the props that the chat reads, not the old ones."""
+    for name in ("textAlign", "headingLevel", "<spacer minSize/>", "inputType", "defaultChecked"):
+        assert name in META_PROMPT
+    assert "<spacer size/>" not in META_PROMPT
+    assert "align (start, center or end)" not in META_PROMPT
+
+
+def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:
+    """Each layout tag gets only the props that the chat's renderer reads for it."""
+    prompt = _flat(META_PROMPT)
+    assert "They take gap, rowGap, columnGap" not in prompt
+    assert "A box also takes rowGap and columnGap, a row takes rowGap, and a col takes columnGap." in prompt
+    assert "variant (outline, soft or ghost), shadow, size (full fills the width)" in prompt
+
+
+def test_meta_prompt_says_known_tags_draw_in_backticks() -> None:
+    """A known tag in backticks draws, so the prompt sends tag names as text to code or escape."""
+    assert "Text in backticks, fences or TeX shows as typed" not in META_PROMPT
+    assert "unless a known tag is in the same backtick" in META_PROMPT
+    assert "then the tag draws and braces are read" in META_PROMPT
+    assert "`<code><button></code>`" in META_PROMPT
+
+
+def test_meta_prompt_offers_no_next_message_suggestions() -> None:
+    """The composer's Tab suggestion is the only next-message suggestion in the chat."""
+    assert "sends its label as the user's next message" not in META_PROMPT
+    assert "Offer a button only for a step" not in META_PROMPT
+    assert "Never offer suggestions for the user's next message" in META_PROMPT
+    assert "list of follow-up prompts" in META_PROMPT
+    assert "Inside a `<form>` with at least one field, `<button>Label</button>`" in META_PROMPT
+    assert "`<button copy>Label</button>` copies its label" in META_PROMPT
+
+
+def test_meta_prompt_names_the_props_each_text_tag_reads() -> None:
+    """Each text tag gets only the text props that the chat's registry accepts for it."""
+    prompt = _flat(META_PROMPT)
+    assert "The other text tags take only the props shown." in prompt
+    assert "Text takes color" not in prompt
+    assert "maxLines and truncate" not in prompt
+
+
 def test_meta_prompt_teaches_visualize_fences() -> None:
     """The chat agent learns the chart fence that the chat draws in a sandbox."""
     assert "the language `visualize`" in META_PROMPT
     assert "Observable Plot" in META_PROMPT
     assert "`tip: true`" in META_PROMPT
-    # Whitespace is normalized, so rewrapping the prompt does not break the test.
-    assert "shows or hides a series" in " ".join(META_PROMPT.split())
+    assert "shows or hides a series" in _flat(META_PROMPT)
     assert "90 by 50 pixels" in META_PROMPT

@@ -26,6 +26,9 @@ Children inherit only an allow-list from the app's environment, so the CLIs run 
 All other variables (API keys, base URLs, profiles, `CLAUDE_CODE_USE_*`, `NODE_OPTIONS`, ...) are dropped.
 The CLI checks add only `PATH`. The API, worker and web server get their settings (`APP_*`, the database URL, ports, secrets) as explicit values from the app, never from your shell.
 The API gets `APP_LOCAL_SANDBOX_PROVIDER=apple_container`, `APP_CONTAINER_BIN` (the bundled CLI) and `APP_LOCAL_SANDBOX_IMAGE`.
+The app bundles the Pi agent harness. It writes the launcher `bin/pi` in the app data folder, which runs Pi with the app's own Node.
+The API gets `PI_BINARY` (that launcher) and finds the same `pi` first on its `PATH`, so chats need no `pi` of your own. Pi keeps its sign-in in `~/.pi`.
+Without a bundled Pi (a dev run before `npm run bundle:pi`), the API looks up `pi` on `PATH`.
 Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox VM. The `container` system service keeps running, so the next launch is fast.
 
 ## Requirements
@@ -77,6 +80,11 @@ npm run build:mac
 `frontend/.next/standalone` is missing, stages the tracked backend files, downloads the pinned
 `uv` and `container` releases and checks their SHA-256, then writes `dist/Skynet-arm64.dmg` and
 `dist/mac-arm64/Skynet.app`. Set `SKYNET_DESKTOP_REBUILD_FRONTEND=1` to force a fresh frontend build.
+
+The pinned Pi version is in `pi/package.json`. `npm ci` installs it into `Contents/Resources/pi/` from
+`pi/package-lock.json`, which pins every package and its integrity hash. Install scripts do not run.
+To move to a new Pi, change the version and run `npm install --package-lock-only --ignore-scripts` in `pi/`.
+Move `backend/sandbox-runtime/package.json` to the same version.
 
 The `container` installer package installs as root, so the build does not run it. It expands the
 package with `pkgutil --expand-full` and bundles `container`, `container-apiserver` and the plugins

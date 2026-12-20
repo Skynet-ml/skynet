@@ -668,6 +668,28 @@ def test_reconnect_returns_a_fresh_sign_in(api: TestClient, oauth_server: OAuthS
     assert bad.status_code == 422
 
 
+def test_a_retired_preset_row_reconnects_as_a_custom_server(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+) -> None:
+    """Reconnect a row whose preset left the directory at its stored URL; a new add of that preset is still refused."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        row = session.query(McpServerConnectionModel).filter_by(id=connection_id).one()
+        row.preset = "parallel"
+        session.commit()
+    assert "parallel" not in PRESETS
+
+    answer = api.post(f"/mcp/connections/{connection_id}/reconnect")
+
+    assert answer.status_code == 200
+    assert answer.json()["connection"]["id"] == connection_id
+    assert answer.json()["authorize_url"].startswith(oauth_server.base)
+    added = api.post("/mcp/connections", json={"preset": "parallel"})
+    assert (added.status_code, added.json()["code"]) == (422, "mcp_connection.invalid_preset")
+
+
 def test_the_mac_adds_and_reconnects_no_remote_server_itself(
     api: TestClient,
     oauth_server: OAuthServerState,  # noqa: F811

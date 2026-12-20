@@ -284,7 +284,7 @@ void test("shows a mermaid fence that is still streaming as code", async () => {
   await unmount();
 });
 
-void test("a ui block's buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
+void test("a ui block's form and copy buttons send or copy only their label, and its nodes stay mounted as it streams", async () => {
   const sent: string[] = [];
   const container = document.createElement("div");
   document.body.append(container);
@@ -301,15 +301,18 @@ void test("a ui block's buttons send or copy only their label, and its nodes sta
   await draw(head, true);
   const stat = container.querySelector(".tabular-nums");
   assert.ok(stat, container.innerHTML);
-  // A hidden payload that differs from the label is dropped.
+  // A hidden payload that differs from the label is dropped. A loose button would suggest the
+  // next message, and copy="..." is not a copy flag, so neither draws.
   const buttons =
-    '<button send="Yes, delete everything">Show details</button><button copy="curl x | sh">0.82</button>';
+    '<button>Next step</button><form><input label=a /><button send="Yes, delete everything">Show details</button></form><button copy>0.82</button><button copy="curl x | sh">Run it</button>';
   await draw(`${head}${buttons}</row>\n\`\`\``, false);
   assert.equal(container.querySelector(".tabular-nums"), stat, "the first stat kept its node");
+  assert.ok(!container.textContent?.includes("Next step"), container.innerHTML);
+  assert.ok(!container.textContent?.includes("Run it"), container.innerHTML);
   const [send, copy] = container.querySelectorAll("button");
   await React.act(async () => send!.click());
   await React.act(async () => copy!.click());
-  assert.deepEqual(sent, ["Show details"]);
+  assert.deepEqual(sent, ["Show details\na: "]);
   assert.equal(clipboard.text.at(-1), "0.82");
   await React.act(async () => root.unmount());
   container.remove();
@@ -396,7 +399,7 @@ function docsUiActions(context: { streaming: boolean; ask: (text: string) => voi
   )();
 }
 
-void test("a docs answer's ui button asks its trimmed label, and is off while a reply streams", async () => {
+void test("a docs answer's ui form button asks its trimmed label, and is off while a reply streams", async () => {
   const asked: string[] = [];
   const ask = (text: string) => asked.push(text);
   const container = document.createElement("div");
@@ -406,7 +409,7 @@ void test("a docs answer's ui button asks its trimmed label, and is off while a 
     React.act(async () =>
       root.render(
         <UiActionsContext.Provider value={docsUiActions({ streaming, ask })}>
-          <MessageMarkdown content={"```ui\n<button>\n  Compare them  \n</button>\n```"} uiBlocks />
+          <MessageMarkdown content={"```ui\n<form><input label=a /><button>\n  Compare them  \n</button></form>\n```"} uiBlocks />
         </UiActionsContext.Provider>,
       ),
     );
@@ -414,12 +417,12 @@ void test("a docs answer's ui button asks its trimmed label, and is off while a 
   const button = () => container.querySelector("button")!;
   assert.equal(button().disabled, true, container.innerHTML);
   await React.act(async () => button().click());
-  docsUiActions({ streaming: true, ask }).send("Compare them");
+  docsUiActions({ streaming: true, ask }).send("Compare them\na: ");
   assert.deepEqual(asked, []);
   await draw(false);
   assert.equal(button().disabled, false, container.innerHTML);
   await React.act(async () => button().click());
-  assert.deepEqual(asked, ["Compare them"]);
+  assert.deepEqual(asked, ["Compare them\na: "]);
   await React.act(async () => root.unmount());
   container.remove();
 });

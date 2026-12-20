@@ -722,7 +722,8 @@ def create_mcp_connections_router() -> APIRouter:
             request,
             view.name,
             view.server_url,
-            preset=view.preset,
+            # A retired preset (Parallel, SKY-1330) reconnects as a custom server at its stored URL.
+            preset=view.preset if view.preset in PRESETS else None,
             title=view.title,
             client=(body or McpConnectionReconnectRequest()).client,
         )
