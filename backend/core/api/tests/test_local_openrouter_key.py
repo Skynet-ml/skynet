@@ -156,6 +156,10 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[obje
     )
     monkeypatch.setattr(model_router, "default_model_id", lambda: _MODEL)
     monkeypatch.setattr(model_router, "interview_model_id", lambda: _MODEL)
+    # A BYOK turn reads its context window from the user's narrowed catalog, which asks
+    # OpenRouter's /models with the saved key (SKY-1334). The static limits stand in here.
+    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", lambda _vault, _username: SimpleNamespace(models=[]))
+    monkeypatch.setattr(agent_mod, "_byok_entry_cache", {})
     remote: list[object] = []
     real_connect = socket.socket.connect
 

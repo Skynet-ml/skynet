@@ -266,7 +266,7 @@ void describe("MessageMarkdown", () => {
 
   void it("shows hostile markup in a ui fence as text", () => {
     const html = renderInChat(
-      '```ui\n<script>alert(1)</script><button send="x" onclick="alert(1)">Go</button>\n```',
+      '```ui\n<script>alert(1)</script><form><input label=a /><button send="x" onclick="alert(1)">Go</button></form>\n```',
     );
     assert.ok(!html.includes("<script"), html);
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), html);
@@ -275,7 +275,7 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("turns a ui block's send buttons off while a reply streams", () => {
-    const block = "```ui\n<button>Next</button>\n```";
+    const block = "```ui\n<form><input label=a /><button>Next</button></form>\n```";
     const button = (html: string) => html.slice(html.lastIndexOf("<button"));
     assert.ok(!button(renderInChat(block)).includes('disabled=""'), renderInChat(block));
     const busy = button(renderInChat(block, { busy: true }));
@@ -315,14 +315,14 @@ void describe("MessageMarkdown", () => {
       block,
     );
     assert.ok(block.includes('dir="auto" class="text-lg font-semibold tabular-nums">0.82'), block);
-    assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
+    assert.ok(block.includes('<th dir="auto" scope="row">') && block.includes('<td dir="auto">'), block);
     assert.ok(block.includes('<ul dir="auto"'), block);
   });
 
   void it("lets ui labels, badges and buttons find their direction and wrap a long label", () => {
     const html = renderInChat(
       '```ui\n<stat label="Score" value="0.82" delta="+0.05"/><progress label="Done" value="3"/>' +
-        "<badge>best</badge><button>Compare them</button><button copy>0.82</button>\n```",
+        "<badge>best</badge><form><input label=a /><button>Compare them</button></form><button copy>0.82</button>\n```",
     );
     const block = html.slice(html.indexOf("</style>"));
     assert.ok(block.includes('<div dir="auto" class="text-xs text-muted-foreground">Score'), block);
@@ -356,10 +356,10 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("keeps a ui button off after the reply ends when the source never closed it", () => {
-    const closed = renderInChat("```ui\n<button>Delete the draft</button>\n```");
+    const closed = renderInChat("```ui\n<button copy>Delete the draft</button>\n```");
     const button = (html: string) => html.slice(html.lastIndexOf("<button"));
     assert.ok(!button(closed).includes('disabled=""'), closed);
-    for (const cut of ["```ui\n<button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
+    for (const cut of ["```ui\n<form><input label=a /><button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
       const html = renderInChat(cut);
       assert.ok(button(html).includes('disabled=""'), html);
     }
