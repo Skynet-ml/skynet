@@ -31,7 +31,7 @@ function TasksBody({ ctx, tab }: TabProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <JobsTab
-        // A new chat gets a fresh filter; a blank chat that becomes a chat keeps it.
+        // A new chat gets a fresh list state; a blank chat that becomes a chat keeps it.
         key={ctx.paneChat}
         only="jobs"
         jobs={ctx.background.jobs}
@@ -46,7 +46,7 @@ function TasksBody({ ctx, tab }: TabProps) {
   );
 }
 
-/** The Tasks tab: the chat's background jobs, with a dot when a job or run ends unseen (SKY-1069, SKY-1154). */
+/** The Tasks tab: the chat's background jobs, with a dot when a job ends unseen (SKY-1069, SKY-1154). */
 export const tasksTab: TabView = {
   name: () => msg("artifacts.jobs_tab.label"),
   Label: ({ ctx, active }: TabProps) => {
@@ -57,7 +57,7 @@ export const tasksTab: TabView = {
         {running > 0
           ? formatMsg("artifacts.jobs_tab.label_running", { count: running })
           : msg("artifacts.jobs_tab.label")}
-        {ctx.background.dot && !active && (
+        {ctx.background.jobsDot && !active && (
           <span data-ended-dot className="size-1.5 rounded-full bg-primary">
             <span className="sr-only">{msg("artifacts.jobs_tab.ended")}</span>
           </span>

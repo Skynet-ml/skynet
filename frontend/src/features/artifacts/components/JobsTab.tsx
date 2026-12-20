@@ -597,7 +597,10 @@ export function JobsTab({
   // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
     return error ? (
-      <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={onChanged} />
+      <TabLoadError
+        text={msg(only === "optimizations" ? "artifacts.optimizations_tab.load_failed" : "artifacts.jobs_tab.load_failed")}
+        onRetry={onChanged}
+      />
     ) : (
       <TabLoading />
     );
@@ -619,7 +622,10 @@ export function JobsTab({
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
       <TasksHeader sort={sort} onSort={setSort} />
-      <ul aria-label={msg("artifacts.jobs_tab.list")} className="space-y-2">
+      <ul
+        aria-label={msg(only === "optimizations" ? "artifacts.optimizations_tab.list" : "artifacts.jobs_tab.list")}
+        className="space-y-2"
+      >
         {shown.map((item) =>
           item.kind === "job" ? (
             <JobRow

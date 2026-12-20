@@ -65,8 +65,8 @@ export function orderItems<T extends { created_at: string }>(items: readonly T[]
 /** One row of the Tasks tab (SKY-1154): a background job or an optimization run. */
 export type TaskItem = { kind: "job"; id: string; job: ArtifactJob } | { kind: "run"; id: string; run: ChatRun };
 
-/** Which kinds the Tasks tab shows. */
-export type TaskFilter = "all" | "optimizations" | "jobs";
+/** Which kinds a tab shows: the Tasks tab the jobs, the Optimizations tab the runs. */
+export type TaskFilter = "optimizations" | "jobs";
 
 /** How the Tasks tab orders its rows. */
 export type TaskSort = "active" | "newest" | "oldest" | "cost";
@@ -109,7 +109,6 @@ export function taskItems(jobs: readonly ArtifactJob[], runs: readonly ChatRun[]
  *   A new list with the rows of those kinds.
  */
 export function filterTasks(items: readonly TaskItem[], filter: TaskFilter): TaskItem[] {
-  if (filter === "all") return [...items];
   const kind = filter === "jobs" ? "job" : "run";
   return items.filter((item) => item.kind === kind);
 }
@@ -248,10 +247,10 @@ export interface ArtifactJobsState {
   jobs: ArtifactJob[];
   /** The chat's runs, active first, then newest first. */
   runs: ChatRun[];
-  /** The jobs and runs that can still change. */
-  running: number;
-  /** An item ended while the tab was not selected. */
-  dot: boolean;
+  /** A job ended while the Tasks tab was not selected. */
+  jobsDot: boolean;
+  /** A run ended while the Optimizations tab was not selected. */
+  runsDot: boolean;
   /** A read of this chat's lists succeeded, so empty lists mean no tasks. */
   loaded: boolean;
   /** The last read failed. */
@@ -266,34 +265,36 @@ export interface ArtifactJobsState {
  * Args:
  *   conversationId: The chat; null reads nothing.
  *   enabled: False reads nothing and takes no Details click (the setting is off, or a phone).
- *   selected: True while the Background tab shows.
+ *   shown: The kind whose tab shows: "jobs" for the Tasks tab, "runs" for the Optimizations tab.
  *   onOpenJob: Called with a job id when a card asks to show the job.
  *   root: The pane's element. Under a `hidden` ancestor the pane takes no Details click.
  *
  * Returns:
- *   The lists, the running count, the end dot and a refresh.
+ *   The lists, the end dot of each tab and a refresh.
  */
 export function useArtifactJobs(
   conversationId: string | null,
   enabled: boolean,
-  selected: boolean,
+  shown: "jobs" | "runs" | null,
   onOpenJob: (jobId: string) => void,
   root?: React.RefObject<HTMLElement | null>,
 ): ArtifactJobsState {
   const [jobs, setJobs] = React.useState<ArtifactJob[]>([]);
   const [runs, setRuns] = React.useState<ChatRun[]>([]);
-  const [dot, setDot] = React.useState(false);
+  const [jobsDot, setJobsDot] = React.useState(false);
+  const [runsDot, setRunsDot] = React.useState(false);
   const [loaded, setLoaded] = React.useState(false);
   const [error, setError] = React.useState(false);
   const chat = enabled ? conversationId : null;
   // A read sent for the last chat, or before a newer read, must not overwrite the lists.
   const reads = React.useRef(0);
   const activeIds = React.useRef<Set<string>>(new Set());
-  const selectedRef = React.useRef(selected);
+  const shownRef = React.useRef(shown);
   React.useEffect(() => {
-    selectedRef.current = selected;
-    if (selected) setDot(false);
-  }, [selected]);
+    shownRef.current = shown;
+    if (shown === "jobs") setJobsDot(false);
+    if (shown === "runs") setRunsDot(false);
+  }, [shown]);
 
   const refresh = React.useCallback(() => {
     if (!chat) return;
@@ -301,11 +302,12 @@ export function useArtifactJobs(
     void Promise.all([listChatJobs(chat), listChatRuns(chat)]).then(
       ([nextJobs, nextRuns]) => {
         if (sent !== reads.current) return;
-        const states = [
-          ...nextJobs.map((j) => ({ id: j.id, active: isActiveJob(j) })),
-          ...nextRuns.map((r) => ({ id: r.id, active: isActiveRun(r) })),
-        ];
-        if (!selectedRef.current && endedSince(activeIds.current, states)) setDot(true);
+        const jobStates = nextJobs.map((j) => ({ id: j.id, active: isActiveJob(j) }));
+        const runStates = nextRuns.map((r) => ({ id: r.id, active: isActiveRun(r) }));
+        // Each dot marks the tab that lists the item, and only that tab clears it.
+        if (shownRef.current !== "jobs" && endedSince(activeIds.current, jobStates)) setJobsDot(true);
+        if (shownRef.current !== "runs" && endedSince(activeIds.current, runStates)) setRunsDot(true);
+        const states = [...jobStates, ...runStates];
         activeIds.current = new Set(states.filter((s) => s.active).map((s) => s.id));
         setJobs(orderItems(nextJobs, isActiveJob));
         setRuns(orderItems(nextRuns, isActiveRun));
@@ -324,13 +326,13 @@ export function useArtifactJobs(
     activeIds.current = new Set();
     setJobs([]);
     setRuns([]);
-    setDot(false);
+    setJobsDot(false);
+    setRunsDot(false);
     setLoaded(false);
     setError(false);
     refresh();
   }, [refresh]);
 
-  const running = jobs.filter(isActiveJob).length + runs.filter(isActiveRun).length;
   const polling = jobs.some(jobCanChange) || runs.some(isActiveRun);
   React.useEffect(() => {
     if (!chat) return;
@@ -382,5 +384,5 @@ export function useArtifactJobs(
   }, [chat, refresh, root]);
 
   // With no chat there is nothing to read, so the empty lists are final.
-  return { jobs, runs, running, dot, loaded: loaded || chat === null, error, refresh };
+  return { jobs, runs, jobsDot, runsDot, loaded: loaded || chat === null, error, refresh };
 }

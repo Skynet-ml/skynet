@@ -18,7 +18,7 @@ function OptimizationsBody({ ctx }: TabProps) {
   if (ctx.chatKey !== null && ctx.conversationId === null)
     return (
       <p data-hosted className="p-4 text-sm text-muted-foreground">
-        {msg("artifacts.jobs_tab.hosted")}
+        {msg("artifacts.optimizations_tab.hosted")}
       </p>
     );
   return (
@@ -38,10 +38,10 @@ function OptimizationsBody({ ctx }: TabProps) {
   );
 }
 
-/** The Optimizations tab: the chat's optimization runs, apart from its background tasks. */
+/** The Optimizations tab: the chat's optimization runs, apart from its background tasks, with a dot when a run ends unseen. */
 export const optimizationsTab: TabView = {
   name: () => msg("artifacts.optimizations_tab.label"),
-  Label: ({ ctx }: TabProps) => {
+  Label: ({ ctx, active }: TabProps) => {
     const running = ctx.background.runs.filter(isActiveRun).length;
     return (
       <>
@@ -49,6 +49,11 @@ export const optimizationsTab: TabView = {
         {running > 0
           ? formatMsg("artifacts.optimizations_tab.label_running", { count: running })
           : msg("artifacts.optimizations_tab.label")}
+        {ctx.background.runsDot && !active && (
+          <span data-ended-dot className="size-1.5 rounded-full bg-primary">
+            <span className="sr-only">{msg("artifacts.optimizations_tab.ended")}</span>
+          </span>
+        )}
       </>
     );
   },

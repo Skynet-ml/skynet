@@ -416,6 +416,12 @@ void it("shows a loading line until the lists load, and a Retry when a read fail
   const failed = view.host.querySelector("[data-load-error]");
   assert.equal(failed?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.load_failed"));
   assert.deepEqual(buttons(failed), [msg("artifacts.retry")]);
+  await openKind("optimizations");
+  assert.equal(
+    onScreen(view.host, "[data-load-error] p")?.textContent,
+    msg("artifacts.optimizations_tab.load_failed"),
+  );
+  await openKind("tasks");
   listsFail = false;
   await act(async () => failed!.querySelector("button")!.click());
   await flush();
@@ -451,8 +457,20 @@ void it("shows a plain line for a hosted chat", async () => {
   // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.
   assert.equal(view.host.querySelector("[data-hosted]")?.textContent, msg("artifacts.jobs_tab.hosted"));
   assert.equal(view.host.querySelector("[data-empty]"), null);
+  await openKind("optimizations");
+  assert.equal(onScreen(view.host, "[data-hosted]")?.textContent, msg("artifacts.optimizations_tab.hosted"));
   assert.deepEqual(prompts, []);
   await view.unmount();
+});
+
+void it("names each tab's list for its kind", async () => {
+  const props = { detailId: null, onDetail: () => {}, onChanged: () => {}, loaded: true, error: false };
+  const jobsView = await mount(<JobsTab only="jobs" jobs={[job("j1")] as never} runs={[]} {...props} />);
+  assert.equal(jobsView.host.querySelector("ul")?.getAttribute("aria-label"), msg("artifacts.jobs_tab.list"));
+  await jobsView.unmount();
+  const runsView = await mount(<JobsTab only="optimizations" jobs={[]} runs={[run("r1")] as never} {...props} />);
+  assert.equal(runsView.host.querySelector("ul")?.getAttribute("aria-label"), msg("artifacts.optimizations_tab.list"));
+  await runsView.unmount();
 });
 
 void it("clears a library list's error when a later read of that list succeeds", async () => {
@@ -583,6 +601,41 @@ void it("polls fast only while an item is active, and not in a hidden browser ta
   // Selecting the tab clears the dot.
   await openKind("tasks");
   assert.equal(view.host.querySelector("[data-ended-dot]"), null);
+  await view.unmount();
+});
+
+void it("puts the end dot on the tab that lists the item, and that tab clears it", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  jobs = [job("j1")];
+  runs = [run("r1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await openKind("optimizations");
+  await openKind("tasks");
+  const dot = (id: string) => view.host.querySelector(`[data-chip="${id}"] [data-ended-dot]`);
+
+  // A run ends while the Tasks tab shows: the Optimizations tab gets the dot.
+  runs = [run("r1", { status: "success" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(dot("tasks"), null);
+  assert.ok(dot("optimizations"));
+  await act(async () =>
+    view.host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click(),
+  );
+  await flush();
+  assert.equal(
+    view.host.querySelector('[data-status="optimizations"]')?.textContent,
+    msg("artifacts.optimizations_tab.ended"),
+  );
+
+  // Selecting the Optimizations tab clears its dot; a job that ends then marks the Tasks tab.
+  await openKind("optimizations");
+  assert.equal(dot("optimizations"), null);
+  jobs = [job("j1", { status: "completed" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.ok(dot("tasks"));
+  assert.equal(dot("optimizations"), null);
   await view.unmount();
 });
 
