@@ -305,7 +305,7 @@ def measured_speeds() -> dict[str, tuple[float, float]]:
 
 
 def with_interview_default(catalog: ModelCatalogResponse) -> ModelCatalogResponse:
-    """Flag the model interviews run by default and attach each model's measured speed.
+    """Flag the small, fast pick (docs agent, thinking labels) and attach each model's measured speed.
 
     Args:
         catalog: A cached catalog, left unmodified.
