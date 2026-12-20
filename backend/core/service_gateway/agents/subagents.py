@@ -23,6 +23,7 @@ from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import dspy
 
@@ -50,6 +51,8 @@ _PARENT_CALL: ContextVar[str | None] = ContextVar("subagent_parent_call", defaul
 # use_folder, so its copy of exec_command gives the step back to the parent.
 _PARENT_FOLDER_STEP = f"Call {USE_FOLDER_TOOL} with the absolute path of the user's folder first."
 _SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your parent can pick it."
+# A Mac app Pi subagent calls the turn's tool server under this path, so the server knows which subagent calls.
+_SUBAGENT_MCP_PATH = "/subagent/"
 
 
 class SubagentPickError(ValueError):
@@ -287,6 +290,53 @@ class _SubagentSig(dspy.Signature):
     report: str = dspy.OutputField(desc="Your complete report of the result.")
 
 
+def run_as_subagent(call_id: str, func: Callable[..., Any], /, **kwargs: Any) -> Any:
+    """Run one parent tool call for a subagent.
+
+    Args:
+        call_id: The subagent call's id, which the turn's emitter puts on the tool's rows.
+        func: The parent's tool.
+        **kwargs: The tool call's arguments.
+
+    Returns:
+        The tool's value, with the folder step of a scratch refusal given back to the parent.
+    """
+    token = _PARENT_CALL.set(call_id)
+    try:
+        result = func(**kwargs)
+    finally:
+        _PARENT_CALL.reset(token)
+    if isinstance(result, str) and _PARENT_FOLDER_STEP in result:
+        return result.replace(_PARENT_FOLDER_STEP, _SUBAGENT_FOLDER_STEP)
+    return result
+
+
+def subagent_mcp_url(url: str, call_id: str) -> str:
+    """Return the tool server URL that a Mac app Pi subagent uses.
+
+    Args:
+        url: The turn's MCP endpoint.
+        call_id: The subagent call's id.
+
+    Returns:
+        The endpoint under the subagent's path.
+    """
+    return f"{url}{_SUBAGENT_MCP_PATH}{quote(call_id, safe='')}"
+
+
+def subagent_of_path(path: str) -> str | None:
+    """Return the subagent call that an MCP request path names.
+
+    Args:
+        path: The request's decoded path.
+
+    Returns:
+        The subagent call's id, or ``None`` for a call from the parent.
+    """
+    _, found, call_id = path.partition(_SUBAGENT_MCP_PATH)
+    return call_id if found and call_id else None
+
+
 def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
     """Copy a parent tool so its calls run under a subagent call.
 
@@ -308,14 +358,7 @@ def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
         Returns:
             The tool's value, with the folder step of a scratch refusal given back to the parent.
         """
-        token = _PARENT_CALL.set(call_id)
-        try:
-            result = original(**kwargs)
-        finally:
-            _PARENT_CALL.reset(token)
-        if isinstance(result, str) and _PARENT_FOLDER_STEP in result:
-            return result.replace(_PARENT_FOLDER_STEP, _SUBAGENT_FOLDER_STEP)
-        return result
+        return run_as_subagent(call_id, original, **kwargs)
 
     child = copy.copy(tool)
     child.func = run
@@ -458,6 +501,9 @@ __all__ = [
     "build_catalog",
     "model_efforts",
     "resolve_pick",
+    "run_as_subagent",
+    "subagent_mcp_url",
+    "subagent_of_path",
     "subagent_tool",
     "tag_parent",
     "tool_parameters",

@@ -72,6 +72,7 @@ from core.service_gateway.agents.subagents import (
     SubagentPickError,
     build_catalog,
     resolve_pick,
+    subagent_mcp_url,
     tool_parameters,
 )
 
@@ -115,7 +116,7 @@ _CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
 _PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _SUBAGENT_DESCRIPTION = (
     "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
-    "except the subagent tools, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
+    "except the subagent tools and the tools that ask the user or move the chat, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
     "the task. Pick a model and effort from the lists, or leave them out for your own. At most "
     f"{MAX_SUBAGENTS_PER_TURN} subagents run in one turn."
 )
@@ -1711,12 +1712,14 @@ class PiChatSession:
             await self._reply(dialog_id, {"value": json.dumps({"report": str(exc), "isError": True})})
             return
         self._subagent_count += 1
-        # The parent's config, with the picked model and effort: the same mode, gate, MCP server and folder.
+        # The parent's config, with the picked model and effort: the same mode, gate and folder. The MCP server
+        # is the parent's, under the subagent's path: it nests the rows and leaves out the parent-only tools.
         # Fast mode stays off, as for a remote subagent: the parent's tier is a choice for its own model,
         # and a priority tier on another model can cost more than the user chose.
         config = replace(
             self._config,
             model=model,
+            mcp=replace(self._config.mcp, url=subagent_mcp_url(self._config.mcp.url, call_id)),
             options=TurnOptions(effort=effort),
             resume_id=None,
             attachments=(),

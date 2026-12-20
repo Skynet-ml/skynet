@@ -1443,6 +1443,8 @@ def _offered_catalog() -> pi.SubagentCatalog:
 async def test_subagent_inherits_the_parent_mode_and_gate(tmp_path: Path, fake_pi: Path, mode: ChatMode) -> None:
     """A subagent's Pi gets the parent's mode, MCP gate and extension, with no session and no subagent tools.
 
+    Its MCP URL is the parent's under the subagent's path, so the turn's tool server knows which subagent calls.
+
     Args:
         tmp_path: The test's temporary folder.
         fake_pi: The fake ``pi`` executable.
@@ -1455,8 +1457,9 @@ async def test_subagent_inherits_the_parent_mode_and_gate(tmp_path: Path, fake_p
         await session.close()
     parent, child = _starts(tmp_path)
     # Each Pi writes the same extension into its own temporary folder.
-    own_path = pi.EXTENSION_PATH_ENV
-    assert {**child["env"], own_path: None} == {**parent["env"], own_path: None}
+    own = {pi.EXTENSION_PATH_ENV: None, pi.URL_ENV: None}
+    assert {**child["env"], **own} == {**parent["env"], **own}
+    assert child["env"][pi.URL_ENV] == "http://127.0.0.1:9/mcp/subagent/s0"
     assert child["env"][pi.MODE_ENV] == parent["env"][pi.MODE_ENV]
     assert child["extension"] == parent["extension"] == pi.EXTENSION_SOURCE
     argv = child["argv"]

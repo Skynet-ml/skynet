@@ -6052,6 +6052,7 @@ async def _drive_generalist_agent(
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
+                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
                 )
             else:
                 reply_text = await run_react_turn_on_pi(

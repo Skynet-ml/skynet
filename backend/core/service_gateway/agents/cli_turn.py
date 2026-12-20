@@ -105,6 +105,7 @@ from .attachment_sandbox import path_name
 from .pi_bridge import _TURN_STOP, _LoopbackServer
 from .pi_react import _in_thread
 from .steering import STEER_APPLIED_EVENT, SteerInbox
+from .subagents import run_as_subagent, subagent_of_path
 
 logger = logging.getLogger(__name__)
 
@@ -197,22 +198,24 @@ class CliTurnSettings:
 class _ToolServer:
     """The per-turn MCP server over a program's tools."""
 
-    def __init__(self, react: AgentProgram, token: str) -> None:
+    def __init__(self, react: AgentProgram, token: str, subagent_excluded: frozenset[str] = frozenset()) -> None:
         """Bind the server to one turn.
 
         Args:
             react: The turn's program.
             token: The bearer token the CLI must send.
+            subagent_excluded: The tools that a subagent's calls do not get, as on the remote path.
         """
         self._token = token
         self._tools = {name: tool for name, tool in react.tools.items() if name != SUBMIT_TOOL}
+        self._subagent_excluded = subagent_excluded
         self._lock = asyncio.Lock()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
-        server: Server = Server("skynet")
-        server.list_tools()(self._list_tools)
-        server.call_tool(validate_input=False)(self._call_tool)
-        self.manager = StreamableHTTPSessionManager(server, stateless=True)
+        self._server: Server = Server("skynet")
+        self._server.list_tools()(self._list_tools)
+        self._server.call_tool(validate_input=False)(self._call_tool)
+        self.manager = StreamableHTTPSessionManager(self._server, stateless=True)
 
     @property
     def names(self) -> list[str]:
@@ -223,13 +226,35 @@ class _ToolServer:
         """
         return list(self._tools)
 
+    def _subagent(self) -> str | None:
+        """Return the subagent call that the current request comes from.
+
+        Returns:
+            The subagent call's id, or ``None`` for a call from the parent.
+        """
+        request = self._server.request_context.request
+        return subagent_of_path(request.url.path) if request is not None else None
+
+    def _served(self, subagent: str | None) -> list[str]:
+        """Return the tool names that one caller gets.
+
+        Args:
+            subagent: The calling subagent, or ``None`` for the parent.
+
+        Returns:
+            The names, the parent-only tools left out for a subagent.
+        """
+        return [name for name in self._tools if subagent is None or name not in self._subagent_excluded]
+
     async def _list_tools(self) -> list[types.Tool]:
         """List the program's tools as the model sees them.
 
         Returns:
-            One MCP tool per program tool.
+            One MCP tool per tool the caller gets.
         """
-        specs = [tool.format_as_litellm_function_call()["function"] for tool in self._tools.values()]
+        specs = [
+            self._tools[name].format_as_litellm_function_call()["function"] for name in self._served(self._subagent())
+        ]
         return [
             types.Tool(
                 name=spec["name"],
@@ -253,14 +278,18 @@ class _ToolServer:
             The result text, marked as an error when the call failed.
         """
         _TURN_STOP.set(self._stops)
+        subagent = self._subagent()
         async with self._lock:
-            tool = self._tools.get(name)
-            if tool is None:
+            served = self._served(subagent)
+            if name not in served:
                 # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
-                return _result(f"Unknown tool: {name}. You can call: {', '.join(self._tools)}.", is_error=True)
+                return _result(f"Unknown tool: {name}. You can call: {', '.join(served)}.", is_error=True)
+            tool = self._tools[name]
+            # A subagent's call runs under its call id, so its rows show inside the subagent's row.
+            func = tool if subagent is None else functools.partial(run_as_subagent, subagent, tool)
             try:
                 # Gated tools block on the event loop for approvals, so they run off it.
-                value = await _in_thread(tool, args)
+                value = await _in_thread(func, args)
             except Exception as error:
                 return _result(
                     f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
@@ -1288,6 +1317,7 @@ async def run_host_cli_turn(
     steer_inbox: SteerInbox | None = None,
     turn_settings: CliTurnSettings | None = None,
     owner: str | None = None,
+    subagent_excluded: frozenset[str] = frozenset(),
 ) -> str:
     """Run one turn on the host CLI that the composer pick names.
 
@@ -1306,6 +1336,7 @@ async def run_host_cli_turn(
         steer_inbox: The turn's steer inbox; used only when the provider declares ``steer``.
         turn_settings: The composer's per-turn options and files, or ``None`` for the defaults.
         owner: The user who can stop the turn's subagents, when the provider declares ``stop_subagent``.
+        subagent_excluded: The served tools that the CLI's subagents do not get.
 
     Returns:
         The CLI's reply.
@@ -1365,6 +1396,7 @@ async def run_host_cli_turn(
             steer_inbox=steer_inbox,
             turn=turn_settings or CliTurnSettings(),
             owner=owner,
+            subagent_excluded=subagent_excluded,
             # The CLI sends events only once its session runs, so the fork exists by its first one.
             on_event=functools.partial(_release_source, source_held),
         )
@@ -1461,6 +1493,7 @@ async def _run_host_cli_turn(
     steer_inbox: SteerInbox | None,
     turn: CliTurnSettings,
     owner: str | None,
+    subagent_excluded: frozenset[str] = frozenset(),
     on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
@@ -1481,6 +1514,7 @@ async def _run_host_cli_turn(
         steer_inbox: The turn's steer inbox, or ``None``.
         turn: The composer's per-turn options and files.
         owner: The user who can stop the turn's subagents.
+        subagent_excluded: The served tools that the CLI's subagents do not get.
         on_event: Called on each event the CLI sends.
 
     Returns:
@@ -1529,7 +1563,7 @@ async def _run_host_cli_turn(
 
         steer_inbox = dataclasses.replace(steer_inbox, on_taken=on_taken)
     token = secrets.token_urlsafe(32)
-    server = _ToolServer(react, token)
+    server = _ToolServer(react, token, subagent_excluded)
     completed: TurnCompleted | None = None
     resumed = False
     typed = False
