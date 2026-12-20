@@ -1055,8 +1055,8 @@ async def test_a_stop_does_not_cut_short_the_turns_stop_cleanup() -> None:
     task = asyncio.create_task(turn())
     turn_context.task = task
     await asyncio.sleep(0)
-    # The closed stream's cancel reaches the turn first.
-    task.cancel()
+    # The closed stream's stop reaches the turn first.
+    turn_context.stop()
     await cleanup_started.wait()
 
     await agent_mod._stop_for_context(turn_context)

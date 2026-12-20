@@ -6,7 +6,7 @@ import asyncio
 import json
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -1157,3 +1157,68 @@ async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatc
     assert events[-2]["data"]["used_tokens"] == 1_200
     assert events[-2]["data"]["context_window"] == 100_000
     assert turn_context.state == events[-1]["data"]
+
+
+async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stream close in the same loop step as an approval poll timeout still ends the turn (SKY-1334).
+
+    On Python 3.12 the poll's ``asyncio.wait_for`` timeout cancels the turn
+    task for a moment, so ``cancelling()`` is 1. A stop that took that as
+    "already stopped" skipped its cancel, and the turn kept polling.
+
+    Args:
+        monkeypatch: Shortens the poll and replaces the LM and the turn driver.
+    """
+    monkeypatch.setattr(generalist, "_DURABLE_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: None)
+    registry = ApprovalRegistry()
+    turn_context = generalist.TurnContext()
+
+    async def drive(**kwargs: Any) -> str:
+        """Send one text event, then wait for an approval that never comes.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The decision, as text.
+        """
+        kwargs["emit"]({"event": "message_patch", "data": {"chunk": "Working"}})
+        return str(await registry.wait_for_decision("call", asyncio.get_running_loop().create_future()))
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    stream = generalist.run_generalist_agent(
+        wizard_state={}, chat_history=[], user_message="hi", approval_registry=registry, turn_context=turn_context
+    )
+    assert (await anext(stream))["event"] == "message_patch"
+    task = turn_context.task
+    assert task is not None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    closed = asyncio.Event()
+    seen: list[int] = []
+
+    def close_at_poll_timeout() -> None:
+        """Close the stream in the loop step where the poll timeout cancels the turn.
+
+        Python 3.11's ``wait_for`` does not cancel the turn task, so there the
+        stream closes at the deadline.
+        """
+        if task.cancelling() or loop.time() > deadline:
+            seen.append(task.cancelling())
+            # aclose() runs the stream's ``finally`` in its first step, as a closed response does.
+            closing: Any = stream.aclose()
+            with suppress(StopIteration):
+                closing.send(None)
+            closed.set()
+            return
+        loop.call_soon(close_at_poll_timeout)
+
+    loop.call_soon(close_at_poll_timeout)
+    await closed.wait()
+    try:
+        await asyncio.wait({task}, timeout=1)
+        assert task.done(), f"the turn kept running (cancelling() was {seen})"
+        assert task.cancelled()
+    finally:
+        task.cancel()

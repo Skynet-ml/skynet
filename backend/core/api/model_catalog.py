@@ -1749,6 +1749,14 @@ def get_catalog() -> ModelCatalogResponse:
     strongest_value = strongest[0] if strongest else None
 
     def _practical(m: CatalogModel) -> bool:
+        """Tell if the model is on its data center's practical list.
+
+        Args:
+            m: The catalog model.
+
+        Returns:
+            True when the data center has no list, or the list names the model.
+        """
         allowed = practical_by_dc.get((m.provider, m.data_center))
         return allowed is None or m.value in allowed
 

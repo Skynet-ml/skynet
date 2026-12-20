@@ -6444,6 +6444,19 @@ class TurnContext:
 
     task: asyncio.Task[str] | None = None
     state: dict[str, Any] | None = None
+    stopped: bool = False
+
+    def stop(self) -> None:
+        """Cancel :attr:`task` once; a later stop does nothing.
+
+        A second cancel would cut short the turn's stop cleanup (the CLI
+        interrupt grace, Pi's stop and kill). ``Task.cancelling()`` cannot
+        tell that a stop already came: on Python 3.12 an ``asyncio.wait_for``
+        timeout (the approval poll) also counts there, and then uncancels.
+        """
+        if self.task is not None and not self.stopped:
+            self.stopped = True
+            self.task.cancel()
 
 
 def _keep_context_state(turn_context: TurnContext, emit: Callable[[dict], None], ev: dict) -> None:
@@ -6683,6 +6696,8 @@ async def run_generalist_agent(
         # A closed stream arrives as GeneratorExit, a cancelled request as
         # CancelledError; either way the loop must not outlive the stream.
         # A second cancel would cut short the loop's stop cleanup (SKY-1334).
-        if not drive_task.cancelling():
+        if turn_context is not None:
+            turn_context.stop()
+        else:
             drive_task.cancel()
         summaries.cancel()

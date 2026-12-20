@@ -2552,9 +2552,9 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     The closed stream would cancel the turn later anyway; the turn emits its
     context report in its ``finally``, so the wait lets the report land. Only
     the background task :func:`_store_stopped_context` calls this, outside
-    the request's cancel scope, so a plain wait is enough. A turn that is
-    already cancelling gets no second cancel: it would cut short the turn's
-    stop cleanup (the CLI interrupt grace, Pi's stop and kill).
+    the request's cancel scope, so a plain wait is enough. A turn that the
+    closed stream already stopped gets no second cancel
+    (:meth:`TurnContext.stop`).
 
     Args:
         turn_context: The turn's task and its last context state.
@@ -2564,8 +2564,7 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     """
     task = turn_context.task
     if task is not None and not task.done():
-        if not task.cancelling():
-            task.cancel()
+        turn_context.stop()
         await asyncio.wait({task}, timeout=_STOPPED_REPORT_SECONDS)
     return turn_context.state
 
