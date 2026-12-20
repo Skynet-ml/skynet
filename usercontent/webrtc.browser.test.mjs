@@ -237,15 +237,20 @@ async function session() {
       "--host-resolver-rules=MAP *.evil.test 127.0.0.1",
       "about:blank",
     ],
-    { stdio: "ignore" },
+    // Its own process group, so close() can stop the helper processes too.
+    { stdio: "ignore", detached: true },
   );
   const close = async () => {
-    const exited = new Promise((resolve) => chrome.once("exit", resolve));
-    chrome.kill();
-    await exited;
+    // Helpers that outlive the browser still write to the profile, so the
+    // whole group stops at once.
+    if (chrome.exitCode === null && chrome.signalCode === null) {
+      const exited = new Promise((resolve) => chrome.once("exit", resolve));
+      process.kill(-chrome.pid, "SIGKILL");
+      await exited;
+    }
     host.close();
     app.close();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 20 });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
   };
   try {
     let targets;
