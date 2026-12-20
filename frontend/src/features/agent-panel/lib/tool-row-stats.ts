@@ -1,4 +1,3 @@
-import type { AgentToolCall } from "@/shared/ui/agent/types";
 
 import type { FileChange } from "./types";
 
@@ -59,9 +58,4 @@ export function elapsedParts(
   const hours = Math.floor(minutes / 60);
   if (hours === 0) return { unit: "m", minutes, seconds: String(seconds % 60).padStart(2, "0") };
   return { unit: "h", hours, minutes: String(minutes % 60).padStart(2, "0") };
-}
-
-/** A subagent's settled and total own calls, as T3 Code's "settled/total" count. */
-export function subagentProgress(children: readonly AgentToolCall[]): { settled: number; total: number } {
-  return { settled: children.filter((c) => c.status !== "running").length, total: children.length };
 }
