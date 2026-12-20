@@ -841,7 +841,7 @@ async def test_a_skynet_tool_call_over_mcp_waits_for_approval(monkeypatch: pytes
 async def test_a_subagent_over_its_mcp_path_gets_no_parent_only_tool_and_nests_its_rows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A Mac app Pi subagent gets the remote subagent's tools, and its Skynet tool rows name the subagent.
+    """A Mac app Pi subagent gets the remote subagent's tools and instructions, and its tool rows name it.
 
     The subagent's Pi calls the turn's server under its own path. The parent keeps every tool.
 
@@ -886,6 +886,7 @@ async def test_a_subagent_over_its_mcp_path_gets_no_parent_only_tool_and_nests_i
             The end of the turn.
         """
         assert config.mcp is not None
+        seen["prompts"] = (config.system_prompt, config.subagent_prompt)
         child = subagent_mcp_url(config.mcp.url, "call|sub/1")
         seen["parent"] = await call(config.mcp.url, config.mcp.token, "list_jobs")
         seen["child_refused"] = await call(child, config.mcp.token, "use_folder")
@@ -940,8 +941,10 @@ async def test_a_subagent_over_its_mcp_path_gets_no_parent_only_tool_and_nests_i
         emit=emit,
         approve=_never,
         subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+        subagent_prompt="Do the task. Report back.",
     )
     assert reply == "Done."
+    assert seen["prompts"] == ("Be brief.", "Do the task. Report back.")
     assert seen["parent"] == (["use_folder", "list_jobs"], "list_jobs", False)
     names, text, error = seen["child_refused"]
     assert names == ["list_jobs"]

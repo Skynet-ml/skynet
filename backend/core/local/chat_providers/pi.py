@@ -1714,11 +1714,13 @@ class PiChatSession:
         self._subagent_count += 1
         # The parent's config, with the picked model and effort: the same mode, gate and folder. The MCP server
         # is the parent's, under the subagent's path: it nests the rows and leaves out the parent-only tools.
+        # The instructions are a remote subagent's, which name none of those tools.
         # Fast mode stays off, as for a remote subagent: the parent's tier is a choice for its own model,
         # and a priority tier on another model can cost more than the user chose.
         config = replace(
             self._config,
             model=model,
+            system_prompt=self._config.subagent_prompt,
             mcp=replace(self._config.mcp, url=subagent_mcp_url(self._config.mcp.url, call_id)),
             options=TurnOptions(effort=effort),
             resume_id=None,

@@ -155,7 +155,7 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
-from .subagents import SubagentRouting, subagent_tool, tag_parent
+from .subagents import SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -6053,6 +6053,7 @@ async def _drive_generalist_agent(
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
                     subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+                    subagent_prompt=subagent_instructions(subagent_notes),
                 )
             else:
                 reply_text = await run_react_turn_on_pi(

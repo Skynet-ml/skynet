@@ -1101,6 +1101,8 @@ async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: p
     assert await asyncio.to_thread(tool, task="x") == "ok"
 
     instructions = programs[0].signature.instructions
+    # A Mac app Pi subagent gets the same instructions as its system prompt.
+    assert instructions == subagents.subagent_instructions(notes)
     assert instructions.startswith(subagents._SubagentSig.instructions)
     assert "HOST SHELL: run commands in /work." in instructions
     assert "SKILLS: deploy, review." in instructions

@@ -1471,6 +1471,26 @@ async def test_subagent_inherits_the_parent_mode_and_gate(tmp_path: Path, fake_p
     assert [(e.output, e.is_error) for e in finished] == [("found it", False)]
 
 
+async def test_subagent_gets_the_subagent_prompt_not_the_parents(tmp_path: Path, fake_pi: Path) -> None:
+    """A subagent's Pi gets the subagent instructions, which name no parent-only tool, as a remote subagent does.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    config = _delegate(
+        tmp_path, "answer", [{"task": "look"}], system_prompt="Call use_folder.", subagent_prompt="Report back."
+    )
+    session = pi.PiChatSession(str(fake_pi))
+    try:
+        await _run(session, config)
+    finally:
+        await session.close()
+    parent, child = _starts(tmp_path)
+    assert parent["system_prompt"] == "Call use_folder."
+    assert child["system_prompt"] == "Report back."
+
+
 async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: Path) -> None:
     """A subagent's tools and text show inside the ``skynet_subagent`` row, with ids that cannot clash.
 

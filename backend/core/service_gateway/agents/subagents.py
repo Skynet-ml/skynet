@@ -311,6 +311,18 @@ def run_as_subagent(call_id: str, func: Callable[..., Any], /, **kwargs: Any) ->
     return result
 
 
+def subagent_instructions(environment: Iterable[str] | None) -> str:
+    """Return a subagent's instructions: its brief, then the parent's notes about its environment.
+
+    Args:
+        environment: The notes, none of which names a tool the subagent does not get.
+
+    Returns:
+        The instructions, the same on the remote and the Mac app Pi paths.
+    """
+    return "\n\n".join([_SubagentSig.instructions, *(note for note in environment or () if note)])
+
+
 def subagent_mcp_url(url: str, call_id: str) -> str:
     """Return the tool server URL that a Mac app Pi subagent uses.
 
@@ -412,10 +424,7 @@ def subagent_tool(
         """
         lm = build_lm(config)
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
-        notes = [note for note in environment or () if note]
-        signature = (
-            _SubagentSig.with_instructions("\n\n".join([_SubagentSig.instructions, *notes])) if notes else _SubagentSig
-        )
+        signature = _SubagentSig.with_instructions(subagent_instructions(environment))
         program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
         outputs = await run_react_program_on_pi(program, {"task": task}, lm, input_field="task", binary=binary)
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
@@ -502,6 +511,7 @@ __all__ = [
     "model_efforts",
     "resolve_pick",
     "run_as_subagent",
+    "subagent_instructions",
     "subagent_mcp_url",
     "subagent_of_path",
     "subagent_tool",
