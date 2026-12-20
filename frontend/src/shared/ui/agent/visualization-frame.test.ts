@@ -73,7 +73,7 @@ test("quotableError cuts on code points, never inside a surrogate pair", () => {
   assert.ok(cut.endsWith("…"));
 });
 
-test("the downloaded page removes WebRTC for good before the runtime and the fragment", () => {
+test("the downloaded page sets the top window's WebRTC names to undefined before the runtime and the fragment", () => {
   const doc = visualizationDownload("<p id=frag></p>", ["/*runtime*/"], THEME);
   const guard = /<script>(\["RTCPeerConnection"[\s\S]*?)<\/script>/.exec(doc)![1]!;
   assert.ok(doc.indexOf(guard) < doc.indexOf("/*runtime*/"));

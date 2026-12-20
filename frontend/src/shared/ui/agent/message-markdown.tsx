@@ -182,7 +182,7 @@ function useHighlight(language: string, code: string, near: boolean, open: boole
       lastRun.current = Date.now();
       const run = ++seq.current;
       void import("./markdown-highlight")
-        .then((m) => m.highlightTokens(language, code))
+        .then((m) => m.highlightTokens(language, code, m.CHAT_HIGHLIGHT_SPECS))
         .then((tokens) => {
           // A slow parse must not overwrite a newer one that finished first.
           if (!tokens) return;

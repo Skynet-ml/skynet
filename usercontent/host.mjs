@@ -14,7 +14,9 @@
  * - The inner frame has no allow-same-origin, so its origin is opaque. Code
  *   in it cannot reach this page or a nested frame and take a fresh
  *   RTCPeerConnection from that window: the browser refuses the access.
- * - Network is off unless the app lists domains.
+ * - Fetches and loads are off unless the app lists domains. A navigation
+ *   still resolves and connects to its host before the policy blocks it
+ *   (see BOOTSTRAP), and a nested frame's src does the same.
  *
  * The page forwards the inner frame's height, errors and blocked requests to
  * the app over the same channel.
@@ -429,8 +431,9 @@ function blockHints(W) {
  * navigation of this frame to another site, because the browser checks it
  * against the policy of the frame's parent. The browser can still resolve
  * and connect to the target host before it blocks the request, so a host
- * name with chat data in it can reach an attacker's DNS server. It then
- * reads the code blocks
+ * name with chat data in it can reach an attacker's DNS server. A nested
+ * frame that the code makes or points at another site leaks the same way,
+ * although `frame-src 'none'` blocks its load. It then reads the code blocks
  * from the JSON in `#skynet-code` and runs them in order: text with eval, a
  * listed URL as a script element. The `parent` and `post` names stay in its
  * closure, but the code can still post its own messages, so this page and the
@@ -650,6 +653,10 @@ function stripped(body) {
       ...root.querySelectorAll("meta, base, link, noscript, script"),
     ])
       element.remove();
+    // A frame's src resolves and connects to its host before the policy
+    // blocks the load; only the code can still set one.
+    for (const frame of root.querySelectorAll("iframe[src], frame[src]"))
+      frame.removeAttribute("src");
     for (const template of root.querySelectorAll("template")) {
       template.removeAttribute("shadowrootmode");
       template.removeAttribute("shadowroot");

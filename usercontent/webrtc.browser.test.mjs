@@ -134,6 +134,11 @@ const LEAKS = {
     `<form><math><mtext></form><form><mglyph><style></math><li` +
     `nk rel="pre` +
     `connect" href="${url}"><p>chart</p>`,
+  // A frame's src connects to its host before frame-src 'none' blocks it.
+  iframeSrc: (url) =>
+    `<iframe src=${JSON.stringify(url + "frame?secret")}></iframe><p>chart</p>`,
+  iframeSrcScript: (url) =>
+    `<script>var f=document.createElement("iframe");f.src=${JSON.stringify(url + "frame?secret")};document.body.appendChild(f)</script><p>chart</p>`,
   // The host parses the markup with scripting off, the frame with scripting
   // on. Only noscript parses differently; the other raw-text elements are
   // here to show that they do not.
@@ -393,9 +398,10 @@ test(
     console.log(JSON.stringify(report));
     for (const [name, { requests, connections }] of Object.entries(report)) {
       assert.deepEqual(requests, [], `${name}: ${JSON.stringify(report)}`);
-      // A blocked navigation still resolves the host name and opens a
-      // connection before the policy check, so only requests count for it.
-      if (name !== "navigate" && name !== "anchor")
+      // A blocked navigation, or a frame src that the code sets, still
+      // resolves the host name and opens a connection before the policy
+      // check, so only requests count for it.
+      if (!["navigate", "anchor", "iframeSrcScript"].includes(name))
         assert.equal(connections, 0, `${name}: ${JSON.stringify(report)}`);
     }
   },

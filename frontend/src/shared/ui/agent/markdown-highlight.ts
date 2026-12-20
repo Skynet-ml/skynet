@@ -7,7 +7,7 @@
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { highlightCode, tagHighlighter, tags } from "@lezer/highlight";
-import type { CodeHighlightSpec } from "@/shared/ui/code-highlight-style";
+import { CODE_HIGHLIGHT_SPECS, type CodeHighlightSpec } from "@/shared/ui/code-highlight-style";
 import { isPlainLanguage } from "./markdown-source";
 
 export interface CodeToken {
@@ -22,7 +22,7 @@ export interface CodeToken {
  * and to the user's Settings > Code colours otherwise. Names, operators and
  * punctuation stay in the text colour.
  */
-const CHAT_HIGHLIGHT_SPECS: CodeHighlightSpec[] = [
+export const CHAT_HIGHLIGHT_SPECS: CodeHighlightSpec[] = [
   { tag: tags.keyword, color: "var(--code-keyword)" },
   { tag: tags.self, color: "var(--code-keyword)" },
   { tag: tags.string, color: "var(--code-string)" },
@@ -42,9 +42,16 @@ const CHAT_HIGHLIGHT_SPECS: CodeHighlightSpec[] = [
   { tag: tags.comment, color: "var(--code-comment)", fontStyle: "italic" },
 ];
 
-const highlighter = tagHighlighter(
-  CHAT_HIGHLIGHT_SPECS.map((spec, i) => ({ tag: spec.tag, class: String(i) })),
-);
+const highlighters = new Map<CodeHighlightSpec[], ReturnType<typeof tagHighlighter>>();
+
+function highlighterFor(specs: CodeHighlightSpec[]) {
+  let highlighter = highlighters.get(specs);
+  if (!highlighter) {
+    highlighter = tagHighlighter(specs.map((spec, i) => ({ tag: spec.tag, class: String(i) })));
+    highlighters.set(specs, highlighter);
+  }
+  return highlighter;
+}
 
 function findLanguage(name: string): LanguageDescription | null {
   return (
@@ -59,8 +66,14 @@ function findLanguage(name: string): LanguageDescription | null {
  * Args:
  *   language: The fence's first word, such as "ts" or "python".
  *   code: The block's text.
+ *   specs: The token colours: the app's shared ones by default, or the chat's
+ *     `CHAT_HIGHLIGHT_SPECS`, whose `--code-*` variables only the chat sets.
  */
-export async function highlightTokens(language: string, code: string): Promise<CodeToken[] | null> {
+export async function highlightTokens(
+  language: string,
+  code: string,
+  specs: CodeHighlightSpec[] = CODE_HIGHLIGHT_SPECS,
+): Promise<CodeToken[] | null> {
   const name = language.toLowerCase();
   const description = isPlainLanguage(name) ? null : findLanguage(name);
   if (!description) return null;
@@ -70,11 +83,11 @@ export async function highlightTokens(language: string, code: string): Promise<C
   highlightCode(
     code,
     tree,
-    highlighter,
+    highlighterFor(specs),
     (text, classes) => {
       // Nested tags come back space-separated; the innermost wins.
       const last = classes.split(" ").filter(Boolean).pop();
-      const spec = last == null ? undefined : CHAT_HIGHLIGHT_SPECS[Number(last)];
+      const spec = last == null ? undefined : specs[Number(last)];
       tokens.push(
         spec
           ? {

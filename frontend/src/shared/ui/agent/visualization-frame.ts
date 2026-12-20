@@ -28,7 +28,8 @@ const RESOURCE_HINT = /<link\b|\b(dns-prefetch|preconnect|prefetch|prerender)\b/
 
 // The downloaded page: no fetch and no outside scripts, styles, images or
 // fonts. It runs the chart's code with none of the sandbox host page's run-time
-// guards, so that code can still navigate the page or add a resource hint.
+// guards, so that code can still navigate the page, add a resource hint, or
+// use WebRTC from a same-origin child frame.
 // It is a local file that the user opens, outside the chat's sandbox domain.
 const DOWNLOAD_CSP = [
   "default-src 'none'",
@@ -112,7 +113,8 @@ export function visualizationStyle(theme: VisualizationTheme): string {
 }
 
 // WebRTC reaches STUN and TURN servers on any host, and no CSP directive
-// stops it. The page sets the names to undefined before its other scripts.
+// stops it. The page sets the names to undefined before its other scripts,
+// in its top window only: a child frame has its own.
 const NO_WEBRTC =
   "<script>" +
   '["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","RTCSessionDescription","RTCIceCandidate"]' +
