@@ -126,6 +126,14 @@ const LEAKS = {
     `<script>var l=document.createElement("link");l.href=${JSON.stringify(url)};l.setAttribute("rel","x");document.head.appendChild(l);var a=l.getAttributeNode("rel");function f(){try{f()}catch(e){try{a.value="pre"+"connect"}catch(e){}}}f()</script>`,
   stackAppend: (url) =>
     `<script>function f(){try{f()}catch(e){try{var p=new DOMParser().parseFromString("<li"+"nk rel=pre"+"connect href=${url}>","text/html");document.head.appendChild(p.querySelector("link"))}catch(e){}}}f()</script>`,
+  // Markup that parses to a different tree the second time: the frame's
+  // parse makes a declarative shadow root that the host's parse did not see.
+  mutationShadow: (url) =>
+    `<form><math><mtext></form><form><mglyph><style></math><div><template shadowrootmode="open"><iframe srcdoc="&lt;li&#110;k rel=&#112;reconnect href=${url}&gt;"></iframe></template></div><p>chart</p>`,
+  mutationLink: (url) =>
+    `<form><math><mtext></form><form><mglyph><style></math><li` +
+    `nk rel="pre` +
+    `connect" href="${url}"><p>chart</p>`,
   // The host parses the markup with scripting off, the frame with scripting
   // on. Only noscript parses differently; the other raw-text elements are
   // here to show that they do not.

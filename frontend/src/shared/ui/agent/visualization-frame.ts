@@ -26,7 +26,9 @@ const HTTP_EQUIV = /http-equiv/i;
 // usercontent/host.mjs), on a best-effort basis.
 const RESOURCE_HINT = /<link\b|\b(dns-prefetch|preconnect|prefetch|prerender)\b/i;
 
-// The downloaded page: no network, scripts and styles only from the page.
+// The downloaded page: no fetch and no outside scripts, styles, images or
+// fonts. It runs the chart's code with none of the sandbox host page's run-time
+// guards, so that code can still navigate the page or add a resource hint.
 // It is a local file that the user opens, outside the chat's sandbox domain.
 const DOWNLOAD_CSP = [
   "default-src 'none'",

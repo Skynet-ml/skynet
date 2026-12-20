@@ -49,7 +49,8 @@ function newId(): string {
     : String(Math.random()).slice(2);
 }
 
-// A chat with no id yet (a draft) still gets a domain of its own.
+// A view with no conversation id (a draft chat, the docs panel, a shared chat)
+// uses this one domain for every chart it shows until the page loads again.
 const PAGE_CONVERSATION = newId();
 
 /** Call `onChange` when the app switches between light and dark. */

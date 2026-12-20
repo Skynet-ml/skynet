@@ -597,28 +597,17 @@ export function innerDocument(run, policy, parser) {
     } else blocks.push({ code: script.textContent ?? "" });
     script.remove();
   }
-  // A meta refresh navigates with no script, a base element moves every
-  // relative URL, and a resource hint resolves a host that the policy does
-  // not check. A chart needs none of them. This parser runs with scripting
-  // off and the frame's parser with scripting on, so a noscript element
-  // holds markup here and text there: a comment in it can close it in the
-  // frame and add a link. A chart has no use for noscript. A declarative
-  // shadow root would put a template's content in the page before the
-  // bootstrap runs, so every template, at every depth, stays inert. This
-  // removes only the elements in the markup; `blockHints` stops the code
-  // from adding them at run time.
-  const roots = [doc.body];
-  while (roots.length) {
-    const root = roots.pop();
-    for (const element of [
-      ...root.querySelectorAll("meta, base, link, noscript"),
-    ])
-      element.remove();
-    for (const template of root.querySelectorAll("template")) {
-      template.removeAttribute("shadowrootmode");
-      template.removeAttribute("shadowroot");
-      roots.push(template.content);
-    }
+  // HTML does not always parse back to the tree it came from: some markup
+  // that this check passes becomes a new tree, with a link or a shadow root,
+  // in the frame's parse. So the check runs on a fresh parse of its own
+  // output until the output stops changing, and markup that never settles
+  // is dropped. A script that only the fresh parse makes goes too.
+  let html = stripped(doc.body);
+  for (let round = 0; ; round++) {
+    doc.body.innerHTML = html;
+    const again = stripped(doc.body);
+    if (again === html) break;
+    html = round < 2 ? again : "";
   }
   const head =
     `<meta charset="utf-8">` +
@@ -627,10 +616,47 @@ export function innerDocument(run, policy, parser) {
     `<meta name="viewport" content="width=device-width,initial-scale=1">` +
     `<style>${String(run.style ?? "").replace(/<\/style/gi, "")}</style>`;
   return (
-    `<!doctype html><html><head>${head}</head><body>${doc.body.innerHTML}` +
+    `<!doctype html><html><head>${head}</head><body>${html}` +
     `<script type="text/plain" id="skynet-code">${scriptJson(blocks)}</script>` +
     `<script>${BOOTSTRAP}</script></body></html>`
   );
+}
+
+/**
+ * Remove what a chart's static markup must not hold, and serialize the rest.
+ *
+ * A meta refresh navigates with no script, a base element moves every
+ * relative URL, and a resource hint resolves a host that the policy does not
+ * check. A chart needs none of them. The host's parser runs with scripting
+ * off and the frame's parser with scripting on, so a noscript element holds
+ * markup here and text there: a comment in it can close it in the frame and
+ * add a link. A chart has no use for noscript. A declarative shadow root
+ * would put a template's content in the page before the bootstrap runs, so
+ * every template, at every depth, stays inert. This removes only the
+ * elements in the markup; `blockHints` stops the code from adding them at
+ * run time.
+ *
+ * Args:
+ *   body: The parsed body. It changes in place.
+ *
+ * Returns:
+ *   The body's HTML.
+ */
+function stripped(body) {
+  const roots = [body];
+  while (roots.length) {
+    const root = roots.pop();
+    for (const element of [
+      ...root.querySelectorAll("meta, base, link, noscript, script"),
+    ])
+      element.remove();
+    for (const template of root.querySelectorAll("template")) {
+      template.removeAttribute("shadowrootmode");
+      template.removeAttribute("shadowroot");
+      roots.push(template.content);
+    }
+  }
+  return body.innerHTML;
 }
 
 /** Return the origin of an absolute URL, or an empty string. */
