@@ -219,6 +219,50 @@ def test_a_real_dspy_history_entry_is_recorded_and_measured(monkeypatch: pytest.
     assert _rows(data)["builtin_tools"] > 0
 
 
+def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder keeps the request of the first call with input tokens only; the report stays the same.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+    prompt_tokens = iter([0, 4_000, 6_000, 9_000])
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM, with the next fixed input token count.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with the next input count and 50 output tokens.
+        """
+        return ModelResponse(
+            model="openai/m1",
+            choices=[{"message": {"role": "assistant", "content": "hi"}}],
+            usage={"prompt_tokens": next(prompt_tokens), "completion_tokens": 50},
+        )
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    tools = [_tool("search_docs", 2_000)]
+    requests = [
+        [{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * (4_000 + 1_000 * step)}]
+        for step in range(4)
+    ]
+    for messages in requests:
+        lm(messages=messages, tools=tools)
+
+    assert [call["messages"] is not None for call in calls] == [False, True, False, False]
+    assert [call["tools"] is not None for call in calls] == [False, True, False, False]
+    assert calls[1]["messages"][1]["content"] == requests[1][1]["content"]
+    assert [call["usage"]["prompt_tokens"] for call in calls] == [0, 4_000, 6_000, 9_000]
+    full = [{**call, "messages": messages, "tools": tools} for call, messages in zip(calls, requests, strict=True)]
+    assert _usage(calls) == _usage(full)
+
+
 @pytest.mark.parametrize(
     "change",
     [{"model": "openrouter/m2"}, {"skill_names": ["review", "deploy"]}, {"tools": [_tool("new_tool", 100)]}],

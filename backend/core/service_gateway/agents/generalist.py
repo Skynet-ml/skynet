@@ -5512,7 +5512,9 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
 
     Returns:
         The list that gets one ``{messages, tools, usage, cost}`` dict per
-        call; it stays empty for an LM with no history hook.
+        call; it stays empty for an LM with no history hook. Only the first
+        call with input tokens keeps its ``messages`` and ``tools``; the
+        others hold ``None`` there.
     """
     calls: list[dict[str, Any]] = []
     original = getattr(lm, "update_history", None)
@@ -5520,19 +5522,25 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         return calls
 
     def record(entry: Any) -> None:
-        """Keep the call's request and usage, then let the LM handle the entry.
+        """Keep the call's usage, and the request of the first measured call, then let the LM handle the entry.
 
         Args:
             entry: The dspy history entry of one call.
         """
         # dspy passes a plain dict today; its typed history entry is a Mapping, not a dict.
         if isinstance(entry, Mapping):
+            usage = entry.get("usage")
+            # Only the first measured call's request prices the split (turn_context_usage). Each
+            # later prompt is larger, and keeping them all holds megabytes until the turn ends.
+            first = _usage_field(usage, "prompt_tokens") > 0 and not any(
+                _usage_field(call["usage"], "prompt_tokens") > 0 for call in calls
+            )
             kwargs = entry.get("kwargs")
             calls.append(
                 {
-                    "messages": entry.get("messages"),
-                    "tools": kwargs.get("tools") if isinstance(kwargs, Mapping) else None,
-                    "usage": entry.get("usage"),
+                    "messages": entry.get("messages") if first else None,
+                    "tools": kwargs.get("tools") if first and isinstance(kwargs, Mapping) else None,
+                    "usage": usage,
                     "cost": entry.get("cost"),
                 }
             )
