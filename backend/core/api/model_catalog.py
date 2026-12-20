@@ -105,7 +105,8 @@ class CatalogModel(BaseModel):
     is_interview_default: bool = Field(
         default=False,
         description=(
-            "The model agent interviews run when the user picks none: the fastest "
+            "The model the docs agent and the generalist agent's thinking labels "
+            "run on: the fastest "
             "of the cheaper half of the featured models, by OpenRouter's live "
             "latency and throughput. At most one per catalog."
         ),

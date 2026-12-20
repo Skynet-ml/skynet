@@ -3,7 +3,7 @@
 An :class:`.agent_program.AgentProgram` run on the Pi harness on top of the MCP
 surface exposed by ``backend/core/api/mcp_mount.py``. The agent observes the
 current wizard state, chooses from a phased tool list, and streams reasoning
-+ sub-tool progress over the same SSE envelope used by :mod:`code_agent`.
++ sub-tool progress over the shared SSE envelope (``api.routers._helpers.sse_from_events``).
 Tools ride the provider's native tool-call channel and earlier turns are
 replayed as native history, so the prompt prefix stays cacheable across the
 whole conversation.

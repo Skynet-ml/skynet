@@ -1,9 +1,9 @@
 """SSE endpoint for the generalist agent that drives the Skynet wizard. [INTERNAL]
 
-Mirrors the ``code_agent`` router's shape: one streaming POST that emits
-reasoning / tool / message events, plus a companion confirm POST so the
-client can respond to ``pending_approval`` events (the SSE channel is
-server → client only).
+One streaming POST that emits reasoning / tool / message events (framed by
+``_helpers.sse_from_events``), plus a companion confirm POST so the client can
+respond to ``pending_approval`` events (the SSE channel is server → client
+only).
 
 Persistence: when the caller is authenticated and ``job_store`` was wired
 in at router construction, every turn is mirrored into the

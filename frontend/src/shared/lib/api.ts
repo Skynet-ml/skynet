@@ -3936,23 +3936,6 @@ export interface InterviewOption {
   description: string;
 }
 
-/** Coerce a raw `interview_done` options payload into typed, non-empty picks. */
-export function parseInterviewOptions(raw: unknown): InterviewOption[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item) => {
-      if (item && typeof item === "object") {
-        const record = item as Record<string, unknown>;
-        return {
-          label: String(record.label ?? "").trim(),
-          description: String(record.description ?? "").trim(),
-        };
-      }
-      return { label: String(item ?? "").trim(), description: "" };
-    })
-    .filter((option) => option.label);
-}
-
 export interface PublicDashboardPoint {
   optimization_id: string;
   optimization_type: string | null;

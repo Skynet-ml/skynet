@@ -23,7 +23,6 @@ from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
 from ..models.common import is_subscription_model_id
 from .errors import DomainError
-from .interview_model import interview_model_id
 from .model_catalog import (
     REASONING_EFFORTS,
     agent_model_id,
@@ -197,34 +196,11 @@ def route_menu_model(model: str | None) -> str | None:
     return default_model_id()
 
 
-def route_interview_model(model: str | None) -> str | None:
-    """Resolve an agent interview's model field, defaulting to the interview pick.
-
-    Args:
-        model: Raw ``model`` value from the request.
-
-    Returns:
-        The validated catalog id when one was picked, else the measured
-        interview model (see :mod:`core.api.interview_model`).
-
-    Raises:
-        DomainError: 422 when an explicit id is not a catalog model; 422
-            ``models.managed_unavailable_local`` in local mode for any pick.
-    """
-    name = str(model or "").strip()
-    _refuse_subscription_model(name)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        return route_menu_model(name)
-    _refuse_local_managed()
-    return interview_model_id()
-
-
 def route_local_byok_model(
     model: str | None,
     *,
     job_store: object | None,
     username: str,
-    interview: bool = False,
 ) -> ModelConfig | None:
     """Route a Mac composer through its saved key or its signed-in Skynet account.
 
@@ -237,8 +213,6 @@ def route_local_byok_model(
         model: The pick after the agent engine filled an empty one.
         job_store: Job store whose engine backs the encrypted key vault.
         username: The caller, who owns the key.
-        interview: Whether an empty pick runs the interview default instead
-            of the composer default.
 
     Returns:
         A BYOK config, or a scoped hosted config when no verified key exists.
@@ -277,7 +251,7 @@ def route_local_byok_model(
         if not _OPENROUTER_MODEL_ID.fullmatch(name):
             raise DomainError("models.unknown_model", status=422)
     else:
-        name = (interview_model_id() if interview else default_model_id()) or agent_model_id()
+        name = default_model_id() or agent_model_id()
     config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=_LOCAL_BYOK_PROVIDER)
     try:
         resolved = resolve_byok_model_config(config, username=username, vault=vault)
@@ -458,7 +432,7 @@ def metering_token_source(model_config: ModelConfig | None) -> str:
 def _refuse_local_managed() -> None:
     """Refuse a managed model in local mode.
 
-    Catalog ids and the catalog, interview and server defaults all run on
+    Catalog ids and the catalog and server defaults all run on
     managed OpenRouter, and the Mac app has no managed key, so a turn sent
     there fails with a 401. A saved OpenRouter key takes the BYOK route
     instead (see :func:`route_local_byok_model`).

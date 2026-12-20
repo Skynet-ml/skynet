@@ -65,7 +65,7 @@ _USER_FACING_OPTIMIZATION_TYPES = frozenset({OPTIMIZATION_TYPE_BLACKBOX})
 def enforce_llm_balance(job_store, username: str, spent_cents: int = 0) -> None:
     """Refuse an interactive LLM turn for an account below the minimum turn balance.
 
-    The turn-surface twin of the submit gate: agent chats and interview turns
+    The turn-surface twin of the submit gate: agent chats
     spend managed tokens and are billed only after the
     turn, so the account must hold at least
     ``settings.interactive_min_balance_cents`` (never less than one cent)

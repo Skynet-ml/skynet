@@ -25,7 +25,7 @@ from .local.vault_key import load_or_create_vault_key
 _ENV_FILE = Path(__file__).parent.parent / ".env"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# With CODE_AGENT_MODEL / GENERALIST_AGENT_MODEL unset, both agents follow
+# With GENERALIST_AGENT_MODEL unset, the generalist agent follows
 # the model catalog's best-value default (see
 # ``model_catalog.agent_model_id``). This id only runs until the boot-time
 # catalog build lands, or when the catalog flags no default. Requires
@@ -1200,13 +1200,11 @@ class Settings(BaseSettings):
     code_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id used by the submit-wizard code agent. Empty "
-            "follows the model catalog's best-value default."
+            "LiteLLM model id for job task summaries (explore search) when "
+            "EMBEDDINGS_SUMMARY_MODEL is empty, and the last fallback of the "
+            "small-model pick. Empty follows the model catalog's best-value "
+            "default."
         ),
-    )
-    code_agent_base_url: str = Field(
-        default="",
-        description="Optional custom base URL for the code agent LM (an OpenAI-compatible gateway)",
     )
 
     generalist_agent_mcp_url: str = Field(
@@ -1239,9 +1237,10 @@ class Settings(BaseSettings):
     interview_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id every agent interview runs when the user picks "
-            "none (onboarding and code interview). Empty "
-            "follows the catalog's measured fastest small featured model."
+            "LiteLLM model id for the docs agent's answers and the generalist "
+            "agent's thinking labels; GET /models flags it as "
+            "is_interview_default. Empty follows the catalog's measured "
+            "fastest small featured model."
         ),
     )
 
@@ -1438,22 +1437,13 @@ class Settings(BaseSettings):
             "kill-switch (per-user balance gate still applies)."
         ),
     )
-    wizard_agent_daily_turns: int = Field(
-        default=50,
-        ge=0,
-        description=(
-            "Turns of the black-box wizard agent (its interview and chat) one account may start per "
-            "UTC day. The wizard agent is free, so this cap replaces the credit charge. 0 disables "
-            "the cap."
-        ),
-    )
     interactive_min_balance_cents: int = Field(
         validation_alias=AliasChoices("INTERACTIVE_MIN_BALANCE_CENTS", "INTERACTIVE_MIN_BALANCE_CREDITS"),
         default=5,
         ge=0,
         description=(
             "Minimum spendable balance, in cents, an account must hold before an interactive LLM turn "
-            "(agent chat or interview) starts. A turn is billed after it finishes, so a "
+            "(an agent chat) starts. A turn is billed after it finishes, so a "
             "1-cent balance would otherwise buy an arbitrarily expensive turn. Values below 1 "
             "still require a positive balance."
         ),
