@@ -62,13 +62,13 @@ export function orderItems<T extends { created_at: string }>(items: readonly T[]
   });
 }
 
-/** One row of the Tasks tab (SKY-1154): a background job or an optimization run. */
+/** One row of the Tasks or Optimizations tab (SKY-1154): a background job or an optimization run. */
 export type TaskItem = { kind: "job"; id: string; job: ArtifactJob } | { kind: "run"; id: string; run: ChatRun };
 
 /** Which kinds a tab shows: the Tasks tab the jobs, the Optimizations tab the runs. */
 export type TaskFilter = "optimizations" | "jobs";
 
-/** How the Tasks tab orders its rows. */
+/** How the Tasks and Optimizations tabs order their rows. */
 export type TaskSort = "active" | "newest" | "oldest" | "cost";
 
 export const TASK_SORTS: readonly TaskSort[] = ["active", "newest", "oldest", "cost"];
@@ -114,7 +114,7 @@ export function filterTasks(items: readonly TaskItem[], filter: TaskFilter): Tas
 }
 
 /**
- * Order the rows of the Tasks tab.
+ * Order the rows of the Tasks or Optimizations tab.
  *
  * Args:
  *   items: The rows.
@@ -166,7 +166,7 @@ function saveTaskSort(sort: TaskSort): void {
 }
 
 /**
- * Hold the Tasks tab's sort, saved for this browser.
+ * Hold the sort that the Tasks and Optimizations tabs share, saved for this browser.
  *
  * Returns:
  *   The sort (Active first until the browser saves another) and its setter, which saves it.

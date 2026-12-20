@@ -50,6 +50,7 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
+import { SubagentDefaultsContext } from "@/shared/ui/agent/subagent-model";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
@@ -1593,9 +1594,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
     [],
   );
-  // The Subagents tab and the strip above the composer read the chat's subagents (SKY-1341).
+  // The Subagents tab reads the chat's subagents (SKY-1341).
   // Each streamed token gives new messages; the lister keeps its last list while the calls stay the
-  // same, so the tab and the strip do not publish and render again on every token.
+  // same, so the tab does not publish and render again on every token.
   const [subagentLister] = React.useState(stableSubagentLister);
   const subagentItems = React.useMemo(
     () => subagentLister(agent.messages),
@@ -1673,6 +1674,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     effectiveRow && isHostCliModelId(effectiveRow.value)
       ? cliEffort(agent.reasoningEffort, slashEfforts(effective, slashModels))
       : liveEffort(agent.reasoningEffort);
+  // Named from the list the composer's model chip names it from.
+  const effectiveName = effective ? modelDisplayName(effective, pickSource) : undefined;
+  const subagentDefaults = React.useMemo(
+    () => ({ modelId: effective, effort: shownEffort, name: effectiveName }),
+    [effective, shownEffort, effectiveName],
+  );
   const slashCommands = React.useMemo(() => {
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
@@ -1788,7 +1795,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
-      defaults: { modelId: effective, effort: shownEffort },
+      defaults: subagentDefaults,
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);
@@ -1799,8 +1806,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     stepKind,
     agentStopSubagent,
     agentStopAllSubagents,
-    effective,
-    shownEffort,
+    subagentDefaults,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -2264,7 +2270,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   return (
     <>
-      {panelDock && createPortal(chatBody, panelDock)}
+      {panelDock &&
+        createPortal(
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          panelDock,
+        )}
 
       <SubmitSplashOverlay show={submitSplash} />
     </>

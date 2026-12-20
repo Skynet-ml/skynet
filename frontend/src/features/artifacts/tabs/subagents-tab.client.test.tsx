@@ -333,6 +333,9 @@ void it("reads a subagent call's model and effort, and shows no chip when it nam
       <div data-case="fallback">
         <SubagentModelChip model={{ modelId: "sonnet", effort: null }} fallback={{ modelId: "gpt-5", effort: "low" }} />
       </div>
+      <div data-case="chat-model">
+        <SubagentModelChip model={none} fallback={{ modelId: "claude-code/sonnet", effort: null, name: "Sonnet 4.5" }} />
+      </div>
     </>,
   );
   const at = (name: string) => host.querySelector(`[data-case="${name}"]`)!;
@@ -342,6 +345,11 @@ void it("reads a subagent call's model and effort, and shows no chip when it nam
     chip(at("fallback").querySelector("[data-model]")),
     ["Sonnet", effortLabel("low")],
     "the call's own model wins, and the chat's effort fills the gap",
+  );
+  assert.deepEqual(
+    chip(at("chat-model").querySelector("[data-model]")),
+    ["Sonnet 4.5", null],
+    "the chat's model reads as the composer names it",
   );
 });
 

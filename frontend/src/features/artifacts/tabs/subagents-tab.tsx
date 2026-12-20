@@ -4,7 +4,13 @@ import * as React from "react";
 
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
-import { SubagentModelChip, subagentModel, type SubagentModel } from "@/shared/ui/agent/subagent-model";
+import {
+  hasSubagentModel,
+  SubagentDefaultsContext,
+  SubagentModelChip,
+  subagentModel,
+  type SubagentModel,
+} from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
@@ -18,9 +24,8 @@ import { openPaneTab, type TabProps, type TabView } from "./registry";
 export type SubagentEntry = SubagentItem;
 
 /**
- * What the chat panel gives the Subagents tab and the strip above its composer
- * (SKY-1341). The chat and the pane are apart in the page, so the chat
- * publishes this and both read it.
+ * What the chat panel gives the Subagents tab (SKY-1341). The chat and the
+ * pane are apart in the page, so the chat publishes this and the tab reads it.
  */
 export interface SubagentsSource {
   /** The chat's subagent calls, newest first. */
@@ -44,7 +49,7 @@ let current: SubagentsSource | null = null;
 const listeners = new Set<() => void>();
 
 /**
- * Give the chat's subagents to the tab and the strip, or take them away.
+ * Give the chat's subagents to the tab, or take them away.
  *
  * Args:
  *   source: The chat's subagents; null when the chat leaves the screen.
@@ -250,11 +255,6 @@ function StatusDot({ status }: { status: SubagentStatus }) {
   );
 }
 
-/** Whether a subagent shows a model chip: its call or the chat names a model or an effort. */
-function hasModel(info: SubagentModel, defaults?: SubagentModel): boolean {
-  return Boolean(info.modelId ?? info.effort ?? defaults?.modelId ?? defaults?.effort);
-}
-
 /** A quiet middle dot between a row's facts. */
 function Dot() {
   return (
@@ -315,7 +315,7 @@ function SubagentRow({
             {detail}
           </span>
         )}
-        {hasModel(info, source.defaults) && (
+        {hasSubagentModel(info, source.defaults) && (
           <span className="flex min-w-0 items-center ps-3.5 text-[0.6875rem] text-muted-foreground">
             <SubagentModelChip model={info} fallback={source.defaults} />
           </span>
@@ -424,7 +424,7 @@ function SubagentDetail({
                 <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
               </>
             )}
-            {hasModel(info, source.defaults) && (
+            {hasSubagentModel(info, source.defaults) && (
               <>
                 <Dot />
                 <SubagentModelChip model={info} fallback={source.defaults} />
@@ -437,16 +437,18 @@ function SubagentDetail({
         )}
       </header>
       <div data-subagent-chat className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        <ChatTranscript
-          messages={messages}
-          streaming={running}
-          editAndResend={() => false}
-          editable={false}
-          renderToolCall={source.renderToolCall}
-          isStepCall={source.isStepCall}
-          stepKind={source.stepKind}
-          stepLabel={source.stepLabel}
-        />
+        <SubagentDefaultsContext.Provider value={source.defaults}>
+          <ChatTranscript
+            messages={messages}
+            streaming={running}
+            editAndResend={() => false}
+            editable={false}
+            renderToolCall={source.renderToolCall}
+            isStepCall={source.isStepCall}
+            stepKind={source.stepKind}
+            stepLabel={source.stepLabel}
+          />
+        </SubagentDefaultsContext.Provider>
       </div>
     </div>
   );

@@ -2,11 +2,7 @@
 
 import * as React from "react";
 
-import {
-  STATUS_DOT_COLOR,
-  STATUS_DOT_FALLBACK,
-  getStatusLabel,
-} from "@/shared/constants/job-status";
+import { STATUS_DOT_COLOR, STATUS_DOT_FALLBACK, getStatusLabel } from "@/shared/constants/job-status";
 import { cancelJob } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
 import { formatDuration } from "@/shared/lib/formatters";
@@ -89,10 +85,7 @@ const STATUS_LABELS: Record<JobStatus, () => string> = {
 // The billing feature's index loads its skeleton stylesheet; every importer of the
 // pane would load it too, so the tab formats its one cost figure here.
 function formatCost(cents: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale(), {
-    style: "currency",
-    currency: "USD",
-  }).format(cents / 100);
+  return new Intl.NumberFormat(getActiveIntlLocale(), { style: "currency", currency: "USD" }).format(cents / 100);
 }
 
 /** The label of a job state. */
@@ -107,22 +100,16 @@ export function jobReasonLabel(reason: string | null): string | undefined {
 
 /** The title of a job, or its kind when it has no title. */
 export function jobTitle(job: Pick<ArtifactJob, "title" | "kind">): string {
-  return (
-    job.title ||
-    msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script")
-  );
+  return job.title || msg(job.kind === "agent" ? "artifacts.job.kind.agent" : "artifacts.job.kind.script");
 }
 
 /** The icon of a job state. */
 export function JobStatusIcon({ status }: { status: JobStatus }) {
   const cls = "size-4 shrink-0";
   if (status === "running") return <Spinner className={`${cls} text-muted-foreground`} />;
-  if (status === "queued")
-    return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "completed")
-    return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
-  if (status === "stopped")
-    return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "queued") return <Hourglass className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "completed") return <CheckCircle className={`${cls} text-muted-foreground`} aria-hidden />;
+  if (status === "stopped") return <Square className={`${cls} text-muted-foreground`} aria-hidden />;
   return <Warning className={`${cls} text-destructive`} aria-hidden />;
 }
 
@@ -169,13 +156,10 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
       },
       (error: unknown) => {
         setSending(false);
-        const refused =
-          error instanceof ArtifactApiError && error.code === "artifacts.jobs.not_messageable";
+        const refused = error instanceof ArtifactApiError && error.code === "artifacts.jobs.not_messageable";
         setNote({
           error: true,
-          text: msg(
-            refused ? "artifacts.jobs_tab.not_messageable" : "artifacts.jobs_tab.message_failed",
-          ),
+          text: msg(refused ? "artifacts.jobs_tab.not_messageable" : "artifacts.jobs_tab.message_failed"),
         });
       },
     );
@@ -197,10 +181,7 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
         </Button>
       </div>
       {note && (
-        <p
-          role={note.error ? "alert" : "status"}
-          className={note.error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}
-        >
+        <p role={note.error ? "alert" : "status"} className={note.error ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
           {note.text}
         </p>
       )}
@@ -246,11 +227,7 @@ function JobRow({
         </Badge>
         {/* Only an agent job accepts a message, so the row says which kind of job it is. */}
         <Badge variant="meta" size="sm" data-job-kind={job.kind}>
-          {msg(
-            job.kind === "agent"
-              ? "artifacts.jobs_tab.chip.agent"
-              : "artifacts.jobs_tab.chip.script",
-          )}
+          {msg(job.kind === "agent" ? "artifacts.jobs_tab.chip.agent" : "artifacts.jobs_tab.chip.script")}
         </Badge>
         {job.network && (
           <Badge variant="meta" size="sm" title={msg("artifacts.job.network")}>
@@ -452,12 +429,7 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <Button
-          variant="ghost"
-          size="icon-xs"
-          aria-label={msg("artifacts.jobs_tab.back")}
-          onClick={onBack}
-        >
+        <Button variant="ghost" size="icon-xs" aria-label={msg("artifacts.jobs_tab.back")} onClick={onBack}>
           <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
         </Button>
         <JobStatusIcon status={job.status} />
@@ -474,9 +446,7 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
           {job.summary}
         </p>
       )}
-      <h4 className="text-xs font-medium text-muted-foreground">
-        {msg("artifacts.jobs_tab.output")}
-      </h4>
+      <h4 className="text-xs font-medium text-muted-foreground">{msg("artifacts.jobs_tab.output")}</h4>
       {output?.dropped && (
         <p role="note" className="text-xs text-muted-foreground">
           {msg("artifacts.jobs_tab.output_dropped")}
@@ -529,12 +499,7 @@ function TasksHeader({ sort, onSort }: { sort: TaskSort; onSort: (sort: TaskSort
       <div className="flex-1" />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button
-            variant="ghost"
-            size="xs"
-            data-sort-menu
-            aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}
-          >
+          <Button variant="ghost" size="xs" data-sort-menu aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}>
             <ArrowsDownUp aria-hidden />
             {SORT_LABELS[sort]()}
           </Button>
@@ -628,13 +593,7 @@ export function JobsTab({
       >
         {shown.map((item) =>
           item.kind === "job" ? (
-            <JobRow
-              key={`job:${item.id}`}
-              job={item.job}
-              now={now}
-              onDetail={onDetail}
-              onChanged={onChanged}
-            />
+            <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
           ) : (
             <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
           ),

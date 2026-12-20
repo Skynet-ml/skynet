@@ -9,8 +9,12 @@ import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
-import { SubagentModelChip, subagentModel } from "@/shared/ui/agent/subagent-model";
-import { useSubagents } from "@/features/artifacts/tabs/subagents-tab";
+import {
+  hasSubagentModel,
+  SubagentDefaultsContext,
+  SubagentModelChip,
+  subagentModel,
+} from "@/shared/ui/agent/subagent-model";
 
 import { isPlainObject } from "../lib/entry-format";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
@@ -123,7 +127,6 @@ export function ToolCallRow({
   const changes = fileChangesOf(payload);
   const stat = diffStat(changes);
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
-  const subagentDefaults = useSubagents()?.defaults;
   const progress = subagentCalls?.length ? subagentProgress(subagentCalls) : null;
   const elapsed = useElapsedMs(isSubagent ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
@@ -161,11 +164,7 @@ export function ToolCallRow({
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
         <>
-          {isSubagent && (
-            <span className="shrink-0 text-[0.6875rem]">
-              <SubagentModelChip model={subagentModel(args)} fallback={subagentDefaults} />
-            </span>
-          )}
+          {isSubagent && <SubagentModelMark args={args} />}
           {stat && <DiffStat {...stat} />}
           {progress && (
             <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
@@ -264,6 +263,21 @@ export function ToolCallRow({
         )}
       </div>
     </>
+  );
+}
+
+/**
+ * A subagent row's model chip. Only subagent rows read the chat's defaults, so
+ * a change of the chat's model renders them and no other tool row.
+ */
+function SubagentModelMark({ args }: { args: Record<string, unknown> }) {
+  const fallback = React.useContext(SubagentDefaultsContext);
+  const model = subagentModel(args);
+  if (!hasSubagentModel(model, fallback)) return null;
+  return (
+    <span className="shrink-0 text-[0.6875rem]">
+      <SubagentModelChip model={model} fallback={fallback} />
+    </span>
   );
 }
 

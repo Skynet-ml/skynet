@@ -103,7 +103,7 @@ export interface FilePickerProps {
 }
 
 // The Overview page's choices, in the row's order. Files, Tasks, Library and Data open one
-// more tab each time; Setup and Subagents focus their tab.
+// more tab each time; Optimizations, Setup and Subagents focus their tab.
 const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => string }> = [
   { kind: "tasks", Icon: Pulse, label: () => msg("artifacts.jobs_tab.label") },
   { kind: "optimizations", Icon: ChartLineUp, label: () => msg("artifacts.optimizations_tab.label") },
@@ -214,7 +214,7 @@ export function PaneHost({
   onShowChat?: () => void;
   /** Each new value shows the Overview page: the user opened the pane. */
   overviewAsk?: number;
-  /** The chat whose jobs and runs the Tasks tab lists; null lists none. */
+  /** The chat whose jobs the Tasks tab and runs the Optimizations tab list; null lists none. */
   conversationId?: string | null;
   /** The chat that owns the tabs; a change closes the opened tabs. */
   chatKey?: string | null;

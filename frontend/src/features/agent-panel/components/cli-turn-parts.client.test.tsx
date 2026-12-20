@@ -64,6 +64,8 @@ const parts = await import("./CliTurnParts");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
+const { SubagentDefaultsContext } = await import("@/shared/ui/agent/subagent-model");
+const { publishSubagents } = await import("@/features/artifacts/tabs/subagents-tab");
 
 after(() => dom.window.close());
 
@@ -274,6 +276,47 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
   await click(stop);
   assert.equal(stopped, 1);
   await sub.unmount();
+});
+
+void test("a subagent row that names no model shows its chat's model only inside that chat", async () => {
+  const subagent = (
+    <ToolCallRow
+      call={{
+        id: "s2",
+        tool: "Task",
+        reason: "",
+        status: "done",
+        startedAt: 0,
+        endedAt: 1,
+        payload: { kind: "subagent", arguments: { prompt: "Read the tests" } },
+      }}
+    />
+  );
+  const defaults = { modelId: "claude-code/sonnet", effort: "high", name: "Sonnet 4.5" };
+  // Another chat's published defaults (docs, harden) do not reach this row.
+  publishSubagents({
+    items: [],
+    formatElapsed: String,
+    canStop: () => false,
+    stop: () => {},
+    stopAll: () => {},
+    defaults,
+  });
+  const outside = await mount(subagent);
+  assert.equal(outside.container.querySelector("[data-model]"), null, outside.container.innerHTML);
+  assert.equal(outside.container.querySelector(".text-\\[0\\.6875rem\\]"), null, "no empty chip wrapper");
+  await outside.unmount();
+  publishSubagents(null);
+
+  const inside = await mount(
+    <SubagentDefaultsContext.Provider value={defaults}>{subagent}</SubagentDefaultsContext.Provider>,
+  );
+  const chip = inside.container.querySelector("[data-model]");
+  assert.ok(chip, inside.container.innerHTML);
+  // The name reads as the composer's model chip shows it, not the id's tail.
+  assert.match(chip.textContent ?? "", /Sonnet 4\.5/);
+  assert.doesNotMatch(chip.textContent ?? "", /sonnet/);
+  await inside.unmount();
 });
 
 void test("a file change shows its path, its kind and its diff lines in color", async () => {
