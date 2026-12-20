@@ -271,7 +271,7 @@ class AgentSteerMessageModel(Base):
 
 
 class AgentTurnModel(Base):
-    """One resumable wizard-agent turn, shared across backend replicas.
+    """One wizard-agent turn of the removed resumable turn endpoints (unused table).
 
     The row held what other replicas needed to resume or cancel a turn that
     ran on the replica that started it: the owner, the run status, a cancel

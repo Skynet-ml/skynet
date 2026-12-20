@@ -1200,7 +1200,7 @@ class Settings(BaseSettings):
     code_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id for repository summaries when "
+            "LiteLLM model id for job task summaries (explore search) when "
             "EMBEDDINGS_SUMMARY_MODEL is empty, and the last fallback of the "
             "small-model pick. Empty follows the model catalog's best-value "
             "default."
