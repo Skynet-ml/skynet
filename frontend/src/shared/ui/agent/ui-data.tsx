@@ -215,9 +215,12 @@ export function chartSource(node: UiElement): string {
 
 // The design-system chart tokens, light and dark in globals.css. Fixed names, so no model
 // text reaches CSS. Each of the MAX_SLICES slices has its own token, so two slices that touch
-// never match.
+// never match. The light --chart-3 and --chart-5 are too pale for a thin line on white, so
+// they come last: the MAX_SERIES series of a line chart never use them.
+const CHART_TOKENS = [1, 4, 6, 7, 8, 9, 2, 10, 11, 12, 3, 5];
+
 /** The colour of series or slice `i`, below MAX_SLICES. */
-export const chartColor = (i: number) => `var(--chart-${i + 1})`;
+export const chartColor = (i: number) => `var(--chart-${CHART_TOKENS[i] ?? 1})`;
 
 const HEIGHT = 240;
 const AXIS_TEXT = { fontSize: 11, fill: "var(--muted-foreground)" };

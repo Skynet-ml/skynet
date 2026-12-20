@@ -17,8 +17,16 @@ import { MAX_SOURCE, parseUiBlock, type UiElement } from "./ui-block";
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { UiActionsContext, UiBlock } = await import("./ui-block-view");
-const { chartColor, chartModel, chartPending, chartSource, MAX_POINTS, MAX_SLICES, UiTooltip } =
-  await import("./ui-data");
+const {
+  chartColor,
+  chartModel,
+  chartPending,
+  chartSource,
+  MAX_POINTS,
+  MAX_SERIES,
+  MAX_SLICES,
+  UiTooltip,
+} = await import("./ui-data");
 
 setServerMessages(buildActiveCatalog("en"), "en");
 setClientLocale("en");
@@ -125,6 +133,12 @@ void describe("chartModel", () => {
     );
     const colors = Array.from({ length: MAX_SLICES }, (_, i) => chartColor(i));
     assert.equal(new Set(colors).size, MAX_SLICES);
+  });
+
+  void it("keeps the pale chart tokens out of the series a line chart can have", () => {
+    const series = Array.from({ length: MAX_SERIES }, (_, i) => chartColor(i));
+    assert.equal(series[0], "var(--chart-1)");
+    assert.ok(!series.includes("var(--chart-3)") && !series.includes("var(--chart-5)"));
   });
 
   void it("keeps a positive slice that follows more than the limit of zero slices", () => {
