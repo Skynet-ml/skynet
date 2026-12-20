@@ -90,8 +90,6 @@ export type SubagentStatus = "running" | "done" | "failed" | "stopped";
 export interface SubagentInfo {
   name: string;
   task: string;
-  /** "model · effort", or the one that the call names; empty when it names none. */
-  model: string;
   /** The model id the call names, for its logo and name; null when it names none. */
   modelId: string | null;
   /** The reasoning effort the call names, or null. */
@@ -136,7 +134,6 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
     (line.length > NAME_CHARS ? `${line.slice(0, NAME_CHARS - 1).trimEnd()}…` : line) ||
     msg("agent.subagents.unnamed");
   const { modelId, effort } = subagentModel(args);
-  const model = [modelId, effort].filter(Boolean).join(" · ");
   const status: SubagentStatus =
     payload.stopped === true
       ? "stopped"
@@ -152,7 +149,6 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   return {
     name,
     task,
-    model,
     modelId,
     effort,
     status,

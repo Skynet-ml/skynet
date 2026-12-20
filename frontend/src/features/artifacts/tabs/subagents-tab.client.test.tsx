@@ -231,7 +231,8 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   );
   const [run, stopped, done] = items.map((i) => tab.subagentInfo(i, T0 + 12_000));
   assert.equal(done!.name, "Find the flaky test");
-  assert.equal(done!.model, "gpt-5 · high");
+  assert.equal(done!.modelId, "gpt-5");
+  assert.equal(done!.effort, "high");
   assert.equal(done!.status, "done");
   assert.equal(done!.elapsedMs, 65_000, "a finished subagent shows its total time");
   assert.equal(done!.report, "The flaky test is test_retry.");
@@ -244,7 +245,8 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   );
   assert.equal(run!.name, "Check the docs");
   assert.equal(run!.task, "Read docs/");
-  assert.equal(run!.model, "sonnet");
+  assert.equal(run!.modelId, "sonnet");
+  assert.equal(run!.effort, null);
   assert.equal(run!.status, "running");
   assert.equal(run!.elapsedMs, 12_000, "a running subagent shows its live time");
   assert.equal(run!.activity, "grep docs");
