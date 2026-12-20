@@ -23,6 +23,10 @@ check_env "$env"
 repo_root="$(git rev-parse --show-toplevel)"
 sha="${2:-$(git -C "$repo_root" rev-parse HEAD)}"
 [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || die "second argument must be a git SHA"
+# The images build from this working tree, not from $sha, so a stale checkout
+# would push old code under the new tag (SKY-1356).
+head_sha="$(git -C "$repo_root" rev-parse HEAD)"
+[[ "$head_sha" == "$sha"* ]] || die "HEAD is $head_sha, not $sha: check out $sha first"
 [[ -z "${3:-}" || "${3:-}" == --migrate ]] || die "usage: build-push.sh <environment> [git-sha] [--migrate]"
 migrate_requested="${3:-}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
