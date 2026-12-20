@@ -27,6 +27,8 @@ export interface SubagentsSource {
   isStepCall?: (call: AgentToolCall) => boolean;
   stepKind?: (call: AgentToolCall) => ActivityKind;
   stepLabel?: (call: AgentToolCall) => string | null;
+  /** The chat's elapsed-time format, so a subagent's time reads as its tool row's. */
+  formatElapsed: (ms: number) => string;
   /** Whether the chat can stop this running subagent. */
   canStop: (call: AgentToolCall) => boolean;
   stop: (callId: string) => void;
@@ -211,17 +213,6 @@ function useNow(running: boolean): number {
   return now;
 }
 
-/** Format an elapsed time as the chat's tool rows do. */
-export function formatElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  if (hours) return formatMsg("agent.elapsed.hours", { hours, minutes });
-  if (minutes) return formatMsg("agent.elapsed.minutes", { minutes, seconds });
-  return formatMsg("agent.elapsed.seconds", { seconds });
-}
-
 const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
   running: "agent.subagents.status.running",
   done: "agent.subagents.status.done",
@@ -293,7 +284,7 @@ function SubagentRow({
           )}
           {info.elapsedMs !== null && (
             <span data-elapsed className="shrink-0 tabular-nums">
-              {formatElapsed(info.elapsedMs)}
+              {source.formatElapsed(info.elapsedMs)}
             </span>
           )}
           {info.total > 0 && (
@@ -408,7 +399,7 @@ function SubagentDetail({
               <span aria-hidden="true">{msg(STATUS_LABEL[info.status])}</span>
             </span>
             {info.elapsedMs !== null && (
-              <span className="shrink-0 tabular-nums">{formatElapsed(info.elapsedMs)}</span>
+              <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
             )}
           </span>
         </div>

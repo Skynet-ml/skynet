@@ -147,8 +147,6 @@ export interface ToolEndPayload {
   changes?: FileChange[];
   /** The exit code of a local CLI command. */
   exitCode?: number;
-  /** The subagent call that made this call. */
-  parentId?: string;
 }
 
 /** One choice of a local CLI question. */

@@ -278,7 +278,7 @@ function DiffStat({ additions, deletions }: { additions: number; deletions: numb
   );
 }
 
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const p = elapsedParts(ms);
   if (p.unit === "s") return formatMsg("agent.elapsed.seconds", { seconds: p.seconds });
   if (p.unit === "m") return formatMsg("agent.elapsed.minutes", { minutes: p.minutes, seconds: p.seconds });

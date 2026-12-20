@@ -223,7 +223,7 @@ import {
 import { EditedFilesCard } from "./EditedFilesCard";
 import { LibraryDatasetCard, type ConfirmedLibraryDataset } from "./LibraryDatasetCard";
 import { PresenceStrip } from "./PresenceStrip";
-import { ToolCallRow } from "./ToolCallRow";
+import { ToolCallRow, formatElapsed } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
@@ -1580,6 +1580,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       isStepCall,
       stepKind,
       stepLabel,
+      formatElapsed,
       canStop: subagentStoppable,
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),

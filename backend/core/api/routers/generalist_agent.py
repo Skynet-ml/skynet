@@ -1799,10 +1799,6 @@ async def _wrap_with_persistence(
         nonlocal persisted, saved_message_id
         if persisted or not (conversation_id and job_store is not None):
             return
-        # A stop that the CLI still confirms decides whether its row is saved as stopped.
-        await _wait_for_pending_stops(tool_calls)
-        if persisted:
-            return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
@@ -1961,6 +1957,9 @@ async def _wrap_with_persistence(
                 served_model_used = raw_served if isinstance(raw_served, str) and raw_served else None
                 raw_stats = data.get("stats")
                 turn_stats = raw_stats if isinstance(raw_stats, dict) else None
+                # A stop that the CLI still confirms decides whether its row is saved as stopped. Only here:
+                # the salvage after a cancel cannot wait, as its scope cancels every await.
+                await _wait_for_pending_stops(tool_calls)
                 await _do_persist(content)
                 await _settle()
             elif name == "thinking_summary" and persisted:
@@ -2025,12 +2024,13 @@ def _cut_utf16(text: str, count: int) -> str:
 # The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
 # A local CLI's own tool_end cannot say it, and it often comes before the confirmation, so the
 # saved turn reads this set when it is written, not at the tool_end. The values are confirm times:
-# a confirmation that no saved turn takes (its turn ended first) leaves after _STOPPED_TTL_SECONDS.
+# a confirmation that no saved turn takes (its turn ended first) leaves after _STOPPED_TTL_SECONDS,
+# a day, far longer than a chat turn runs.
 _STOPPED_CALLS: dict[str, float] = {}
 # The stops that wait for the CLI's answer, by call id; the saved turn waits for them.
 _PENDING_STOPS: dict[str, int] = {}
 _STOPPED_LOCK = threading.Lock()
-_STOPPED_TTL_SECONDS = 600.0
+_STOPPED_TTL_SECONDS = 86_400.0
 # Longer than the CLI registry's wait for an outcome, so a stop's answer comes before the save.
 _PENDING_STOP_WAIT_SECONDS = 6.0
 _PENDING_STOP_POLL_SECONDS = 0.05
@@ -2104,12 +2104,10 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
         tools: The subagent's tool calls so far.
     """
     # As the live panel: a chunk that the cancelled nested turn sends after the row ended is dropped.
-    if call is None or call.get("status") != "running":
+    chunk = data.get("chunk")
+    if call is None or call.get("status") != "running" or not isinstance(chunk, str):
         return
     entries: list[dict[str, Any]] = call["payload"].setdefault("transcript", [])
-    chunk = data.get("chunk")
-    if not isinstance(chunk, str):
-        return
     kind = "text" if name == "message_patch" else "thinking"
     replace = data.get("replace")
     cut = replace if isinstance(replace, int) and replace > 0 else 0

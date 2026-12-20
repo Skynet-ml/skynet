@@ -1068,6 +1068,31 @@ async def test_a_stop_through_another_api_task_stops_the_subagent(
         assert session.query(AgentApprovalModel).count() == 0
 
 
+async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two stops at once for an ended subagent both answer that none runs, and leave no row.
+
+    Args:
+        monkeypatch: Shortens the waits.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.3)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+
+    first = asyncio.create_task(stops.stop_elsewhere("ended", "u"))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(stops.stop_elsewhere("ended", "u"))
+
+    assert await asyncio.gather(first, second) == [False, False]
+    with Session(engine) as session:
+        assert session.query(AgentApprovalModel).count() == 0
+
+
 async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.MonkeyPatch) -> None:
     """A subagent whose stop the route confirmed reports stopped, also when its turn stops at the same time.
 

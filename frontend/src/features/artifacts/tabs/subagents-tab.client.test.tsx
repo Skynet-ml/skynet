@@ -158,6 +158,7 @@ function publish(messages: AgentMessage[]): Source {
     items: listSubagents(messages),
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
+    formatElapsed: (ms) => `${ms} ms`,
     canStop: () => true,
     stop: (id) => seen.stops.push(id),
     stopAll: () => {
@@ -212,7 +213,6 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(done!.model, "gpt-5 · high");
   assert.equal(done!.status, "done");
   assert.equal(done!.elapsedMs, 65_000, "a finished subagent shows its total time");
-  assert.equal(tab.formatElapsed(done!.elapsedMs!), formatMsg("agent.elapsed.minutes", { minutes: 1, seconds: 5 }));
   assert.deepEqual([done!.settled, done!.total], [1, 1]);
   assert.equal(done!.report, "The flaky test is test_retry.");
   assert.equal(done!.activity, null);
@@ -252,7 +252,7 @@ void it("lists Active and Done subagents and stops one or all", async () => {
   const doneRow = done.querySelector('[data-subagent="sa-done"]')!;
   assert.equal(doneRow.querySelector("[data-model]")!.textContent, "gpt-5 · high");
   assert.equal(doneRow.querySelector("[data-detail]")!.textContent, "The flaky test is test_retry.");
-  assert.equal(doneRow.querySelector("[data-elapsed]")!.textContent, tab.formatElapsed(65_000));
+  assert.equal(doneRow.querySelector("[data-elapsed]")!.textContent, "65000 ms", "the chat's own format");
   assert.equal(done.querySelector('[data-subagent="sa-stopped"] [data-status="stopped"]') !== null, true);
   assert.equal(done.querySelectorAll("button").length, 2, "an ended subagent has no Stop");
 
@@ -325,7 +325,7 @@ void it("keeps subagent text and thinking out of the main chat and in the subage
     onReasoningPatch: (chunk: string) => seen.push(`reasoning:${chunk}`),
     onMessagePatch: (chunk: string, meta?: { parentId?: string }) =>
       seen.push(meta?.parentId ? `child:${chunk}` : `main:${chunk}`),
-    onToolEnd: (ev: { id: string; parentId?: string }) => seen.push(`end:${ev.id}:${ev.parentId ?? ""}`),
+    onToolEnd: (ev: { id: string }) => seen.push(`end:${ev.id}`),
     onSubagentPatch: (p: { parentId: string; kind: string; chunk: string }) =>
       patches.push({ kind: p.kind, chunk: `${p.parentId}:${p.chunk}` }),
   };
@@ -335,7 +335,7 @@ void it("keeps subagent text and thinking out of the main chat and in the subage
   dispatchGeneralistEvent(handlers as never, "message_patch", { chunk: "sub text", parent_id: "sa" }, unknown);
   dispatchGeneralistEvent(handlers as never, "message_patch", { chunk: "main text" }, unknown);
   dispatchGeneralistEvent(handlers as never, "tool_end", { id: "c1", status: "ok", parent_id: "sa" }, unknown);
-  assert.deepEqual(seen, ["reasoning:main thought", "child:sub text", "main:main text", "end:c1:sa"]);
+  assert.deepEqual(seen, ["reasoning:main thought", "child:sub text", "main:main text", "end:c1"]);
   assert.deepEqual(patches, [
     { kind: "thinking", chunk: "sa:sub thought" },
     { kind: "text", chunk: "sa:sub text" },

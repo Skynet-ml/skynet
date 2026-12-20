@@ -258,7 +258,6 @@ export function dispatchGeneralistEvent(
     case "tool_end": {
       const changes = fileChanges(data.changes);
       const exitCode = num(data.exit_code);
-      const parentId = text(data.parent_id);
       handlers.onToolEnd?.({
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
@@ -266,7 +265,6 @@ export function dispatchGeneralistEvent(
         result: data.result,
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
-        ...(parentId ? { parentId } : {}),
       });
       break;
     }

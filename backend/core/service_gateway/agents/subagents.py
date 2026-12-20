@@ -30,7 +30,7 @@ from typing import Any, Literal, cast
 from urllib.parse import quote
 
 import dspy
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -148,6 +148,9 @@ class SubagentStops:
     async def stop_elsewhere(self, call_id: str, owner: str) -> bool:
         """Store a stop for a subagent that another API task runs, and wait until that task takes it.
 
+        The stored row's ``approved`` is True while the stop waits and False once the subagent took
+        it, so a requester answers "stopped" only for a stop that a subagent took.
+
         Args:
             call_id: The subagent's ``tool_start`` id.
             owner: The username of the caller.
@@ -160,53 +163,70 @@ class SubagentStops:
             return False
         key = _durable_stop_key(call_id, owner)
         try:
-            await asyncio.to_thread(self._store_stop, key)
+            state = await asyncio.to_thread(self._store_stop, key)
             deadline = time.monotonic() + _DURABLE_STOP_WAIT_SECONDS
-            while time.monotonic() < deadline:
+            while state == "waiting" and time.monotonic() < deadline:
                 await asyncio.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
-                if not await asyncio.to_thread(self._stop_stored, key):
-                    return True
-            # Deleting the row decides the race: if it is gone already, the subagent took the stop.
-            removed = await asyncio.to_thread(self._delete_stop, key)
+                state = await asyncio.to_thread(self._stop_state, key)
+            if state == "waiting":
+                # Deleting the waiting row decides the race: if it is not there, the subagent took it.
+                removed = await asyncio.to_thread(self._delete_stop, key, waiting_only=True)
+                state = "gone" if removed else await asyncio.to_thread(self._stop_state, key)
+            if state == "taken":
+                await asyncio.to_thread(self._delete_stop, key)
         except SQLAlchemyError:
             logger.warning("Could not store a subagent stop for another API task", exc_info=True)
             return False
-        return removed == 0
+        return state == "taken"
 
-    def _store_stop(self, key: str) -> None:
-        """Write a stored stop.
-
-        Args:
-            key: The stop's ``agent_approvals`` key.
-        """
-        with Session(self._engine) as session:
-            session.merge(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
-            session.commit()
-
-    def _stop_stored(self, key: str) -> bool:
-        """Tell whether a stored stop is still waiting.
+    def _store_stop(self, key: str) -> Literal["waiting", "taken"]:
+        """Write a waiting stop, unless a subagent already took one under the key.
 
         Args:
             key: The stop's ``agent_approvals`` key.
 
         Returns:
-            True while no subagent took the stop.
+            ``taken`` when a subagent already took a stop under the key, else ``waiting``.
         """
         with Session(self._engine) as session:
-            return session.get(AgentApprovalModel, key) is not None
+            row = session.get(AgentApprovalModel, key)
+            if row is not None and not row.approved:
+                return "taken"
+            if row is None:
+                session.add(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
+                session.commit()
+        return "waiting"
 
-    def _delete_stop(self, key: str) -> int:
+    def _stop_state(self, key: str) -> Literal["waiting", "taken", "gone"]:
+        """Read a stored stop's state.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+
+        Returns:
+            ``waiting``, ``taken``, or ``gone`` when another requester gave up and deleted it.
+        """
+        with Session(self._engine) as session:
+            row = session.get(AgentApprovalModel, key)
+        if row is None:
+            return "gone"
+        return "waiting" if row.approved else "taken"
+
+    def _delete_stop(self, key: str, *, waiting_only: bool = False) -> int:
         """Delete a stored stop.
 
         Args:
             key: The stop's ``agent_approvals`` key.
+            waiting_only: Delete only a stop that no subagent took.
 
         Returns:
-            The number of rows deleted: 1 when the stop was still there, else 0.
+            The number of rows deleted.
         """
+        query = delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)
+        if waiting_only:
+            query = query.where(AgentApprovalModel.approved.is_(True))
         with Session(self._engine) as session:
-            result = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key))
-            removed = cast("CursorResult[Any]", result).rowcount
+            removed = cast("CursorResult[Any]", session.execute(query)).rowcount
             session.commit()
         return removed
 
@@ -218,7 +238,7 @@ class SubagentStops:
             owner: The username of the turn's owner.
 
         Returns:
-            True when a stop was stored, and this call took it.
+            True when a waiting stop was stored, and this call took it.
         """
         if self._engine is None:
             return False
@@ -226,11 +246,19 @@ class SubagentStops:
         # A database error must not fail the running subagent; the next poll reads again.
         try:
             # A read first, so the poll writes only when a stop came.
-            removed = self._delete_stop(key) if self._stop_stored(key) else 0
+            if self._stop_state(key) != "waiting":
+                return False
+            with Session(self._engine) as session:
+                taken = session.execute(
+                    update(AgentApprovalModel)
+                    .where(AgentApprovalModel.call_id == key, AgentApprovalModel.approved.is_(True))
+                    .values(approved=False)
+                )
+                session.commit()
         except SQLAlchemyError:
             logger.warning("Could not read a stored subagent stop", exc_info=True)
             return False
-        return removed > 0
+        return cast("CursorResult[Any]", taken).rowcount > 0
 
 
 def _durable_stop_key(call_id: str, owner: str) -> str:
