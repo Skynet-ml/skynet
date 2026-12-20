@@ -1574,10 +1574,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // Each streamed token gives new messages; the lister keeps its last list while the calls stay the
   // same, so the tab and the strip do not publish and render again on every token.
   const [subagentLister] = React.useState(stableSubagentLister);
-  const subagentItems = React.useMemo(() => subagentLister(agent.messages), [subagentLister, agent.messages]);
+  const subagentItems = React.useMemo(
+    () => subagentLister(agent.messages),
+    [subagentLister, agent.messages],
+  );
   const agentStopAllSubagents = agent.stopAllSubagents;
   // The row renderers change with every token; the source calls the newest ones through this ref, so it
-  // publishes again only when the subagents or the ones that offer Stop change.
+  // publishes again only when the subagents, the ones that offer Stop, or the calls that wait for an
+  // approval change.
   const subagentRenderers = React.useRef({ renderToolCall, isStepCall, stepLabel });
   React.useEffect(() => {
     subagentRenderers.current = { renderToolCall, isStepCall, stepLabel };
@@ -1590,6 +1594,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         .join(" "),
     [subagentItems, subagentStoppable],
   );
+  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
   React.useEffect(() => {
     const source: SubagentsSource = {
       items: subagentItems,
@@ -1604,7 +1609,14 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);
-  }, [subagentItems, stoppableSubagents, stepKind, agentStopSubagent, agentStopAllSubagents]);
+  }, [
+    subagentItems,
+    stoppableSubagents,
+    pendingApprovalKey,
+    stepKind,
+    agentStopSubagent,
+    agentStopAllSubagents,
+  ]);
 
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
