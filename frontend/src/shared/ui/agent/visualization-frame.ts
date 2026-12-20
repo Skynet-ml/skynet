@@ -21,6 +21,9 @@ const HTTP_EQUIV = /http-equiv/i;
 // A link or resource hint can make the browser resolve or connect to a host
 // that names chat data. No CSP directive stops that, and an
 // x-dns-prefetch-control meta tag does not stop a hint that a script adds.
+// This text check sees only the fence. A script can build the hint at run
+// time, so the sandbox host page also blocks it (blockHints in
+// usercontent/host.mjs), on a best-effort basis.
 const RESOURCE_HINT = /<link\b|\b(dns-prefetch|preconnect|prefetch|prerender)\b/i;
 
 // The downloaded page: no network, scripts and styles only from the page.

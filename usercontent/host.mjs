@@ -43,13 +43,275 @@ export const WEBRTC_NAMES = [
 ];
 
 /**
+ * Stop chart code from adding a resource hint at run time.
+ *
+ * A `<link>` with preconnect, dns-prefetch or a similar rel makes Chromium
+ * resolve and connect to its host when the element goes into the page, and no
+ * CSP directive checks it. A host name can carry chat data. A mutation
+ * observer runs too late for this, so this function closes the ways to give
+ * an element such a rel, before the chart code runs: the rel and relList
+ * properties, every attribute setter, and the HTML parser entry points
+ * (`<link` in markup throws). Documents that a parser builds away from the
+ * page (DOMParser, XSLT) lose such rels before the code gets them. A mutation
+ * observer then removes any rel that still gets through.
+ *
+ * It keeps its own copies of the built-ins it uses, so code that changes a
+ * prototype later cannot turn the checks off. It is best effort: an API that
+ * it does not wrap (a new browser API, for example) can still add a hint,
+ * and the observer only stops later effects of that hint.
+ *
+ * The bootstrap embeds this function as text, so it must use only its
+ * argument and the globals of the frame.
+ *
+ * Args:
+ *   W: The frame's window.
+ */
+function blockHints(W) {
+  var R = Reflect.apply,
+    D = Object.getOwnPropertyDescriptor,
+    P = Object.defineProperty,
+    Str = String,
+    Err = Error,
+    exec = RegExp.prototype.exec,
+    test = RegExp.prototype.test,
+    lower = String.prototype.toLowerCase,
+    lists = new WeakSet(),
+    listAdd = WeakSet.prototype.add,
+    listHas = WeakSet.prototype.has;
+  var HINT =
+    /(^|[\t\n\f\r ])(dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)([\t\n\f\r ]|$)/i;
+  var TAG = /<([^\t\n\f\r \/>:]+:)?link[\t\n\f\r \/>]/i;
+  // RegExp.prototype.test looks up `exec` on the pattern, so an own copy
+  // keeps a replaced RegExp.prototype.exec out of the check.
+  P(HINT, "exec", { value: exec });
+  P(TAG, "exec", { value: exec });
+  function proto(name) {
+    var C = W[name];
+    return C && C.prototype;
+  }
+  function part(p, key, kind) {
+    var d = p && D(p, key);
+    return d && d[kind];
+  }
+  function hook(p, key, kind, make) {
+    var d = p && D(p, key);
+    if (!d || typeof d[kind] !== "function") return;
+    d[kind] = make(d[kind]);
+    P(p, key, d);
+  }
+  function hint(v) {
+    return R(test, HINT, [v]);
+  }
+  // Convert once: an object's toString can give a new value on each call.
+  function clean(name, v) {
+    v = Str(v);
+    return R(lower, Str(name), []) === "rel" && hint(v) ? "" : v;
+  }
+  function markup(v) {
+    if (v == null) return v;
+    v = Str(v);
+    if (R(test, TAG, [v])) throw new Err("Charts cannot add link elements.");
+    return v;
+  }
+  var EP = proto("Element"),
+    AP = proto("Attr"),
+    NP = proto("Node"),
+    LP = proto("HTMLLinkElement"),
+    TP = proto("DOMTokenList"),
+    SP = proto("ShadowRoot"),
+    DP = proto("Document"),
+    attrName = part(AP, "name", "get"),
+    attrValue = part(AP, "value", "get"),
+    attrSet = part(AP, "value", "set"),
+    getAttr = part(EP, "getAttribute", "value"),
+    removeAttr = part(EP, "removeAttribute", "value"),
+    queryDoc = part(DP, "querySelectorAll", "value"),
+    queryFrag = part(proto("DocumentFragment"), "querySelectorAll", "value"),
+    count = part(proto("NodeList"), "length", "get"),
+    nodeType = part(NP, "nodeType", "get");
+  // The textContent setter runs often on elements, so a type check comes
+  // before the Attr getter, which throws for any other node.
+  function nameOf(a) {
+    try {
+      return R(nodeType, a, []) === 2 ? R(attrName, a, []) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function cleanAttr(a) {
+    var n = nameOf(a);
+    if (n != null && clean(n, R(attrValue, a, [])) === "") R(attrSet, a, [""]);
+  }
+  function scrub(root, query) {
+    var all = R(query, root, ["[rel]"]);
+    for (var i = 0, n = R(count, all, []); i < n; i++)
+      if (hint(Str(R(getAttr, all[i], ["rel"]))))
+        R(removeAttr, all[i], ["rel"]);
+    return root;
+  }
+  hook(EP, "setAttribute", "value", function (old) {
+    return function (n, v) {
+      if (arguments.length < 2) return R(old, this, arguments);
+      n = Str(n);
+      return R(old, this, [n, clean(n, v)]);
+    };
+  });
+  hook(EP, "setAttributeNS", "value", function (old) {
+    return function (ns, n, v) {
+      if (arguments.length < 3) return R(old, this, arguments);
+      n = Str(n);
+      return R(old, this, [ns, n, clean(n, v)]);
+    };
+  });
+  function attrIn(old) {
+    return function (a) {
+      cleanAttr(a);
+      return R(old, this, arguments);
+    };
+  }
+  hook(EP, "setAttributeNode", "value", attrIn);
+  hook(EP, "setAttributeNodeNS", "value", attrIn);
+  hook(proto("NamedNodeMap"), "setNamedItem", "value", attrIn);
+  hook(proto("NamedNodeMap"), "setNamedItemNS", "value", attrIn);
+  function attrText(old) {
+    return function (v) {
+      var n = nameOf(this);
+      return R(old, this, [n == null ? v : clean(n, v == null ? "" : v)]);
+    };
+  }
+  hook(AP, "value", "set", attrText);
+  hook(NP, "nodeValue", "set", attrText);
+  hook(NP, "textContent", "set", attrText);
+  function relText(old) {
+    return function (v) {
+      return R(old, this, [clean("rel", v)]);
+    };
+  }
+  hook(LP, "rel", "set", relText);
+  hook(LP, "relList", "set", relText);
+  hook(LP, "relList", "get", function (old) {
+    return function () {
+      var list = R(old, this, []);
+      R(listAdd, lists, [list]);
+      return list;
+    };
+  });
+  function isRel(list) {
+    return R(listHas, lists, [list]);
+  }
+  hook(TP, "add", "value", function (old) {
+    return function () {
+      if (!isRel(this)) return R(old, this, arguments);
+      var keep = [];
+      for (var i = 0; i < arguments.length; i++) {
+        var t = Str(arguments[i]);
+        if (!hint(t)) keep[keep.length] = t;
+      }
+      return R(old, this, keep);
+    };
+  });
+  hook(TP, "replace", "value", function (old) {
+    return function (a, b) {
+      if (!isRel(this) || arguments.length < 2) return R(old, this, arguments);
+      b = Str(b);
+      return hint(b) ? false : R(old, this, [a, b]);
+    };
+  });
+  hook(TP, "toggle", "value", function (old) {
+    return function (t, force) {
+      if (!isRel(this) || arguments.length < 1) return R(old, this, arguments);
+      t = Str(t);
+      if (hint(t)) return false;
+      return R(old, this, arguments.length > 1 ? [t, force] : [t]);
+    };
+  });
+  hook(TP, "value", "set", function (old) {
+    return function (v) {
+      return R(old, this, [isRel(this) ? clean("rel", v) : v]);
+    };
+  });
+  function markupIn(old) {
+    return function (v) {
+      return R(old, this, [markup(v)]);
+    };
+  }
+  hook(EP, "innerHTML", "set", markupIn);
+  hook(EP, "outerHTML", "set", markupIn);
+  hook(SP, "innerHTML", "set", markupIn);
+  hook(EP, "setHTMLUnsafe", "value", markupIn);
+  hook(EP, "setHTML", "value", markupIn);
+  hook(SP, "setHTMLUnsafe", "value", markupIn);
+  hook(SP, "setHTML", "value", markupIn);
+  hook(proto("Range"), "createContextualFragment", "value", markupIn);
+  hook(W.Document, "parseHTMLUnsafe", "value", markupIn);
+  hook(EP, "insertAdjacentHTML", "value", function (old) {
+    return function (where, v) {
+      if (arguments.length < 2) return R(old, this, arguments);
+      return R(old, this, [where, markup(v)]);
+    };
+  });
+  hook(DP, "execCommand", "value", function (old) {
+    return function (command, ui, v) {
+      if (arguments.length < 1) return R(old, this, arguments);
+      command = Str(command);
+      if (R(lower, command, []) === "inserthtml") v = markup(v);
+      return R(old, this, arguments.length > 2 ? [command, ui, v] : [command]);
+    };
+  });
+  // Two writes can each hold half of a tag, so no check of one call is
+  // enough. A chart has no use for document.write.
+  function noWrite() {
+    return function () {
+      throw new Err("Charts cannot use document.write.");
+    };
+  }
+  hook(DP, "write", "value", noWrite);
+  hook(DP, "writeln", "value", noWrite);
+  // These parse into a document or fragment away from the page, so the
+  // browser fetches nothing yet. XML entities can build a tag that no text
+  // check sees, so the result is cleaned instead.
+  hook(proto("DOMParser"), "parseFromString", "value", function (old) {
+    return function () {
+      return scrub(R(old, this, arguments), queryDoc);
+    };
+  });
+  hook(proto("XSLTProcessor"), "transformToDocument", "value", function (old) {
+    return function () {
+      var out = R(old, this, arguments);
+      return out && scrub(out, queryDoc);
+    };
+  });
+  hook(proto("XSLTProcessor"), "transformToFragment", "value", function (old) {
+    return function () {
+      var out = R(old, this, arguments);
+      return out && scrub(out, queryFrag);
+    };
+  });
+  var doc = W.document;
+  if (W.MutationObserver && doc && queryDoc)
+    new W.MutationObserver(function () {
+      scrub(doc, queryDoc);
+    }).observe(doc, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ["rel"],
+    });
+}
+
+/**
  * The only inline script that the inner document runs. Its hash is in the
  * inner policy, so this exact text must not change at run time.
  *
  * It sets the WebRTC names to undefined, read-only and not configurable, so
- * no later code can put them back. It cancels the frame's own navigations
- * where the Navigation API exists, because a policy cannot stop a frame from
- * navigating itself with chat data in the URL. It then reads the code blocks
+ * no later code can put them back. It runs `blockHints`. It cancels the
+ * frame's own navigations where the Navigation API exists. That cancel is
+ * only a first step: the host page's `frame-src 'self'` is what blocks a
+ * navigation of this frame to another site, because the browser checks it
+ * against the policy of the frame's parent. The browser can still resolve
+ * and connect to the target host before it blocks the request, so a host
+ * name with chat data in it can reach an attacker's DNS server. It then
+ * reads the code blocks
  * from the JSON in `#skynet-code` and runs them in order: text with eval, a
  * listed URL as a script element. The `parent` and `post` names stay in its
  * closure, but the code can still post its own messages, so this page and the
@@ -58,6 +320,7 @@ export const WEBRTC_NAMES = [
 export const BOOTSTRAP =
   '(function(){"use strict";var P=parent,W=window;' +
   `${JSON.stringify(WEBRTC_NAMES)}.forEach(function(k){try{Object.defineProperty(W,k,{value:undefined,writable:false,configurable:false})}catch(e){}});` +
+  `(${blockHints})(W);` +
   'var n=W.navigation;if(n)n.addEventListener("navigate",function(e){e.preventDefault()});' +
   // An object literal, not assignments, so a setter on Object.prototype sees nothing.
   `function post(k,h,m,d){P.postMessage({type:${JSON.stringify(INNER)},kind:k,height:h,message:m,directive:d},"*")}` +
@@ -217,7 +480,8 @@ export function innerDocument(run, policy, parser) {
   }
   // A meta refresh navigates with no script, a base element moves every
   // relative URL, and a resource hint resolves a host that the policy does
-  // not check. A chart needs none of them.
+  // not check. A chart needs none of them. This removes only the elements in
+  // the markup; `blockHints` stops the code from adding them at run time.
   for (const element of [...doc.body.querySelectorAll("meta, base, link")])
     element.remove();
   const head =

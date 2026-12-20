@@ -252,7 +252,7 @@ test("responseHeaders sets frame-ancestors per environment", () => {
   const production = responseHeaders(config, "production");
   assert.match(
     production["Content-Security-Policy"],
-    /^frame-ancestors https:\/\/skynetml\.com https:\/\/www\.skynetml\.com; frame-src 'self' https: data: blob:/,
+    /^frame-ancestors https:\/\/skynetml\.com https:\/\/www\.skynetml\.com; frame-src 'self'; object-src 'none';/,
   );
   assert.equal(
     production["Permissions-Policy"],
@@ -311,4 +311,51 @@ test("the bootstrap removes WebRTC, runs the blocks in order and reports", async
   );
   assert.ok(posts.some((p) => p.kind === "ready"));
   win.close();
+});
+
+test("the bootstrap keeps resource hints out of the page", () => {
+  const html = innerDocument(
+    { code: "<p>chart</p>" },
+    "default-src 'none'",
+    parser,
+  );
+  const dom = new JSDOM(html, {
+    runScripts: "dangerously",
+    beforeParse(win) {
+      win.ResizeObserver = class {
+        observe() {}
+      };
+      Object.defineProperty(win, "parent", { value: { postMessage() {} } });
+    },
+  });
+  const { document } = dom.window;
+  const link = () => document.head.appendChild(document.createElement("link"));
+  const rels = [];
+  let l = link();
+  l.rel = "preconnect";
+  rels.push(l.getAttribute("rel"));
+  l = link();
+  l.setAttribute("REL", "stylesheet dns-prefetch");
+  rels.push(l.getAttribute("rel"));
+  l = link();
+  l.relList.add("icon", "prefetch");
+  rels.push(l.getAttribute("rel"));
+  l = link();
+  l.relList.value = "preload";
+  rels.push(l.getAttribute("rel"));
+  const attr = document.createAttribute("rel");
+  attr.value = "modulepreload";
+  l = link();
+  l.setAttributeNode(attr);
+  rels.push(l.getAttribute("rel"));
+  assert.deepEqual(rels, ["", "", "icon", "", ""]);
+  const box = document.body.appendChild(document.createElement("div"));
+  assert.throws(() => {
+    box.innerHTML = "<LINK rel=preconnect href=https://x.test>";
+  }, /link elements/);
+  assert.throws(() => document.write("<p>"), /document.write/);
+  box.innerHTML = "<b class=preconnect>ok</b>";
+  box.firstChild.classList.add("prefetch");
+  assert.equal(box.innerHTML, '<b class="preconnect prefetch">ok</b>');
+  dom.window.close();
 });

@@ -166,7 +166,14 @@ function useHighlight(language: string, code: string, near: boolean, open: boole
   );
   const cached = language && near ? peekHighlight(language, code) : null;
   React.useEffect(() => {
-    if (!language || !near || cachedHighlight(language, code)) return;
+    if (!language || !near) return;
+    const hit = cachedHighlight(language, code);
+    // The render reads the cache, but the cache can drop this entry later, so
+    // the state keeps its own copy.
+    if (hit) {
+      setResult({ code, tokens: hit });
+      return;
+    }
     const wait = Math.max(0, lastRun.current + HIGHLIGHT_THROTTLE_MS - Date.now());
     const id = window.setTimeout(() => {
       lastRun.current = Date.now();

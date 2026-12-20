@@ -4,7 +4,7 @@
     "staging": ["https://staging.skynetml.com"],
     "development": ["http://localhost:*", "http://127.0.0.1:*"]
   },
-  "contentSecurityPolicy": "frame-src 'self' https: data: blob:; object-src 'none'; base-uri 'none'; sandbox allow-scripts allow-same-origin",
+  "contentSecurityPolicy": "frame-src 'self'; object-src 'none'; base-uri 'none'; sandbox allow-scripts allow-same-origin",
   "headers": {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), storage-access=()",
     "Referrer-Policy": "no-referrer",

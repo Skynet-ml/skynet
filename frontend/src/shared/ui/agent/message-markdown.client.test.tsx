@@ -119,6 +119,7 @@ const { FileLinkContext } = await import("./markdown-media");
 const { UiActionsContext } = await import("./ui-block-view");
 const { usercontentUrl } = await import("./usercontent");
 const { AgentBubble } = await import("./agent-bubble");
+const highlights = await import("./highlight-cache");
 
 after(() => dom.window.close());
 
@@ -572,4 +573,23 @@ void test("a visualization sizes itself, shows blocked origins, and runs again o
   assert.equal(v.frame()!.style.height, "50px");
   await React.act(async () => void document.documentElement.classList.remove("dark"));
   await v.unmount();
+});
+
+void test("a highlighted block keeps its colors after the cache drops it", async () => {
+  const code = "x = 1\nprint(x)";
+  highlights.cacheHighlight("python", code, [{ text: code, style: { color: "red" } }] as never);
+  const { container, unmount } = await mount(`\`\`\`python\n${code}\n\`\`\``);
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  const colored = () => container.querySelectorAll("code span[style]").length;
+  assert.equal(colored(), 1);
+  for (let i = 0; i <= highlights.HIGHLIGHT_CACHE_SIZE; i++)
+    highlights.cacheHighlight("python", `other ${i}`, []);
+  assert.equal(highlights.peekHighlight("python", code), null);
+  const wrap = [...container.querySelectorAll("button")].find((b) =>
+    b.hasAttribute("aria-pressed"),
+  );
+  assert.ok(wrap, container.innerHTML);
+  await React.act(async () => wrap.click());
+  assert.equal(colored(), 1);
+  await unmount();
 });
