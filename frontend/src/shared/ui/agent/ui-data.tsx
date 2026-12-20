@@ -249,6 +249,7 @@ export function ChartPlaceholder() {
 
 // A "<" and a chart tag name, in any case, as the parser reads tag names.
 const CHART_START = /<(?:pie-)?chart(?![\w-])/iy;
+const ANY_CHART_START = new RegExp(CHART_START.source, "i");
 
 /**
  * Tell whether a chart tag is still streaming at the end of the block.
@@ -265,11 +266,14 @@ const CHART_START = /<(?:pie-)?chart(?![\w-])/iy;
  *   True when the text ends inside a chart tag.
  */
 export function chartPending(source: string): boolean {
+  // Diagnostic offsets count in the text that the parser reads: cut to its cap and cleaned.
+  const text = clean(source.slice(0, MAX_SOURCE));
+  // Most streaming blocks hold no chart tag; they skip the second parse.
+  if (!ANY_CHART_START.test(text)) return false;
   const at = parseUiSource(source).diagnostics.find((d) => d.code === "unterminated_tag")?.at;
   if (at === undefined) return false;
-  // Diagnostic offsets count in the text that the parser reads: cut to its cap and cleaned.
   CHART_START.lastIndex = at;
-  return CHART_START.test(clean(source.slice(0, MAX_SOURCE)));
+  return CHART_START.test(text);
 }
 
 /** The legend: the colour and name of each series or slice. A chart holds no controls. */
