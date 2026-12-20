@@ -28,7 +28,7 @@ import { ChartTooltip } from "@/shared/charts/chart-utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { clean, MAX_SOURCE, parseUiSource, type UiElement } from "./ui-block";
+import { clean, MAX_SOURCE, parseUiSource, type UiDiagnostic, type UiElement } from "./ui-block";
 import { str, withDefaults, type UiValue } from "./ui-registry";
 
 export const CHART_TYPES = ["bar", "line", "area", "scatter"] as const;
@@ -249,7 +249,6 @@ export function ChartPlaceholder() {
 
 // A "<" and a chart tag name, in any case, as the parser reads tag names.
 const CHART_START = /<(?:pie-)?chart(?![\w-])/iy;
-const ANY_CHART_START = new RegExp(CHART_START.source, "i");
 
 /**
  * Tell whether a chart tag is still streaming at the end of the block.
@@ -262,19 +261,20 @@ const ANY_CHART_START = new RegExp(CHART_START.source, "i");
  *
  * Args:
  *   source: The block's text so far.
+ *   diagnostics: The diagnostics of the streaming parse of `source`, when the caller has it.
  *
  * Returns:
  *   True when the text ends inside a chart tag.
  */
-export function chartPending(source: string): boolean {
-  // Diagnostic offsets count in the text that the parser reads: cut to its cap and cleaned.
-  const text = clean(source.slice(0, MAX_SOURCE));
-  // Most streaming blocks hold no chart tag; they skip the second parse.
-  if (!ANY_CHART_START.test(text)) return false;
-  const at = parseUiSource(source, true).diagnostics.find((d) => d.code === "pending_tag")?.at;
+export function chartPending(
+  source: string,
+  diagnostics: readonly UiDiagnostic[] = parseUiSource(source, true).diagnostics,
+): boolean {
+  const at = diagnostics.find((d) => d.code === "pending_tag")?.at;
   if (at === undefined) return false;
+  // Diagnostic offsets count in the text that the parser reads: cut to its cap and cleaned.
   CHART_START.lastIndex = at;
-  return CHART_START.test(text);
+  return CHART_START.test(clean(source.slice(0, MAX_SOURCE)));
 }
 
 /** The legend: the colour and name of each series or slice. A chart holds no controls. */

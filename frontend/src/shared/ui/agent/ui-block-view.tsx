@@ -8,7 +8,7 @@ import { Badge } from "@/shared/ui/primitives/badge";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { parseUiBlock, rawText, uiText, type UiElement, type UiNode } from "./ui-block";
+import { parseUiSource, rawText, uiText, type UiElement, type UiNode } from "./ui-block";
 import {
   OpenContext,
   isCopyButton,
@@ -743,15 +743,16 @@ export function UiBlock({
   open: boolean;
   host?: UiBlockHost;
 }) {
-  const nodes = React.useMemo(
-    () => withoutLooseButtons(parseUiBlock(source, open), false),
-    [source, open],
-  );
+  const parsed = React.useMemo(() => parseUiSource(source, open), [source, open]);
+  const nodes = React.useMemo(() => withoutLooseButtons(parsed.nodes, false), [parsed]);
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
-  // A chart tag is void, so a half-typed one has no node: only a second parse finds it. That
-  // parse cannot tell the tag's parent, so the placeholder holds the place at the block's
-  // end, and the chart moves into its parent once its tag ends.
-  const pendingChart = React.useMemo(() => open && chartPending(source), [source, open]);
+  // A chart tag is void, so a half-typed one has no node: the parse only reports where it
+  // holds the tag back. That report has no parent, so the placeholder holds the place at the
+  // block's end, and the chart moves into its parent once its tag ends.
+  const pendingChart = React.useMemo(
+    () => open && chartPending(source, parsed.diagnostics),
+    [source, open, parsed],
+  );
   // A block that held only suggestion buttons must not leave an empty box behind. The parser
   // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.
   if (nodes.length === 0 && !pendingChart) return null;
