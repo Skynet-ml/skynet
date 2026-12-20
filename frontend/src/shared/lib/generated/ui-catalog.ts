@@ -5224,7 +5224,7 @@ export const UI_MESSAGES: Record<MessageKey, string> = {
   "agent.subagents.status.stopped": "נעצר",
   "agent.subagents.stop": "עצירה",
   "agent.subagents.stop_all": "עצירת הכול",
-  "agent.subagents.summary": "{total, plural, one {סוכן משנה אחד} other {# סוכני משנה}} · {working} פעילים · {done} הסתיימו",
+  "agent.subagents.summary": "{total, plural, one {סוכן משנה אחד} other {# סוכני משנה}} · פעילים: {working} · הסתיימו: {done}",
   "agent.subagents.tab": "סוכני משנה",
   "agent.subagents.unnamed": "סוכן משנה",
   "agent.tool.awaiting_approval": "ממתין לאישור",

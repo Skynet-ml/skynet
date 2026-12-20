@@ -247,13 +247,22 @@ async def test_stream_with_llm_metering_marks_the_final_answer_start(
 
 
 async def test_stream_with_llm_metering_skips_a_subagents_text(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A subagent's text (with ``parent_id``) is not the parent's reply, so it does not start the final answer."""
+    """A subagent's text (with ``parent_id``) is not the parent's reply, so it does not start the final answer.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Replaces the wall clock.
+    """
     _fund(engine, "alice@x.io")
     clock = iter([1.0, 2.0, 3.0])
     monkeypatch.setattr(_helpers, "time", SimpleNamespace(monotonic=time.monotonic, time=lambda: next(clock)))
 
     async def source() -> AsyncIterator[dict[str, Any]]:
-        """Yield text, a subagent call with its own text, the final answer, and done."""
+        """Yield text, a subagent call with its own text, the final answer, and done.
+
+        Yields:
+            The turn's stream events.
+        """
         yield {"event": "message_patch", "data": {"chunk": "Let me delegate."}}
         yield {"event": "tool_start", "data": {"id": "s1"}}
         yield {"event": "message_patch", "data": {"chunk": "Looking", "parent_id": "s1"}}

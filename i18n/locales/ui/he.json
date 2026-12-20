@@ -4910,7 +4910,7 @@
   "agent.subagents.open_named": "פתיחת סוכן המשנה: {title}",
   "agent.subagents.stop": "עצירה",
   "agent.subagents.stop_all": "עצירת הכול",
-  "agent.subagents.summary": "{total, plural, one {סוכן משנה אחד} other {# סוכני משנה}} · {working} פעילים · {done} הסתיימו",
+  "agent.subagents.summary": "{total, plural, one {סוכן משנה אחד} other {# סוכני משנה}} · פעילים: {working} · הסתיימו: {done}",
   "agent.subagents.status.running": "פועל",
   "agent.subagents.status.done": "הסתיים",
   "agent.subagents.status.failed": "נכשל",
