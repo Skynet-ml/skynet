@@ -5953,7 +5953,7 @@ async def _drive_generalist_agent(
                     binary=settings.pi_binary,
                     exclude=SUBAGENT_EXCLUDED_TOOLS,
                     environment=subagent_notes,
-                    owner=feedback_target.username if feedback_target else None,
+                    owner=approval_owner,
                 )
             )
         dspy_tools.append(plan_tool(emit))

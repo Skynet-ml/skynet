@@ -39,7 +39,7 @@ from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .host_shell import USE_FOLDER_TOOL
-from .pi_bridge import _TURN_STOP, turn_stopped
+from .pi_bridge import joined_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
 
 logger = logging.getLogger(__name__)
@@ -751,11 +751,8 @@ def subagent_tool(
             )
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
-            stop_token = _TURN_STOP.set((*_TURN_STOP.get(), stop))
-            try:
+            with joined_turn_stop(stop):
                 future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
-            finally:
-                _TURN_STOP.reset(stop_token)
         except BaseException:
             get_subagent_stops().discard(call_id)
             raise
