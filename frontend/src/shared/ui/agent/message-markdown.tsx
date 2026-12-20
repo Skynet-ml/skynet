@@ -22,6 +22,7 @@ import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { Spinner } from "@/shared/ui/spinner";
 import type { CodeToken } from "./markdown-highlight";
 import {
   DISPLAY_MATH_LANG,
@@ -33,6 +34,7 @@ import {
   isHexColor,
   isInlineImageSrc,
   isMathFence,
+  isPlainLanguage,
   isSvgFence,
   parseFilePath,
   prepareMath,
@@ -51,11 +53,14 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
-import { UiActionsContext, UiBlock } from "./ui-block-view";
+import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
+import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
+import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
 const MarkdownMermaid = React.lazy(() => import("./markdown-mermaid"));
+const MarkdownVisualization = React.lazy(() => import("./markdown-visualization"));
 
 interface MarkdownContextValue {
   /** The exact text the parser read, so a table can copy its own source. */
@@ -65,6 +70,10 @@ interface MarkdownContextValue {
   openFenceEnd: number | null;
   /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
   uiBlocks: boolean;
+  /** A ```visualize fence runs in a frame: only in an agent's reply bubble. */
+  visualizations: boolean;
+  /** What a ui block borrows from this message: markdown and math drawing, and its link rule. */
+  uiHost: UiBlockHost;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -72,6 +81,8 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
   userTone: false,
   openFenceEnd: null,
   uiBlocks: false,
+  visualizations: false,
+  uiHost: {},
 });
 
 function extractCodeText(node: React.ReactNode): string {
@@ -120,8 +131,31 @@ function subscribeWrap(listener: () => void) {
 
 const HIGHLIGHT_THROTTLE_MS = 120;
 
+/**
+ * Whether the element is in or near the viewport, as ChatGPT checks before it
+ * highlights a code block. It stays true once the element came near.
+ */
+function useNearViewport(ref: React.RefObject<HTMLElement | null>) {
+  const [near, setNear] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el || near) return;
+    // With no observer (old browsers, test DOMs), highlight at once as before.
+    if (typeof IntersectionObserver === "undefined") return setNear(true);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setNear(true);
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref, near]);
+  return near;
+}
+
 /** Highlighted tokens for the newest code they still match, at most once per throttle window. */
-function useHighlight(language: string, code: string) {
+function useHighlight(language: string, code: string, near: boolean, open: boolean) {
   const [result, setResult] = React.useState<{ code: string; tokens: CodeToken[] } | null>(null);
   const lastRun = React.useRef(0);
   const seq = React.useRef(0);
@@ -133,31 +167,43 @@ function useHighlight(language: string, code: string) {
     },
     [],
   );
+  const cached = language && near ? peekHighlight(language, code) : null;
   React.useEffect(() => {
-    if (!language) return;
+    if (!language || !near) return;
+    const hit = cachedHighlight(language, code);
+    // The render reads the cache, but the cache can drop this entry later, so
+    // the state keeps its own copy.
+    if (hit) {
+      setResult({ code, tokens: hit });
+      return;
+    }
     const wait = Math.max(0, lastRun.current + HIGHLIGHT_THROTTLE_MS - Date.now());
     const id = window.setTimeout(() => {
       lastRun.current = Date.now();
       const run = ++seq.current;
       void import("./markdown-highlight")
-        .then((m) => m.highlightTokens(language, code))
+        .then((m) => m.highlightTokens(language, code, m.CHAT_HIGHLIGHT_SPECS))
         .then((tokens) => {
           // A slow parse must not overwrite a newer one that finished first.
-          if (!mounted.current || !tokens || run < applied.current) return;
+          if (!tokens) return;
+          // A streaming fence changes on every chunk, so only its final text is kept.
+          if (!open) cacheHighlight(language, code, tokens);
+          if (!mounted.current || run < applied.current) return;
           applied.current = run;
           setResult({ code, tokens });
         })
         .catch(() => {});
     }, wait);
     return () => window.clearTimeout(id);
-  }, [language, code]);
+  }, [language, code, near, open]);
+  if (cached) return { code, tokens: cached };
   return result && code.startsWith(result.code) ? result : null;
 }
 
 const themeVars = (c: CodePalette) =>
   `--md-code-bg:${c.bg};--code-text:${c.text};--code-keyword:${c.keyword};--code-accent:${c.keyword};` +
   `--code-string:${c.string};--code-comment:${c.comment};--code-number:${c.number};--code-function:${c.fn};` +
-  `--code-type:${c.type};--code-punct:${c.punct};--code-operator:${c.punct};`;
+  `--code-type:${c.type};--code-attr:${c.type};--code-punct:${c.punct};--code-operator:${c.punct};`;
 
 /** The user's Settings > Code colours for chat code blocks; none for the Skynet themes. */
 function CodeThemeStyle() {
@@ -179,7 +225,7 @@ function CodeBlock({
   preview,
 }: {
   language: string;
-  /** A language guessed for an untagged fence: it colors the code, but as in Codex and Claude the header names none. */
+  /** A language guessed for an untagged fence: it colors the code, but as in ChatGPT the header says "Code". */
   guessed?: string;
   code: string;
   open: boolean;
@@ -187,19 +233,30 @@ function CodeBlock({
   preview?: React.ReactNode;
 }) {
   const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
-  const highlighted = useHighlight(language || guessed || "", code);
+  const root = React.useRef<HTMLDivElement>(null);
+  const near = useNearViewport(root);
+  const highlighted = useHighlight(language || guessed || "", code, near, open);
   const [showSource, setShowSource] = React.useState(false);
   const previewing = preview != null && !showSource;
+  // As in ChatGPT, plain text such as ASCII art never wraps, so its columns stay aligned.
+  const plain = isPlainLanguage(language);
   const wrapLabel = msg(wrap ? "shared.agent.wrap_off" : "shared.agent.wrap_on");
   const viewLabel = msg(showSource ? "shared.agent.show_preview" : "shared.agent.show_source");
   return (
-    <div className="md-code">
+    <div ref={root} className="md-code">
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
         <span className="min-w-0 flex-1 truncate text-foreground/70">
-          {language ? codeBlockLabel(language) || msg("shared.agent.plain_text") : null}
+          {language
+            ? codeBlockLabel(language) || msg("shared.agent.plain_text")
+            : msg("shared.agent.code_label")}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
+          {open && (
+            <span className="flex size-6 items-center justify-center text-foreground/60">
+              <Spinner size="xs" />
+            </span>
+          )}
           {preview != null && (
             <Button
               variant="ghost"
@@ -214,7 +271,7 @@ function CodeBlock({
               )}
             </Button>
           )}
-          {!previewing && (
+          {!previewing && !plain && (
             <Button
               variant="ghost"
               size="icon-xs"
@@ -243,7 +300,7 @@ function CodeBlock({
           dir="ltr"
           className={cn(
             "overflow-auto px-4 pb-3 text-left md:px-5",
-            wrap ? WRAP_CLASS.on : WRAP_CLASS.off,
+            wrap && !plain ? WRAP_CLASS.on : WRAP_CLASS.off,
           )}
         >
           <code>
@@ -664,8 +721,38 @@ function FileCode({
 const urlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
 
+function VisualizationNote({ text }: { text: string }) {
+  return (
+    <div
+      role="status"
+      className="md-visualization flex h-60 items-center justify-center gap-2 text-sm text-muted-foreground"
+    >
+      <Spinner size="sm" />
+      {text}
+    </div>
+  );
+}
+
+/**
+ * Load the visualization frame only near the viewport, as code blocks
+ * highlight. A fragment that loops forever still freezes a browser that runs
+ * the frame on the app's thread, but only once the user scrolls to it, not
+ * every time the chat opens.
+ */
+function LiveVisualization({ code }: { code: string }) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const near = useNearViewport(root);
+  const loading = <VisualizationNote text={msg("shared.agent.visualization_loading")} />;
+  if (!near) return <div ref={root}>{loading}</div>;
+  return (
+    <React.Suspense fallback={loading}>
+      <MarkdownVisualization code={code} />
+    </React.Suspense>
+  );
+}
+
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -689,8 +776,19 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   }
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
+  // As in ChatGPT, a half-streamed visualization shows a note, not its code, and draws once its fence closes.
+  if (
+    visualizations &&
+    language.toLowerCase() === VISUALIZE_LANG &&
+    (open || isVisualizationFragment(code))
+  )
+    return open ? (
+      <VisualizationNote text={msg("shared.agent.visualization_creating")} />
+    ) : (
+      <LiveVisualization code={code} />
+    );
   // Unlike an image, a ui block grows in place as it streams: the parser holds back a half-typed tag.
-  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} />;
+  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} host={uiHost} />;
   // A half-streamed image or formula would flicker, so it shows as code until its fence closes.
   const preview = open ? undefined : isSvgFence(language, code) && !svgFailed ? (
     // An <img> never runs the SVG's scripts or loads its links, unlike inline markup.
@@ -827,6 +925,12 @@ export interface MessageMarkdownProps {
   headingLevelOffset?: number;
   /** Draw ```ui fences as components, for the agent's answers. Only a chat that provides UiActionsContext opts in. */
   uiBlocks?: boolean;
+  /**
+   * Run ```visualize fences in a sandboxed frame. Only the agent's reply bubble
+   * opts in: tool output, files and pasted text may hold fences that nobody
+   * meant as a chart, so they show as code.
+   */
+  visualizations?: boolean;
 }
 
 /** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
@@ -859,6 +963,7 @@ export function MessageMarkdown({
   streaming,
   headingLevelOffset = 0,
   uiBlocks = false,
+  visualizations = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
   const source = React.useMemo(() => {
@@ -868,9 +973,25 @@ export function MessageMarkdown({
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
+  const uiHost = React.useMemo<UiBlockHost>(
+    () => ({
+      // A markdown element draws plain markdown: no ui fences inside, and the same link rule.
+      renderMarkdown: (text) => <MessageMarkdown content={text} allowLink={allowLink} />,
+      renderMath: (tex) => <MathFormula tex={tex} display />,
+      allowLink,
+    }),
+    [allowLink],
+  );
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat],
+    () => ({
+      source,
+      userTone,
+      openFenceEnd,
+      uiBlocks: uiBlocks && uiChat && !userTone,
+      visualizations: visualizations && !userTone,
+      uiHost,
+    }),
+    [source, userTone, openFenceEnd, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);

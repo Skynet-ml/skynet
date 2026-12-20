@@ -2,7 +2,9 @@
 // Build steps for the desktop app.
 //   app:   compile main, preload and renderer into out/
 //   stack: stage the backend, the standalone frontend, a pinned uv binary, the pinned
-//          Apple `container` CLI and the sandbox image (SKYNET_SANDBOX_IMAGE_DIR) into stage/
+//          Apple `container` CLI, the pinned Pi agent harness and the sandbox image
+//          (SKYNET_SANDBOX_IMAGE_DIR) into stage/
+//   pi:    stage only the pinned Pi into stage/pi
 //   dev:   build app, then rebuild on every save and run Electron (the app reloads itself)
 //   start: build app once, then run Electron
 // electron-builder copies stage/ into Skynet.app/Contents/Resources (see electron-builder.yml).
@@ -13,6 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as esbuild from "esbuild";
+import { foreignBinaries, pruneForeignPrebuilds } from "./prune-prebuilds.mjs";
 
 const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(desktopDir, "..");
@@ -79,6 +82,14 @@ function appBuilds() {
       ...common,
       entryPoints: [path.join(desktopDir, "src/preload/index.ts")],
       outfile: path.join(outDir, "preload/index.js"),
+      platform: "node",
+      format: "cjs",
+      external: ["electron"],
+    },
+    {
+      ...common,
+      entryPoints: [path.join(desktopDir, "src/preload/usercontent.ts")],
+      outfile: path.join(outDir, "preload/usercontent.js"),
       platform: "node",
       format: "cjs",
       external: ["electron"],
@@ -177,7 +188,12 @@ function stageFrontend() {
   const frontendDir = path.join(repoRoot, "frontend");
   const standalone = path.join(frontendDir, ".next/standalone");
   if (!fs.existsSync(path.join(standalone, "server.js")) || process.env.SKYNET_DESKTOP_REBUILD_FRONTEND === "1") {
-    const env = { ...process.env, NEXT_TELEMETRY_DISABLED: "1" };
+    const env = {
+      ...process.env,
+      NEXT_TELEMETRY_DISABLED: "1",
+      // Charts load from the sandbox domain, not from the local stack.
+      NEXT_PUBLIC_USERCONTENT_BASE: process.env.NEXT_PUBLIC_USERCONTENT_BASE || "https://skynetusercontent.com",
+    };
     if (!fs.existsSync(path.join(frontendDir, "node_modules"))) run("npm", ["ci", "--no-audit", "--no-fund"], { cwd: frontendDir, env });
     run("node", ["scripts/generate-third-party-licenses.mjs"], { cwd: frontendDir, env });
     run("npm", ["run", "build"], { cwd: frontendDir, env });
@@ -243,6 +259,29 @@ async function stageContainer() {
 }
 
 /**
+ * Stage stage/pi/node_modules from desktop/pi. `npm ci` installs the exact tree
+ * of package-lock.json and checks each package's integrity hash, so a changed
+ * upstream package fails the build. Pi 1.10.0 publishes no npm-shrinkwrap.json,
+ * so this lockfile is the only pin of its third-party dependencies. Install
+ * scripts stay off: Pi needs none, and the build runs no registry code.
+ * The app runs the CLI with its own Node (src/main/pi.ts).
+ */
+function stagePi() {
+  const dest = path.join(stageDir, "pi");
+  fs.rmSync(dest, { recursive: true, force: true });
+  fs.mkdirSync(dest, { recursive: true });
+  for (const file of ["package.json", "package-lock.json"]) fs.copyFileSync(path.join(desktopDir, "pi", file), path.join(dest, file));
+  run("npm", ["ci", "--omit=dev", "--ignore-scripts", "--no-audit", "--no-fund"], { cwd: dest });
+  const pinned = JSON.parse(fs.readFileSync(path.join(dest, "package.json"), "utf8")).dependencies["@earendil-works/pi-coding-agent"];
+  const installed = JSON.parse(fs.readFileSync(path.join(dest, "node_modules/@earendil-works/pi-coding-agent/package.json"), "utf8")).version;
+  if (installed !== pinned) throw new Error(`Pi ${installed} is installed, but desktop/pi/package.json pins ${pinned}`);
+  pruneForeignPrebuilds(path.join(dest, "node_modules"));
+  const foreign = foreignBinaries(dest);
+  if (foreign.length) throw new Error(`stage/pi has native binaries that are not darwin arm64: ${foreign.join(", ")}`);
+  console.log(`staged pi ${installed}`);
+}
+
+/**
  * Stage the sandbox image that scripts/build-sandbox-image.mjs wrote (CI
  * passes it as an artifact). Without SKYNET_SANDBOX_IMAGE_DIR the app still
  * builds, and its onboarding reports the missing image.
@@ -271,6 +310,7 @@ async function stageStack() {
   stageFrontend();
   await stageUv();
   await stageContainer();
+  stagePi();
   await stageSandboxImage();
   // The app copies the bundle into Application Support once per bundle id.
   let commit = "nogit";
@@ -285,9 +325,10 @@ async function stageStack() {
 const mode = process.argv[2];
 if (mode === "app") await buildApp();
 else if (mode === "stack") await stageStack();
+else if (mode === "pi") stagePi();
 else if (mode === "dev") await dev();
 else if (mode === "start") await start();
 else {
-  console.error("usage: bundle-resources.mjs app|stack|dev|start");
+  console.error("usage: bundle-resources.mjs app|stack|pi|dev|start");
   process.exit(2);
 }

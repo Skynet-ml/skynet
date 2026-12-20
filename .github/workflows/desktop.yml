@@ -90,6 +90,18 @@ jobs:
           CSC_FOR_PULL_REQUEST: "true"
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:mac
+      - name: Run the bundled Pi
+        env:
+          PI_OFFLINE: "1"
+        run: |
+          # The app runs Pi's CLI with its own Helper in Node mode (desktop/src/main/pi.ts).
+          # The version must match the pin that bundle-resources.mjs checks (SKY-1343).
+          app=desktop/dist/mac-arm64/Skynet.app/Contents
+          pin=$(jq -r '.dependencies["@earendil-works/pi-coding-agent"]' desktop/pi/package.json)
+          got=$(HOME="$RUNNER_TEMP" ELECTRON_RUN_AS_NODE=1 "$app/Frameworks/Skynet Helper.app/Contents/MacOS/Skynet Helper" \
+            "$app/Resources/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version)
+          echo "pinned $pin, bundled $got"
+          test "$got" = "$pin"
       - name: Verify signatures
         run: |
           # The Electron binary already has a linker ad-hoc signature, so also check

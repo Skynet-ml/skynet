@@ -63,13 +63,11 @@ PRESETS: dict[str, McpServerPreset] = {
         _preset("stripe", "Stripe", "https://mcp.stripe.com"),
         _preset("vercel", "Vercel", "https://mcp.vercel.com"),
         _preset("huggingface", "Hugging Face", "https://huggingface.co/mcp"),
-        # Web search. Exa and Parallel serve these URLs with no sign-in, so
-        # they connect at once; Tavily and Firecrawl sign in with OAuth. The
-        # Firecrawl key URL (/v2/mcp) takes an API key, so the preset uses its
-        # OAuth URL.
+        # Web search. Exa serves this URL with no sign-in, so it connects at
+        # once. Tavily and Firecrawl sign in with OAuth. The Firecrawl key URL
+        # (/v2/mcp) takes an API key, so the preset uses its OAuth URL.
         McpServerPreset("exa", "Exa", "https://mcp.exa.ai/mcp"),
         McpServerPreset("tavily", "Tavily", "https://mcp.tavily.com/mcp"),
-        McpServerPreset("parallel", "Parallel", "https://search.parallel.ai/mcp"),
         McpServerPreset("firecrawl", "Firecrawl", "https://mcp.firecrawl.dev/v2/mcp-oauth"),
         # Data sources (SKY-1321). Each URL is the vendor's documented remote
         # MCP server. These four register their client dynamically.

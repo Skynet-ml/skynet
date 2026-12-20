@@ -33,8 +33,8 @@ come from the GitHub MCP server. The Docker image installs both. For local
 backend work, install them yourself:
 
 ```bash
-npm install -g @earendil-works/pi-coding-agent@0.87.1
-pi --version                            # 0.87.1
+npm install -g @earendil-works/pi-coding-agent@1.10.0
+pi --version                            # 1.10.0
 
 # github-mcp-server 2.1.0 (macOS arm64; use Darwin_x86_64 on Intel).
 curl -fsSLO https://github.com/github/github-mcp-server/releases/download/v2.1.0/github-mcp-server_Darwin_arm64.tar.gz

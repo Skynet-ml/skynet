@@ -24,6 +24,14 @@ class AgentStoppedError(RuntimeError):
     """The agent loop ended without calling ``submit`` and without a reply."""
 
 
+class ModelToolsUnsupportedError(RuntimeError):
+    """The model's host rejected the tool calls that every Pi turn sends.
+
+    The message is the host's own error text. The chat puts a translated
+    sentence before it (code ``model_tools_unsupported``).
+    """
+
+
 def _require_answer(
     prediction: dspy.Prediction | None,
     reply_text: str,
@@ -79,6 +87,8 @@ def _format_agent_error(exc: BaseException) -> str:
         return name or "code agent failed"
     if isinstance(leaf, AgentStoppedError):
         return text
+    if isinstance(leaf, ModelToolsUnsupportedError):
+        return _PROVIDER_ERROR_PREFIX.sub("", text, count=1).strip() or text
     if "Cannot connect to host" in text or "nodename nor servname" in text:
         return "Can't reach the model provider. Check your network and try again."
     provider_text = _PROVIDER_ERROR_PREFIX.sub("", text, count=1).strip()
@@ -114,7 +124,9 @@ def _agent_error_payload(exc: BaseException) -> dict[str, str]:
     frontend maps to a localized message. Currently classified:
     ``context_too_long`` — the turn overflowed the model's context window
     (litellm's ``ContextWindowExceededError`` or an equivalent provider
-    message anywhere in the exception chain).
+    message anywhere in the exception chain), and
+    ``model_tools_unsupported`` — the model's host rejected the turn's tool
+    calls (:class:`ModelToolsUnsupportedError`). A context overflow wins.
 
     Args:
         exc: The exception (possibly a ``BaseExceptionGroup``) raised by the agent.
@@ -136,6 +148,8 @@ def _agent_error_payload(exc: BaseException) -> dict[str, str]:
         ):
             payload["code"] = "context_too_long"
             break
+        if isinstance(leaf, ModelToolsUnsupportedError):
+            payload["code"] = "model_tools_unsupported"
         if isinstance(leaf, BaseExceptionGroup):
             stack.extend(leaf.exceptions)
         stack.extend(linked for linked in (leaf.__cause__, leaf.__context__) if linked is not None)

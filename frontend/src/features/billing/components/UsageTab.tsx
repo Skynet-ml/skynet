@@ -33,6 +33,7 @@ import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { PanelHeading } from "@/shared/ui/panel-heading";
+import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS } from "@/shared/ui/settings-row";
 import { RANGE_DAYS, RangePicker, type RangeKey } from "@/shared/ui/range-picker";
 import { useBalance } from "../providers/balance-provider";
 import { formatCents, formatCentsUsd, formatResetDate, type UsageEntry } from "../lib/wallet";
@@ -167,12 +168,12 @@ function bucketDays(byDay: BillingUsageResponse["by_day"], locale: string): Buck
 
 function StatCard({ icon: Icon, label, value }: { icon: Icon; label: string; value: string }) {
   return (
-    <div className="flex items-center justify-between gap-4 rounded-xl border border-border/60 bg-muted/20 px-4 py-3.5">
-      <span className="flex min-w-0 items-center gap-2.5 text-2xl font-semibold tracking-tight text-muted-foreground">
-        <Icon className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
-        <span className="truncate">{label}</span>
+    <div className="flex items-center justify-between gap-4 border-b border-border/40 pb-3">
+      <span className="flex min-w-0 items-center gap-3">
+        <Icon className={SETTINGS_ICON_CLASS} aria-hidden="true" />
+        <span className={cn(SETTINGS_TITLE_CLASS, "truncate")}>{label}</span>
       </span>
-      <span dir="ltr" className="text-2xl font-semibold tracking-tight tabular-nums text-foreground">
+      <span dir="ltr" className="text-sm font-medium tabular-nums text-foreground">
         {value}
       </span>
     </div>
@@ -184,16 +185,16 @@ function UsageSkeleton() {
   return (
     <div className="flex flex-col gap-6" aria-busy="true">
       <div
-        className="grid gap-3"
+        className="grid gap-x-8 gap-y-3"
         style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}
       >
         {[0, 1].map((i) => (
           <div
             key={i}
-            className="flex flex-col gap-1 rounded-xl border border-border/60 bg-muted/20 px-4 py-3.5"
+            className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
           >
-            <Skeleton width={72} height={10} />
-            <Skeleton width={96} height={28} />
+            <Skeleton width={96} height={14} />
+            <Skeleton width={56} height={14} />
           </div>
         ))}
       </div>
@@ -758,7 +759,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
       {toolbar}
 
       <div
-        className="swap-in grid gap-3"
+        className="swap-in grid gap-x-8 gap-y-3"
         style={{ gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))" }}
       >
         <StatCard

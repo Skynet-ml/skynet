@@ -9,6 +9,7 @@ import {
   guessLanguage,
   isInlineImageSrc,
   isMathFence,
+  isPlainLanguage,
   isSvgFence,
   prepareMath,
   repairStreamingMarkdown,
@@ -77,6 +78,17 @@ test("codeBlockLabel shows a language's display name and keeps unknown fences", 
   assert.equal(codeBlockLabel("text"), "");
   assert.equal(codeBlockLabel("plaintext"), "");
   assert.equal(codeBlockLabel("brainfuck"), "brainfuck");
+});
+
+test("codeBlockLabel names ChatGPT's short aliases, and plain text fences stay plain", () => {
+  assert.equal(codeBlockLabel("py"), "Python");
+  assert.equal(codeBlockLabel("sh"), "Bash");
+  assert.equal(codeBlockLabel("bash"), "Bash");
+  assert.equal(codeBlockLabel("js"), "JavaScript");
+  assert.equal(codeBlockLabel("txt"), "");
+  for (const language of ["text", "txt", "plain", "plaintext", " TXT "])
+    assert.equal(isPlainLanguage(language), true);
+  for (const language of ["", "py", "html"]) assert.equal(isPlainLanguage(language), false);
 });
 
 test("endsInOpenFence finds a fence that is not closed yet", () => {

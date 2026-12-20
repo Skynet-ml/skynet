@@ -25,7 +25,7 @@ const buttonVariants = cva(
           "border-input bg-background hover:bg-accent hover:text-accent-foreground",
         secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
         ghost: "hover:bg-accent hover:text-accent-foreground",
-        // Icon only, no frame or fill: the icon brightens and its own group-hover/btn motion plays.
+        // No frame or fill at rest: the icon brightens and its own group-hover/btn motion plays.
         plain:
           "group/btn text-muted-foreground hover:text-foreground [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none",
         link: "h-auto border-none px-0 py-0 text-primary underline-offset-4 hover:underline",
@@ -44,6 +44,16 @@ const buttonVariants = cva(
         "icon-lg": "size-10 rounded-md",
       },
     },
+    compoundVariants: [
+      // Every icon button shows the hover box and plays the icon motion (SKY-1330). An icon with
+      // its own group-hover/btn motion, or a scale-x flip for RTL, keeps only its own transform.
+      {
+        size: ["icon", "icon-xs", "icon-sm", "icon-lg"],
+        className:
+          "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110",
+      },
+      { variant: "plain", size: ["icon", "icon-xs", "icon-sm", "icon-lg"], className: "hover:bg-accent" },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

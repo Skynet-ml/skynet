@@ -975,7 +975,7 @@ def test_pi_available_checks_the_path(tmp_path: Path) -> None:
 async def test_run_turn_without_pi_fails_with_a_clear_error(tmp_path: Path) -> None:
     """A missing ``pi`` executable fails the turn before any model call; there is no other harness."""
     handlers = _Handlers()
-    with pytest.raises(PiBridgeError, match=r"install Pi 0\.87\.1"):
+    with pytest.raises(PiBridgeError, match=r"install Pi 1\.10\.0"):
         await run_pi_turn(
             binary=str(tmp_path / "missing-pi"), handlers=handlers, translator=_translator([]), prompt="q"
         )
