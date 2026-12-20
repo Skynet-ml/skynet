@@ -147,9 +147,13 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
 
     Returns:
         The JSON schema of each argument: ``task``, and the optional
-        ``model`` and ``effort`` limited to the catalogue's values.
+        ``model`` and ``effort`` limited to the catalogue's values. With no
+        effort ladder in the catalogue, ``effort`` accepts only null.
     """
-    levels = {level for allowed in catalog.efforts.values() for level in allowed}
+    offered = {level for allowed in catalog.efforts.values() for level in allowed}
+    levels = [level for level in REASONING_EFFORTS if level in offered]
+    # An empty ``enum`` is valid JSON Schema, but a provider may reject it and fail the whole turn.
+    effort_types: list[dict[str, Any]] = [{"type": "string", "enum": levels}] if levels else []
     return {
         "task": {
             "type": "string",
@@ -163,10 +167,7 @@ def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
             "description": f"The model to run. Leave it out to use your own model, {catalog.parent_model}.",
         },
         "effort": {
-            "anyOf": [
-                {"type": "string", "enum": [level for level in REASONING_EFFORTS if level in levels]},
-                {"type": "null"},
-            ],
+            "anyOf": [*effort_types, {"type": "null"}],
             "default": None,
             "description": (
                 "The reasoning effort. Leave it out for your own effort with your own model, "

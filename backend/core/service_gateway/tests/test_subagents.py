@@ -247,6 +247,18 @@ def test_tool_parameters_list_the_catalogue() -> None:
     assert "default" not in params["task"]
 
 
+def test_tool_parameters_with_no_effort_ladder_have_no_empty_enum() -> None:
+    """A catalogue with no effort ladder offers ``effort`` as null only, in both chats, and no empty enum."""
+    flat = [_entry("custom/flat", None, thinking=False), _entry("openrouter/c/flat", None, thinking=False)]
+    catalog = build_catalog(flat, "custom/flat", None)
+    params = tool_parameters(catalog)
+    assert params["effort"]["anyOf"] == [{"type": "null"}]
+    assert "[]" not in json.dumps(params).replace(" ", "")
+    assert pi.subagent_offer(catalog)["parameters"]["properties"] == params
+    with pytest.raises(SubagentPickError):
+        resolve_pick(catalog, "openrouter/c/flat", "high")
+
+
 @pytest.mark.parametrize("parent", ["openrouter/a/parent", "custom/own-model"])
 def test_hosted_and_mac_chats_get_the_same_catalogue(monkeypatch: pytest.MonkeyPatch, parent: str) -> None:
     """Parity: the same catalogue gives the same allowed models, efforts and schema in both chats.
