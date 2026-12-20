@@ -1,0 +1,1282 @@
+"""Tests for the chat turn's ``context_usage`` event and its context rows (SKY-1334)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import dspy
+import dspy.clients.lm as dspy_lm
+import litellm
+import pytest
+from litellm import ModelResponse
+
+from core.api import model_catalog
+from core.local.chat_providers import claude
+from core.local.chat_providers.base import (
+    ChatMode,
+    McpEndpoint,
+    ProviderEvent,
+    SessionConfig,
+    TextDelta,
+    TurnCompleted,
+    UsageUpdated,
+)
+from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
+from core.service_gateway.agents.generalist import ApprovalRegistry, WizardState
+from core.service_gateway.tests.test_pi_react import _ScriptedLM, _Session
+
+# The Skynet route has no connector instructions or memory files, so it sends no rows for them.
+_PARTS = ["system_prompt", "builtin_tools", "connector_tools", "skills", compaction.MESSAGES_ROW]
+
+
+def _call(
+    prompt_tokens: int,
+    *,
+    system: str = "",
+    chat: str = "",
+    tools: list[dict[str, Any]] | None = None,
+    output: int = 0,
+    cost: float | None = None,
+) -> dict[str, Any]:
+    """Build one recorded model call, as ``_record_model_calls`` keeps it.
+
+    Args:
+        prompt_tokens: The call's input tokens.
+        system: The system message text.
+        chat: The text of the one chat message.
+        tools: The call's tool schemas.
+        output: The call's output tokens.
+        cost: The call's cost in USD.
+
+    Returns:
+        The ``{messages, tools, usage, cost}`` dict.
+    """
+    return {
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": chat}],
+        "tools": tools or [],
+        "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": output},
+        "cost": cost,
+    }
+
+
+def _tool(name: str, size: int) -> dict[str, Any]:
+    """Build an OpenAI tool schema whose description has ``size`` characters.
+
+    Args:
+        name: The tool name.
+        size: The description length.
+
+    Returns:
+        The schema.
+    """
+    return {"type": "function", "function": {"name": name, "description": "d" * size, "parameters": {}}}
+
+
+def _usage(calls: list[dict[str, Any]], previous: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+    """Run :func:`generalist.turn_context_usage` with fixed connector and skill names.
+
+    Args:
+        calls: The turn's recorded calls.
+        previous: The chat's stored state.
+        **kwargs: Overrides of the default keyword arguments.
+
+    Returns:
+        What ``turn_context_usage`` returns.
+    """
+    options: dict[str, Any] = {
+        "model": "openrouter/m1",
+        "connector_names": {"linear_search"},
+        "skill_names": ["review"],
+        "skill_chars": 1_000,
+        "window": 200_000,
+        "max_output": 8_192,
+    }
+    return generalist.turn_context_usage(calls, previous=previous, **{**options, **kwargs})
+
+
+def _rows(data: dict[str, Any]) -> dict[str, int]:
+    """Read an event's rows as ``{id: tokens}``.
+
+    Args:
+        data: The event data.
+
+    Returns:
+        The rows.
+    """
+    return {row["id"]: row["tokens"] for row in data["rows"]}
+
+
+def test_the_threshold_for_an_8192_output_limit_is_the_window_minus_21192() -> None:
+    """The reserve is 8,192 + 13,000, and compaction starts exactly at the threshold."""
+    assert compaction.compact_reserve(8_192) == 21_192
+    threshold = compaction.compact_threshold(200_000, 8_192)
+    assert threshold == 178_808
+    assert not compaction.should_compact(178_807, 200_000, 8_192)
+    assert compaction.should_compact(178_808, 200_000, 8_192)
+
+
+def test_the_inner_parts_sum_exactly_with_largest_remainders() -> None:
+    """Rounded shares sum to the total, and a part with 0 characters gets 0 tokens."""
+    assert compaction.largest_remainder([1, 1, 1], 10) == [4, 3, 3]
+    assert compaction.largest_remainder([3, 0, 7, 0], 1_001) == [300, 0, 701, 0]
+    assert sum(compaction.largest_remainder([13, 7, 29, 1], 997)) == 997
+    assert compaction.largest_remainder([0, 0], 50) == [0, 0]
+
+
+def test_the_first_turn_prices_the_messages_by_the_call_ratio() -> None:
+    """Input tokens / request characters prices the messages; the rest is the system prompt and the tools."""
+    system_and_tools, parts = compaction.split_system_and_tools(
+        10_000, 40_000, 8_000, {"system_prompt": 20_000, "builtin_tools": 12_000}
+    )
+    assert system_and_tools == 10_000 - 2_000
+    assert parts == {"system_prompt": 5_000, "builtin_tools": 3_000}
+    assert compaction.context_rows(9_000, system_and_tools, parts) == [
+        {"id": "system_prompt", "tokens": 5_000},
+        {"id": "builtin_tools", "tokens": 3_000},
+        {"id": "messages", "tokens": 1_000},
+    ]
+
+
+def test_turn_one_splits_the_rows_and_turn_two_reuses_the_split() -> None:
+    """Turn 1 measures System and tools from its first call; turn 2 shows Messages = total - System and tools."""
+    tools = [_tool("search_docs", 3_960), _tool("linear_search", 1_960)]
+    tool_chars = sum(len(json.dumps(spec)) for spec in tools)
+    first = _call(5_000, system="s" * 5_000, chat="u" * 2_000, tools=tools, cost=0.01)
+    second = _call(7_000, system="s" * 5_000, chat="u" * 9_000, tools=tools, output=300, cost=0.02)
+
+    report = _usage([first, second])
+    assert report is not None
+    data, state = report
+    ratio = 5_000 / (5_000 + 2_000 + tool_chars)
+    assert state["system_and_tools"] == 5_000 - round(2_000 * ratio)
+    rows = _rows(data)
+    assert list(rows) == _PARTS
+    assert sum(rows[part] for part in _PARTS[:-1]) == state["system_and_tools"]
+    assert rows["messages"] == 7_000 - state["system_and_tools"]
+    assert all(rows[part] > 0 for part in ("skills", "builtin_tools", "connector_tools"))
+    assert data["used_tokens"] == 7_000
+    assert data["context_window"] == 200_000
+    assert data["auto_compact_threshold"] == 200_000 - 21_192
+    assert data["buffer_tokens"] == 21_192
+    assert data["input_tokens"] == 12_000
+    assert data["output_tokens"] == 300
+    assert data["cost_usd"] == pytest.approx(0.03)
+
+    later = _call(90_000, system="s" * 5_000, chat="u" * 300_000, tools=tools)
+    next_report = _usage([later], previous=state)
+    assert next_report is not None
+    next_data, next_state = next_report
+    assert next_state["system_and_tools"] == state["system_and_tools"]
+    assert _rows(next_data)["messages"] == 90_000 - state["system_and_tools"]
+    assert sum(_rows(next_data).values()) == 90_000
+
+
+def test_a_real_dspy_history_entry_is_recorded_and_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``_record_model_calls`` reads dspy's own entry: messages, ``kwargs.tools`` and the LiteLLM usage.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM, with a fixed usage.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with 4,000 input and 50 output tokens.
+        """
+        return ModelResponse(
+            model="openai/m1",
+            choices=[{"message": {"role": "assistant", "content": "hi"}}],
+            usage={"prompt_tokens": 4_000, "completion_tokens": 50},
+        )
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    tools = [_tool("search_docs", 2_000)]
+    lm(messages=[{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * 4_000}], tools=tools)
+
+    assert len(calls) == 1
+    assert calls[0]["tools"] == tools
+    assert calls[0]["messages"][1]["content"] == "u" * 4_000
+    report = _usage(calls)
+    assert report is not None
+    data, state = report
+    assert (data["used_tokens"], data["output_tokens"]) == (4_000, 50)
+    assert 0 < state["system_and_tools"] < 4_000
+    assert _rows(data)["builtin_tools"] > 0
+
+
+def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder keeps the request of the first call with input tokens only; the report stays the same.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+    prompt_tokens = iter([0, 4_000, 6_000, 9_000])
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM, with the next fixed input token count.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with the next input count and 50 output tokens.
+        """
+        return ModelResponse(
+            model="openai/m1",
+            choices=[{"message": {"role": "assistant", "content": "hi"}}],
+            usage={"prompt_tokens": next(prompt_tokens), "completion_tokens": 50},
+        )
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    tools = [_tool("search_docs", 2_000)]
+    requests = [
+        [{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * (4_000 + 1_000 * step)}]
+        for step in range(4)
+    ]
+    for messages in requests:
+        lm(messages=messages, tools=tools)
+
+    assert [call["messages"] is not None for call in calls] == [False, True, False, False]
+    assert [call["tools"] is not None for call in calls] == [False, True, False, False]
+    assert calls[1]["messages"][1]["content"] == requests[1][1]["content"]
+    assert [call["usage"]["prompt_tokens"] for call in calls] == [0, 4_000, 6_000, 9_000]
+    full = [{**call, "messages": messages, "tools": tools} for call, messages in zip(calls, requests, strict=True)]
+    assert _usage(calls) == _usage(full)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [{"model": "openrouter/m2"}, {"skill_names": ["review", "deploy"]}, {"tools": [_tool("new_tool", 100)]}],
+)
+def test_a_tool_skill_or_model_change_measures_the_split_again(change: dict[str, Any]) -> None:
+    """A changed tool set, skill set or model makes the turn measure System and tools again.
+
+    Args:
+        change: What changes between the two turns.
+    """
+    tools = change.pop("tools", [_tool("search_docs", 1_000)])
+    _, state = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=[_tool("search_docs", 1_000)])])
+    stale = {**state, "system_and_tools": 1}
+    report = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)], previous=stale, **change)
+    assert report is not None
+    assert report[1]["system_and_tools"] != 1
+
+
+def test_the_first_call_counts_a_replayed_tool_call_and_reasoning_as_messages() -> None:
+    """A replayed submit's arguments and the reasoning are message characters, not system characters."""
+    arguments = json.dumps({"spec": "a" * 7_990})
+    call = _call(5_000, system="s" * 2_000, chat="u" * 1_000)
+    call["messages"].append(
+        {
+            "role": "assistant",
+            "content": None,
+            "reasoning_content": "r" * 1_000,
+            "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "submit", "arguments": arguments}}],
+        }
+    )
+    message_chars = 1_000 + 1_000 + len("submit") + len(arguments)
+    _, state = _usage([call], skill_chars=0)
+    ratio = 5_000 / (2_000 + message_chars)
+    assert state["system_and_tools"] == 5_000 - round(message_chars * ratio)
+    assert generalist._message_chars({"role": "user", "content": [{"type": "image_url", "image_url": {}}]}) == 0
+
+
+def test_the_turn_start_drops_the_images_the_replay_does_not_send() -> None:
+    """The stored turn start is the first call's input less a low guess for each image."""
+    call = _call(9_000, system="s" * 2_000)
+    call["messages"][1]["content"] = [
+        {"type": "text", "text": "look"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BB"}},
+    ]
+    later = _call(30_000, system="s" * 2_000, output=500)
+    _, state = _usage([call, later])
+    assert state["turn_start"] == 9_000 - 2 * compaction.IMAGE_TOKENS
+
+
+def test_images_do_not_count_as_system_and_tool_tokens() -> None:
+    """Image tokens are not in the split, so a turn with images keeps the system and tool tokens of one without."""
+    plain = _call(6_000, system="s" * 20_000, chat="u" * 400)
+    pictured = _call(6_000 + 2 * compaction.IMAGE_TOKENS, system="s" * 20_000)
+    pictured["messages"][1]["content"] = [
+        {"type": "text", "text": "u" * 400},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BB"}},
+    ]
+    _, without = _usage([plain])
+    _, with_images = _usage([pictured])
+    assert with_images["system_and_tools"] == without["system_and_tools"]
+    assert with_images["parts"] == without["parts"]
+
+
+def test_a_named_skill_measures_the_split_again_and_its_absence_does_too() -> None:
+    """A skill the message names joins the prompt for one turn, so both that turn and the next measure again."""
+    tools = [_tool("search_docs", 1_000)]
+    _, plain = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)])
+    named = _usage(
+        [_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)],
+        previous={**plain, "system_and_tools": 1},
+        named_skills=["review"],
+    )
+    assert named is not None
+    assert named[1]["system_and_tools"] != 1
+    assert named[1]["fingerprint"] != plain["fingerprint"]
+    after = _usage(
+        [_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)],
+        previous={**named[1], "system_and_tools": 1},
+    )
+    assert after is not None
+    assert after[1]["system_and_tools"] != 1
+    assert after[1]["fingerprint"] == plain["fingerprint"]
+
+
+def test_a_changed_system_prompt_measures_the_split_again() -> None:
+    """A new files prompt or environment block in the system message makes the turn measure again."""
+    tools = [_tool("search_docs", 1_000)]
+    _, state = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)])
+    stale = {**state, "system_and_tools": 1}
+    same = _usage([_call(4_000, system="s" * 4_000, chat="u" * 4_000, tools=tools)], previous=stale)
+    assert same is not None
+    assert same[1]["system_and_tools"] == 1
+    files = _usage([_call(4_000, system="s" * 4_000 + "\nFiles: a.py", chat="u" * 4_000, tools=tools)], previous=stale)
+    assert files is not None
+    assert files[1]["system_and_tools"] != 1
+    assert files[1]["fingerprint"] != state["fingerprint"]
+
+
+def test_replayed_reasoning_details_count_as_message_characters() -> None:
+    """OpenRouter and MiniMax replay their thinking in ``reasoning_details``; its text fills the prompt too."""
+    details = [
+        {"type": "reasoning.text", "text": "r" * 100},
+        {"type": "reasoning.summary", "summary": "s" * 10},
+        {"type": "reasoning.encrypted", "data": "opaque"},
+    ]
+    assert generalist._message_chars({"role": "assistant", "content": "ok", "reasoning_details": details}) == 112
+    both = {"role": "assistant", "content": "ok", "reasoning_content": "r" * 100, "reasoning_details": details}
+    assert generalist._message_chars(both) == 102
+
+
+def test_a_small_window_reports_a_threshold_at_half_the_window() -> None:
+    """A 16k window inside the reserve still gets a threshold, and the buffer is the rest of the window."""
+    report = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)], window=16_000)
+    assert report is not None
+    data, _ = report
+    assert data["auto_compact_threshold"] == 8_000
+    assert data["buffer_tokens"] == 8_000
+
+
+def test_a_turn_with_no_usage_sends_no_event() -> None:
+    """Cache hits and calls with no usage give no report."""
+    assert _usage([]) is None
+    assert _usage([{"messages": [], "tools": [], "usage": {}, "cost": None}]) is None
+
+
+def test_an_unknown_window_sends_no_window_and_no_threshold() -> None:
+    """A model with no known window gets a total and rows, but no window, threshold or buffer."""
+    report = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)], window=None)
+    assert report is not None
+    data, _ = report
+    assert data["context_window"] is None
+    assert data["auto_compact_threshold"] is None
+    assert data["buffer_tokens"] is None
+
+
+def test_a_managed_model_with_no_probed_window_takes_litellms_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe item with no ``context_length`` falls back to LiteLLM's window and output cap; a probed one wins.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's table and the live probe.
+    """
+    text_only = {"input_modalities": ["text"], "output_modalities": ["text"]}
+    table = {"max_input_tokens": 131_072, "max_output_tokens": 8_192}
+    cost = {
+        "openrouter/acme/plain": {"mode": "chat", "litellm_provider": "openrouter", **table},
+        "openrouter/acme/probed": {"mode": "chat", "litellm_provider": "openrouter", **table},
+    }
+    probe = {
+        ("openrouter", None): {
+            "acme/plain": {"id": "acme/plain", "architecture": text_only},
+            "acme/probed": {"id": "acme/probed", "architecture": text_only, "context_length": 200_000},
+        }
+    }
+    monkeypatch.setattr(litellm, "model_cost", cost)
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    monkeypatch.setattr(model_catalog, "_probe_all_providers", lambda: probe)
+
+    by_value = {model.value: model for model in model_catalog.get_catalog().models}
+
+    plain = by_value["openrouter/acme/plain"]
+    assert (plain.max_input_tokens, plain.max_output_tokens) == (131_072, 8_192)
+    assert by_value["openrouter/acme/probed"].max_input_tokens == 200_000
+
+
+def test_an_openai_byok_model_takes_litellms_window_when_the_vendor_lists_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OpenAI's model API gives no window, so the BYOK model keeps LiteLLM's window and output cap.
+
+    Args:
+        monkeypatch: Replaces LiteLLM's table.
+    """
+    cost = {
+        "gpt-test": {
+            "mode": "chat",
+            "litellm_provider": "openai",
+            "supports_reasoning": True,
+            "max_input_tokens": 400_000,
+            "max_output_tokens": 128_000,
+        }
+    }
+    monkeypatch.setattr(litellm, "model_cost", cost)
+
+    static = model_catalog.get_byok_catalog().models
+    served = model_catalog.narrow_models_to_served(
+        "openai", static, {"gpt-test": {"id": "gpt-test", "object": "model"}}, byok_provider="openai"
+    )
+
+    [model] = served
+    assert model.value == "openai/gpt-test"
+    assert (model.max_input_tokens, model.max_output_tokens) == (400_000, 128_000)
+
+
+def test_claude_categories_map_to_the_row_ids() -> None:
+    """Matching categories get Skynet's ids; free space and deferred go; the buffer is apart; others stay snake_case."""
+    rows, buffer_tokens = claude._context_rows(
+        [
+            {"name": "System prompt", "tokens": 3_000},
+            {"name": "System tools", "tokens": 14_000},
+            {"name": "MCP tools", "tokens": 2_000},
+            {"name": "MCP tools", "tokens": 500, "isDeferred": True},
+            {"name": "Custom agents", "tokens": 700},
+            {"name": "Memory files", "tokens": 900},
+            {"name": "Skills", "tokens": 400},
+            {"name": "Messages", "tokens": 20_000},
+            {"name": "Free space", "tokens": 120_000},
+            {"name": "Autocompact buffer", "tokens": 33_000},
+        ]
+    )
+    assert dict(rows) == {
+        "system_prompt": 3_000,
+        "builtin_tools": 14_000,
+        "connector_tools": 2_000,
+        "custom_agents": 700,
+        "memory_files": 900,
+        "skills": 400,
+        "messages": 20_000,
+    }
+    assert buffer_tokens == 33_000
+
+
+async def test_a_fake_get_context_usage_answer_gives_the_same_rows_in_the_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The CLI's context report, read after the result, becomes the usage's total, window, threshold, buffer and rows.
+
+    Args:
+        monkeypatch: Replaces the session's process and writer.
+    """
+    session = claude.ClaudeCodeSession()
+    sent: list[dict[str, Any]] = []
+
+    class _Stdin:
+        """A stdin that stays open."""
+
+        def is_closing(self) -> bool:
+            """Report an open pipe.
+
+            Returns:
+                ``False``.
+            """
+            return False
+
+        def close(self) -> None:
+            """Accept the close at the end of the turn."""
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request and queue the CLI's lines, then EOF.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+        answer = {
+            "totalTokens": 41_000,
+            "maxTokens": 200_000,
+            "rawMaxTokens": 1_000_000,
+            "autoCompactThreshold": 167_000,
+            "categories": [
+                {"name": "System prompt", "tokens": 3_000},
+                {"name": "System tools", "tokens": 14_000},
+                {"name": "Messages", "tokens": 24_000},
+                {"name": "Free space", "tokens": 126_000},
+                {"name": "Autocompact buffer", "tokens": 33_000},
+            ],
+        }
+        other = {"type": "prompt_suggestion", "suggestion": "Next"}
+        response = {"subtype": "success", "request_id": message["request_id"], "response": answer}
+        session._early.extend(
+            [json.dumps(other).encode(), json.dumps({"type": "control_response", "response": response}).encode(), b""]
+        )
+
+    monkeypatch.setattr(session, "_proc", type("Proc", (), {"stdin": _Stdin(), "returncode": None})())
+    monkeypatch.setattr(session, "_send", send)
+    session._usage = UsageUpdated(used_tokens=40_000, input_tokens=39_000, output_tokens=1_000, cost_usd=0.5)
+
+    await session._ask_context_usage()
+    events = await session._read_after_result("Hi", False)
+
+    assert sent[0]["request"] == {"subtype": "get_context_usage"}
+    usage = events[0]
+    assert isinstance(usage, UsageUpdated)
+    assert session._usage is usage
+    assert events[1:] == [claude.PromptSuggestions(suggestions=("Next",))]
+    payload = cli_turn.context_usage_payload(usage)
+    assert payload == {
+        "event": "context_usage",
+        "data": {
+            "used_tokens": 41_000,
+            "context_window": 200_000,
+            "auto_compact_threshold": 167_000,
+            "buffer_tokens": 33_000,
+            "rows": [
+                {"id": "system_prompt", "tokens": 3_000},
+                {"id": "builtin_tools", "tokens": 14_000},
+                {"id": "messages", "tokens": 24_000},
+            ],
+            "input_tokens": 39_000,
+            "cached_input_tokens": None,
+            "output_tokens": 1_000,
+            "reasoning_tokens": None,
+            "cost_usd": 0.5,
+        },
+    }
+    assert not session._early
+
+
+async def test_a_cli_that_lets_the_context_wait_run_out_is_not_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two unanswered ``get_context_usage`` waits in a row silence the CLI binary; one slow answer does not.
+
+    Args:
+        monkeypatch: Shortens the waits and replaces the session's process and writer.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    session = claude.ClaudeCodeSession()
+    sent: list[dict[str, Any]] = []
+
+    class _Stdin:
+        """A stdin that stays open."""
+
+        def is_closing(self) -> bool:
+            """Report an open pipe.
+
+            Returns:
+                ``False``.
+            """
+            return False
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request; the CLI never answers it.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    proc: Any = type("Proc", (), {"stdin": _Stdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    monkeypatch.setattr(claude, "_silent_context_binaries", {})
+    monkeypatch.setattr(claude, "_context_timeouts", {})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
+    session._keep_key = ("kept",)
+    session._binary = "/fake/claude"
+
+    await session._ask_context_usage()
+    assert await session._read_after_result("Hi", False) == []
+    await session._ask_context_usage()
+    assert len(sent) == 2
+    assert await session._read_after_result("Hi", False) == []
+    await session._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"] * 2
+    if session._reader is not None:
+        session._reader.cancel()
+
+    # A cold start is a new session object; the same CLI binary is still not asked.
+    cold = claude.ClaudeCodeSession()
+    monkeypatch.setattr(cold, "_proc", proc)
+    monkeypatch.setattr(cold, "_send", send)
+    cold._binary = "/fake/claude"
+    await cold._ask_context_usage()
+    assert len(sent) == 2
+
+    other = claude.ClaudeCodeSession()
+    monkeypatch.setattr(other, "_proc", proc)
+    monkeypatch.setattr(other, "_send", send)
+    other._binary = "/other/claude"
+    await other._ask_context_usage()
+    assert len(sent) == 3
+
+
+async def test_a_late_context_answer_takes_the_cli_off_the_silent_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An answer to a timed-out ``get_context_usage`` shows the CLI answers, so later turns ask again.
+
+    Args:
+        monkeypatch: Replaces the module's timeout records and the session's writer.
+    """
+    sent: list[dict[str, Any]] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude": time.monotonic()})
+    monkeypatch.setattr(claude, "_context_timeouts", {"/fake/claude": 2})
+    monkeypatch.setattr(claude, "_late_context_requests", {"old-id": "/fake/claude"})
+    session = claude.ClaudeCodeSession()
+    proc: Any = type("Proc", (), {"stdin": type("Stdin", (), {"is_closing": lambda self: False})()})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    session._binary = "/fake/claude"
+
+    late = {"type": "control_response", "response": {"subtype": "success", "request_id": "old-id", "response": {}}}
+    assert await session._handle(late) == []
+    assert claude._silent_context_binaries == {}
+    assert claude._context_timeouts == {}
+    assert claude._late_context_requests == {}
+    await session._ask_context_usage()
+    assert [message["request"]["subtype"] for message in sent] == ["get_context_usage"]
+
+
+class _QuietStdin:
+    """A stdin that stays open."""
+
+    def is_closing(self) -> bool:
+        """Report an open pipe.
+
+        Returns:
+            ``False``.
+        """
+        return False
+
+
+def _quiet_session(monkeypatch: pytest.MonkeyPatch, sent: list[dict[str, Any]]) -> claude.ClaudeCodeSession:
+    """Build a kept Claude session on ``/fake/claude`` whose CLI never answers ``get_context_usage``.
+
+    Args:
+        monkeypatch: Replaces the session's process and writer.
+        sent: Gets each request the session sends.
+
+    Returns:
+        The session.
+    """
+
+    async def send(message: dict[str, Any]) -> None:
+        """Record the request; the CLI never answers it.
+
+        Args:
+            message: The control request.
+        """
+        sent.append(message)
+
+    session = claude.ClaudeCodeSession()
+    proc: Any = type("Proc", (), {"stdin": _QuietStdin(), "stdout": asyncio.StreamReader(), "returncode": None})()
+    monkeypatch.setattr(session, "_proc", proc)
+    monkeypatch.setattr(session, "_send", send)
+    session._keep_key = ("kept",)
+    session._binary = "/fake/claude"
+    return session
+
+
+async def _ask_and_time_out(session: claude.ClaudeCodeSession) -> None:
+    """Ask for the context report and let the wait run out.
+
+    Args:
+        session: The session to ask.
+    """
+    await session._ask_context_usage()
+    assert await session._read_after_result("Hi", False) == []
+    if session._reader is not None:
+        session._reader.cancel()
+
+
+async def test_timeouts_in_two_sessions_on_one_binary_silence_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One timeout each in two sessions on one CLI binary silences it; a third session does not ask.
+
+    Args:
+        monkeypatch: Shortens the waits and resets the module's timeout records.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    monkeypatch.setattr(claude, "_silent_context_binaries", {})
+    monkeypatch.setattr(claude, "_context_timeouts", {})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
+    sent: list[dict[str, Any]] = []
+
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert "/fake/claude" not in claude._silent_context_binaries
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert "/fake/claude" in claude._silent_context_binaries
+
+    await _quiet_session(monkeypatch, sent)._ask_context_usage()
+    assert len(sent) == 2
+
+
+async def test_the_silence_ends_after_its_time_limit_and_one_request_tries_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A binary silenced longer than the limit is asked once more; one more timeout silences it again.
+
+    Args:
+        monkeypatch: Shortens the waits and sets the module's timeout records.
+    """
+    monkeypatch.setattr(claude, "_CONTEXT_USAGE_WAIT_SECONDS", 0.05)
+    monkeypatch.setattr(claude, "_LIVE_SUGGESTION_SECONDS", 0.1)
+    old = time.monotonic() - claude._CONTEXT_SILENCE_SECONDS
+    monkeypatch.setattr(claude, "_silent_context_binaries", {"/fake/claude": old})
+    monkeypatch.setattr(claude, "_context_timeouts", {"/fake/claude": 2})
+    monkeypatch.setattr(claude, "_late_context_requests", {})
+    sent: list[dict[str, Any]] = []
+
+    await _ask_and_time_out(_quiet_session(monkeypatch, sent))
+    assert len(sent) == 1
+    assert claude._silent_context_binaries["/fake/claude"] > old
+
+    await _quiet_session(monkeypatch, sent)._ask_context_usage()
+    assert len(sent) == 1
+
+
+def test_an_idle_state_change_after_the_result_is_idle_output() -> None:
+    """The idle ``session_state_changed`` that the CLI sends after a result keeps the CLI; other lines do not."""
+
+    def line(record: dict[str, Any]) -> bytes:
+        """Encode one stdout line.
+
+        Args:
+            record: The message.
+
+        Returns:
+            Its JSON bytes.
+        """
+        return json.dumps(record).encode()
+
+    idle = {"type": "system", "subtype": "session_state_changed", "state": "idle", "session_id": "s"}
+    assert claude._is_idle_output(line(idle))
+    assert claude._is_idle_output(line({"type": "prompt_suggestion", "suggestion": "Next"}))
+    assert not claude._is_idle_output(line({**idle, "state": "running"}))
+    assert not claude._is_idle_output(line({"type": "system", "subtype": "task_notification", "task_id": "t"}))
+    assert not claude._is_idle_output(line({"type": "assistant", "message": {}}))
+    assert not claude._is_idle_output(b"not json")
+
+
+def test_a_gemini_byok_listing_keeps_the_output_limit() -> None:
+    """Gemini's ``outputTokenLimit`` is stored as ``max_output_tokens``, as Anthropic's ``max_tokens`` is."""
+    body = {
+        "models": [
+            {
+                "name": "models/gemini-test",
+                "supportedGenerationMethods": ["generateContent"],
+                "inputTokenLimit": 1_048_576,
+                "outputTokenLimit": 65_536,
+            },
+            {"name": "models/gemini-nolimit", "supportedGenerationMethods": ["generateContent"]},
+        ]
+    }
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(model_catalog, "_fetch_json", lambda *_args: body)
+        index = model_catalog.probe_byok_provider_models("gemini", "g-key")
+
+    assert index is not None
+    assert index["gemini-test"]["max_output_tokens"] == 65_536
+    assert model_catalog._probe_item_max_output_tokens(index["gemini-test"]) == 65_536
+    assert "max_output_tokens" not in index["gemini-nolimit"]
+
+
+class _Provider:
+    """A provider session that plays fixed events."""
+
+    provider_id = "fake"
+
+    def __init__(self, events: list[ProviderEvent]) -> None:
+        """Keep the events.
+
+        Args:
+            events: The turn's events.
+        """
+        self.events = events
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Play the events.
+
+        Args:
+            config: Unused.
+            prompt: Unused.
+
+        Yields:
+            The events.
+        """
+        for event in self.events:
+            yield event
+
+
+async def _never(_pending: dict[str, Any]) -> tuple[bool, str]:
+    """Fail like an approval that must not happen.
+
+    Args:
+        _pending: Unused.
+
+    Raises:
+        AssertionError: Always.
+    """
+    raise AssertionError("no approval expected")
+
+
+async def _stream(tmp_path: Path, events: list[ProviderEvent]) -> list[dict[str, Any]]:
+    """Run one CLI turn over fixed provider events and collect the chat events.
+
+    Args:
+        tmp_path: The working folder.
+        events: The provider's events.
+
+    Returns:
+        The chat stream events.
+    """
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider(events)
+    await cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never)
+    return out
+
+
+async def test_a_codex_or_antigravity_usage_gives_one_total_with_no_rows(tmp_path: Path) -> None:
+    """A CLI with only a total sends one event at the turn's end, from its last snapshot, with no rows.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(
+        tmp_path,
+        [
+            UsageUpdated(1_000, context_window=258_000, input_tokens=900, output_tokens=100),
+            TextDelta(text="done"),
+            UsageUpdated(2_000, context_window=258_000, input_tokens=1_800, cached_input_tokens=500, output_tokens=200),
+            TurnCompleted(resume_id=None, stop_reason="end_turn"),
+        ],
+    )
+    usage = [event for event in events if event["event"] == "context_usage"]
+    assert usage == [
+        {
+            "event": "context_usage",
+            "data": {
+                "used_tokens": 2_000,
+                "context_window": 258_000,
+                "auto_compact_threshold": None,
+                "buffer_tokens": None,
+                "rows": [],
+                "input_tokens": 1_800,
+                "cached_input_tokens": 500,
+                "output_tokens": 200,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        }
+    ]
+
+
+async def test_a_cli_turn_with_no_usage_sends_no_event(tmp_path: Path) -> None:
+    """A turn whose CLI reports no usage sends no ``context_usage`` event.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(tmp_path, [TextDelta(text="done"), TurnCompleted(resume_id=None, stop_reason="end_turn")])
+    assert not [event for event in events if event["event"] == "context_usage"]
+
+
+async def test_a_failed_cli_turn_sends_the_last_known_total(tmp_path: Path) -> None:
+    """A stream that ends with no ``TurnCompleted`` still sends the CLI's last report.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    events = await _stream(tmp_path, [UsageUpdated(3_000, context_window=200_000), TextDelta(text="part")])
+    usage = [event["data"]["used_tokens"] for event in events if event["event"] == "context_usage"]
+    assert usage == [3_000]
+
+
+async def test_an_error_inside_a_cli_turn_still_sends_the_last_known_total(tmp_path: Path) -> None:
+    """An exception that ends the turn's loop still sends the CLI's last report, once.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    seen: list[bool] = []
+
+    def on_event() -> None:
+        """Fail on the second provider event.
+
+        Raises:
+            RuntimeError: On the second event.
+        """
+        seen.append(True)
+        if len(seen) == 2:
+            raise RuntimeError("boom")
+
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider([UsageUpdated(5_000, context_window=200_000), TextDelta(text="part")])
+    with pytest.raises(RuntimeError):
+        await cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never, on_event=on_event)
+    assert [event["data"]["used_tokens"] for event in out if event["event"] == "context_usage"] == [5_000]
+
+
+async def test_a_stopped_cli_turn_sends_the_last_known_total(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop after the CLI reported usage sends that report before the interrupt.
+
+    Args:
+        tmp_path: The working folder.
+        monkeypatch: Shortens the wait after the interrupt.
+    """
+    monkeypatch.setattr(cli_turn, "_INTERRUPT_GRACE_SECONDS", 0.05)
+    reported = asyncio.Event()
+    interrupted: list[bool] = []
+
+    class _Hanging(_Provider):
+        """A provider that reports usage, then waits until the turn stops."""
+
+        async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+            """Send one usage snapshot, then wait.
+
+            Args:
+                config: Unused.
+                prompt: Unused.
+
+            Yields:
+                The usage snapshot.
+            """
+            yield UsageUpdated(4_000, context_window=200_000)
+            reported.set()
+            await asyncio.Event().wait()
+
+        async def interrupt(self) -> None:
+            """Record the interrupt."""
+            interrupted.append(True)
+
+    config = SessionConfig(
+        model="m1",
+        cwd=tmp_path,
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="t"),
+    )
+    out: list[dict[str, Any]] = []
+    provider: Any = _Hanging([])
+    turn = asyncio.create_task(cli_turn._stream_turn(provider, config, "hi", set(), out.append, _never))
+    await reported.wait()
+    await asyncio.sleep(0)
+    turn.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn
+    assert [event["data"]["used_tokens"] for event in out if event["event"] == "context_usage"] == [4_000]
+    assert interrupted == [True]
+
+
+def test_pi_gets_the_model_window_and_a_large_default_when_unknown(tmp_path: Path) -> None:
+    """Pi's model entry carries the turn model's window, not a fixed 1M window.
+
+    Args:
+        tmp_path: The turn's folder.
+    """
+    for name in ("a", "b", "c"):
+        (tmp_path / name).mkdir()
+    known = json.loads((pi_bridge._write_agent_dir(tmp_path / "a", "http://x/v1", 128_000) / "models.json").read_text())
+    entry = known["providers"][pi_bridge.PI_PROVIDER]["models"][0]
+    assert entry["contextWindow"] == 128_000
+    assert entry["maxTokens"] == 64_000
+
+    small = json.loads((pi_bridge._write_agent_dir(tmp_path / "c", "http://x/v1", 32_000) / "models.json").read_text())
+    small_entry = small["providers"][pi_bridge.PI_PROVIDER]["models"][0]
+    assert small_entry["maxTokens"] == 16_000
+
+    unknown = json.loads((pi_bridge._write_agent_dir(tmp_path / "b", "http://x/v1") / "models.json").read_text())
+    assert unknown["providers"][pi_bridge.PI_PROVIDER]["models"][0]["contextWindow"] == 1_000_000
+
+
+async def test_a_pi_tool_does_not_take_the_turn_window() -> None:
+    """A tool call, where a nested turn can run, sees no window; the turn's own window stays set."""
+    seen: list[int | None] = []
+
+    class _Handlers:
+        """Handlers that record the window a tool sees."""
+
+        def tool_specs(self) -> list[dict[str, Any]]:
+            """Return no tools.
+
+            Returns:
+                An empty list.
+            """
+            return []
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> pi_bridge.ToolOutcome:
+            """Record the window in the tool's context.
+
+            Args:
+                name: Unused.
+                args: Unused.
+
+            Returns:
+                An empty outcome.
+            """
+            seen.append(pi_bridge.PI_CONTEXT_WINDOW.get())
+            return pi_bridge.ToolOutcome(text="")
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Answer nothing.
+
+            Args:
+                body: Unused.
+
+            Yields:
+                Nothing.
+            """
+            return
+            yield ""
+
+    token = pi_bridge.PI_CONTEXT_WINDOW.set(128_000)
+    try:
+        app = pi_bridge._BridgeApp(_Handlers(), "t")
+        await asyncio.ensure_future(app._run_tool("read", {}))
+        assert seen == [None]
+        assert pi_bridge.PI_CONTEXT_WINDOW.get() == 128_000
+    finally:
+        pi_bridge.PI_CONTEXT_WINDOW.reset(token)
+
+
+async def test_a_failing_context_report_does_not_hide_the_turns_own_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report runs in the turn's ``finally``; its own failure is logged, so the turn's real error still shows.
+
+    Args:
+        monkeypatch: Fakes the MCP session, the Pi turn and the report.
+    """
+
+    @asynccontextmanager
+    async def session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an empty fake session.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _Session([])
+
+    async def failing_turn(*_args: Any, **_kwargs: Any) -> str:
+        """Fail as a broken model call would.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("the model call failed")
+
+    def failing_report(*_args: Any, **_kwargs: Any) -> None:
+        """Fail inside the report.
+
+        Args:
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Raises:
+            ValueError: Always.
+        """
+        raise ValueError("bad usage")
+
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(generalist, "run_react_turn_on_pi", failing_turn)
+    monkeypatch.setattr(generalist, "turn_context_usage", failing_report)
+    with pytest.raises(RuntimeError, match="the model call failed"):
+        await generalist._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=lambda event: None,
+            lm=_ScriptedLM([""]),
+            reply_language="English",
+        )
+
+
+async def test_a_stopped_pi_turn_still_emits_its_last_context_measure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Pi turn cancelled after a model call emits that call's ``context_usage`` and ``context_state``.
+
+    A stop closes the chat stream, so the router does not read these events; it reads the
+    kept ``context_state`` from the turn's :class:`~generalist.TurnContext` instead.
+
+    Args:
+        monkeypatch: Fakes the MCP session and the Pi turn.
+    """
+    called = asyncio.Event()
+
+    @asynccontextmanager
+    async def session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_Session]:
+        """Yield an empty fake session.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _Session([])
+
+    async def hanging_turn(_react: Any, _inputs: Any, lm: Any, **_kwargs: Any) -> str:
+        """Record one model call, then wait until the turn stops.
+
+        Args:
+            _react: Ignored.
+            _inputs: Ignored.
+            lm: The turn's LM, whose history hook the turn wraps.
+            **_kwargs: Ignored.
+
+        Returns:
+            Nothing; the wait never ends.
+        """
+        lm.update_history(
+            {
+                "messages": [{"role": "system", "content": "s" * 400}, {"role": "user", "content": "go"}],
+                "kwargs": {},
+                "usage": {"prompt_tokens": 1_200},
+                "cost": 0.0,
+            }
+        )
+        called.set()
+        await asyncio.Event().wait()
+        return ""
+
+    events: list[dict[str, Any]] = []
+    turn_context = generalist.TurnContext()
+    monkeypatch.setattr(generalist, "_mcp_session", session)
+    monkeypatch.setattr(generalist, "run_react_turn_on_pi", hanging_turn)
+    task = asyncio.create_task(
+        generalist._drive_generalist_agent(
+            mcp_url="http://unused/mcp/",
+            wizard_state=WizardState(),
+            chat_history=[],
+            user_message="go",
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=partial(generalist._keep_context_state, turn_context, events.append),
+            lm=_ScriptedLM([""]),
+            reply_language="English",
+            context_window=100_000,
+        )
+    )
+    await asyncio.wait_for(called.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    names = [event["event"] for event in events]
+    assert names[-2:] == ["context_usage", "context_state"]
+    assert events[-2]["data"]["used_tokens"] == 1_200
+    assert events[-2]["data"]["context_window"] == 100_000
+    assert turn_context.state == events[-1]["data"]
+
+
+async def test_a_stop_during_an_approval_poll_timeout_ends_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stream close in the same loop step as an approval poll timeout still ends the turn (SKY-1334).
+
+    On Python 3.12 the poll's ``asyncio.wait_for`` timeout cancels the turn
+    task for a moment, so ``cancelling()`` is 1. A stop that took that as
+    "already stopped" skipped its cancel, and the turn kept polling.
+
+    Args:
+        monkeypatch: Shortens the poll and replaces the LM and the turn driver.
+    """
+    monkeypatch.setattr(generalist, "_DURABLE_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(generalist, "build_turn_lm", lambda _config: None)
+    registry = ApprovalRegistry()
+    turn_context = generalist.TurnContext()
+
+    async def drive(**kwargs: Any) -> str:
+        """Send one text event, then wait for an approval that never comes.
+
+        Args:
+            **kwargs: The driver's arguments.
+
+        Returns:
+            The decision, as text.
+        """
+        kwargs["emit"]({"event": "message_patch", "data": {"chunk": "Working"}})
+        return str(await registry.wait_for_decision("call", asyncio.get_running_loop().create_future()))
+
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    stream = generalist.run_generalist_agent(
+        wizard_state={}, chat_history=[], user_message="hi", approval_registry=registry, turn_context=turn_context
+    )
+    assert (await anext(stream))["event"] == "message_patch"
+    task = turn_context.task
+    assert task is not None
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 1
+    closed = asyncio.Event()
+    seen: list[int] = []
+
+    def close_at_poll_timeout() -> None:
+        """Close the stream in the loop step where the poll timeout cancels the turn.
+
+        Python 3.11's ``wait_for`` does not cancel the turn task, so there the
+        stream closes at the deadline.
+        """
+        if task.cancelling() or loop.time() > deadline:
+            seen.append(task.cancelling())
+            # aclose() runs the stream's ``finally`` in its first step, as a closed response does.
+            closing: Any = stream.aclose()
+            with suppress(StopIteration):
+                closing.send(None)
+            closed.set()
+            return
+        loop.call_soon(close_at_poll_timeout)
+
+    loop.call_soon(close_at_poll_timeout)
+    await closed.wait()
+    try:
+        await asyncio.wait({task}, timeout=1)
+        assert task.done(), f"the turn kept running (cancelling() was {seen})"
+        assert task.cancelled()
+    finally:
+        task.cancel()

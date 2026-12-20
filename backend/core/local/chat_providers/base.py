@@ -339,6 +339,11 @@ class UsageUpdated:
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     cost_usd: float | None = None
+    # Only Claude Code reports these, from its ``get_context_usage`` answer (SKY-1334).
+    auto_compact_threshold: int | None = None
+    buffer_tokens: int | None = None
+    # ``(row id, tokens)`` pairs; empty when the CLI gives only a total.
+    rows: tuple[tuple[str, int], ...] = ()
     type: Literal["usage_updated"] = "usage_updated"
 
 

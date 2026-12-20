@@ -114,6 +114,34 @@ _LIVE_MCP_PATH = Path("mcp.json")
 _TAIL_POLL_SECONDS = 0.25
 _TAIL_FIND_ATTEMPTS = 40
 _TAIL_MAX_BYTES = 256 * 1024
+# How long a finished turn waits for the ``get_context_usage`` answer (SKY-1334).
+_CONTEXT_USAGE_WAIT_SECONDS = 3.0
+# The CLI binaries that let :data:`_CONTEXT_TIMEOUTS_TO_SILENCE` ``get_context_usage`` waits in a row run out.
+# A CLI version that does not answer never will, and each cold start is a new session object, so the
+# provider remembers it by binary (SKY-1334). One slow answer on a busy machine does not silence it.
+_CONTEXT_TIMEOUTS_TO_SILENCE = 2
+# How long a silenced binary stays silent. Only a kept CLI can answer late, so a binary whose chats
+# all cold start would stay silent until a restart; after this time one request is tried again.
+_CONTEXT_SILENCE_SECONDS = 10 * 60.0
+# The silenced binaries, with the ``time.monotonic()`` of their silence.
+_silent_context_binaries: dict[str, float] = {}
+# The waits in a row that ran out, by binary.
+_context_timeouts: dict[str, int] = {}
+# The timed-out request ids, with their binary: a late answer to one shows the CLI does answer.
+_late_context_requests: dict[str, str] = {}
+# Claude Code's context categories that match Skynet's row ids; any other
+# category keeps its own snake_case name.
+_CONTEXT_ROW_IDS = {
+    "system prompt": "system_prompt",
+    "system tools": "builtin_tools",
+    "mcp tools": "connector_tools",
+    "skills": "skills",
+    "memory files": "memory_files",
+    "messages": "messages",
+}
+# The room left in the window, not a part of the context.
+_CONTEXT_FREE_SPACE = "free space"
+_CONTEXT_BUFFER = "autocompact buffer"
 # T3 sends PDFs as document blocks only up to the API's request size.
 _PDF_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
@@ -461,6 +489,48 @@ def _int(value: Any) -> int:
         The integer, or 0.
     """
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _optional_int(value: Any) -> int | None:
+    """Read a count that may be missing.
+
+    Args:
+        value: A CLI field.
+
+    Returns:
+        The integer, or ``None`` when the field is not an integer.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | None]:
+    """Map the categories of a ``get_context_usage`` answer to context rows.
+
+    Args:
+        categories: The answer's ``categories``: ``{name, tokens, isDeferred?}`` items.
+
+    Returns:
+        The ``(id, tokens)`` rows in the CLI's order, one row for each id,
+        and the autocompact buffer's tokens, or ``None`` when absent.
+    """
+    rows: dict[str, int] = {}
+    buffer_tokens = None
+    for category in categories if isinstance(categories, list) else []:
+        if not isinstance(category, dict) or category.get("isDeferred"):
+            continue
+        name, tokens = category.get("name"), _optional_int(category.get("tokens"))
+        if not isinstance(name, str) or tokens is None:
+            continue
+        key = name.strip().lower()
+        if key == _CONTEXT_FREE_SPACE:
+            continue
+        if key == _CONTEXT_BUFFER:
+            buffer_tokens = tokens
+            continue
+        row_id = _CONTEXT_ROW_IDS.get(key) or re.sub(r"[^a-z0-9]+", "_", key).strip("_")
+        if row_id:
+            rows[row_id] = rows.get(row_id, 0) + tokens
+    return tuple(rows.items()), buffer_tokens
 
 
 def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
@@ -1098,6 +1168,54 @@ async def _take_spare(key: tuple[Any, ...]) -> _Spare | None:
     return None
 
 
+def _note_context_answer(binary: str | None, request_id: object) -> None:
+    """Clear a binary's timeouts when the CLI answers ``get_context_usage``, also too late (SKY-1334).
+
+    Args:
+        binary: The binary of the session that read the answer.
+        request_id: The answer's request id.
+    """
+    late = _late_context_requests.pop(request_id, None) if isinstance(request_id, str) else None
+    for name in {binary, late} - {None}:
+        _context_timeouts.pop(name, None)
+        _silent_context_binaries.pop(name, None)
+
+
+def _note_context_timeout(binary: str | None, request_id: str) -> None:
+    """Count a ``get_context_usage`` wait that ran out, and silence the binary after enough in a row.
+
+    Args:
+        binary: The CLI binary the session runs.
+        request_id: The request that got no answer in time.
+    """
+    if binary is None:
+        return
+    _late_context_requests[request_id] = binary
+    _context_timeouts[binary] = _context_timeouts.get(binary, 0) + 1
+    if _context_timeouts[binary] >= _CONTEXT_TIMEOUTS_TO_SILENCE:
+        _silent_context_binaries[binary] = time.monotonic()
+
+
+def _context_silenced(binary: str | None) -> bool:
+    """Tell whether a binary is still silenced; a silence that is over lets one request try again.
+
+    Args:
+        binary: The CLI binary the session runs.
+
+    Returns:
+        Whether the session must not send ``get_context_usage``.
+    """
+    since = _silent_context_binaries.get(binary) if binary is not None else None
+    if binary is None or since is None:
+        return False
+    if time.monotonic() - since < _CONTEXT_SILENCE_SECONDS:
+        return True
+    del _silent_context_binaries[binary]
+    # One more timeout silences the binary again, so a CLI that never answers costs one wait per period.
+    _context_timeouts[binary] = _CONTEXT_TIMEOUTS_TO_SILENCE - 1
+    return False
+
+
 def _is_idle_output(line: bytes) -> bool:
     """Tell whether a stdout line is one that an idle kept CLI writes between turns.
 
@@ -1105,13 +1223,22 @@ def _is_idle_output(line: bytes) -> bool:
         line: One line of the CLI's stdout.
 
     Returns:
-        Whether the line is a ``control_response`` or a ``prompt_suggestion`` message.
+        Whether the line is a ``control_response``, a ``prompt_suggestion`` or
+        a ``session_state_changed`` message whose state is ``idle``.
     """
     try:
         record = json.loads(line)
     except ValueError:
         return False
-    return isinstance(record, dict) and record.get("type") in ("control_response", "prompt_suggestion")
+    if not isinstance(record, dict):
+        return False
+    # The Agent SDK types (0.3.286) say that system messages such as task notifications, session state
+    # changes and prompt suggestions can follow a result. Only the idle state change and the suggestion
+    # are proven harmless: a task notification or a ``running`` state can start a turn by itself, and any
+    # other line is not known to follow a result, so it counts as a stray turn and the next turn starts cold.
+    if record.get("type") == "system":
+        return record.get("subtype") == "session_state_changed" and record.get("state") == "idle"
+    return record.get("type") in ("control_response", "prompt_suggestion")
 
 
 @dataclass
@@ -1306,6 +1433,13 @@ class ClaudeCodeSession:
         self._title_message = ""
         self._title_request: str | None = None
         self._title_deadline = 0.0
+        # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
+        self._context_request: str | None = None
+        self._context_deadline = 0.0
+        # The CLI binary this turn runs; :data:`_silent_context_binaries` is keyed by it.
+        self._binary: str | None = None
+        # A kept CLI wrote turn output while the context answer was awaited, so it must not be kept.
+        self._stray = False
         # T3 ``ClaudeScopedLimitNames.overageIncluded``: the model the 7-day overage-included window counts.
         self._overage_included: str | None = None
         self._usage: UsageUpdated | None = None
@@ -1343,6 +1477,7 @@ class ClaudeCodeSession:
         if binary is None:
             yield TurnCompleted(resume_id=self._session_id, stop_reason="error", error="Claude Code is not installed.")
             return
+        self._binary = binary
         env = claude_env() | config.env
         self._tail_root = _task_output_root(env)
         resume_id, resume_at = config.resume_id, None
@@ -1442,6 +1577,7 @@ class ClaudeCodeSession:
             yield event
         self._tails.clear()
         if final.stop_reason == "end_turn":
+            await self._ask_context_usage()
             for event in await self._read_after_result(prompt, bool(config.attachments)):
                 yield event
         self._keep = (
@@ -1452,6 +1588,7 @@ class ClaudeCodeSession:
             and not self._pending
             and not self._inputs
             and not self._open_tasks
+            and not self._stray
         )
         yield final
 
@@ -1598,8 +1735,8 @@ class ClaudeCodeSession:
         """Take a kept CLI for this turn and give it the turn's MCP server; a failure stops it.
 
         The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. Any
-        line before the answer other than a ``control_response`` or a ``prompt_suggestion``
-        (a ``system`` line included) can start a turn that the CLI began by itself after the
+        line before the answer that :func:`_is_idle_output` does not accept (a ``system``
+        line other than the idle state change included) can start a turn that the CLI began by itself after the
         last one ended. Its output would end this turn early, so the CLI is stopped.
 
         Args:
@@ -1686,6 +1823,73 @@ class ClaudeCodeSession:
                 break
             early.append(line)
         return False
+
+    async def _ask_context_usage(self) -> None:
+        """Ask the CLI for its context report once the turn ends; :meth:`_read_after_result` reads the answer.
+
+        The question goes out after the result, not during the stream, so it
+        never delays a reply. The answer comes with the title and suggestion
+        lines, so no line of a later turn is read here. A CLI binary that let
+        two waits in a row run out is not asked again, until it answers late
+        or :data:`_CONTEXT_SILENCE_SECONDS` pass.
+        """
+        proc = self._proc
+        if _context_silenced(self._binary) or proc is None or proc.stdin is None or proc.stdin.is_closing():
+            return
+        request_id = self._new_request_id()
+        try:
+            await self._send(
+                {"type": "control_request", "request_id": request_id, "request": {"subtype": "get_context_usage"}}
+            )
+        except (OSError, RuntimeError):
+            return
+        self._context_request = request_id
+        self._context_deadline = time.monotonic() + _CONTEXT_USAGE_WAIT_SECONDS
+
+    def _context_response(self, record: dict[str, Any]) -> list[ProviderEvent]:
+        """Read the CLI's answer to ``get_context_usage`` and merge it into the last usage.
+
+        Args:
+            record: A ``control_response`` message; only the context answer is read.
+
+        Returns:
+            The last usage with the report's total, window, threshold, buffer
+            and rows, or nothing when the answer has no total.
+        """
+        body = record.get("response")
+        if isinstance(body, dict) and body.get("request_id") in _late_context_requests:
+            _note_context_answer(self._binary, body.get("request_id"))
+            return []
+        if (
+            self._context_request is None
+            or not isinstance(body, dict)
+            or body.get("request_id") != self._context_request
+        ):
+            return []
+        self._context_request = None
+        _note_context_answer(self._binary, None)
+        answer = body.get("response")
+        if body.get("subtype") != "success" or not isinstance(answer, dict):
+            return []
+        total = _optional_int(answer.get("totalTokens"))
+        if total is None:
+            return []
+        rows, buffer_tokens = _context_rows(answer.get("categories"))
+        window = _optional_int(answer.get("maxTokens")) or _optional_int(answer.get("rawMaxTokens"))
+        last = self._usage
+        self._usage = UsageUpdated(
+            used_tokens=total,
+            context_window=window or self._context_window,
+            input_tokens=last.input_tokens if last else None,
+            cached_input_tokens=last.cached_input_tokens if last else None,
+            output_tokens=last.output_tokens if last else None,
+            reasoning_tokens=last.reasoning_tokens if last else None,
+            cost_usd=last.cost_usd if last else None,
+            auto_compact_threshold=_optional_int(answer.get("autoCompactThreshold")),
+            buffer_tokens=buffer_tokens,
+            rows=rows,
+        )
+        return [self._usage]
 
     async def _stop_process(self) -> None:
         """Stop the CLI's process group, and remove its folder, so a cold start can follow."""
@@ -1796,18 +2000,20 @@ class ClaudeCodeSession:
         )
 
     async def _read_after_result(self, prompt: str, attachments: bool) -> list[ProviderEvent]:
-        """Read the session title and the ``prompt_suggestion`` the CLI sends after its result.
+        """Read the session title, the context report and the ``prompt_suggestion`` after the result.
 
-        The CLI can exit at stdin close before it answers ``generate_session_title``, so stdin
-        stays open until the title comes or its wait ends. A CLI that stays up for the next turn
-        keeps stdin open and never reaches EOF, so the turn waits only briefly for its suggestion.
+        The CLI can exit at stdin close before it answers ``generate_session_title`` or
+        ``get_context_usage``, so stdin stays open until both answers come or their waits end.
+        A CLI that stays up for the next turn keeps stdin open and never reaches EOF, so the
+        turn waits only briefly for its suggestion.
 
         Args:
             prompt: The turn's prompt.
             attachments: Whether the turn had attachments.
 
         Returns:
-            The session title, if one came, then the suggestions worth offering.
+            The session title and the context report, if they came, then the
+            suggestions worth offering.
         """
         proc = self._proc
         if proc is None or proc.stdin is None:
@@ -1815,12 +2021,13 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         suggestions: list[str] = []
         keep = self._keep_key is not None
+        self._stray = False
         started = time.monotonic()
         # Zero while the title wait runs; then the end of the suggestion wait.
         deadline = 0.0
         suggested = False
         while True:
-            if not deadline and self._title_request is None:
+            if not deadline and self._title_request is None and self._context_request is None:
                 if keep:
                     deadline = started + _LIVE_SUGGESTION_SECONDS
                 else:
@@ -1829,16 +2036,33 @@ class ClaudeCodeSession:
                     deadline = time.monotonic() + _SUGGESTION_WAIT_SECONDS
             if deadline and keep and suggested:
                 break
-            remaining = (deadline or self._title_deadline) - time.monotonic()
+            waits = [
+                end
+                for request, end in (
+                    (self._title_request, self._title_deadline),
+                    (self._context_request, self._context_deadline),
+                )
+                if request is not None
+            ]
+            remaining = (deadline or min(waits)) - time.monotonic()
             if remaining <= 0:
                 if deadline:
                     break
-                self._title_request = None
+                now = time.monotonic()
+                if self._title_request is not None and self._title_deadline <= now:
+                    self._title_request = None
+                if self._context_request is not None and self._context_deadline <= now:
+                    _note_context_timeout(self._binary, self._context_request)
+                    self._context_request = None
                 continue
             line = await self._read_line(remaining)
             if line is None:
                 continue
             if not line:
+                break
+            if keep and not _is_idle_output(line):
+                # A turn the CLI started by itself; reading on would hide it from the next turn's check.
+                self._stray = True
                 break
             with contextlib.suppress(ValueError):
                 record = json.loads(line)
@@ -1848,7 +2072,7 @@ class ClaudeCodeSession:
                     if text is not None and text not in suggestions:
                         suggestions.append(text)
                 elif isinstance(record, dict) and record.get("type") == "control_response":
-                    events += self._title_response(record)
+                    events += self._title_response(record) + self._context_response(record)
         if suggestions:
             events.append(PromptSuggestions(suggestions=tuple(suggestions)))
         return events
@@ -2021,6 +2245,10 @@ class ClaudeCodeSession:
             return await self._control_request(record)
         if kind == "control_response":
             self._usage_response(record)
+            body = record.get("response")
+            if isinstance(body, dict):
+                # A late context answer can come in the next turn's stream.
+                _note_context_answer(None, body.get("request_id"))
             return self._title_response(record)
         if kind == "control_cancel_request":
             self._pending.pop(str(record.get("request_id")), None)
