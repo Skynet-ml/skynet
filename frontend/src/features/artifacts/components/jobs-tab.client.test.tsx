@@ -198,7 +198,7 @@ const tabButton = (host: HTMLElement) =>
 const onScreen = (host: ParentNode, selector: string) =>
   [...host.querySelectorAll<HTMLElement>(selector)].find((el) => !el.closest("[style*=\"display: none\"]")) ?? null;
 
-const openKind = async (kind: "tasks" | "library") => {
+const openKind = async (kind: "tasks" | "optimizations" | "library") => {
   await act(async () => openPaneTab({ kind, ref: null, preview: false }));
   await flush();
 };
@@ -264,7 +264,7 @@ void it("opens the Tasks tab on request; with no chat it lists nothing", async (
   await noChat.unmount();
 });
 
-void it("lists the chat's jobs and runs in one list, each with a kind chip, and the running count", async () => {
+void it("lists the chat's jobs in Tasks and its runs in Optimizations, each with a kind chip and running count", async () => {
   jobs = [job("j1", { created_at: "2026-11-01T09:00:00Z" }), job("j2", { status: "completed" })];
   runs = [run("r1", { status: "success", created_at: "2026-11-01T11:00:00Z" })];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
@@ -274,47 +274,51 @@ void it("lists the chat's jobs and runs in one list, each with a kind chip, and 
   assert.equal(tab?.textContent, formatMsg("artifacts.jobs_tab.label_running", { count: 1 }));
   await act(async () => tab!.click());
   assert.equal(tab!.getAttribute("aria-current"), "true");
-  // Active first: the running job, then the ended items newest first.
-  assert.deepEqual(rowIds(view.host), ["job:j1", "run:r1", "job:j2"]);
-  const chip = (sel: string) => view.host.querySelector(`${sel} [data-kind-chip]`)?.textContent;
+  // Tasks lists jobs only, active first; the tab has no kind filter.
+  assert.deepEqual(rowIds(view.host), ["job:j1", "job:j2"]);
+  assert.equal(view.host.querySelector("[data-filter]"), null);
+  const chip = (sel: string) => onScreen(view.host, `${sel} [data-kind-chip]`)?.textContent;
   assert.equal(chip('[data-job="j1"]'), msg("artifacts.jobs_tab.chip.job"));
-  assert.equal(chip('[data-run="r1"]'), msg("artifacts.jobs_tab.chip.optimization"));
   // Only an agent job takes a message, so each job row also says Agent or Script.
   assert.equal(view.host.querySelector('[data-job="j1"] [data-job-kind]')?.textContent, msg("artifacts.jobs_tab.chip.script"));
-  assert.equal(view.host.querySelector("[data-run=\"r1\"] [data-job-kind]"), null);
-  // A run's title opens its detail; a job's title opens the job's details.
-  assert.equal(view.host.querySelector('[data-run="r1"] a')?.getAttribute("href"), "/optimizations/r1");
+  // A job's title opens the job's details.
   await act(async () => view.host.querySelector<HTMLButtonElement>('[data-job="j1"] button')!.click());
   await flush();
   assert.equal(view.host.querySelector("h3")?.textContent, "job j1");
+
+  // The Optimizations tab lists the runs; a run's title opens its detail.
+  await openKind("optimizations");
+  const runRows = [...view.host.querySelectorAll<HTMLElement>("[data-run]")].filter(
+    (e) => !e.closest('[style*="display: none"]'),
+  );
+  assert.deepEqual(
+    runRows.map((e) => e.dataset.run),
+    ["r1"],
+  );
+  assert.equal(onScreen(view.host, "[data-job]"), null);
+  assert.equal(chip('[data-run="r1"]'), msg("artifacts.jobs_tab.chip.optimization"));
+  assert.equal(view.host.querySelector('[data-run="r1"] [data-job-kind]'), null);
+  assert.equal(view.host.querySelector('[data-run="r1"] a')?.getAttribute("href"), "/optimizations/r1");
   await view.unmount();
 });
 
-void it("filters by kind, and a filter with no rows offers to clear it", async () => {
+void it("counts only running runs on the Optimizations tab, and says so when it has none", async () => {
   jobs = [job("j1")];
-  runs = [run("r1"), run("r2")];
+  runs = [run("r1"), run("r2", { status: "success" })];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
-  await openKind("tasks");
-  const pick = async (value: string) => {
-    await act(async () => view.host.querySelector<HTMLButtonElement>(`[data-filter="${value}"]`)!.click());
-  };
-  await pick("optimizations");
-  assert.deepEqual(rowIds(view.host), ["run:r1", "run:r2"]);
-  assert.equal(view.host.querySelector('[data-filter="optimizations"]')?.getAttribute("aria-pressed"), "true");
-  await pick("jobs");
-  assert.deepEqual(rowIds(view.host), ["job:j1"]);
-  await pick("all");
-  assert.equal(rowIds(view.host).length, 3);
+  await openKind("optimizations");
+  const label = [...view.host.querySelectorAll<HTMLButtonElement>('[role="group"] button')].find((b) =>
+    b.textContent?.startsWith(msg("artifacts.optimizations_tab.label")),
+  );
+  assert.equal(label?.textContent, formatMsg("artifacts.optimizations_tab.label_running", { count: 1 }));
 
   runs = [];
   await act(async () => window.dispatchEvent(new Event(ARTIFACT_JOBS_CHANGED_EVENT)));
   await flush();
-  await pick("optimizations");
-  const empty = view.host.querySelector("[data-empty]");
-  assert.equal(empty?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.empty.filtered"));
-  await act(async () => empty!.querySelector("button")!.click());
-  assert.deepEqual(rowIds(view.host), ["job:j1"]);
-  assert.equal(view.host.querySelector('[data-filter="all"]')?.getAttribute("aria-pressed"), "true");
+  assert.equal(
+    onScreen(view.host, "[data-empty] p")?.textContent,
+    formatMsg("artifacts.tab_empty", { tab: msg("artifacts.optimizations_tab.label") }),
+  );
   await view.unmount();
 });
 
@@ -344,10 +348,9 @@ void it("sorts from the header menu and saves the sort for this browser", async 
     job("j-old", { status: "completed", created_at: "2026-11-01T08:00:00Z" }),
     job("j-new", { status: "completed", created_at: "2026-11-01T12:00:00Z" }),
   ];
-  runs = [run("r1", { created_at: "2026-11-01T10:00:00Z" })];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await openKind("tasks");
-  assert.deepEqual(rowIds(view.host), ["run:r1", "job:j-new", "job:j-old"]);
+  assert.deepEqual(rowIds(view.host), ["job:j-new", "job:j-old"]);
   const labels = await openMenu(view.host.querySelector<HTMLElement>("[data-sort-menu]")!);
   assert.deepEqual(labels, [
     msg("artifacts.jobs_tab.sort.active"),
@@ -366,14 +369,14 @@ void it("sorts from the header menu and saves the sort for this browser", async 
     ["menuitemradio", "false"],
   ]);
   await chooseItem(msg("artifacts.jobs_tab.sort.oldest"));
-  assert.deepEqual(rowIds(view.host), ["job:j-old", "run:r1", "job:j-new"]);
+  assert.deepEqual(rowIds(view.host), ["job:j-old", "job:j-new"]);
   assert.equal(window.localStorage.getItem(TASK_SORT_KEY), "oldest");
   await view.unmount();
 
   // A new pane in the same browser starts with the saved sort.
   const again = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await openKind("tasks");
-  assert.deepEqual(rowIds(again.host), ["job:j-old", "run:r1", "job:j-new"]);
+  assert.deepEqual(rowIds(again.host), ["job:j-old", "job:j-new"]);
   assert.equal(again.host.querySelector("[data-sort-menu]")?.textContent, msg("artifacts.jobs_tab.sort.oldest"));
   await again.unmount();
 });
@@ -401,41 +404,6 @@ void it("shows only one line for a chat with no tasks and for an empty library",
   await view.unmount();
 });
 
-void it("resets the filter to All for a new chat", async () => {
-  libraryReads = "ok";
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  const show = async (chat: string) => {
-    await act(async () =>
-      root.render(
-        <PaneHost
-          changes={<p>{CHANGES}</p>}
-          chatKey={`local:${chat}`}
-          conversationId={chat}
-        />,
-      ),
-    );
-    await flush();
-    await flush();
-  };
-  jobs = [job("j1")];
-  runs = [run("r1")];
-  await show("c4");
-  await openKind("tasks");
-  await flush();
-  await act(async () => host.querySelector<HTMLButtonElement>('[data-filter="jobs"]')!.click());
-  assert.deepEqual(rowIds(host), ["job:j1"]);
-  await show("c5");
-  // A chat change resets the pane's tabs (SKY-1150), so the Tasks tab opens again.
-  await openKind("tasks");
-  await flush();
-  assert.equal(host.querySelector('[data-filter="all"]')?.getAttribute("aria-pressed"), "true");
-  assert.deepEqual(rowIds(host).sort(), ["job:j1", "run:r1"]);
-  await act(async () => root.unmount());
-  host.remove();
-});
-
 void it("shows a loading line until the lists load, and a Retry when a read fails", async () => {
   listsFail = true;
   const prompts: string[] = [];
@@ -448,6 +416,12 @@ void it("shows a loading line until the lists load, and a Retry when a read fail
   const failed = view.host.querySelector("[data-load-error]");
   assert.equal(failed?.querySelector("p")?.textContent, msg("artifacts.jobs_tab.load_failed"));
   assert.deepEqual(buttons(failed), [msg("artifacts.retry")]);
+  await openKind("optimizations");
+  assert.equal(
+    onScreen(view.host, "[data-load-error] p")?.textContent,
+    msg("artifacts.optimizations_tab.load_failed"),
+  );
+  await openKind("tasks");
   listsFail = false;
   await act(async () => failed!.querySelector("button")!.click());
   await flush();
@@ -483,8 +457,20 @@ void it("shows a plain line for a hosted chat", async () => {
   // The pane cannot read a hosted chat's tasks, so the tab must not say the chat has none.
   assert.equal(view.host.querySelector("[data-hosted]")?.textContent, msg("artifacts.jobs_tab.hosted"));
   assert.equal(view.host.querySelector("[data-empty]"), null);
+  await openKind("optimizations");
+  assert.equal(onScreen(view.host, "[data-hosted]")?.textContent, msg("artifacts.optimizations_tab.hosted"));
   assert.deepEqual(prompts, []);
   await view.unmount();
+});
+
+void it("names each tab's list for its kind", async () => {
+  const props = { detailId: null, onDetail: () => {}, onChanged: () => {}, loaded: true, error: false };
+  const jobsView = await mount(<JobsTab only="jobs" jobs={[job("j1")] as never} runs={[]} {...props} />);
+  assert.equal(jobsView.host.querySelector("ul")?.getAttribute("aria-label"), msg("artifacts.jobs_tab.list"));
+  await jobsView.unmount();
+  const runsView = await mount(<JobsTab only="optimizations" jobs={[]} runs={[run("r1")] as never} {...props} />);
+  assert.equal(runsView.host.querySelector("ul")?.getAttribute("aria-label"), msg("artifacts.optimizations_tab.list"));
+  await runsView.unmount();
 });
 
 void it("clears a library list's error when a later read of that list succeeds", async () => {
@@ -508,7 +494,7 @@ void it("clears a library list's error when a later read of that list succeeds",
 
 void it("shows a loading line, not the empty line, while the first read of a chat is pending", async () => {
   const view = await mount(
-    <JobsTab jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded={false} error={false} />,
+    <JobsTab only="jobs" jobs={[]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded={false} error={false} />,
   );
   assert.equal(view.host.querySelector("[data-empty]"), null);
   assert.equal(view.host.querySelector("[data-loading]")?.textContent, msg("artifacts.loading"));
@@ -521,8 +507,7 @@ void it("keeps job actions and run actions in separate menus", async () => {
   runs = [run("r1")];
   const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
   await openKind("tasks");
-  const trigger = (sel: string) =>
-    view.host.querySelector<HTMLElement>(`${sel} [aria-haspopup="menu"]`) ?? assert.fail(`menu of ${sel}`);
+  const trigger = (sel: string) => onScreen(view.host, `${sel} [aria-haspopup="menu"]`) ?? assert.fail(`menu of ${sel}`);
 
   const agentItems = await openMenu(trigger('[data-job="j1"]'));
   assert.deepEqual(agentItems, [msg("artifacts.jobs_tab.details"), msg("artifacts.job.stop"), msg("artifacts.jobs_tab.message")]);
@@ -531,6 +516,8 @@ void it("keeps job actions and run actions in separate menus", async () => {
   const scriptItems = await openMenu(trigger('[data-job="j2"]'));
   assert.deepEqual(scriptItems, [msg("artifacts.jobs_tab.details"), msg("artifacts.job.stop")]);
   await closeMenu();
+  // Runs live in the Optimizations tab.
+  await openKind("optimizations");
   const runItems = await openMenu(trigger('[data-run="r1"]'));
   assert.deepEqual(runItems, [msg("artifacts.jobs_tab.open_run"), msg("artifacts.jobs_tab.stop_run")]);
   const open = document.querySelector<HTMLAnchorElement>('[role="menuitem"][href]');
@@ -556,7 +543,7 @@ void it("stops a job from its menu and reads the lists again", async () => {
 
 void it("sends a message to a running agent job and shows the 409 refusal", async () => {
   const agent = job("j1", { kind: "agent" }) as never;
-  const view = await mount(<JobsTab jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded error={false} />);
+  const view = await mount(<JobsTab only="jobs" jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded error={false} />);
   await openMenu(view.host.querySelector<HTMLElement>('[data-job] [aria-haspopup="menu"]')!);
   await chooseItem(msg("artifacts.jobs_tab.message"));
   const input = view.host.querySelector<HTMLInputElement>("form input")!;
@@ -614,6 +601,43 @@ void it("polls fast only while an item is active, and not in a hidden browser ta
   // Selecting the tab clears the dot.
   await openKind("tasks");
   assert.equal(view.host.querySelector("[data-ended-dot]"), null);
+  await view.unmount();
+});
+
+void it("puts the end dot on the tab that lists the item, and that tab clears it", async () => {
+  mock.timers.enable({ apis: ["setInterval"] });
+  jobs = [job("j1")];
+  runs = [run("r1")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await openKind("optimizations");
+  await openKind("tasks");
+  const dot = (id: string) => view.host.querySelector(`[data-chip="${id}"] [data-ended-dot]`);
+
+  // A run ends while the Tasks tab shows: the Optimizations tab gets the dot.
+  runs = [run("r1", { status: "success" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.equal(dot("tasks"), null);
+  assert.ok(dot("optimizations"));
+  // The end dot uses the shared running color, as the Overview marks do.
+  assert.match(dot("optimizations")?.className ?? "", /status-running/);
+  await act(async () =>
+    view.host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click(),
+  );
+  await flush();
+  assert.equal(
+    view.host.querySelector('[data-status="optimizations"]')?.textContent,
+    msg("artifacts.optimizations_tab.ended"),
+  );
+
+  // Selecting the Optimizations tab clears its dot; a job that ends then marks the Tasks tab.
+  await openKind("optimizations");
+  assert.equal(dot("optimizations"), null);
+  jobs = [job("j1", { status: "completed" })];
+  await act(async () => mock.timers.tick(JOBS_POLL_MS));
+  await flush();
+  assert.ok(dot("tasks"));
+  assert.equal(dot("optimizations"), null);
   await view.unmount();
 });
 
@@ -741,6 +765,7 @@ void it("reads the output once more when the job ends, so the last lines and the
     act(async () =>
       root.render(
         <JobsTab
+          only="jobs"
           jobs={[job("j1", { status }) as never]}
           runs={[]}
           detailId="j1"

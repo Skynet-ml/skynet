@@ -189,10 +189,12 @@ void test("passes the Settings code font and size to code", async () => {
 
 void test("shows an svg fence's source when its image fails to load", async () => {
   const { container, unmount } = await mount("```svg\n<svg><bad\n```");
-  const img = container.querySelector("img");
+  // The header's file icon is a hidden image; the drawn svg is the visible one.
+  const drawn = () => container.querySelector("img:not([aria-hidden])");
+  const img = drawn();
   assert.ok(img, container.innerHTML);
   await React.act(async () => img.dispatchEvent(new Event("error")));
-  assert.ok(container.querySelector("img") === null, container.innerHTML);
+  assert.ok(drawn() === null, container.innerHTML);
   assert.ok(
     container.querySelector("pre")?.textContent?.includes("<svg><bad"),
     container.innerHTML,

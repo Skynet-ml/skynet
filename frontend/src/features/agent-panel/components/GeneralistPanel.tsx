@@ -50,6 +50,7 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
+import { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } from "@/shared/ui/agent/subagent-model";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
@@ -100,7 +101,6 @@ import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artif
 import {
   openSubagents,
   publishSubagents,
-  SubagentsStrip,
   unpublishSubagents,
   type SubagentsSource,
 } from "@/features/artifacts/tabs/subagents-tab";
@@ -1594,9 +1594,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
     [],
   );
-  // The Subagents tab and the strip above the composer read the chat's subagents (SKY-1341).
+  // The Subagents tab reads the chat's subagents (SKY-1341).
   // Each streamed token gives new messages; the lister keeps its last list while the calls stay the
-  // same, so the tab and the strip do not publish and render again on every token.
+  // same, so the tab does not publish and render again on every token.
   const [subagentLister] = React.useState(stableSubagentLister);
   const subagentItems = React.useMemo(
     () => subagentLister(agent.messages),
@@ -1618,30 +1618,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         .join(" "),
     [subagentItems, subagentStoppable],
   );
-  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
-  React.useEffect(() => {
-    const source: SubagentsSource = {
-      items: subagentItems,
-      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
-      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
-      stepKind,
-      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
-      formatElapsed,
-      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
-      stop: (id) => void agentStopSubagent(id),
-      stopAll: () => void agentStopAllSubagents(),
-    };
-    publishSubagents(source);
-    return () => unpublishSubagents(source);
-  }, [
-    subagentItems,
-    stoppableSubagents,
-    pendingApprovalKey,
-    stepKind,
-    agentStopSubagent,
-    agentStopAllSubagents,
-  ]);
-
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
   // (SKY-604). /model and /thinking list what the model menu lists.
@@ -1687,6 +1663,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
+  // Named from the list the composer's model chip names it from.
+  const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);
+  const subagentDefaults = React.useMemo(
+    () => subagentFallbacks(turnModels, (id) => modelDisplayName(id, pickSource)),
+    [turnModels, pickSource],
+  );
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
@@ -1799,6 +1781,32 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     slashMenuModels,
     setupChat,
     locale,
+  ]);
+
+  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
+  React.useEffect(() => {
+    const source: SubagentsSource = {
+      items: subagentItems,
+      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
+      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
+      stepKind,
+      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
+      formatElapsed,
+      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      stop: (id) => void agentStopSubagent(id),
+      stopAll: () => void agentStopAllSubagents(),
+      defaults: subagentDefaults,
+    };
+    publishSubagents(source);
+    return () => unpublishSubagents(source);
+  }, [
+    subagentItems,
+    stoppableSubagents,
+    pendingApprovalKey,
+    stepKind,
+    agentStopSubagent,
+    agentStopAllSubagents,
+    subagentDefaults,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -2176,7 +2184,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       </div>
 
       <Composer
-        strip={<SubagentsStrip />}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}
@@ -2263,7 +2270,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   return (
     <>
-      {panelDock && createPortal(chatBody, panelDock)}
+      {panelDock &&
+        createPortal(
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          panelDock,
+        )}
 
       <SubmitSplashOverlay show={submitSplash} />
     </>

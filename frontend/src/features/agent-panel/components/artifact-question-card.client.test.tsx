@@ -37,6 +37,8 @@ const matchMedia = () => ({
 });
 Object.assign(dom.window, { matchMedia });
 Object.assign(globalThis, {
+  // The subagent model chip loads provider logos, which read these at import.
+  customElements: dom.window.customElements,
   React,
   window: dom.window,
   document: dom.window.document,

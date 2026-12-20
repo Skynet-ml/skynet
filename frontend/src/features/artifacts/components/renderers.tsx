@@ -127,8 +127,12 @@ export function ArtifactPreview({
   switch (kind) {
     case "markdown":
       return (
-        <div className="h-full min-h-0 overflow-auto p-4">
-          <MessageMarkdown content={content} />
+        // The padding sits on an inner box: on the scroll box itself, a code block's
+        // sticky header stops below the top padding and code scrolls above it.
+        <div className="h-full min-h-0 overflow-auto">
+          <div className="p-4">
+            <MessageMarkdown content={content} />
+          </div>
         </div>
       );
     case "code":

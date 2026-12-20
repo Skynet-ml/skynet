@@ -11,7 +11,6 @@ import {
   turnState,
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
-  workspaceShortName,
   type DraftFiles,
 } from "@/features/agent-panel";
 import {
@@ -212,15 +211,6 @@ export function AgenticIde({
   const agent = useWizardStateOptional();
   const panelState = useGeneralistPanelStateOptional();
   const chatKey = panelState?.activeChatId ?? null;
-  // Overview always shows the environment row; a chat with no workspace reads "No environment".
-  const chatWorkspace = panelState?.chatWorkspace ?? null;
-  const paneWorkspace = React.useMemo(
-    () =>
-      chatWorkspace
-        ? { name: workspaceShortName(chatWorkspace), branch: chatWorkspace.branch ?? null }
-        : null,
-    [chatWorkspace],
-  );
   // The Background tab reads the local backend, so a hosted chat has no jobs there.
   const chatSource = chatKey ? parseSourceKey(chatKey) : null;
   const conversationId = chatSource?.source === "local" ? chatSource.id : null;
@@ -255,6 +245,8 @@ export function AgenticIde({
       ? newChatPane
       : null,
   );
+  // Each user open of the pane shows its Overview page.
+  const [overviewAsk, setOverviewAsk] = React.useState(0);
   const [paneOpen, setPaneOpen] = React.useState(() =>
     chatKey ? (paneOpenByChat.get(chatKey) ?? false) : (kept?.open ?? false),
   );
@@ -435,7 +427,17 @@ export function AgenticIde({
   // The chat header holds the pane's button beside the pane; narrow screens use the tabs.
   React.useEffect(() => {
     if (!setChangesToggle) return;
-    setChangesToggle(tabs ? null : { open: paneOpen, toggle: () => setPaneOpen((open) => !open) });
+    setChangesToggle(
+      tabs
+        ? null
+        : {
+            open: paneOpen,
+            toggle: () => {
+              if (!paneOpen) setOverviewAsk((n) => n + 1);
+              setPaneOpen(!paneOpen);
+            },
+          },
+    );
   }, [setChangesToggle, tabs, paneOpen]);
   React.useEffect(() => () => setChangesToggle?.(null), [setChangesToggle]);
 
@@ -588,12 +590,6 @@ export function AgenticIde({
     else setPaneOpen(true);
   }, [tabs, setTab]);
 
-  // The pane's last tab closed: the panel closes, or a narrow window shows the chat.
-  const hidePane = React.useCallback(() => {
-    if (tabs) setTab("chat");
-    else setPaneOpen(false);
-  }, [tabs, setTab]);
-
   // Each chat keeps its pane tabs (SKY-1150). The panel's conversation load notes
   // them. A chat whose load failed saves none, so a server error does not wipe them.
   const paneStore = React.useSyncExternalStore(subscribePaneTabs, readPaneTabs, readPaneTabs);
@@ -675,13 +671,12 @@ export function AgenticIde({
     <PaneHost
       renderPicker={renderPicker}
       hasFiles={repo !== null}
-      workspace={paneWorkspace}
       changes={review}
       openChanges={changesAsk}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
-      onEmpty={hidePane}
+      overviewAsk={overviewAsk}
       conversationId={conversationId}
       chatKey={chatKey}
       adoptedChatKey={paneStore.adopted}

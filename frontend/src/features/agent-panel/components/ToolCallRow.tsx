@@ -9,6 +9,12 @@ import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
+import {
+  hasSubagentModel,
+  SubagentDefaultsContext,
+  SubagentModelChip,
+  subagentModel,
+} from "@/shared/ui/agent/subagent-model";
 
 import { isPlainObject } from "../lib/entry-format";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
@@ -158,6 +164,7 @@ export function ToolCallRow({
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
         <>
+          {isSubagent && <SubagentModelMark callId={call.id} args={args} />}
           {stat && <DiffStat {...stat} />}
           {progress && (
             <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
@@ -256,6 +263,18 @@ export function ToolCallRow({
         )}
       </div>
     </>
+  );
+}
+
+/** A subagent row's model chip: the call's own model, or else its turn's. */
+function SubagentModelMark({ callId, args }: { callId: string; args: Record<string, unknown> }) {
+  const fallback = React.useContext(SubagentDefaultsContext)?.(callId);
+  const model = subagentModel(args);
+  if (!hasSubagentModel(model, fallback)) return null;
+  return (
+    <span className="shrink-0 text-[0.6875rem]">
+      <SubagentModelChip model={model} fallback={fallback} />
+    </span>
   );
 }
 

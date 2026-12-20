@@ -101,10 +101,14 @@ export function AgentThread({
       <div
         ref={setScrollRef}
         onScroll={handleScroll}
-        className={cn("flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-5", className)}
+        className={cn("flex-1 min-h-0 overflow-y-auto px-4", className)}
       >
-        {isEmpty && emptyState}
-        {children}
+        {/* The vertical padding sits on an inner box: on the scroll box itself, a code
+            block's sticky header stops below the top padding and code scrolls above it. */}
+        <div className={cn("space-y-5 py-4", isEmpty && "h-full")}>
+          {isEmpty && emptyState}
+          {children}
+        </div>
       </div>
       {overlay?.(scrollBox)}
       {!atBottom && (

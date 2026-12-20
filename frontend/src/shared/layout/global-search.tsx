@@ -8,7 +8,7 @@ import { toast } from "react-toastify";
 import {
   ChatsCircle,
   MagnifyingGlass,
-  Robot,
+  AgentRobot,
   SignOut,
   Sparkle,
 } from "@/shared/ui/icons";
@@ -122,7 +122,7 @@ export function GlobalSearch() {
               group: "actions" as const,
               label: msg("auto.features.agent.panel.components.minimizedpill.literal.1"),
               keywords: splitKeywords(msg("app.shell.search.kw.open_agent")),
-              icon: Robot,
+              icon: AgentRobot,
               run: () => router.push("/chat"),
             },
           ]
@@ -357,7 +357,7 @@ export function GlobalSearch() {
         type="button"
         onClick={() => setOpen(true)}
         dir={dir}
-        className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between"
+        className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-96 lg:justify-between"
         aria-label={msg("app.shell.search.button_aria")}
         aria-keyshortcuts="Control+K Meta+K"
         aria-haspopup="dialog"

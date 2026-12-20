@@ -54,7 +54,7 @@ test("the screen moves' rows keep their receipt titles", () => {
 });
 
 test("the chat's launch asks with its own card, and open_tab and start have titles (SKY-1149, SKY-1164)", () => {
-  const cases = [["launch_optimization", "warning", "RocketLaunch"]] as const;
+  const cases = [["launch_optimization", "warning", "ChartLineUp"]] as const;
   for (const [tool, severity, icon] of cases) {
     const meta = getToolMeta(tool);
     const prefix = `agent.tool.${tool}`;
@@ -102,7 +102,7 @@ test("the local CLIs' own tools get their verb and icon, in any case (SKY-1293)"
   // A step with no verb keeps its own name and gets an icon.
   assert.equal(getToolLabel("TodoWrite", "running"), "TodoWrite");
   assert.equal(getToolMeta("TodoWrite").icon, "ListChecks");
-  assert.equal(getToolMeta("Task").icon, "Robot");
+  assert.equal(getToolMeta("Task").icon, "AgentRobot");
 });
 
 test("an MCP tool keeps its own name without the server prefix, and an unknown one falls back", () => {
@@ -113,7 +113,7 @@ test("an MCP tool keeps its own name without the server prefix, and an unknown o
   assert.equal(getToolMeta("some_new_tool").icon, "Check");
   assert.equal(getToolLabel("some_new_tool", "done"), "some new tool");
   // A Skynet tool of a CLI tool's name keeps its own entry.
-  assert.equal(getToolMeta("launch_optimization").icon, "RocketLaunch");
+  assert.equal(getToolMeta("launch_optimization").icon, "ChartLineUp");
 });
 
 test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's icon", () => {
@@ -121,14 +121,14 @@ test("Codex's item names get a verb and icon, and a call's kind picks T3 Code's 
   assert.equal(getToolMeta("commandExecution").icon, "TerminalWindow");
   assert.equal(getToolLabel("fileChange", "running"), "agent_run.transcript.verb.editing");
   assert.equal(getToolMeta("fileChange").icon, "PencilSimple");
-  assert.equal(getToolMeta("subagent").icon, "Robot");
+  assert.equal(getToolMeta("subagent").icon, "AgentRobot");
   const kinds = [
     ["command", "TerminalWindow"],
     ["file_change", "PencilSimple"],
     ["file_read", "Eye"],
     ["web_search", "Globe"],
     ["mcp_tool", "Plug"],
-    ["subagent", "Robot"],
+    ["subagent", "AgentRobot"],
   ] as const;
   for (const [kind, icon] of kinds) assert.equal(kindIcon(kind), icon, kind);
   // An "other" call keeps its own tool's icon, else gets the wrench.
