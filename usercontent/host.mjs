@@ -48,17 +48,34 @@ export const WEBRTC_NAMES = [
  * A `<link>` with preconnect, dns-prefetch or a similar rel makes Chromium
  * resolve and connect to its host when the element goes into the page, and no
  * CSP directive checks it. A host name can carry chat data. A mutation
- * observer runs too late for this, so this function closes the ways to give
- * an element such a rel, before the chart code runs: the rel and relList
- * properties, every attribute setter, and the HTML parser entry points
- * (`<link` in markup throws). Documents that a parser builds away from the
- * page (DOMParser, XSLT) lose such rels before the code gets them. A mutation
- * observer then removes any rel that still gets through.
+ * observer runs too late for this, so this function wraps these APIs before
+ * the chart code runs:
+ *
+ * - The rel and relList properties of a link, and the attribute setters
+ *   (setAttribute, setAttributeNS, Attr values, setAttributeNode,
+ *   setNamedItem) drop a hint value from a rel.
+ * - The HTML parser entry points of the page (innerHTML, outerHTML,
+ *   insertAdjacentHTML, setHTML, setHTMLUnsafe, createContextualFragment,
+ *   parseHTMLUnsafe, execCommand insertHTML) throw on markup with `<link`.
+ *   document.write throws.
+ * - An iframe's srcdoc, by property or attribute, throws on `<link` or a
+ *   nested srcdoc, because the browser parses it with none of these wraps.
+ * - The insertion methods (appendChild, insertBefore, replaceChild, append,
+ *   prepend, replaceChildren, before, after, replaceWith, moveBefore,
+ *   insertAdjacentElement, Range insertNode and surroundContents, and the
+ *   document.body, table caption, tHead and tFoot setters) clean the
+ *   incoming nodes first. DOMParser and XSLT results are cleaned the same
+ *   way. Cleaning removes a hint rel and an unsafe srcdoc from the node and
+ *   every node under it, also inside template contents at any depth.
+ * - A mutation observer cleans the page after each change.
  *
  * It keeps its own copies of the built-ins it uses, so code that changes a
- * prototype later cannot turn the checks off. It is best effort: an API that
- * it does not wrap (a new browser API, for example) can still add a hint,
- * and the observer only stops later effects of that hint.
+ * prototype later cannot turn the checks off. It is best effort. A way to
+ * make a hint that it does not wrap (a browser API that comes later, for
+ * example) would get past it. One insertion point has no wrap: the indexed
+ * setter of a select's options (`select[0] = option`), which no script can
+ * wrap. It lets in only a node that such an unwrapped way made. The observer
+ * then removes that rel, but only after the browser has acted on it once.
  *
  * The bootstrap embeds this function as text, so it must use only its
  * argument and the globals of the frame.
@@ -77,14 +94,19 @@ function blockHints(W) {
     lower = String.prototype.toLowerCase,
     lists = new WeakSet(),
     listAdd = WeakSet.prototype.add,
-    listHas = WeakSet.prototype.has;
+    listHas = WeakSet.prototype.has,
+    depth = 0;
   var HINT =
     /(^|[\t\n\f\r ])(dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)([\t\n\f\r ]|$)/i;
   var TAG = /<([^\t\n\f\r \/>:]+:)?link[\t\n\f\r \/>]/i;
+  // A srcdoc inside a srcdoc holds its markup as entities, which no text
+  // check of the outer value sees.
+  var NESTED = /srcdoc/i;
   // RegExp.prototype.test looks up `exec` on the pattern, so an own copy
   // keeps a replaced RegExp.prototype.exec out of the check.
   P(HINT, "exec", { value: exec });
   P(TAG, "exec", { value: exec });
+  P(NESTED, "exec", { value: exec });
   function proto(name) {
     var C = W[name];
     return C && C.prototype;
@@ -102,10 +124,16 @@ function blockHints(W) {
   function hint(v) {
     return R(test, HINT, [v]);
   }
+  function badFrame(v) {
+    return R(test, TAG, [v]) || R(test, NESTED, [v]);
+  }
   // Convert once: an object's toString can give a new value on each call.
   function clean(name, v) {
     v = Str(v);
-    return R(lower, Str(name), []) === "rel" && hint(v) ? "" : v;
+    name = R(lower, Str(name), []);
+    if (name === "srcdoc" && badFrame(v))
+      throw new Err("Charts cannot put links or frames in a srcdoc.");
+    return name === "rel" && hint(v) ? "" : v;
   }
   function markup(v) {
     if (v == null) return v;
@@ -125,10 +153,14 @@ function blockHints(W) {
     attrSet = part(AP, "value", "set"),
     getAttr = part(EP, "getAttribute", "value"),
     removeAttr = part(EP, "removeAttribute", "value"),
+    FP = proto("DocumentFragment"),
+    queryEl = part(EP, "querySelectorAll", "value"),
     queryDoc = part(DP, "querySelectorAll", "value"),
-    queryFrag = part(proto("DocumentFragment"), "querySelectorAll", "value"),
+    queryFrag = part(FP, "querySelectorAll", "value"),
     count = part(proto("NodeList"), "length", "get"),
-    nodeType = part(NP, "nodeType", "get");
+    nodeType = part(NP, "nodeType", "get"),
+    localName = part(EP, "localName", "get"),
+    content = part(proto("HTMLTemplateElement"), "content", "get");
   // The textContent setter runs often on elements, so a type check comes
   // before the Attr getter, which throws for any other node.
   function nameOf(a) {
@@ -142,11 +174,41 @@ function blockHints(W) {
     var n = nameOf(a);
     if (n != null && clean(n, R(attrValue, a, [])) === "") R(attrSet, a, [""]);
   }
-  function scrub(root, query) {
-    var all = R(query, root, ["[rel]"]);
-    for (var i = 0, n = R(count, all, []); i < n; i++)
-      if (hint(Str(R(getAttr, all[i], ["rel"]))))
-        R(removeAttr, all[i], ["rel"]);
+  function fix(el) {
+    var v = R(getAttr, el, ["rel"]);
+    if (v != null && hint(Str(v))) R(removeAttr, el, ["rel"]);
+    v = R(getAttr, el, ["srcdoc"]);
+    if (v != null && badFrame(Str(v))) R(removeAttr, el, ["srcdoc"]);
+    if (content && R(localName, el, []) === "template") {
+      var inner;
+      try {
+        inner = R(content, el, []);
+      } catch (e) {}
+      if (inner) scrub(inner);
+    }
+  }
+  // Clean a node and every node under it, template contents included. A
+  // value that is not a node passes through.
+  function scrub(root) {
+    var t;
+    try {
+      t = R(nodeType, root, []);
+    } catch (e) {
+      return root;
+    }
+    var query =
+      t === 1 ? queryEl : t === 9 ? queryDoc : t === 11 ? queryFrag : null;
+    if (!query) return root;
+    try {
+      // Deep nesting fails closed: the insert throws instead of skipping.
+      if (++depth > 100)
+        throw new Err("Charts cannot nest templates this deep.");
+      if (t === 1) fix(root);
+      var all = R(query, root, ["[rel],[srcdoc],template"]);
+      for (var i = 0, n = R(count, all, []); i < n; i++) fix(all[i]);
+    } finally {
+      depth--;
+    }
     return root;
   }
   hook(EP, "setAttribute", "value", function (old) {
@@ -182,6 +244,11 @@ function blockHints(W) {
   hook(AP, "value", "set", attrText);
   hook(NP, "nodeValue", "set", attrText);
   hook(NP, "textContent", "set", attrText);
+  hook(proto("HTMLIFrameElement"), "srcdoc", "set", function (old) {
+    return function (v) {
+      return R(old, this, [clean("srcdoc", v)]);
+    };
+  });
   function relText(old) {
     return function (v) {
       return R(old, this, [clean("rel", v)]);
@@ -267,35 +334,58 @@ function blockHints(W) {
   }
   hook(DP, "write", "value", noWrite);
   hook(DP, "writeln", "value", noWrite);
-  // These parse into a document or fragment away from the page, so the
-  // browser fetches nothing yet. XML entities can build a tag that no text
-  // check sees, so the result is cleaned instead.
-  hook(proto("DOMParser"), "parseFromString", "value", function (old) {
+  // A node that a parser builds away from the page (DOMParser, XSLT, a
+  // template) fetches nothing until it goes into the page, so every way in
+  // cleans it first. Its markup never passed a text check.
+  function nodesIn(old) {
     return function () {
-      return scrub(R(old, this, arguments), queryDoc);
+      for (var i = 0; i < arguments.length; i++) scrub(arguments[i]);
+      return R(old, this, arguments);
     };
-  });
-  hook(proto("XSLTProcessor"), "transformToDocument", "value", function (old) {
+  }
+  var CP = proto("CharacterData"),
+    YP = proto("DocumentType"),
+    TBP = proto("HTMLTableElement");
+  hook(NP, "appendChild", "value", nodesIn);
+  hook(NP, "insertBefore", "value", nodesIn);
+  hook(NP, "replaceChild", "value", nodesIn);
+  for (var p of [EP, DP, FP]) {
+    hook(p, "append", "value", nodesIn);
+    hook(p, "prepend", "value", nodesIn);
+    hook(p, "replaceChildren", "value", nodesIn);
+    hook(p, "moveBefore", "value", nodesIn);
+  }
+  for (var q of [EP, CP, YP]) {
+    hook(q, "before", "value", nodesIn);
+    hook(q, "after", "value", nodesIn);
+    hook(q, "replaceWith", "value", nodesIn);
+  }
+  hook(EP, "insertAdjacentElement", "value", nodesIn);
+  hook(proto("Range"), "insertNode", "value", nodesIn);
+  hook(proto("Range"), "surroundContents", "value", nodesIn);
+  hook(DP, "body", "set", nodesIn);
+  hook(TBP, "caption", "set", nodesIn);
+  hook(TBP, "tHead", "set", nodesIn);
+  hook(TBP, "tFoot", "set", nodesIn);
+  hook(proto("HTMLSelectElement"), "add", "value", nodesIn);
+  hook(proto("HTMLOptionsCollection"), "add", "value", nodesIn);
+  function parsed(old) {
     return function () {
-      var out = R(old, this, arguments);
-      return out && scrub(out, queryDoc);
+      return scrub(R(old, this, arguments));
     };
-  });
-  hook(proto("XSLTProcessor"), "transformToFragment", "value", function (old) {
-    return function () {
-      var out = R(old, this, arguments);
-      return out && scrub(out, queryFrag);
-    };
-  });
+  }
+  hook(proto("DOMParser"), "parseFromString", "value", parsed);
+  hook(proto("XSLTProcessor"), "transformToDocument", "value", parsed);
+  hook(proto("XSLTProcessor"), "transformToFragment", "value", parsed);
   var doc = W.document;
   if (W.MutationObserver && doc && queryDoc)
     new W.MutationObserver(function () {
-      scrub(doc, queryDoc);
+      scrub(doc);
     }).observe(doc, {
       subtree: true,
       childList: true,
       attributes: true,
-      attributeFilter: ["rel"],
+      attributeFilter: ["rel", "srcdoc"],
     });
 }
 

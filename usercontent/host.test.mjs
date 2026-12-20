@@ -357,5 +357,30 @@ test("the bootstrap keeps resource hints out of the page", () => {
   box.innerHTML = "<b class=preconnect>ok</b>";
   box.firstChild.classList.add("prefetch");
   assert.equal(box.innerHTML, '<b class="preconnect prefetch">ok</b>');
+  const frame = document.createElement("iframe");
+  assert.throws(() => {
+    frame.srcdoc = "<link rel=preconnect>";
+  }, /srcdoc/);
+  assert.throws(
+    () => frame.setAttribute("srcdoc", "<iframe srcdoc=x>"),
+    /srcdoc/,
+  );
+  frame.srcdoc = "<p>chart</p>";
+  assert.equal(frame.getAttribute("srcdoc"), "<p>chart</p>");
+  const parsed = new dom.window.DOMParser().parseFromString(
+    "<template><div><template><link rel=preconnect></template></div></template>",
+    "text/html",
+  );
+  const outer = parsed.querySelector("template").content;
+  const inner = outer.querySelector("template").content;
+  assert.equal(inner.firstChild.getAttribute("rel"), null);
+  // A document without the bootstrap builds nodes that no setter checked.
+  const other = new JSDOM(
+    "<template><i><template><link rel=preconnect></template></i></template>",
+  ).window.document;
+  const copy = document.importNode(other.querySelector("template"), true);
+  box.appendChild(copy);
+  const deep = copy.content.querySelector("template").content;
+  assert.equal(deep.firstChild.getAttribute("rel"), null);
   dom.window.close();
 });
