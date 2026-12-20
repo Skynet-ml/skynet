@@ -260,7 +260,8 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
               </button>
             </TooltipButton>
           ) : (
-            !ultrafast && <span aria-hidden className="size-6 shrink-0" />
+            // The spacer balances the reset button; with no reset, the picker takes the whole row.
+            !ultrafast && showReset && <span aria-hidden className="size-6 shrink-0" />
           )}
           {ultrafast && (
             <TooltipButton side="top" tooltip={msg("agent.model_menu.ultrafast")}>

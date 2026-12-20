@@ -6,7 +6,6 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { ArrowsInLineVertical } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { StepRow } from "@/shared/ui/agent/activity-steps";
 import { ComposerLoader } from "@/shared/ui/agent/composer-loader";
 import { formatSpan } from "@/shared/ui/agent/turn-activity";
 import type { AgentMessage, ChatCompaction } from "@/shared/ui/agent/types";
@@ -16,7 +15,7 @@ import { compactionEstimateMs, compactionProgress } from "../lib/compaction-prog
 
 // The live row cycles short snippets of the messages it condenses, inside
 // the composer's travelling light, with a percent at its end; the done
-// row is one quiet tool-style line with the token change only and does not open.
+// row is a quiet full-width boundary with the token change only and does not open.
 // The older messages stay on screen: the summary replaces them only in what
 // the model reads.
 
@@ -153,17 +152,39 @@ export function CompactionStatus({ active, latest }: { active: boolean; latest: 
   );
 }
 
-/** The done row: one line with "Context compacted" and the token change. It does not open. */
-export function CompactionMarker({ entry }: { entry: ChatCompaction }) {
+/**
+ * The done row: a boundary across the whole transcript width, with "Context
+ * compacted" and the token change between two hairlines. It does not open.
+ * `tokens` comes from the context meter's own count (`compactionTokens`), so
+ * the meter shows the same "after" number; the backend's numbers stand in
+ * without it.
+ */
+export function CompactionMarker({
+  entry,
+  tokens = null,
+}: {
+  entry: ChatCompaction;
+  tokens?: { before: number; after: number } | null;
+}) {
   const count = new Intl.NumberFormat(getActiveIntlLocale());
+  const before = tokens?.before ?? entry.tokensBefore;
+  const after = tokens?.after ?? entry.tokensAfter;
   // An LTR isolate keeps "before → after" in reading order in RTL.
-  const change = `\u2066${count.format(entry.tokensBefore)} → ${count.format(entry.tokensAfter)}\u2069`;
+  const change = `\u2066${count.format(before)} → ${count.format(after)}\u2069`;
   return (
-    <StepRow
-      icon={ArrowsInLineVertical}
-      label={msg("agent.compact.done")}
-      detail={<span className="tabular-nums">{formatMsg("agent.compact.tokens", { change })}</span>}
-      status="done"
-    />
+    <div className="flex w-full min-w-0 items-center gap-3 py-1 text-[0.8125rem] leading-5 text-muted-foreground">
+      <span aria-hidden className="h-px min-w-4 flex-1 bg-border" />
+      <span className="flex min-w-0 shrink items-center gap-2">
+        <ArrowsInLineVertical aria-hidden className="size-3.5 shrink-0" />
+        <span className="shrink-0">{msg("agent.compact.done")}</span>
+        <span aria-hidden className="shrink-0 opacity-40">
+          ·
+        </span>
+        <span className="min-w-0 truncate tabular-nums opacity-70">
+          {formatMsg("agent.compact.tokens", { change })}
+        </span>
+      </span>
+      <span aria-hidden className="h-px min-w-4 flex-1 bg-border" />
+    </div>
   );
 }

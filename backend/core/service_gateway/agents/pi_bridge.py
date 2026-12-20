@@ -818,7 +818,7 @@ async def run_pi_turn(
             caller's budget and gateway error handling still applies.
     """
     if not pi_available(binary):
-        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 0.87.1")
+        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 1.10.0")
     argv = pi_command(binary, extensions=extensions, skills=skills)
     token = secrets.token_urlsafe(32)
     app = _BridgeApp(handlers, token)

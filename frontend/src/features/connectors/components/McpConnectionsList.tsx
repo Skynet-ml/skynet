@@ -3,6 +3,7 @@
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { toast } from "react-toastify";
+import { Exa, Github, HuggingFace, LangSmith, Notion, Tavily, Vercel } from "@lobehub/icons";
 import {
   ApiError,
   addMcpConnection,
@@ -34,6 +35,17 @@ import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import {
+  BigQuery,
+  Firecrawl,
+  GitLab,
+  GoogleDrive,
+  Kaggle,
+  Linear,
+  Sentry,
+  Stripe,
+  Supabase,
+} from "@/shared/ui/brand-marks";
 import { ArrowsClockwise, Key, Plug, Plus, Trash, Wrench } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
@@ -52,7 +64,7 @@ import {
   useMcpConnections,
 } from "../hooks/use-connectors";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
-import { McpToolApprovals } from "./McpToolApprovals";
+import { McpToolApprovals, ToolsReveal } from "./McpToolApprovals";
 import { DATASET_PROVIDERS, providerMeta, type ProviderMeta } from "./providers";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
@@ -75,6 +87,26 @@ const SPOTLIGHT_Z = 60;
 
 /** The callback result that the web redirect carries; the Mac deep link has the same shape. */
 type McpCallback = McpDesktopCallback;
+
+/** The brand mark of each remote server preset, by preset name. */
+const PRESET_MARKS: Record<string, React.ComponentType<{ size: number }>> = {
+  linear: Linear.Mark,
+  notion: Notion,
+  sentry: Sentry.Mark,
+  stripe: Stripe.Mark,
+  vercel: Vercel,
+  huggingface: HuggingFace.Color,
+  exa: Exa.Color,
+  tavily: Tavily.Color,
+  kaggle: Kaggle.Mark,
+  gitlab: GitLab.Mark,
+  supabase: Supabase.Mark,
+  langsmith: LangSmith.Color,
+  github: Github,
+  bigquery: BigQuery.Mark,
+  google_drive: GoogleDrive.Mark,
+  firecrawl: Firecrawl.Mark,
+};
 
 const notifyConnectorsChanged = () => window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
 
@@ -348,10 +380,22 @@ function StatusBadge({ kind }: { kind: StatusKind }) {
   );
 }
 
+/** Draw a remote server preset's brand mark, or the plug icon when it has none. */
+function PresetMark({ name }: { name: string }) {
+  const Mark = PRESET_MARKS[name];
+  if (!Mark) return <Plug className="size-4" aria-hidden="true" />;
+  return (
+    <span className="flex size-4 items-center justify-center" aria-hidden="true">
+      <Mark size={14} />
+    </span>
+  );
+}
+
 /** One MCP server: title, host, status, last error and its actions. */
 function McpConnectionRow({
   connection,
   dataset,
+  mark,
   link,
   signIn,
   onAddKey,
@@ -367,6 +411,8 @@ function McpConnectionRow({
   connection: McpConnection;
   /** The provider of a dataset connection, which has no server to show. */
   dataset: ProviderMeta | null;
+  /** The brand mark of the dataset provider or the remote server preset, if any. */
+  mark: React.ComponentType<{ size: number }> | null;
   /** The provider's link status, for a dataset connection. */
   link: ConnectorStatus | null;
   /** True when a dataset connection can sign in again, so its credential form is a second way. */
@@ -398,6 +444,7 @@ function McpConnectionRow({
   const [toggling, setToggling] = React.useState(false);
   const kind = statusKind(connection);
   const source = mcpConnectionSource(connection);
+  const Mark = mark;
   // An old Mac row only connects again on the hosted account, or goes away.
   const legacy = connection.legacy === true;
   const connected = !legacy && !retiredDataset(connection) && connection.status === "connected";
@@ -457,9 +504,9 @@ function McpConnectionRow({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          {dataset ? (
+          {Mark ? (
             <span className="flex size-5 shrink-0 items-center justify-center" aria-hidden="true">
-              <dataset.Mark size={18} />
+              <Mark size={18} />
             </span>
           ) : (
             <Plug className="size-5 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -520,12 +567,13 @@ function McpConnectionRow({
               onClick={() => setToolsOpen((open) => !open)}
               aria-expanded={toolsOpen}
               className={cn(
-                "text-muted-foreground hover:text-foreground",
+                // On the button: its icon-button [&_svg] timing beats a class on the icon itself.
+                "text-muted-foreground hover:text-foreground [&_svg]:duration-300 [&_svg]:ease-[cubic-bezier(0.22,1,0.36,1)]",
                 toolsOpen && "text-foreground",
               )}
               aria-label={formatMsg("connectors.mcp.tools", { name: connection.title })}
             >
-              <Wrench className="size-4" />
+              <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
             </Button>
           )}
           {!legacy && (
@@ -554,9 +602,9 @@ function McpConnectionRow({
         </p>
       )}
       {children}
-      {toolsOpen && connected && connection.enabled && (
+      <ToolsReveal show={toolsOpen && connected && connection.enabled}>
         <McpToolApprovals connection={connection} onChange={onChange} />
-      )}
+      </ToolsReveal>
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
@@ -803,7 +851,11 @@ export function McpConnectionsList({
   const account = useLinkedAccount();
   // On the Mac, remote servers live on the linked hosted account, so an unlinked Mac adds none.
   const remoteOpen = !local || (account ? account.linked : wasLinked());
-  const client: McpClientApp = !local ? "web" : getRuntimeEnv().appUrlScheme === "skynet-staging" ? "mac-staging" : "mac";
+  const client: McpClientApp = !local
+    ? "web"
+    : getRuntimeEnv().appUrlScheme === "skynet-staging"
+      ? "mac-staging"
+      : "mac";
   const [directory, setDirectory] = React.useState<McpDirectoryEntry[]>([]);
   // An old Mac row connects again only after the read: with no presets known, a
   // preset's name would go as a custom server, which hosted can refuse as reserved.
@@ -1041,6 +1093,13 @@ export function McpConnectionsList({
     else setFormFor(meta.id);
   };
 
+  // A custom server can take a preset's name, so its URL must match the preset's too.
+  const presetMark = (connection: McpConnection) =>
+    directory.some(
+      (preset) => preset.name === connection.name && preset.url === connection.server_url,
+    )
+      ? (PRESET_MARKS[connection.name] ?? null)
+      : null;
   const connectPreset = (preset: McpDirectoryEntry) =>
     void begin(preset.name, () => addMcpConnection({ preset: preset.name, client }, "hosted"));
   const connectCustom = (name: string, url: string) =>
@@ -1175,6 +1234,7 @@ export function McpConnectionsList({
                 key={connection.id}
                 connection={connection}
                 dataset={dataset}
+                mark={dataset?.Mark ?? presetMark(connection)}
                 link={provider ? links.byProvider(provider) : null}
                 signIn={dataset !== null && signInOf(dataset)}
                 onAddKey={() => provider && setFormFor(provider)}
@@ -1253,11 +1313,7 @@ export function McpConnectionsList({
                   )}
                   aria-label={formatMsg("connectors.mcp.connect", { name: preset.title })}
                 >
-                  {starting === preset.name ? (
-                    <Spinner />
-                  ) : (
-                    <Plug className="size-4" aria-hidden="true" />
-                  )}
+                  {starting === preset.name ? <Spinner /> : <PresetMark name={preset.name} />}
                   {preset.title}
                 </Button>
               </li>
