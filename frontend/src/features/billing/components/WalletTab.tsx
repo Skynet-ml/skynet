@@ -22,7 +22,12 @@ import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import {
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsHeading,
+  SettingsRow,
+} from "@/shared/ui/settings-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { StatusPill } from "@/shared/ui/status-badge";
@@ -338,10 +343,9 @@ function TransactionHistory() {
       aria-labelledby="transaction-history-heading"
     >
       <div className="flex items-center justify-between gap-3">
-        <h3 id="transaction-history-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <ClockCounterClockwise className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+        <SettingsHeading id="transaction-history-heading" icon={ClockCounterClockwise}>
           {msg("billing.transactions.title")}
-        </h3>
+        </SettingsHeading>
         {loading && data != null && <Spinner size="sm" className="text-muted-foreground" />}
       </div>
       {failed ? (
@@ -713,10 +717,9 @@ function BillingDetails() {
     <div className="flex flex-col gap-6 border-t border-border/40 pt-5">
       <section className="flex flex-col gap-2" aria-labelledby="billing-profile-heading">
         <div className="flex items-center justify-between gap-3">
-          <h3 id="billing-profile-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <UserCircle className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+          <SettingsHeading id="billing-profile-heading" icon={UserCircle}>
             {msg("billing.profile.title")}
-          </h3>
+          </SettingsHeading>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -755,10 +758,9 @@ function BillingDetails() {
 
       <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
         <div className="flex items-center justify-between gap-3">
-          <h3 id="payment-methods-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <CreditCard className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+          <SettingsHeading id="payment-methods-heading" icon={CreditCard}>
             {msg("billing.payment_methods.title")}
-          </h3>
+          </SettingsHeading>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -884,18 +886,18 @@ export function WalletTab() {
       <section data-setup="wallet" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div
-            className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+            className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
             aria-busy={syncing || undefined}
           >
-            <span className="flex items-center gap-2 text-base font-semibold text-muted-foreground">
-              <Wallet aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
-              {msg("billing.popover.title")}
+            <span className="flex min-w-0 items-center gap-3">
+              <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
+              <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
             </span>
             {/* Keep the prior balance visible until the checkout webhook arrives. */}
             <span
               dir="ltr"
               className={cn(
-                "text-base font-semibold text-foreground tabular-nums",
+                "text-sm font-medium text-foreground tabular-nums",
                 syncing && "animate-pulse text-muted-foreground",
               )}
             >

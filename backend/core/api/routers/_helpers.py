@@ -62,7 +62,7 @@ logger = logging.getLogger(__name__)
 _USER_FACING_OPTIMIZATION_TYPES = frozenset({OPTIMIZATION_TYPE_BLACKBOX})
 
 
-def enforce_llm_balance(job_store, username: str) -> None:
+def enforce_llm_balance(job_store, username: str, spent_cents: int = 0) -> None:
     """Refuse an interactive LLM turn for an account below the minimum turn balance.
 
     The turn-surface twin of the submit gate: agent chats and interview turns
@@ -76,16 +76,19 @@ def enforce_llm_balance(job_store, username: str) -> None:
     Args:
         job_store: Job-store instance whose ORM engine backs the billing tables.
         username: Account attempting the turn.
+        spent_cents: Cents the turn spent so far and did not bill yet. A
+            subagent's check counts them, since billing waits for the turn's end.
 
     Raises:
-        DomainError: 402 when the account's spendable balance is below the
-            minimum turn balance (including accounts carrying refund debt).
+        DomainError: 402 when the account's spendable balance, less
+            ``spent_cents``, is below the minimum turn balance (including
+            accounts carrying refund debt).
     """
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return
     floor = max(1, settings.interactive_min_balance_cents)
-    if StripeBillingService(engine=engine).spendable_cents(username) >= floor:
+    if StripeBillingService(engine=engine).spendable_cents(username) - spent_cents >= floor:
         return
     raise DomainError("billing.insufficient_funds", status=402)
 

@@ -27,7 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/shared/ui/primitives/select";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 
 import { useUserPrefs } from "../hooks/use-user-prefs";
@@ -101,9 +101,7 @@ export function OptimizationDefaults() {
 
   return (
     <section id="settings-optimization" className="space-y-1 pt-4">
-      <h3 className="px-1 pb-1 text-sm font-semibold text-foreground">
-        {msg("settings.optimization.title")}
-      </h3>
+      <SettingsHeading>{msg("settings.optimization.title")}</SettingsHeading>
       <SettingsRow
         icon={Engine}
         label={msg("settings.optimization.engine.label")}

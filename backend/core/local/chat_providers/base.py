@@ -129,6 +129,7 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
+        subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
         options: The composer's effort and fast mode.
@@ -147,6 +148,7 @@ class SessionConfig:
     mode: ChatMode
     mcp: McpEndpoint
     system_prompt: str = ""
+    subagent_prompt: str = ""
     resume_id: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     options: TurnOptions = field(default_factory=TurnOptions)

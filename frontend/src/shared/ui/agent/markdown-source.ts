@@ -220,9 +220,11 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   rs: "rust",
   sh: "bash",
   tex: "latex",
+  plain: "plaintext",
   text: "plaintext",
   ts: "typescript",
   tsx: "typescript",
+  txt: "plaintext",
   vb: "vbnet",
   yml: "yaml",
   zsh: "bash",
@@ -238,6 +240,12 @@ export function codeBlockLabel(language: string): string {
   if (key === "html") return "HTML";
   const name = LANGUAGE_NAMES[LANGUAGE_ALIASES[key] ?? key];
   return name ?? language;
+}
+
+/** Whether a fence is plain text, such as ASCII art: no colours and no wrap, as in ChatGPT. */
+export function isPlainLanguage(language: string): boolean {
+  const key = language.trim().toLowerCase();
+  return (LANGUAGE_ALIASES[key] ?? key) === "plaintext";
 }
 
 const DATA_IMAGE = /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i;

@@ -63,6 +63,8 @@ const nextConfig: NextConfig = {
     rules: {
       // The docs content loader imports its Markdown pages as strings.
       "*.md": { condition: { query: "?raw" }, type: "text" },
+      // A chat visualization frame has no network, so it gets its chart scripts inline.
+      "*.min.js": { condition: { query: "?raw" }, type: "text" },
     },
   },
   experimental: {

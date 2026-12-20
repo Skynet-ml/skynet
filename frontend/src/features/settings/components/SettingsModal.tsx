@@ -126,7 +126,11 @@ function WizardTab() {
     <div className="space-y-1">
       <OptimizationDefaults />
       {/* Local budgets are uncapped and check no balance, so the setting changes nothing there. */}
-      {!isLocalMode() && <SetupBillingSetting />}
+      {!isLocalMode() && (
+        <div className="border-t border-border/40">
+          <SetupBillingSetting />
+        </div>
+      )}
     </div>
   );
 }

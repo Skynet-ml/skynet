@@ -1442,7 +1442,7 @@ def test_a_byok_turn_takes_the_window_of_its_vendor_listing(
         asked.append(username)
         return served
 
-    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", user_catalog)
+    monkeypatch.setattr(agent_mod, "byok_catalog_for_user", user_catalog)
     windows: list[int | None] = []
 
     async def stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -1501,7 +1501,7 @@ def test_byok_turns_read_the_user_catalog_once_in_the_cache_time(monkeypatch: py
         return served
 
     cache: dict[tuple[str, str], tuple[float, Any]] = {}
-    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", user_catalog)
+    monkeypatch.setattr(agent_mod, "byok_catalog_for_user", user_catalog)
     monkeypatch.setattr(agent_mod, "_byok_entry_cache", cache)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
     monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: None)
@@ -1657,7 +1657,7 @@ def test_a_slow_byok_catalog_does_not_hold_the_turn(monkeypatch: pytest.MonkeyPa
         return served
 
     cache: dict[tuple[str, str], tuple[float, Any]] = {}
-    monkeypatch.setattr(agent_mod, "_byok_catalog_for_user", hung_catalog)
+    monkeypatch.setattr(agent_mod, "byok_catalog_for_user", hung_catalog)
     monkeypatch.setattr(agent_mod, "_byok_entry_cache", cache)
     monkeypatch.setattr(agent_mod, "_BYOK_LIMITS_WAIT_SECONDS", 0.05)
     monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
