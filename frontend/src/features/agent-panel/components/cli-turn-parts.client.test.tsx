@@ -64,7 +64,7 @@ const parts = await import("./CliTurnParts");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
-const { SubagentDefaultsContext } = await import("@/shared/ui/agent/subagent-model");
+const { SubagentDefaultsContext, subagentFallbacks } = await import("@/shared/ui/agent/subagent-model");
 const { publishSubagents } = await import("@/features/artifacts/tabs/subagents-tab");
 
 after(() => dom.window.close());
@@ -278,7 +278,25 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
   await sub.unmount();
 });
 
-void test("a subagent row that names no model shows its chat's model only inside that chat", async () => {
+void test("a subagent call that names no model keeps its turn's model after a later pick", () => {
+  const call = (id: string) => ({ id, tool: "Task", reason: "", status: "done" as const, startedAt: 0, endedAt: 1 });
+  const fallback = subagentFallbacks(
+    [
+      { role: "user", content: "a" },
+      { role: "assistant", content: "", model: "claude-code/sonnet", toolCalls: [call("old")] },
+      { role: "user", content: "b" },
+      { role: "assistant", content: "", model: "claude-code/opus", toolCalls: [call("new")] },
+      { role: "assistant", content: "", toolCalls: [call("unknown")] },
+    ],
+    (id) => `name:${id}`,
+  );
+  assert.deepEqual(fallback("old"), { modelId: "claude-code/sonnet", effort: null, name: "name:claude-code/sonnet" });
+  assert.equal(fallback("new")?.modelId, "claude-code/opus");
+  // A turn that recorded no model shows no guess.
+  assert.equal(fallback("unknown"), undefined);
+});
+
+void test("a subagent row that names no model shows its turn's model only inside that chat", async () => {
   const subagent = (
     <ToolCallRow
       call={{
@@ -292,7 +310,8 @@ void test("a subagent row that names no model shows its chat's model only inside
       }}
     />
   );
-  const defaults = { modelId: "claude-code/sonnet", effort: "high", name: "Sonnet 4.5" };
+  const defaults = (id: string) =>
+    id === "s2" ? { modelId: "claude-code/sonnet", effort: "high", name: "Sonnet 4.5" } : undefined;
   // Another chat's published defaults (docs, harden) do not reach this row.
   publishSubagents({
     items: [],

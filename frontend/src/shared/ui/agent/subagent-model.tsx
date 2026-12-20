@@ -6,6 +6,8 @@ import { effortLabel } from "@/shared/lib/model-efforts";
 import { modelDisplayName, modelLogoSlug } from "@/shared/lib/model-provider";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 
+import type { AgentMessage } from "./types";
+
 export interface SubagentModel {
   modelId: string | null;
   effort: string | null;
@@ -13,11 +15,40 @@ export interface SubagentModel {
   name?: string;
 }
 
+/** The model a subagent call ran at when the call names none, by call id. */
+export type SubagentFallback = (callId: string) => SubagentModel | undefined;
+
 /**
- * The chat's model and effort, for a subagent row that names neither. Only the
- * chat panel provides it, so a row of another session shows no fallback.
+ * The chat's fallback for a subagent row that names no model. Only the chat
+ * panel provides it, so a row of another session shows no fallback.
  */
-export const SubagentDefaultsContext = React.createContext<SubagentModel | undefined>(undefined);
+export const SubagentDefaultsContext = React.createContext<SubagentFallback | undefined>(undefined);
+
+/**
+ * Give each call the model its turn ran on, so a later pick in the composer
+ * does not rename an earlier subagent. A turn records no effort, so the
+ * fallback has none.
+ *
+ * Args:
+ *   messages: The chat's messages.
+ *   name: The composer's display name for a model id.
+ *
+ * Returns:
+ *   The fallback for each call id; a turn with no recorded model gives none.
+ */
+export function subagentFallbacks(
+  messages: readonly AgentMessage[],
+  name: (modelId: string) => string,
+): SubagentFallback {
+  const byCall = new Map<string, SubagentModel>();
+  for (const message of messages) {
+    const modelId = message.model ?? message.servedModel;
+    if (message.role !== "assistant" || !modelId) continue;
+    const fallback = { modelId, effort: null, name: name(modelId) };
+    for (const call of message.toolCalls ?? []) byCall.set(call.id, fallback);
+  }
+  return (callId) => byCall.get(callId);
+}
 
 /**
  * The model and effort that a subagent call names, from its arguments. The
@@ -40,7 +71,7 @@ export function hasSubagentModel(model: SubagentModel, fallback?: SubagentModel)
 
 /**
  * The subagent's model as the composer shows it: the lab's logo, the name and
- * the effort. A call that names no model or effort runs at the chat's, `fallback`.
+ * the effort. A call that names no model runs at its turn's model, `fallback`.
  */
 export function SubagentModelChip({ model, fallback }: { model: SubagentModel; fallback?: SubagentModel }) {
   const modelId = model.modelId ?? fallback?.modelId ?? null;

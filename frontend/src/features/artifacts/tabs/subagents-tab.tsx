@@ -9,7 +9,7 @@ import {
   SubagentDefaultsContext,
   SubagentModelChip,
   subagentModel,
-  type SubagentModel,
+  type SubagentFallback,
 } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
@@ -41,8 +41,8 @@ export interface SubagentsSource {
   canStop: (call: AgentToolCall) => boolean;
   stop: (callId: string) => void;
   stopAll: () => void;
-  /** The chat's model and effort: a subagent call that names neither runs at these. */
-  defaults?: SubagentModel;
+  /** The model each subagent call ran at when the call names none. */
+  defaults?: SubagentFallback;
 }
 
 let current: SubagentsSource | null = null;
@@ -311,9 +311,9 @@ function SubagentRow({
             {detail}
           </span>
         )}
-        {hasSubagentModel(info, source.defaults) && (
+        {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
           <span className="flex min-w-0 items-center ps-3.5 text-[0.6875rem] text-muted-foreground">
-            <SubagentModelChip model={info} fallback={source.defaults} />
+            <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
           </span>
         )}
       </button>
@@ -420,10 +420,10 @@ function SubagentDetail({
                 <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
               </>
             )}
-            {hasSubagentModel(info, source.defaults) && (
+            {hasSubagentModel(info, source.defaults?.(entry.call.id)) && (
               <>
                 <Dot />
-                <SubagentModelChip model={info} fallback={source.defaults} />
+                <SubagentModelChip model={info} fallback={source.defaults?.(entry.call.id)} />
               </>
             )}
           </span>
@@ -467,10 +467,9 @@ function SubagentsBody({ ctx, tab }: TabProps) {
   return <SubagentList source={source} onOpen={select} />;
 }
 
-/** Count the chat's subagents: all, working and ended. */
-export function subagentCounts(items: readonly SubagentEntry[]): { total: number; working: number; done: number } {
-  const working = items.filter((e) => subagentInfo(e, 0).status === "running").length;
-  return { total: items.length, working, done: items.length - working };
+/** Count the chat's working subagents. */
+export function subagentCounts(items: readonly SubagentEntry[]): { working: number } {
+  return { working: items.filter((e) => subagentInfo(e, 0).status === "running").length };
 }
 
 /** Open the Subagents tab, on one subagent's chat or on the list. */

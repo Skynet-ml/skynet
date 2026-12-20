@@ -164,7 +164,7 @@ export function ToolCallRow({
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
         <>
-          {isSubagent && <SubagentModelMark args={args} />}
+          {isSubagent && <SubagentModelMark callId={call.id} args={args} />}
           {stat && <DiffStat {...stat} />}
           {progress && (
             <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
@@ -266,12 +266,9 @@ export function ToolCallRow({
   );
 }
 
-/**
- * A subagent row's model chip. Only subagent rows read the chat's defaults, so
- * a change of the chat's model renders them and no other tool row.
- */
-function SubagentModelMark({ args }: { args: Record<string, unknown> }) {
-  const fallback = React.useContext(SubagentDefaultsContext);
+/** A subagent row's model chip: the call's own model, or else its turn's. */
+function SubagentModelMark({ callId, args }: { callId: string; args: Record<string, unknown> }) {
+  const fallback = React.useContext(SubagentDefaultsContext)?.(callId);
   const model = subagentModel(args);
   if (!hasSubagentModel(model, fallback)) return null;
   return (

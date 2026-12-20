@@ -50,7 +50,7 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
-import { SubagentDefaultsContext } from "@/shared/ui/agent/subagent-model";
+import { SubagentDefaultsContext, subagentFallbacks } from "@/shared/ui/agent/subagent-model";
 import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
@@ -1675,10 +1675,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ? cliEffort(agent.reasoningEffort, slashEfforts(effective, slashModels))
       : liveEffort(agent.reasoningEffort);
   // Named from the list the composer's model chip names it from.
-  const effectiveName = effective ? modelDisplayName(effective, pickSource) : undefined;
   const subagentDefaults = React.useMemo(
-    () => ({ modelId: effective, effort: shownEffort, name: effectiveName }),
-    [effective, shownEffort, effectiveName],
+    () => subagentFallbacks(agent.messages, (id) => modelDisplayName(id, pickSource)),
+    [agent.messages, pickSource],
   );
   const slashCommands = React.useMemo(() => {
     const current = slashModels.find((m) => m.value === effective);

@@ -176,7 +176,7 @@ function publish(
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
     items: listSubagents(messages),
-    defaults,
+    defaults: defaults && (() => defaults),
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
     formatElapsed: (ms) => `${ms} ms`,
