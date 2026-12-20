@@ -12,7 +12,7 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
 
-import { MAX_SOURCE, parseUiBlock, type UiElement } from "./ui-block";
+import { MAX_SOURCE, parseUiBlock, parseUiSource, type UiElement } from "./ui-block";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -245,6 +245,19 @@ void describe("chartPending", () => {
     const data = JSON.stringify(Array.from({ length: 200 }, (_, i) => ({ m: `m${i}`, v: i })));
     assert.equal(chartPending(`<card><chart data={${data.slice(0, -1)}`), true);
     assert.equal(chartPending(`<card><chart data={${data}}/>`), false);
+  });
+
+  void it("reads the tag that the streaming parse holds back, also past 100 diagnostics", () => {
+    const errors = "<chart on=1/>".repeat(100);
+    const last = (source: string, streaming: boolean) =>
+      parseUiSource(source, streaming).diagnostics.at(-1);
+    assert.deepEqual(last(`${errors}<card title="a`, true), {
+      code: "pending_tag",
+      at: errors.length,
+    });
+    // The complete parse keeps its cap: the unterminated tag past it is not reported.
+    assert.equal(parseUiSource(`${errors}<card title="a`).diagnostics.length, 100);
+    assert.deepEqual(parseUiSource(`<card>a`, true).diagnostics, []);
   });
 
   void it("finds a chart tag past 100 diagnostics", () => {

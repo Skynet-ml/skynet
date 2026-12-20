@@ -805,7 +805,8 @@ const rootElement = (): UiElement => ({
  *
  * Returns:
  *   The top-level nodes and the diagnostics. Text between tags keeps its words;
- *   whitespace-only text drops.
+ *   whitespace-only text drops. While streaming, a half-typed tag that the parse holds
+ *   back adds a last "pending_tag" diagnostic at its "<", past the diagnostics cap.
  */
 export function parseUiSource(
   source: string,
@@ -955,7 +956,7 @@ export function parseUiSource(
       }
       // A tag that never ends takes the rest of the source with it, as a quote or brace
       // that never closes would in JSX; this also keeps the scan linear.
-      diagnostics.push({ code: "unterminated_tag", at: lt });
+      report("unterminated_tag", lt);
       text += source.slice(lt);
       break;
     }
