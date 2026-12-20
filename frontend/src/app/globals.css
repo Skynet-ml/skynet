@@ -312,6 +312,14 @@
   --chart-3: #ddb27c;
   --chart-4: #6aa5dc;
   --chart-5: #c9def2;
+  /* --chart-6..12 give each of a chat chart's up to 12 series or slices its own colour. */
+  --chart-6: #2e7d4f;
+  --chart-7: #7a5bb5;
+  --chart-8: #2a8f8a;
+  --chart-9: #c04f86;
+  --chart-10: #8a8f2a;
+  --chart-11: #5f7186;
+  --chart-12: #c03a3a;
 
   --gradient-progress: linear-gradient(90deg, #8f4318, #b4521f, #cf7a3a);
 
@@ -449,6 +457,13 @@
   --chart-3: #ddb27c;
   --chart-4: #82b8e6;
   --chart-5: #8a7d70;
+  --chart-6: #7fbf8e;
+  --chart-7: #b39ce6;
+  --chart-8: #6cc7bf;
+  --chart-9: #e58bb7;
+  --chart-10: #c3c76a;
+  --chart-11: #9fb0c3;
+  --chart-12: #e8706a;
 
   --gradient-progress: linear-gradient(90deg, #b4521f, #e0935a, #f0b98a);
 
