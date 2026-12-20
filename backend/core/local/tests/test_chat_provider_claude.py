@@ -100,13 +100,27 @@ def delta(kind, key, text, parent=None):
 def result(subtype="success", is_error=False, text="done", **extra):
     out({"type": "result", "subtype": subtype, "is_error": is_error, "result": text, "session_id": "sess-1", **extra})
 
+def answer_context(message):
+    # The session asks for the context report after the result (SKY-1334); only FAKE_CONTEXT_REPORT gets one.
+    report = {}
+    if os.environ.get("FAKE_CONTEXT_REPORT"):
+        report = {"totalTokens": 1200, "maxTokens": 200000, "autoCompactThreshold": 167000,
+                  "categories": [{"name": "Messages", "tokens": 1200}, {"name": "Free space", "tokens": 165800}]}
+    out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
+         "response": report}})
+
 def finish():
     # The real CLI sends prompt_suggestion after its result and exits when stdin closes.
     out({"type": "prompt_suggestion", "suggestion": "  Run the tests  "})
     out({"type": "prompt_suggestion", "suggestion": "..."})
     out({"type": "prompt_suggestion", "suggestion": "Update on pull request #12: merged"})
-    while sys.stdin.readline():
-        pass
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        message = json.loads(line)
+        if message.get("request", {}).get("subtype") == "get_context_usage":
+            answer_context(message)
     log("stdin_closed", True)
 
 def assistant(content, parent=None):
@@ -299,7 +313,9 @@ elif scenario == "titled":
             break
         message = json.loads(line)
         log("stdin", message)
-        if message.get("type") == "control_request" and not os.environ.get("FAKE_NO_TITLE"):
+        if message.get("request", {}).get("subtype") == "get_context_usage":
+            answer_context(message)
+        elif message.get("type") == "control_request" and not os.environ.get("FAKE_NO_TITLE"):
             out({"type": "control_response", "response": {"subtype": "success", "request_id": message["request_id"],
                  "response": {"title": "  Greeting  chat "}}})
     log("stdin_closed", True)
@@ -337,6 +353,8 @@ elif scenario == "multi":
         # A self-started turn whose only line before the next mcp_set_servers answer is its init.
         time.sleep(0.3)
         out({"type": "system", "subtype": "init", "session_id": "sess-1"})
+    # A self-started turn that comes only after the context answer, once the CLI is kept.
+    stale_late = bool(os.environ.get("FAKE_STALE_LATE"))
     while True:
         message = read()
         if message.get("type") == "user":
@@ -353,6 +371,11 @@ elif scenario == "multi":
                  "request_id": message["request_id"], "response": {}}})
             if stale_after and message["request"]["subtype"] == "mcp_set_servers":
                 stale_after = False
+                delta("text_delta", "text", "stale")
+                result(text="stale")
+            if stale_late and message["request"]["subtype"] == "get_context_usage":
+                stale_late = False
+                time.sleep(0.3)
                 delta("text_delta", "text", "stale")
                 result(text="stale")
 elif scenario == "sleep":
@@ -1292,7 +1315,8 @@ async def test_new_session_asks_the_cli_for_a_title(fake_cli: Path, tmp_path: Pa
     await session.close()
     asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"][2:]
     assert [ask["request"] for ask in asks] == [
-        {"subtype": "generate_session_title", "description": "a" * 1999, "persist": False}
+        {"subtype": "generate_session_title", "description": "a" * 1999, "persist": False},
+        {"subtype": "get_context_usage"},
     ]
     assert events[-3:] == [
         SessionTitled(title="Greeting  chat"),
@@ -1313,8 +1337,25 @@ async def test_resumed_session_asks_no_title(fake_cli: Path, tmp_path: Path) -> 
     events = await _collect(session, _config(tmp_path, "titled"))
     await session.close()
     asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"]
-    assert [ask["request"]["subtype"] for ask in asks] == ["initialize", "get_usage"]
+    assert [ask["request"]["subtype"] for ask in asks] == ["initialize", "get_usage", "get_context_usage"]
     assert not any(isinstance(event, SessionTitled) for event in events)
+
+
+async def test_the_cli_context_report_after_the_result_becomes_the_last_usage(fake_cli: Path, tmp_path: Path) -> None:
+    """The ``get_context_usage`` answer gives the turn's total, window, threshold and rows; free space is no row.
+
+    Args:
+        fake_cli: Installs the fake ``claude``.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "text", env={"FAKE_SCENARIO": "text", "FAKE_CONTEXT_REPORT": "1"})
+    events = await _collect(session, config)
+    await session.close()
+    usage = [event for event in events if isinstance(event, UsageUpdated)][-1]
+    assert (usage.used_tokens, usage.context_window, usage.auto_compact_threshold) == (1200, 200000, 167000)
+    assert usage.rows == (("messages", 1200),)
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
 
 
 def test_title_input_keeps_2000_utf16_units() -> None:
@@ -1341,7 +1382,7 @@ async def test_an_unanswered_title_request_ends_after_its_wait(
     events = await _collect(session, config)
     await session.close()
     asks = [line for line in _log(fake_cli, "stdin") if line.get("type") == "control_request"]
-    assert asks[-1]["request"]["subtype"] == "generate_session_title"
+    assert [ask["request"]["subtype"] for ask in asks[-2:]] == ["generate_session_title", "get_context_usage"]
     assert not any(isinstance(event, SessionTitled) for event in events)
     assert events[-2:] == [
         PromptSuggestions(suggestions=("Run the tests", "Check the logs")),
@@ -1514,7 +1555,14 @@ async def test_a_kept_cli_runs_the_next_turn(fake_cli: Path, tmp_path: Path, no_
     assert len(_log(fake_cli, "argv")) == 1
     assert claude._live["sess-1"].proc.pid == pid
     subtypes = [m["request"]["subtype"] for m in _log(fake_cli, "stdin") if m.get("type") == "control_request"]
-    assert subtypes == ["initialize", "get_usage", "mcp_set_servers", "get_usage"]
+    assert subtypes == [
+        "initialize",
+        "get_usage",
+        "get_context_usage",
+        "mcp_set_servers",
+        "get_usage",
+        "get_context_usage",
+    ]
     assert _log(fake_cli, "mcp")[-1]["mcpServers"]["skynet"]["headers"] == {"Authorization": "Bearer tok-2"}
     assert _log(fake_cli, "stdin_closed") == []
 
@@ -1695,7 +1743,9 @@ async def test_the_app_exit_kills_the_spare_and_the_kept_clis(
 async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
     fake_cli: Path, tmp_path: Path, no_live: None
 ) -> None:
-    """Turn output that a kept CLI wrote between turns stops it; the next turn gets its own answer.
+    """Turn output that the CLI writes after its result stops it, not kept; the next turn starts cold.
+
+    The output comes while the session waits for the context report, so the CLI is never kept.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -1707,6 +1757,40 @@ async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env))
     await session.close()
+    assert "sess-1" not in claude._live
+    pid = _log(fake_cli, "pid")[0]
+    # The stale delta and result reach the pipe before the next turn starts.
+    await asyncio.sleep(0.6)
+    session = claude.PROVIDER.create()
+    events = await _collect(session, _kept_config(tmp_path, resume_id="sess-1", env=env))
+    await session.close()
+    assert TextDelta(text="stale") not in events
+    assert TextDelta(text="turn 1") in events
+    assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+    _, second = _log(fake_cli, "argv")
+    assert second[second.index("--resume") + 1] == "sess-1"
+    assert await _gone(pid)
+
+
+async def test_a_kept_cli_that_wrote_a_turn_after_the_context_answer_starts_cold(
+    fake_cli: Path, tmp_path: Path, no_live: None
+) -> None:
+    """Turn output after the context answer leaves the CLI kept; the reuse check then stops it.
+
+    The answer ends the wait after the result, so the later output is still in the pipe when
+    the next turn takes the kept CLI. The reuse check sees it and starts the turn cold.
+
+    Args:
+        fake_cli: The log file that the fake ``claude`` writes.
+        tmp_path: The test's temporary folder.
+        no_live: Clears the kept CLIs.
+    """
+    _save_session(tmp_path)
+    env = {"FAKE_SCENARIO": "multi", "FAKE_STALE_LATE": "1"}
+    session = claude.PROVIDER.create()
+    await _collect(session, _kept_config(tmp_path, env=env))
+    await session.close()
+    assert "sess-1" in claude._live
     pid = claude._live["sess-1"].proc.pid
     # The stale delta and result reach the pipe before the next turn starts.
     await asyncio.sleep(0.6)
@@ -1724,7 +1808,9 @@ async def test_a_cli_that_wrote_a_turn_after_the_last_one_starts_cold(
 async def test_a_kept_cli_with_a_system_line_before_the_answer_starts_cold(
     fake_cli: Path, tmp_path: Path, no_live: None
 ) -> None:
-    """A ``system`` line before the ``mcp_set_servers`` answer stops the kept CLI; its later output is not shown.
+    """A ``system`` line after the result stops the CLI, not kept; its later output is not shown.
+
+    The line comes while the session waits for the context report, so the CLI is never kept.
 
     Args:
         fake_cli: The log file that the fake ``claude`` writes.
@@ -1736,7 +1822,8 @@ async def test_a_kept_cli_with_a_system_line_before_the_answer_starts_cold(
     session = claude.PROVIDER.create()
     await _collect(session, _kept_config(tmp_path, env=env))
     await session.close()
-    pid = claude._live["sess-1"].proc.pid
+    assert "sess-1" not in claude._live
+    pid = _log(fake_cli, "pid")[0]
     # The init line reaches the pipe before the next turn starts.
     await asyncio.sleep(0.6)
     session = claude.PROVIDER.create()

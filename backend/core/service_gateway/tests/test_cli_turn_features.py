@@ -298,7 +298,7 @@ async def _turn(
 
 
 async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Each provider event gets its stream event, and text of one phase merges into one patch.
+    """Each provider event gets its stream event, text of one phase merges into one patch, and usage comes once at the end.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -312,6 +312,7 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             ToolStarted("c1", "Bash", "ls", {"command": "ls"}, kind="command"),
             ToolOutputDelta("c1", "a.txt\n"),
             ToolFinished("c1", "a.txt", False, exit_code=0),
+            UsageUpdated(50, context_window=1000, input_tokens=30, output_tokens=20),
             ToolStarted("c2", "Task", "sub", {}, kind="subagent"),
             TextDelta("inner", parent_call_id="c2"),
             ToolStarted("c3", "Edit", "a.py", {"path": "a.py"}, kind="file_change", parent_call_id="c2"),
@@ -402,18 +403,6 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
             "event": "todo_update",
             "data": {"explanation": "", "steps": [{"step": "read", "status": "completed"}], "status": "superseded"},
         },
-        {
-            "event": "context_usage",
-            "data": {
-                "used_tokens": 100,
-                "context_window": 1000,
-                "input_tokens": 60,
-                "cached_input_tokens": None,
-                "output_tokens": 40,
-                "reasoning_tokens": None,
-                "cost_usd": None,
-            },
-        },
         {"event": "compaction", "data": {"source": "cli", "trigger": "manual", "summary": "short"}},
         {
             "event": "provider_notice",
@@ -422,6 +411,21 @@ async def test_every_provider_event_maps_to_its_chat_event(monkeypatch: pytest.M
         {"event": "prompt_suggestions", "data": {"suggestions": ["next?"]}},
         {"event": "goal_update", "data": {"objective": "ship it", "status": "active"}},
         {"event": "message_patch", "data": {"chunk": "Done.", "phase": "final"}},
+        {
+            "event": "context_usage",
+            "data": {
+                "used_tokens": 100,
+                "context_window": 1000,
+                "auto_compact_threshold": None,
+                "buffer_tokens": None,
+                "rows": [],
+                "input_tokens": 60,
+                "cached_input_tokens": None,
+                "output_tokens": 40,
+                "reasoning_tokens": None,
+                "cost_usd": None,
+            },
+        },
     ]
 
 
@@ -1428,6 +1432,41 @@ async def test_a_failed_resume_runs_the_turn_again_in_a_new_session_with_the_his
     assert [s.calls for s in factory.sessions] == [["close"], ["close"]]
     assert json.loads((tmp_path / "cli-session.json").read_text())["resume_id"] == "new"
     assert not (tmp_path / cli_turn.CLI_FORK_FILE).exists()
+
+
+async def test_a_failed_resume_sends_no_context_usage_and_the_retry_sends_one(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the attempt that runs the turn reports its context, so the turn sends one ``context_usage``.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Report the old session's usage and fail the resume, then answer in the new session.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The usage and the end of the turn.
+        """
+        if config.resume_id:
+            yield UsageUpdated(900, context_window=1000)
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield UsageUpdated(40, context_window=1000)
+            yield TextDelta("fresh")
+            yield TurnCompleted(resume_id="new")
+
+    _install(monkeypatch, script, frozenset({"fork", "rollback"}))
+    _fork_chat(tmp_path, 1)
+    events: list[dict[str, Any]] = []
+    await _turn(tmp_path, events, history=_HISTORY)
+    assert [e["data"]["used_tokens"] for e in events if e["event"] == "context_usage"] == [40]
 
 
 def _config(tmp_path: Path) -> SessionConfig:
