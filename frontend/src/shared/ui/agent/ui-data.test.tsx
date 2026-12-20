@@ -138,7 +138,7 @@ void describe("chartModel", () => {
   void it("keeps the pale chart tokens out of the series a line chart can have", () => {
     const series = Array.from({ length: MAX_SERIES }, (_, i) => chartColor(i));
     assert.equal(series[0], "var(--chart-1)");
-    assert.ok(!series.includes("var(--chart-3)") && !series.includes("var(--chart-5)"));
+    for (const pale of [2, 3, 4, 5]) assert.ok(!series.includes(`var(--chart-${pale})`));
   });
 
   void it("keeps a positive slice that follows more than the limit of zero slices", () => {
@@ -305,6 +305,7 @@ void describe("UiChart", () => {
     const html = render(`<pie-chart data={[{"m":"A","v":3},{"m":"B","v":1}]}/>`);
     assert.match(html, /aria-label="Chart"/);
     assert.match(html, /<li[^>]*>.*>A<.*<li[^>]*>.*>B</);
+    assert.match(render(`<chart title="" ${RUNS}/>`), /aria-label="Chart"/);
   });
 
   void it("keeps the axes left to right in a right-to-left block", () => {

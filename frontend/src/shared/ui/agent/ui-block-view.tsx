@@ -748,7 +748,9 @@ export function UiBlock({
     [source, open],
   );
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
-  // A chart tag is void, so a half-typed one has no node: only a second parse finds it.
+  // A chart tag is void, so a half-typed one has no node: only a second parse finds it. That
+  // parse cannot tell the tag's parent, so the placeholder holds the place at the block's
+  // end, and the chart moves into its parent once its tag ends.
   const pendingChart = React.useMemo(() => open && chartPending(source), [source, open]);
   // A block that held only suggestion buttons must not leave an empty box behind. The parser
   // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.

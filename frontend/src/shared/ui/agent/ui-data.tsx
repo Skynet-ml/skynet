@@ -122,7 +122,8 @@ export function chartModel(node: UiElement): ChartModel | null {
   if (!rows) return null;
   const x = xKey(props, rows);
   if (x === undefined) return null;
-  const title = str(props.title);
+  // An empty title would leave the chart image with no accessible name.
+  const title = str(props.title) || undefined;
   if (node.tag === "pie-chart") {
     const y =
       str(props.y) ??
@@ -215,9 +216,9 @@ export function chartSource(node: UiElement): string {
 
 // The design-system chart tokens, light and dark in globals.css. Fixed names, so no model
 // text reaches CSS. Each of the MAX_SLICES slices has its own token, so two slices that touch
-// never match. The light --chart-3 and --chart-5 are too pale for a thin line on white, so
-// they come last: the MAX_SERIES series of a line chart never use them.
-const CHART_TOKENS = [1, 4, 6, 7, 8, 9, 2, 10, 11, 12, 3, 5];
+// never match. The light --chart-2 to --chart-5 have less than 3:1 contrast on white, or
+// nearly so, so they come last: the MAX_SERIES series of a line chart never use them.
+const CHART_TOKENS = [1, 8, 7, 6, 9, 11, 2, 4, 10, 12, 3, 5];
 
 /** The colour of series or slice `i`, below MAX_SLICES. */
 export const chartColor = (i: number) => `var(--chart-${CHART_TOKENS[i] ?? 1})`;
