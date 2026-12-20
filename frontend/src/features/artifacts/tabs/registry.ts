@@ -495,7 +495,7 @@ export function requestSetupLaunch(): void {
 export interface TabContext {
   /** The Changes pane, from the host. */
   changes: React.ReactNode;
-  /** The chat whose jobs and runs the Tasks tab lists. */
+  /** The chat whose jobs the Tasks tab and runs the Optimizations tab list. */
   conversationId: string | null;
   /** The chat that the pane shows, local or hosted; null for a blank chat. */
   chatKey: string | null;
