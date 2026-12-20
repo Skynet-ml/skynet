@@ -201,15 +201,13 @@ _TERRA_SUBSCRIPTION_IDS = [
 
 @pytest.mark.parametrize("local_mode", [True, False], ids=["local", "hosted"])
 @pytest.mark.parametrize("name", _TERRA_SUBSCRIPTION_IDS)
-@pytest.mark.parametrize("route", [mr.route_menu_model, mr.route_interview_model], ids=["menu", "interview"])
 def test_subscription_id_is_refused_not_run_on_the_default(
-    monkeypatch: pytest.MonkeyPatch, route: object, name: str, local_mode: bool
+    monkeypatch: pytest.MonkeyPatch, name: str, local_mode: bool
 ) -> None:
     """A subscription id gets a 422, also when the removed-model pattern matches its slug (SKY-1208).
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
-        route: The router under test.
         name: The subscription model id.
         local_mode: Whether the app runs in local mode.
     """
@@ -219,10 +217,9 @@ def test_subscription_id_is_refused_not_run_on_the_default(
     monkeypatch.setattr(
         model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
     )
-    assert callable(route)
 
     with pytest.raises(DomainError) as raised:
-        route(name)
+        mr.route_menu_model(name)
 
     assert raised.value.code == "models.unknown_model"
     assert raised.value.status_code == 422

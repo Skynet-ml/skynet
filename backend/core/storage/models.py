@@ -271,15 +271,16 @@ class AgentSteerMessageModel(Base):
 
 
 class AgentTurnModel(Base):
-    """One resumable wizard-agent turn, shared across backend replicas.
+    """One wizard-agent turn of the removed resumable turn endpoints (unused table).
 
-    The turn runs as a server-side task on the replica that started it, while
-    the browser's stream connection is capped by the hosting edge and may
-    reconnect to any replica. This row carries what those other replicas need:
-    the owner (resume/cancel authorization), the run status, a cancel request
-    for the owning replica to act on, the owner's liveness heartbeat, and the
-    last time any reader was attached. Rows (and their events) are purged an
-    hour after their last heartbeat.
+    The row held what other replicas needed to resume or cancel a turn that
+    ran on the replica that started it: the owner, the run status, a cancel
+    request, the owner's liveness heartbeat, and the last time any reader
+    was attached.
+
+    No code reads or writes this table since SKY-1342 removed the resumable
+    turn endpoints. The model stays so the ORM matches the migrated schema
+    until a migration drops the table.
     """
 
     __tablename__ = "agent_turns"
@@ -302,9 +303,13 @@ class AgentTurnModel(Base):
 class AgentTurnEventModel(Base):
     """One SSE event of an :class:`AgentTurnModel`, in emission order.
 
-    ``seq`` is the turn's monotonic event number (the SSE ``id``); a
-    reconnecting stream replays every row after the last ``seq`` it saw.
+    ``seq`` was the turn's monotonic event number (the SSE ``id``); a
+    reconnecting stream replayed every row after the last ``seq`` it saw.
     ``data`` is the event payload as JSON text, exactly as it was streamed.
+
+    No code reads or writes this table since SKY-1342 removed the resumable
+    turn endpoints. The model stays so the ORM matches the migrated schema
+    until a migration drops the table.
     """
 
     __tablename__ = "agent_turn_events"
@@ -408,8 +413,9 @@ class MonthlyActiveUserModel(Base):
 class WizardAgentUsageModel(Base):
     """How many black-box wizard agent turns an identity started on one UTC day.
 
-    The wizard agent is free to use, so instead of a credit charge each turn
-    counts against a daily cap (``settings.wizard_agent_daily_turns``).
+    No code reads or writes this table since SKY-1342 removed the daily
+    wizard agent quota. The model stays so the ORM matches the migrated
+    schema until a migration drops the table.
     """
 
     __tablename__ = "wizard_agent_usage"

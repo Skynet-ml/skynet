@@ -47,6 +47,7 @@ import {
   PANE_TAB_OPEN_EVENT,
   paneTabsSnapshot,
   SETUP_LAUNCH_EVENT,
+  setTabRef,
   tabId,
   type OpenTab,
   type PaneTabs,
@@ -57,6 +58,7 @@ import {
   type TabView,
 } from "../tabs/registry";
 import { setupTab } from "../tabs/setup-tab";
+import { subagentsTab } from "../tabs/subagents-tab";
 import { tasksTab } from "../tabs/tasks-tab";
 
 // The record type makes every tab kind register a view.
@@ -68,6 +70,7 @@ const TAB_VIEWS: Record<TabKind, TabView> = {
   setup: setupTab,
   data: dataTab,
   file: fileTab,
+  subagents: subagentsTab,
 };
 
 // The artifact pane state names the fixed tabs with its own keys.
@@ -77,8 +80,9 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Setup, Data and File tabs keep their selection in the opened tabs; the artifact pane holds the rest.
-const ownKind = (kind: TabKind) => kind === "setup" || kind === "data" || kind === "file";
+// Setup, Data, File and Subagents tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+const ownKind = (kind: TabKind) =>
+  kind === "setup" || kind === "data" || kind === "file" || kind === "subagents";
 // An extra Files, Tasks, Library or Data tab also keeps its selection in the opened tabs.
 const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
 // The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
@@ -558,6 +562,7 @@ export function PaneHost({
     onShowChat,
     setupLaunch,
     takeSetupLaunch: () => setSetupLaunch(0),
+    setTabRef: (id, ref) => setOpened((s) => setTabRef(s, id, ref)),
   };
   const artifactOf = (tab: OpenTab) =>
     tab.kind === "artifact" ? state.tabs.find((t) => slotId(t) === tab.id) : undefined;

@@ -66,6 +66,16 @@ void describe("ui registry", () => {
     assert.equal(canonicalProp("select", "placeholder"), null);
   });
 
+  void it("reads the chart props, with bar as the default chart type", () => {
+    assert.equal(canonicalTag("Pie-Chart"), "pie-chart");
+    assert.equal(canonicalProp("chart", "x-label"), "xLabel");
+    assert.equal(canonicalProp("chart", "series"), "series");
+    assert.equal(canonicalProp("chart", "color"), null);
+    assert.equal(canonicalProp("pie-chart", "y"), "y");
+    assert.equal(canonicalProp("pie-chart", "type"), null);
+    assert.deepEqual(withDefaults("chart", {}), { type: "bar" });
+  });
+
   void it("starts a control from defaultValue, else value", () => {
     assert.equal(startValue({ value: "a" }), "a");
     assert.equal(startValue({ value: "a", defaultValue: "b" }), "b");

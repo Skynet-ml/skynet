@@ -70,7 +70,6 @@ ENGLISH_MESSAGES: dict[str, str] = {
     "auth.desktop_token_not_allowed": f"The Mac app link cannot do this action. Do it on the {APP_NAME} website.",
     "desktop.scope_missing": "The Mac app link does not have the {scope} permission. Link the Mac app again.",
     "billing.insufficient_funds": "Your balance is empty. Add funds to start an optimization.",
-    "wizard_agent.daily_limit_reached": "You've used today's {limit} free agent turns. The agent is available again tomorrow.",
     "billing.byok_not_configured": "The BYOK key vault is not configured on this deployment, so provider keys can't be saved.",
     "billing.byok_invalid_endpoint": "The custom provider endpoint is unsafe or invalid.",
     "submission.byok_novelty_unsupported": "Novelty checking requires a BYOK provider that supports embeddings.",

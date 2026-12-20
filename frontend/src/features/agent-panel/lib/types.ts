@@ -125,6 +125,8 @@ export interface ToolStartPayload {
   kind?: string;
   /** The subagent call that ran this item. */
   parentId?: string;
+  /** A subagent that a stop can reach; the server sets it only when it registered the stop. */
+  stoppable?: boolean;
 }
 
 /** One file a local CLI item changed, with its unified diff. */
@@ -166,16 +168,6 @@ export interface UserInputQuestion {
 export interface UserInputRequestPayload {
   requestId: string;
   questions: UserInputQuestion[];
-}
-
-/** A local CLI's token use; null where the CLI did not say. */
-export interface ContextUsage {
-  usedTokens: number | null;
-  contextWindow: number | null;
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  costUsd: number | null;
 }
 
 /** A Codex goal and its state. */

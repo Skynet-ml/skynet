@@ -8,7 +8,7 @@ import { Badge } from "@/shared/ui/primitives/badge";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { parseUiBlock, rawText, uiText, type UiElement, type UiNode } from "./ui-block";
+import { parseUiSource, rawText, uiText, type UiElement, type UiNode } from "./ui-block";
 import {
   OpenContext,
   isCopyButton,
@@ -20,6 +20,7 @@ import {
   UiSlider,
   UiTextField,
 } from "./ui-controls";
+import { chartPending, ChartPlaceholder, UiChart } from "./ui-data";
 import { flag, num, str, withDefaults } from "./ui-registry";
 import {
   boxStyle,
@@ -199,7 +200,7 @@ const SIZE_PROPS = [
 const MAX_ZONE_SPACE = 4;
 
 // Elements that show their content through props, not through their children.
-const PROP_CONTENT = new Set(["stat", "progress", "loading", "divider"]);
+const PROP_CONTENT = new Set(["stat", "progress", "loading", "divider", "chart", "pie-chart"]);
 
 /** True when `node` or an element inside it shows content: a control, a prop or a character. */
 function showsSomething(node: UiElement): boolean {
@@ -620,6 +621,9 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       return options(props.options).length > 0 ? <UiChoice node={node} /> : null;
     case "slider":
       return <UiSlider node={node} />;
+    case "chart":
+    case "pie-chart":
+      return <UiChart node={node} />;
   }
   return null;
 }
@@ -636,6 +640,8 @@ const NO_CHILD_ELEMENTS = new Set([
   "loading",
   "spacer",
   "divider",
+  "chart",
+  "pie-chart",
 ]);
 
 /** True when `node` is a field that draws, so a form sends it. */
@@ -737,14 +743,19 @@ export function UiBlock({
   open: boolean;
   host?: UiBlockHost;
 }) {
-  const nodes = React.useMemo(
-    () => withoutLooseButtons(parseUiBlock(source, open), false),
-    [source, open],
-  );
+  const parsed = React.useMemo(() => parseUiSource(source, open), [source, open]);
+  const nodes = React.useMemo(() => withoutLooseButtons(parsed.nodes, false), [parsed]);
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
+  // A chart tag is void, so a half-typed one has no node: the parse only reports where it
+  // holds the tag back. That report has no parent, so the placeholder holds the place at the
+  // block's end, and the chart moves into its parent once its tag ends.
+  const pendingChart = React.useMemo(
+    () => open && chartPending(source, parsed.diagnostics),
+    [source, open, parsed],
+  );
   // A block that held only suggestion buttons must not leave an empty box behind. The parser
   // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.
-  if (nodes.length === 0) return null;
+  if (nodes.length === 0 && !pendingChart) return null;
   return (
     <HostContext.Provider value={host ?? NO_HOST}>
       <OpenContext.Provider value={open}>
@@ -754,6 +765,7 @@ export function UiBlock({
           className="my-3 flex max-w-full min-w-0 flex-col gap-2 overflow-x-auto rounded-xl border border-border p-3"
         >
           <Nodes nodes={nodes} />
+          {pendingChart && <ChartPlaceholder />}
         </div>
       </OpenContext.Provider>
     </HostContext.Provider>

@@ -85,6 +85,7 @@ from ...local.chat_providers.base import (
     ProviderEvent,
     ProviderFactory,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
     SubagentOutcome,
@@ -658,6 +659,7 @@ async def _answer(
     approve: Approve,
     waiting: set[str],
     allowed: set[str],
+    cards: dict[str, str],
 ) -> None:
     """Ask the user about one native approval and send the answer to the CLI.
 
@@ -668,6 +670,7 @@ async def _answer(
         approve: Asks the user; returns the answer.
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
         allowed: The actions the user allowed for the chat's session; an answer for the session adds one.
+        cards: The card's id by the CLI's request id, so a withdrawn request can close its card.
     """
     key = _allow_key(provider, event)
     if _skynet_tool(event, tools):
@@ -695,8 +698,10 @@ async def _answer(
             "session_warning": event.session_warning,
         }
         waiting.add(card_id)
+        cards[event.request_id] = card_id
         answer = await approve(pending)
         waiting.discard(card_id)
+        cards.pop(event.request_id, None)
         decision = _decision(*answer)
         if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
             allowed.add(key)
@@ -810,6 +815,30 @@ def _utf16_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
+def context_usage_payload(usage: UsageUpdated) -> dict[str, Any]:
+    """Map a CLI's last usage of the turn to the turn's one ``context_usage`` event (SKY-1334).
+
+    Args:
+        usage: The last usage snapshot the CLI sent in the turn.
+
+    Returns:
+        The ``{event, data}`` dict. ``rows`` is empty when the CLI reports only a total.
+    """
+    data = {
+        "used_tokens": usage.used_tokens,
+        "context_window": usage.context_window,
+        "auto_compact_threshold": usage.auto_compact_threshold,
+        "buffer_tokens": usage.buffer_tokens,
+        "rows": [{"id": row_id, "tokens": tokens} for row_id, tokens in usage.rows],
+        "input_tokens": usage.input_tokens,
+        "cached_input_tokens": usage.cached_input_tokens,
+        "output_tokens": usage.output_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+        "cost_usd": usage.cost_usd,
+    }
+    return {"event": "context_usage", "data": data}
+
+
 def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """Map a provider event that needs no turn state to its chat stream event.
 
@@ -821,24 +850,14 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """
     if isinstance(event, ReasoningDelta):
         replace = {"replace": _utf16_length(event.replaces)} if event.replaces else {}
-        return {"event": "reasoning_patch", "data": {"chunk": event.text, **replace}}
+        parent = {"parent_id": event.parent_call_id} if event.parent_call_id else {}
+        return {"event": "reasoning_patch", "data": {"chunk": event.text, **replace, **parent}}
     if isinstance(event, PlanUpdated):
         steps = [{"step": step.step, "status": step.status} for step in event.steps]
         plan = {"explanation": event.explanation, "steps": steps, "status": event.status}
         return {"event": "todo_update", "data": plan}
     if isinstance(event, ProposedPlan):
         return {"event": "plan", "data": {"text": event.markdown}}
-    if isinstance(event, UsageUpdated):
-        usage = {
-            "used_tokens": event.used_tokens,
-            "context_window": event.context_window,
-            "input_tokens": event.input_tokens,
-            "cached_input_tokens": event.cached_input_tokens,
-            "output_tokens": event.output_tokens,
-            "reasoning_tokens": event.reasoning_tokens,
-            "cost_usd": event.cost_usd,
-        }
-        return {"event": "context_usage", "data": usage}
     if isinstance(event, ContextCompacted):
         return {"event": "compaction", "data": {"source": "cli", "trigger": event.trigger, "summary": event.summary}}
     if isinstance(event, Notice):
@@ -1088,21 +1107,40 @@ async def _stream_turn(
     skynet_calls: set[str] = set()
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
+    # The CLI can send many usage snapshots in a turn; the chat gets only the last one.
+    usage: UsageUpdated | None = None
     waiting: set[str] = set()
+    cards: dict[str, str] = {}
+    asking: dict[str, asyncio.Task[None]] = {}
     subagents: set[str] = set()
     text = _TextCoalescer(emit)
     queue: asyncio.Queue[ProviderEvent | None] = asyncio.Queue()
     pump = asyncio.create_task(_pump(provider, config, prompt, queue))
 
-    def start(job: Awaitable[None]) -> None:
+    def start(job: Awaitable[None]) -> asyncio.Task[None]:
         """Run a helper next to the stream until the turn ends.
 
         Args:
             job: The helper coroutine.
+
+        Returns:
+            The helper's task.
         """
         task = asyncio.ensure_future(job)
         helpers.add(task)
         task.add_done_callback(helpers.discard)
+        return task
+
+    def ask(request_id: str, job: Awaitable[None]) -> None:
+        """Run the helper that answers one CLI request, so a withdrawn request can cancel it.
+
+        Args:
+            request_id: The CLI's request id.
+            job: The helper coroutine.
+        """
+        task = start(job)
+        asking[request_id] = task
+        task.add_done_callback(lambda _: asking.pop(request_id, None))
 
     if steer_inbox is not None:
         start(_deliver_steers(provider, steer_inbox))
@@ -1143,9 +1181,11 @@ async def _stream_turn(
                 }
                 if event.parent_call_id is not None:
                     data["parent_id"] = event.parent_call_id
-                if stop_owner is not None and event.kind == "subagent":
+                if stop_owner is not None and event.kind == "subagent" and event.stoppable:
                     get_subagent_stops().add(event.call_id, stop_owner, cast(SubagentStopper, provider))
                     subagents.add(event.call_id)
+                    # The panel offers Stop only for a subagent that a stop can reach.
+                    data["stoppable"] = True
                 emit({"event": "tool_start", "data": data})
             elif isinstance(event, ToolOutputDelta):
                 if event.call_id not in skynet_calls:
@@ -1172,12 +1212,25 @@ async def _stream_turn(
                     result["exit_code"] = event.exit_code
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
-                start(_answer(provider, event, tools, approve, waiting, session_allowed))
+                ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
             elif isinstance(event, UserInputRequested):
-                start(_answer_input(provider, event, ask_input))
+                ask(event.request_id, _answer_input(provider, event, ask_input))
+            elif isinstance(event, RequestWithdrawn):
+                # The turn goes on, so the card closes now, as the turn's end closes it: a cancelled
+                # question closes its own card, and an approval gets approval_expired.
+                withdrawn = asking.pop(event.request_id, None)
+                if withdrawn is not None:
+                    withdrawn.cancel()
+                    await asyncio.gather(withdrawn, return_exceptions=True)
+                card_id = cards.pop(event.request_id, None)
+                if card_id in waiting:
+                    waiting.discard(card_id)
+                    emit({"event": "approval_expired", "data": {"id": card_id}})
             elif isinstance(event, SessionTitled):
                 if on_title is not None:
                     await on_title(event.title)
+            elif isinstance(event, UsageUpdated):
+                usage = event
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break
@@ -1189,9 +1242,17 @@ async def _stream_turn(
         text.flush()
     except asyncio.CancelledError:
         text.flush()
+        # A stopped turn sends the last report the CLI gave, as the Pi path does, before the interrupt waits.
+        if usage is not None:
+            emit(context_usage_payload(usage))
+            usage = None
         await _interrupt(provider, pump)
         raise
     finally:
+        # A turn that ends or fails still filled the context, so the chat gets the CLI's last report. A failed
+        # resume runs the turn again in a new session, and only that attempt reports.
+        if usage is not None and not (completed is not None and completed.resume_failed):
+            emit(context_usage_payload(usage))
         pump.cancel()
         for task in list(helpers):
             task.cancel()

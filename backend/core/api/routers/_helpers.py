@@ -65,7 +65,7 @@ _USER_FACING_OPTIMIZATION_TYPES = frozenset({OPTIMIZATION_TYPE_BLACKBOX})
 def enforce_llm_balance(job_store, username: str, spent_cents: int = 0) -> None:
     """Refuse an interactive LLM turn for an account below the minimum turn balance.
 
-    The turn-surface twin of the submit gate: agent chats and interview turns
+    The turn-surface twin of the submit gate: agent chats
     spend managed tokens and are billed only after the
     turn, so the account must hold at least
     ``settings.interactive_min_balance_cents`` (never less than one cent)
@@ -139,7 +139,10 @@ async def stream_with_llm_metering(
     try:
         async for event in source:
             name = event.get("event")
-            if name == "message_patch":
+            data = event.get("data")
+            # A subagent's text streams with parent_id; it is not the parent's reply.
+            nested = isinstance(data, dict) and bool(data.get("parent_id"))
+            if name == "message_patch" and not nested:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
                 if not answer_open:

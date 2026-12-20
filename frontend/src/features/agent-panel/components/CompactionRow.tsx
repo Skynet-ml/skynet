@@ -155,22 +155,11 @@ export function CompactionStatus({ active, latest }: { active: boolean; latest: 
 /**
  * The done row: a boundary across the whole transcript width, with "Context
  * compacted" and the token change between two hairlines. It does not open.
- * `tokens` comes from the context meter's own count (`compactionTokens`), so
- * the meter shows the same "after" number; the backend's numbers stand in
- * without it.
  */
-export function CompactionMarker({
-  entry,
-  tokens = null,
-}: {
-  entry: ChatCompaction;
-  tokens?: { before: number; after: number } | null;
-}) {
+export function CompactionMarker({ entry }: { entry: ChatCompaction }) {
   const count = new Intl.NumberFormat(getActiveIntlLocale());
-  const before = tokens?.before ?? entry.tokensBefore;
-  const after = tokens?.after ?? entry.tokensAfter;
   // An LTR isolate keeps "before → after" in reading order in RTL.
-  const change = `\u2066${count.format(before)} → ${count.format(after)}\u2069`;
+  const change = `\u2066${count.format(entry.tokensBefore)} → ${count.format(entry.tokensAfter)}\u2069`;
   return (
     <div className="flex w-full min-w-0 items-center gap-3 py-1 text-[0.8125rem] leading-5 text-muted-foreground">
       <span aria-hidden className="h-px min-w-4 flex-1 bg-border" />

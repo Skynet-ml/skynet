@@ -2,12 +2,12 @@ import type { GeneralistAgentHandlers } from "./stream";
 import type {
   ApprovalKind,
   ApprovalOffer,
-  ContextUsage,
   FileChange,
   ProviderNotice,
   UserInputQuestion,
 } from "./types";
 import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -118,9 +118,19 @@ function todoSteps(value: unknown): TodoStep[] {
   });
 }
 
+/** A `context_usage` event's rows; a row without an id or a token count drops out. */
+function contextRows(value: unknown): ContextRowReport[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const id = text(item.id);
+    const tokens = num(item.tokens);
+    return id && tokens !== null && tokens >= 0 ? [{ id, tokens }] : [];
+  });
+}
+
 /** A `context_usage` event's numbers. */
-function contextUsage(data: Record<string, unknown>): ContextUsage {
-  return {
+function contextUsage(data: Record<string, unknown>): ContextReport {
+  const report: ContextReport = {
     usedTokens: num(data.used_tokens),
     contextWindow: num(data.context_window),
     inputTokens: num(data.input_tokens),
@@ -128,6 +138,14 @@ function contextUsage(data: Record<string, unknown>): ContextUsage {
     outputTokens: num(data.output_tokens),
     costUsd: num(data.cost_usd),
   };
+  // The popover's fields come only when the route sends them; a route
+  // without a split sends no rows, and the popover shows its total only.
+  const threshold = num(data.auto_compact_threshold);
+  const buffer = num(data.buffer_tokens);
+  if (threshold != null) report.autoCompactThreshold = threshold;
+  if (buffer != null) report.bufferTokens = buffer;
+  if (Array.isArray(data.rows)) report.rows = contextRows(data.rows);
+  return report;
 }
 
 /** A `provider_notice`; an unknown level reads as info. */
@@ -163,6 +181,16 @@ export function storedTodos(raw: unknown): TodoList | undefined {
   return steps.length ? { explanation: String(data.explanation ?? ""), steps } : undefined;
 }
 
+/** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
+export interface SubagentPatch {
+  /** The subagent call's id. */
+  parentId: string;
+  kind: "text" | "thinking";
+  chunk: string;
+  /** UTF-16 units of the earlier text that the chunk replaces. */
+  replace: number;
+}
+
 /**
  * Route one generalist-agent SSE event to its handler.
  *
@@ -177,6 +205,12 @@ export function dispatchGeneralistEvent(
   switch (event) {
     case "reasoning_patch": {
       const replace = count(data.replace);
+      const parentId = text(data.parent_id);
+      // A subagent's thinking belongs to its own transcript, never to the main chat's thinking.
+      if (parentId) {
+        handlers.onSubagentPatch?.({ parentId, kind: "thinking", chunk: String(data.chunk ?? ""), replace });
+        break;
+      }
       if (replace) handlers.onReasoningPatch?.(String(data.chunk ?? ""), replace);
       else handlers.onReasoningPatch?.(String(data.chunk ?? ""));
       break;
@@ -217,6 +251,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
+        ...(data.stoppable === true ? { stoppable: true } : {}),
       });
       break;
     }
@@ -281,6 +316,7 @@ export function dispatchGeneralistEvent(
       const parentId = text(data.parent_id);
       const chunk = String(data.chunk ?? "");
       const replace = count(data.replace);
+      if (parentId) handlers.onSubagentPatch?.({ parentId, kind: "text", chunk, replace });
       if (phase || parentId || replace)
         handlers.onMessagePatch?.(chunk, {
           ...(phase ? { phase } : {}),

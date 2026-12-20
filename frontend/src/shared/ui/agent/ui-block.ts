@@ -45,6 +45,7 @@ export type UiDiagnosticCode =
   | "element_limit"
   | "mismatched_close"
   | "unterminated_tag"
+  | "pending_tag"
   | "invalid_attribute"
   | "unclosed_block"
   | "unsupported_expression"
@@ -110,7 +111,7 @@ const BLANK_SPACE = /(?![ \u3000])[\p{Zs}\u2800\u{1D159}]/gu;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Drop the characters that draw nothing, so text shows all it holds and nothing more. */
-const clean = (text: string) =>
+export const clean = (text: string) =>
   text
     .replace(LONE_SURROGATE, "\uFFFD")
     .replace(HIDDEN, "")
@@ -136,8 +137,8 @@ const BLOCK_PARENTS = new Set<string>([
   "list",
 ]);
 
-// Controls and dividers draw no content, so as in HTML their tag needs no close: without
-// this, `<input>` would swallow every sibling after it.
+// Controls, dividers and charts draw no content, so as in HTML their tag needs no close:
+// without this, `<input>` would swallow every sibling after it.
 const VOID_TAGS = new Set<string>([
   "input",
   "textarea",
@@ -150,6 +151,8 @@ const VOID_TAGS = new Set<string>([
   "spacer",
   "progress",
   "loading",
+  "chart",
+  "pie-chart",
 ]);
 
 // A checkbox or button with a text label prop, or a stat with a text value prop, draws nothing
@@ -802,7 +805,8 @@ const rootElement = (): UiElement => ({
  *
  * Returns:
  *   The top-level nodes and the diagnostics. Text between tags keeps its words;
- *   whitespace-only text drops.
+ *   whitespace-only text drops. While streaming, a half-typed tag that the parse holds
+ *   back adds a last "pending_tag" diagnostic at its "<", past the diagnostics cap.
  */
 export function parseUiSource(
   source: string,
@@ -944,7 +948,12 @@ export function parseUiSource(
     }
     const scan = scanTag(source, lt);
     if (scan.kind === "partial") {
-      if (streaming) break;
+      // Past the diagnostics cap too: chartPending reads the tag that streams, and the scan
+      // stops here, so it is the last one.
+      if (streaming) {
+        diagnostics.push({ code: "pending_tag", at: lt });
+        break;
+      }
       // A tag that never ends takes the rest of the source with it, as a quote or brace
       // that never closes would in JSX; this also keeps the scan linear.
       report("unterminated_tag", lt);

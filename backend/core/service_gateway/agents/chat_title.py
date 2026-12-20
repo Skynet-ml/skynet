@@ -283,7 +283,9 @@ async def with_title_event(
                 # ``sse_from_events``. So the wrapped stream must never hold a
                 # contextvar token, an anyio task group or an
                 # ``asyncio.timeout`` across a yield: its exit would run in
-                # another task and fail (see ``code_interview.py``).
+                # another task and fail with "exit cancel scope in a
+                # different task" or "Token was created in a different
+                # Context".
                 next_event = asyncio.ensure_future(anext(iterator))
             # The title waits for the first source event, the turn's own
             # ``conversation_meta``, so the panel knows the chat first.

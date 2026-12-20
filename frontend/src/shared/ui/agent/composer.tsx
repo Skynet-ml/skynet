@@ -61,6 +61,11 @@ import { useNextPrompt, type SuggestFetcher } from "./use-next-prompt";
 
 const NO_SKILLS: readonly SkillMention[] = [];
 
+// Send and Stop copy the Claude app's Code-tab composer buttons 1:1 (SKY-1344): a 28px rounded
+// square with a 20px icon, no press scale, and only the focus ring animates (60ms).
+const COMPOSER_ACTION =
+  "size-7 shrink-0 rounded-[8px] p-0 transition-[box-shadow] duration-[60ms] ease-[cubic-bezier(0.165,0.84,0.44,1)] active:scale-100";
+
 interface ComposerProps {
   value: string;
   onChange: (v: string) => void;
@@ -86,6 +91,8 @@ interface ComposerProps {
    *  a turn streams, Enter, Send and Tab queue, and Cmd/Ctrl+Enter steers.
    *  Without it the composer locks while streaming. */
   midTurn?: MidTurnQueue;
+  /** A line above the queued messages, such as the chat's subagents (SKY-1341). */
+  strip?: React.ReactNode;
   /** Checks a message before it is steered or queued; false keeps it in the
    *  draft. A queued message is sent later, when its rejection would lose it. */
   acceptsMidTurn?: (text: string) => boolean;
@@ -265,6 +272,7 @@ export function Composer({
   layout = "stacked",
   className,
   midTurn,
+  strip,
   acceptsMidTurn,
   claimsFile,
   onAttachFile,
@@ -736,6 +744,7 @@ export function Composer({
           {tooLong(value.trim().length)}
         </p>
       )}
+      {strip}
       {midTurn && (
         <PendingMessages
           queued={midTurn.queued}
@@ -1249,15 +1258,18 @@ export function Composer({
                 >
                   <Button
                     type="submit"
-                    size="icon"
+                    size={null}
                     autoTooltip={false}
                     // A blocked Send stays hoverable and focusable, so its tooltip can say why.
-                    className="shrink-0 rounded-full aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+                    className={cn(
+                      COMPOSER_ACTION,
+                      "bg-composer-send text-white hover:bg-composer-send-hover disabled:bg-transparent disabled:text-foreground/40 disabled:opacity-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-50",
+                    )}
                     aria-disabled={(!streaming && !!sendBlocked) || undefined}
                     disabled={disabled || dictating || !canSend}
                     aria-label={streaming && midTurn ? msg("agent.composer.queue") : sendAriaLabel}
                   >
-                    <ArrowUp className="size-4" aria-hidden="true" />
+                    <ArrowUp className="size-5" aria-hidden="true" />
                   </Button>
                 </TooltipButton>
               )}
@@ -1265,12 +1277,16 @@ export function Composer({
                 <TooltipButton tooltip={stopAriaLabel} side="top">
                   <Button
                     type="button"
-                    size="icon"
+                    size={null}
+                    variant="ghost"
                     onClick={onStop}
-                    className="shrink-0 rounded-full"
+                    className={cn(
+                      COMPOSER_ACTION,
+                      "text-foreground animate-in fade-in-0 [--tw-animation-duration:120ms] hover:bg-black/10 hover:text-foreground active:bg-black/[0.145] dark:hover:bg-white/[0.075] dark:active:bg-white/[0.145]",
+                    )}
                     aria-label={stopAriaLabel}
                   >
-                    <Square className="size-3 fill-current" />
+                    <Square weight="fill" className="size-5" aria-hidden="true" />
                   </Button>
                 </TooltipButton>
               )}

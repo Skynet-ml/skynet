@@ -19,7 +19,6 @@ from core.service_gateway.agents.generalist import (
     chat_instructions,
     screen_signature,
 )
-from core.service_gateway.agents.intake_interview import IntakeInterviewTurnSig
 from core.service_gateway.agents.meta_prompt import META_PROMPT
 
 
@@ -36,11 +35,11 @@ def _assert_starts_with_meta(prompt: str) -> None:
 
 @pytest.mark.parametrize(
     "prompt",
-    [GeneralistSig.instructions, IntakeInterviewTurnSig.instructions, DOCS_AGENT_SYSTEM_PROMPT],
-    ids=["chat", "intake", "docs"],
+    [GeneralistSig.instructions, DOCS_AGENT_SYSTEM_PROMPT],
+    ids=["chat", "docs"],
 )
 def test_static_agent_prompts_start_with_meta_prompt(prompt: str) -> None:
-    """The chat, intake and docs agents start from the meta prompt."""
+    """The chat and docs agents start from the meta prompt."""
     _assert_starts_with_meta(prompt)
 
 
@@ -94,6 +93,25 @@ def test_meta_prompt_uses_the_ui_block_prop_names() -> None:
         assert name in META_PROMPT
     assert "<spacer size/>" not in META_PROMPT
     assert "align (start, center or end)" not in META_PROMPT
+
+
+def test_meta_prompt_teaches_the_chart_tags() -> None:
+    """The ui block section teaches both chart tags, their props and their limits."""
+    for text in (
+        "<chart type data x series title xLabel yLabel/>",
+        "<pie-chart data x y",
+        "line, area or scatter",
+        "at most 500 points",
+        "at most 12 slices",
+    ):
+        assert text in META_PROMPT
+
+
+def test_meta_prompt_asks_for_plain_decimal_chart_numbers() -> None:
+    """The chart section asks for plain decimal numbers, as the chart rejects other values."""
+    prompt = " ".join(META_PROMPT.split())
+    assert "Write each number as a plain decimal number, such as 1250 or 0.62" in prompt
+    assert "no units, commas, % or currency signs" in prompt
 
 
 def test_meta_prompt_names_the_layout_props_each_tag_reads() -> None:

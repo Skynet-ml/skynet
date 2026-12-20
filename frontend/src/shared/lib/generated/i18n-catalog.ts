@@ -104,7 +104,6 @@ export const I18N_MESSAGES = {
   "agent.status.tool_end": "הכלי סיים לפעול.",
   "agent.status.tool_start": "הסוכן מפעיל כלי…",
   "agent.steer_pending_full": "מכסת ההודעות הממתינות מלאה. הוסף/י את ההודעה לתור במקום זאת.",
-  "agent.turn.not_found": "סבב הסוכן לא נמצא או שפג תוקפו.",
   "agent_settings.hosted_only": "ההגדרות של {tab} לא זמינות באפליקציה הזו. קשרו חשבון מתארח כדי להשתמש בחיוב; הגדרות האבטחה זמינות רק באתר.",
   "agent_settings.invalid_page": "הדף הזה לא קיים באפליקציה.",
   "agent_settings.invalid_value": "הערך של {field} לא תקין.",
@@ -517,7 +516,6 @@ export const I18N_MESSAGES = {
   "wizard.split_fractions_not_number": "ערכי split_fractions חייבים להיות מספרים: {error}",
   "wizard.split_fractions_not_object": "split_fractions חייב להיות אובייקט עם המפתחות train/val/test.",
   "wizard.split_fractions_sum": "split_fractions חייב להסתכם ל-1.0, התקבל {total}",
-  "wizard_agent.daily_limit_reached": "ניצלת את {limit} התורות החינמיות של הסוכן להיום. הסוכן יהיה זמין שוב מחר.",
   "workflow.validation_failed": "אימות תהליך העבודה נכשל: {error}",
 } as const;
 
@@ -628,7 +626,6 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "انتهت الأداة.",
   "agent.status.tool_start": "الوكيل يستدعي الأداة…",
   "agent.steer_pending_full": "تم بلوغ حد الرسائل المعلقة. أضف هذه الرسالة إلى قائمة الانتظار بدلاً من ذلك.",
-  "agent.turn.not_found": "لم يتم العثور على جولة الوكيل أو انتهت صلاحيتها.",
   "agent_settings.hosted_only": "إعدادات {tab} غير متاحة في هذا التطبيق. اربط حسابًا مستضافًا لاستخدام الفوترة؛ إعدادات الأمان متاحة على الويب فقط.",
   "agent_settings.invalid_page": "هذه الصفحة غير موجودة في التطبيق.",
   "agent_settings.invalid_value": "قيمة {field} غير صالحة.",
@@ -1041,7 +1038,6 @@ const i18n_ar: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "يجب أن تكون قيم split_fractions أعدادًا: {error}",
   "wizard.split_fractions_not_object": "يجب أن يكون split_fractions كائنًا يحوي المفاتيح train/val/test.",
   "wizard.split_fractions_sum": "يجب أن يكون مجموع split_fractions مساويًا 1.0، وكان {total}",
-  "wizard_agent.daily_limit_reached": "لقد استخدمت أدوار الوكيل المجانية البالغة {limit} لهذا اليوم. سيكون الوكيل متاحًا مجددًا غدًا.",
   "workflow.validation_failed": "فشل التحقق من سير العمل: {error}",
 };
 
@@ -1146,7 +1142,6 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Werkzeug abgeschlossen.",
   "agent.status.tool_start": "Agent ruft Werkzeug auf…",
   "agent.steer_pending_full": "Das Limit ausstehender Nachrichten ist erreicht. Stelle diese Nachricht stattdessen in die Warteschlange.",
-  "agent.turn.not_found": "Agentendurchlauf nicht gefunden oder abgelaufen.",
   "agent_settings.hosted_only": "Die {tab}-Einstellungen sind in dieser App nicht verfügbar. Verknüpfe ein gehostetes Konto, um die Abrechnung zu nutzen; Sicherheitseinstellungen gibt es nur im Web.",
   "agent_settings.invalid_page": "Diese Seite gibt es in der App nicht.",
   "agent_settings.invalid_value": "Der Wert für {field} ist ungültig.",
@@ -1559,7 +1554,6 @@ const i18n_de: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions-Werte müssen Zahlen sein: {error}",
   "wizard.split_fractions_not_object": "split_fractions muss ein Objekt mit den Schlüsseln train/val/test sein.",
   "wizard.split_fractions_sum": "split_fractions müssen sich zu 1.0 summieren, ergab {total}",
-  "wizard_agent.daily_limit_reached": "Sie haben die {limit} kostenlosen Agenten-Runden für heute aufgebraucht. Der Agent ist morgen wieder verfügbar.",
   "workflow.validation_failed": "Workflow-Validierung fehlgeschlagen: {error}",
 };
 
@@ -1664,7 +1658,6 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Tool finished.",
   "agent.status.tool_start": "Agent invoking tool…",
   "agent.steer_pending_full": "The pending message limit is full. Queue this message instead.",
-  "agent.turn.not_found": "Agent turn not found or expired.",
   "agent_settings.hosted_only": "The {tab} settings are not available in this app. Link a hosted account to use billing; security settings are on the web only.",
   "agent_settings.invalid_page": "This page does not exist in the app.",
   "agent_settings.invalid_value": "The value for {field} is not valid.",
@@ -2077,7 +2070,6 @@ export const I18N_MESSAGES_EN: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions values must be numbers: {error}",
   "wizard.split_fractions_not_object": "split_fractions must be an object with train/val/test keys.",
   "wizard.split_fractions_sum": "split_fractions must sum to 1.0, got {total}",
-  "wizard_agent.daily_limit_reached": "You've used today's {limit} free agent turns. The agent is available again tomorrow.",
   "workflow.validation_failed": "Workflow validation failed: {error}",
 };
 
@@ -2243,7 +2235,6 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Herramienta finalizada.",
   "agent.status.tool_start": "El agente está invocando la herramienta…",
   "agent.steer_pending_full": "Se alcanzó el límite de mensajes pendientes. Añade este mensaje a la cola.",
-  "agent.turn.not_found": "No se encontró el turno del agente o ha caducado.",
   "agent_settings.hosted_only": "La configuración de {tab} no está disponible en esta app. Vincula una cuenta alojada para usar la facturación; la configuración de seguridad solo está en la web.",
   "agent_settings.invalid_page": "Esta página no existe en la app.",
   "agent_settings.invalid_value": "El valor de {field} no es válido.",
@@ -2656,7 +2647,6 @@ const i18n_es: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Los valores de split_fractions deben ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions debe ser un objeto con claves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions debe sumar 1.0, pero se obtuvo {total}",
-  "wizard_agent.daily_limit_reached": "Has usado los {limit} turnos gratuitos del agente de hoy. El agente vuelve a estar disponible mañana.",
   "workflow.validation_failed": "La validación del flujo de trabajo falló: {error}",
 };
 
@@ -2761,7 +2751,6 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "ابزار به پایان رسید.",
   "agent.status.tool_start": "عامل در حال فراخوانی ابزار…",
   "agent.steer_pending_full": "ظرفیت پیام‌های در انتظار پر است. این پیام را به صف اضافه کنید.",
-  "agent.turn.not_found": "نوبت عامل پیدا نشد یا منقضی شده است.",
   "agent_settings.hosted_only": "تنظیمات {tab} در این برنامه در دسترس نیست. برای استفاده از صورت‌حساب، یک حساب میزبانی‌شده را پیوند دهید؛ تنظیمات امنیتی فقط در وب هستند.",
   "agent_settings.invalid_page": "این صفحه در برنامه وجود ندارد.",
   "agent_settings.invalid_value": "مقدار {field} معتبر نیست.",
@@ -3174,7 +3163,6 @@ const i18n_fa: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "مقادیر split_fractions باید عدد باشند: {error}",
   "wizard.split_fractions_not_object": "split_fractions باید شیئی با کلیدهای train/val/test باشد.",
   "wizard.split_fractions_sum": "split_fractions باید جمعاً برابر 1.0 شود، {total} دریافت شد.",
-  "wizard_agent.daily_limit_reached": "{limit} نوبت رایگان امروز دستیار را استفاده کرده‌اید. دستیار فردا دوباره در دسترس است.",
   "workflow.validation_failed": "اعتبارسنجی گردش کار ناموفق بود: {error}",
 };
 
@@ -3279,7 +3267,6 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Outil terminé.",
   "agent.status.tool_start": "L'agent appelle l'outil…",
   "agent.steer_pending_full": "La limite de messages en attente est atteinte. Ajoutez plutôt ce message à la file.",
-  "agent.turn.not_found": "Tour de l'agent introuvable ou expiré.",
   "agent_settings.hosted_only": "Les paramètres {tab} ne sont pas disponibles dans cette app. Associez un compte hébergé pour utiliser la facturation ; les paramètres de sécurité sont uniquement sur le web.",
   "agent_settings.invalid_page": "Cette page n'existe pas dans l'app.",
   "agent_settings.invalid_value": "La valeur de {field} n'est pas valide.",
@@ -3692,7 +3679,6 @@ const i18n_fr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Les valeurs de split_fractions doivent être des nombres : {error}",
   "wizard.split_fractions_not_object": "split_fractions doit être un objet avec les clés train/val/test.",
   "wizard.split_fractions_sum": "split_fractions doit totaliser 1.0, obtenu {total}",
-  "wizard_agent.daily_limit_reached": "Vous avez utilisé les {limit} tours gratuits de l'agent pour aujourd'hui. L'agent sera de nouveau disponible demain.",
   "workflow.validation_failed": "La validation du flux de travail a échoué : {error}",
 };
 
@@ -3817,7 +3803,6 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "टूल समाप्त हुआ।",
   "agent.status.tool_start": "एजेंट टूल आमंत्रित कर रहा है…",
   "agent.steer_pending_full": "लंबित संदेशों की सीमा पूरी हो गई है। इसके बजाय इस संदेश को कतार में जोड़ें।",
-  "agent.turn.not_found": "एजेंट का टर्न नहीं मिला या उसकी समय-सीमा समाप्त हो गई।",
   "agent_settings.hosted_only": "{tab} सेटिंग्स इस ऐप में उपलब्ध नहीं हैं। बिलिंग इस्तेमाल करने के लिए होस्टेड खाता लिंक करें; सुरक्षा सेटिंग्स केवल वेब पर हैं।",
   "agent_settings.invalid_page": "यह पेज ऐप में मौजूद नहीं है।",
   "agent_settings.invalid_value": "{field} का मान मान्य नहीं है।",
@@ -4230,7 +4215,6 @@ const i18n_hi: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions मान संख्याएँ होनी चाहिए: {error}",
   "wizard.split_fractions_not_object": "split_fractions एक ऑब्जेक्ट होना चाहिए जिसमें train/val/test कुंजियाँ हों।",
   "wizard.split_fractions_sum": "split_fractions का योग 1.0 होना चाहिए, मिला {total}",
-  "wizard_agent.daily_limit_reached": "आपने आज के {limit} मुफ़्त एजेंट टर्न इस्तेमाल कर लिए हैं। एजेंट कल फिर उपलब्ध होगा।",
   "workflow.validation_failed": "वर्कफ़्लो सत्यापन विफल रहा: {error}",
 };
 
@@ -4335,7 +4319,6 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Strumento terminato.",
   "agent.status.tool_start": "L'agente sta invocando lo strumento…",
   "agent.steer_pending_full": "È stato raggiunto il limite dei messaggi in attesa. Aggiungi questo messaggio alla coda.",
-  "agent.turn.not_found": "Turno dell'agente non trovato o scaduto.",
   "agent_settings.hosted_only": "Le impostazioni {tab} non sono disponibili in questa app. Collega un account ospitato per usare la fatturazione; le impostazioni di sicurezza sono solo sul web.",
   "agent_settings.invalid_page": "Questa pagina non esiste nell'app.",
   "agent_settings.invalid_value": "Il valore di {field} non è valido.",
@@ -4748,7 +4731,6 @@ const i18n_it: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "I valori di split_fractions devono essere numeri: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve essere un oggetto con chiavi train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve sommare a 1.0, ottenuto {total}",
-  "wizard_agent.daily_limit_reached": "Hai usato i {limit} turni gratuiti dell'agente di oggi. L'agente sarà di nuovo disponibile domani.",
   "workflow.validation_failed": "Convalida del flusso di lavoro non riuscita: {error}",
 };
 
@@ -4853,7 +4835,6 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "ツールが完了しました。",
   "agent.status.tool_start": "エージェントがツールを呼び出しています…",
   "agent.steer_pending_full": "保留中のメッセージ数が上限に達しました。このメッセージをキューに追加してください。",
-  "agent.turn.not_found": "エージェントのターンが見つからないか、期限切れです。",
   "agent_settings.hosted_only": "このアプリでは {tab} の設定を利用できません。請求を使うにはホスト版アカウントをリンクしてください。セキュリティ設定はウェブでのみ利用できます。",
   "agent_settings.invalid_page": "このページはアプリにありません。",
   "agent_settings.invalid_value": "{field} の値が無効です。",
@@ -5266,7 +5247,6 @@ const i18n_ja: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions の値は数値である必要があります: {error}",
   "wizard.split_fractions_not_object": "split_fractions は train／val／test のキーを持つオブジェクトである必要があります。",
   "wizard.split_fractions_sum": "split_fractions の合計は 1.0 である必要がありますが、{total} でした。",
-  "wizard_agent.daily_limit_reached": "本日の無料エージェントターン（{limit} 回）を使い切りました。エージェントは明日また利用できます。",
   "workflow.validation_failed": "ワークフローの検証に失敗しました: {error}",
 };
 
@@ -5371,7 +5351,6 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "도구 실행이 완료되었습니다.",
   "agent.status.tool_start": "에이전트가 도구를 호출하는 중…",
   "agent.steer_pending_full": "대기 중인 메시지 한도에 도달했습니다. 이 메시지를 대기열에 추가하세요.",
-  "agent.turn.not_found": "에이전트 턴을 찾을 수 없거나 만료되었습니다.",
   "agent_settings.hosted_only": "이 앱에서는 {tab} 설정을 사용할 수 없습니다. 결제를 사용하려면 호스팅 계정을 연결하세요. 보안 설정은 웹에서만 사용할 수 있습니다.",
   "agent_settings.invalid_page": "앱에 이 페이지가 없습니다.",
   "agent_settings.invalid_value": "{field} 값이 올바르지 않습니다.",
@@ -5784,7 +5763,6 @@ const i18n_ko: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 값은 숫자여야 합니다: {error}",
   "wizard.split_fractions_not_object": "split_fractions는 train/val/test 키를 가진 객체여야 합니다.",
   "wizard.split_fractions_sum": "split_fractions의 합은 1.0이어야 하는데 {total}입니다.",
-  "wizard_agent.daily_limit_reached": "오늘의 무료 에이전트 턴 {limit}회를 모두 사용했습니다. 에이전트는 내일 다시 사용할 수 있습니다.",
   "workflow.validation_failed": "워크플로 검증에 실패했습니다: {error}",
 };
 
@@ -5889,7 +5867,6 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Ferramenta concluída.",
   "agent.status.tool_start": "O agente está a invocar a ferramenta…",
   "agent.steer_pending_full": "O limite de mensagens pendentes foi atingido. Adicione esta mensagem à fila.",
-  "agent.turn.not_found": "Turno do agente não encontrado ou expirado.",
   "agent_settings.hosted_only": "As definições de {tab} não estão disponíveis nesta app. Associe uma conta alojada para usar a faturação; as definições de segurança estão apenas na web.",
   "agent_settings.invalid_page": "Esta página não existe na app.",
   "agent_settings.invalid_value": "O valor de {field} não é válido.",
@@ -6302,7 +6279,6 @@ const i18n_pt: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Os valores de split_fractions devem ser números: {error}",
   "wizard.split_fractions_not_object": "split_fractions deve ser um objeto com as chaves train/val/test.",
   "wizard.split_fractions_sum": "split_fractions deve somar 1.0, obteve-se {total}",
-  "wizard_agent.daily_limit_reached": "Usou os {limit} turnos gratuitos do agente de hoje. O agente fica disponível novamente amanhã.",
   "workflow.validation_failed": "Falha na validação do fluxo de trabalho: {error}",
 };
 
@@ -6442,7 +6418,6 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Инструмент завершил работу.",
   "agent.status.tool_start": "Агент вызывает инструмент…",
   "agent.steer_pending_full": "Достигнут лимит ожидающих сообщений. Добавьте это сообщение в очередь.",
-  "agent.turn.not_found": "Ход агента не найден или истёк.",
   "agent_settings.hosted_only": "Настройки {tab} недоступны в этом приложении. Привяжите облачный аккаунт, чтобы пользоваться оплатой; настройки безопасности доступны только в веб-версии.",
   "agent_settings.invalid_page": "Этой страницы нет в приложении.",
   "agent_settings.invalid_value": "Значение {field} недопустимо.",
@@ -6855,7 +6830,6 @@ const i18n_ru: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значения split_fractions должны быть числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions должен быть объектом с ключами train/val/test.",
   "wizard.split_fractions_sum": "Сумма split_fractions должна быть равна 1.0, получено {total}",
-  "wizard_agent.daily_limit_reached": "Вы использовали {limit} бесплатных ходов агента на сегодня. Агент снова будет доступен завтра.",
   "workflow.validation_failed": "Проверка рабочего процесса не пройдена: {error}",
 };
 
@@ -6960,7 +6934,6 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Araç tamamlandı.",
   "agent.status.tool_start": "Aracı, aracı çağırıyor…",
   "agent.steer_pending_full": "Bekleyen mesaj sınırına ulaşıldı. Bu mesajı kuyruğa ekleyin.",
-  "agent.turn.not_found": "Aracı turu bulunamadı veya süresi doldu.",
   "agent_settings.hosted_only": "{tab} ayarları bu uygulamada kullanılamaz. Faturalandırmayı kullanmak için barındırılan bir hesap bağlayın; güvenlik ayarları yalnızca web'dedir.",
   "agent_settings.invalid_page": "Bu sayfa uygulamada yok.",
   "agent_settings.invalid_value": "{field} değeri geçerli değil.",
@@ -7373,7 +7346,6 @@ const i18n_tr: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions değerleri sayı olmalıdır: {error}",
   "wizard.split_fractions_not_object": "split_fractions, train/val/test anahtarları olan bir nesne olmalıdır.",
   "wizard.split_fractions_sum": "split_fractions toplamı 1.0 olmalıdır, {total} alındı.",
-  "wizard_agent.daily_limit_reached": "Bugünkü {limit} ücretsiz ajan turunu kullandınız. Ajan yarın yeniden kullanılabilir.",
   "workflow.validation_failed": "İş akışı doğrulaması başarısız oldu: {error}",
 };
 
@@ -7478,7 +7450,6 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "Інструмент завершив роботу.",
   "agent.status.tool_start": "Агент викликає інструмент…",
   "agent.steer_pending_full": "Досягнуто ліміту повідомлень в очікуванні. Додайте це повідомлення до черги.",
-  "agent.turn.not_found": "Хід агента не знайдено або термін його дії минув.",
   "agent_settings.hosted_only": "Налаштування {tab} недоступні в цьому застосунку. Прив'яжіть хмарний акаунт, щоб користуватися оплатою; налаштування безпеки доступні лише у веб-версії.",
   "agent_settings.invalid_page": "Цієї сторінки немає в застосунку.",
   "agent_settings.invalid_value": "Значення {field} недійсне.",
@@ -7891,7 +7862,6 @@ const i18n_uk: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "Значення split_fractions мають бути числами: {error}",
   "wizard.split_fractions_not_object": "split_fractions має бути об'єктом із ключами train/val/test.",
   "wizard.split_fractions_sum": "split_fractions мають у сумі давати 1.0, отримано {total}",
-  "wizard_agent.daily_limit_reached": "Ви використали {limit} безкоштовних ходів агента на сьогодні. Агент знову буде доступний завтра.",
   "workflow.validation_failed": "Перевірка робочого процесу не пройдена: {error}",
 };
 
@@ -7996,7 +7966,6 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "工具執行完成。",
   "agent.status.tool_start": "Agent 正在調用工具…",
   "agent.steer_pending_full": "待處理訊息已達上限。請將呢條訊息加入佇列。",
-  "agent.turn.not_found": "搵唔到 Agent 回合，或者已經過期。",
   "agent_settings.hosted_only": "呢個 App 用唔到{tab}設定。請連結託管帳戶先可以用收費功能；安全設定只喺網頁版提供。",
   "agent_settings.invalid_page": "App 入面冇呢個頁面。",
   "agent_settings.invalid_value": "{field} 嘅值唔啱。",
@@ -8409,7 +8378,6 @@ const i18n_yue: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 嘅數值必須係數字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必須係包含 train/val/test 鍵值（keys）嘅物件。",
   "wizard.split_fractions_sum": "split_fractions 嘅總和必須為 1.0，目前為 {total}",
-  "wizard_agent.daily_limit_reached": "你今日已經用晒 {limit} 次免費代理回合。代理聽日會再開放。",
   "workflow.validation_failed": "工作流程驗證失敗：{error}",
 };
 
@@ -8514,7 +8482,6 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "agent.status.tool_end": "工具已完成。",
   "agent.status.tool_start": "智能体正在调用工具…",
   "agent.steer_pending_full": "待处理消息已达上限。请将这条消息加入队列。",
-  "agent.turn.not_found": "未找到智能体回合，或已过期。",
   "agent_settings.hosted_only": "此应用中无法使用{tab}设置。请关联托管账户以使用计费；安全设置仅在网页上提供。",
   "agent_settings.invalid_page": "应用中不存在此页面。",
   "agent_settings.invalid_value": "{field} 的值无效。",
@@ -8927,7 +8894,6 @@ const i18n_zh_Hans: Partial<Record<I18nMessageKey, string>> = {
   "wizard.split_fractions_not_number": "split_fractions 的取值必须是数字：{error}",
   "wizard.split_fractions_not_object": "split_fractions 必须是一个包含 train/val/test 键的对象。",
   "wizard.split_fractions_sum": "split_fractions 之和必须为 1.0，实际得到 {total}。",
-  "wizard_agent.daily_limit_reached": "您已用完今天的 {limit} 次免费智能体回合。智能体明天将再次可用。",
   "workflow.validation_failed": "工作流验证失败：{error}",
 };
 
@@ -9017,7 +8983,6 @@ export const I18N_KEY = {
   AGENT_STATUS_TOOL_END: "agent.status.tool_end",
   AGENT_STATUS_TOOL_START: "agent.status.tool_start",
   AGENT_STEER_PENDING_FULL: "agent.steer_pending_full",
-  AGENT_TURN_NOT_FOUND: "agent.turn.not_found",
   AGENT_SETTINGS_HOSTED_ONLY: "agent_settings.hosted_only",
   AGENT_SETTINGS_INVALID_PAGE: "agent_settings.invalid_page",
   AGENT_SETTINGS_INVALID_VALUE: "agent_settings.invalid_value",
@@ -9430,7 +9395,6 @@ export const I18N_KEY = {
   WIZARD_SPLIT_FRACTIONS_NOT_NUMBER: "wizard.split_fractions_not_number",
   WIZARD_SPLIT_FRACTIONS_NOT_OBJECT: "wizard.split_fractions_not_object",
   WIZARD_SPLIT_FRACTIONS_SUM: "wizard.split_fractions_sum",
-  WIZARD_AGENT_DAILY_LIMIT_REACHED: "wizard_agent.daily_limit_reached",
   WORKFLOW_VALIDATION_FAILED: "workflow.validation_failed",
 } as const;
 
