@@ -189,7 +189,7 @@ def test_open_tab_queues_each_kind(client: TestClient, stores: _Stores) -> None:
         "status": "queued",
         "tab": {"kind": "setup", "ref": None, "preview": False},
     }
-    for kind in ("tasks", "changes", "library"):
+    for kind in ("tasks", "optimizations", "changes", "library"):
         assert _open(client, kind=kind, ref="  ")["tab"] == {"kind": kind, "ref": None, "preview": False}
     assert _open(client, kind="data", ref="ds-1", preview=True)["tab"] == {
         "kind": "data",
@@ -204,14 +204,14 @@ def test_open_tab_refuses_unknown_kind_unread_data_and_foreign_artifact(client: 
     assert _open(client, kind="settings") == {
         "status": "error",
         "code": "unknown_tab_kind",
-        "kinds": ["setup", "data", "tasks", "changes", "library", "artifact"],
+        "kinds": ["setup", "data", "tasks", "optimizations", "changes", "library", "artifact"],
     }
     assert _open(client, kind="data", ref="ds-other") == {"status": "error", "code": "dataset_not_found"}
     assert _open(client, kind="artifact", ref="art-other") == {"status": "error", "code": "artifact_not_found"}
     assert _open(client, kind="artifact", ref="bad\x00id") == {"status": "error", "code": "artifact_not_found"}
 
 
-@pytest.mark.parametrize("kind", ["setup", "tasks", "changes", "library"])
+@pytest.mark.parametrize("kind", ["setup", "tasks", "optimizations", "changes", "library"])
 def test_open_tab_refuses_a_ref_on_a_kind_that_takes_none(client: TestClient, kind: str) -> None:
     """A kind with no ref cannot carry an id the tool never checked, such as another user's run."""
     assert _open(client, kind=kind, ref="run-of-bob") == {"status": "error", "code": "unexpected_ref"}

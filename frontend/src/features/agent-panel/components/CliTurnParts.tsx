@@ -158,7 +158,7 @@ function TodoListCard({ todos }: { todos: TodoList }) {
           <span
             className={cn(
               "text-[0.6875rem] font-medium tabular-nums",
-              done === total ? "text-[var(--success)]" : "text-muted-foreground",
+              done === total ? "text-[var(--status-success)]" : "text-muted-foreground",
             )}
           >
             {done}/{total}
@@ -185,7 +185,7 @@ function TodoListCard({ todos }: { todos: TodoList }) {
               className={cn(
                 "flex h-4 shrink-0 items-center",
                 s.status === "completed"
-                  ? "text-[var(--success)]"
+                  ? "text-[var(--status-success)]"
                   : s.status === "in_progress"
                     ? "text-[var(--status-running)]"
                     : "text-muted-foreground/40",

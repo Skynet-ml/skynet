@@ -64,7 +64,7 @@ const parts = await import("./CliTurnParts");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
-const { SubagentDefaultsContext, subagentFallbacks } = await import("@/shared/ui/agent/subagent-model");
+const { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } = await import("@/shared/ui/agent/subagent-model");
 const { publishSubagents } = await import("@/features/artifacts/tabs/subagents-tab");
 
 after(() => dom.window.close());
@@ -280,20 +280,22 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
 
 void test("a subagent call that names no model keeps its turn's model after a later pick", () => {
   const call = (id: string) => ({ id, tool: "Task", reason: "", status: "done" as const, startedAt: 0, endedAt: 1 });
-  const fallback = subagentFallbacks(
-    [
-      { role: "user", content: "a" },
-      { role: "assistant", content: "", model: "claude-code/sonnet", toolCalls: [call("old")] },
-      { role: "user", content: "b" },
-      { role: "assistant", content: "", model: "claude-code/opus", toolCalls: [call("new")] },
-      { role: "assistant", content: "", toolCalls: [call("unknown")] },
-    ],
-    (id) => `name:${id}`,
-  );
+  const messages: AgentMessage[] = [
+    { role: "user", content: "a" },
+    { role: "assistant", content: "", model: "claude-code/sonnet", toolCalls: [call("old")] },
+    { role: "user", content: "b" },
+    { role: "assistant", content: "", model: "claude-code/opus", toolCalls: [call("new")] },
+    { role: "assistant", content: "", toolCalls: [call("unknown")] },
+  ];
+  const turnModels = subagentTurnModels(messages);
+  const fallback = subagentFallbacks(turnModels, (id) => `name:${id}`);
   assert.deepEqual(fallback("old"), { modelId: "claude-code/sonnet", effort: null, name: "name:claude-code/sonnet" });
   assert.equal(fallback("new")?.modelId, "claude-code/opus");
   // A turn that recorded no model shows no guess.
   assert.equal(fallback("unknown"), undefined);
+  // A streamed token changes no call or model, so the memo key stays equal.
+  const streamed = messages.map((m, i) => (i === 4 ? { ...m, content: "more text" } : m));
+  assert.equal(subagentTurnModels(streamed), turnModels);
 });
 
 void test("a subagent row that names no model shows its turn's model only inside that chat", async () => {

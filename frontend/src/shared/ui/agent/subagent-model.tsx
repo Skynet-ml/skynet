@@ -25,28 +25,41 @@ export type SubagentFallback = (callId: string) => SubagentModel | undefined;
 export const SubagentDefaultsContext = React.createContext<SubagentFallback | undefined>(undefined);
 
 /**
+ * The model each subagent call's turn ran on, as one string. A streamed token
+ * leaves it equal, so a memo keyed on it keeps the fallbacks stable.
+ *
+ * Args:
+ *   messages: The chat's messages.
+ *
+ * Returns:
+ *   JSON of [call id, model id] pairs; a turn with no recorded model adds none.
+ */
+export function subagentTurnModels(messages: readonly AgentMessage[]): string {
+  const pairs: Array<[string, string]> = [];
+  for (const message of messages) {
+    const modelId = message.model ?? message.servedModel;
+    if (message.role !== "assistant" || !modelId) continue;
+    for (const call of message.toolCalls ?? []) pairs.push([call.id, modelId]);
+  }
+  return JSON.stringify(pairs);
+}
+
+/**
  * Give each call the model its turn ran on, so a later pick in the composer
  * does not rename an earlier subagent. A turn records no effort, so the
  * fallback has none.
  *
  * Args:
- *   messages: The chat's messages.
+ *   turnModels: What `subagentTurnModels` returned.
  *   name: The composer's display name for a model id.
  *
  * Returns:
- *   The fallback for each call id; a turn with no recorded model gives none.
+ *   The fallback for each call id; a call with no recorded model gets none.
  */
-export function subagentFallbacks(
-  messages: readonly AgentMessage[],
-  name: (modelId: string) => string,
-): SubagentFallback {
+export function subagentFallbacks(turnModels: string, name: (modelId: string) => string): SubagentFallback {
   const byCall = new Map<string, SubagentModel>();
-  for (const message of messages) {
-    const modelId = message.model ?? message.servedModel;
-    if (message.role !== "assistant" || !modelId) continue;
-    const fallback = { modelId, effort: null, name: name(modelId) };
-    for (const call of message.toolCalls ?? []) byCall.set(call.id, fallback);
-  }
+  for (const [callId, modelId] of JSON.parse(turnModels) as Array<[string, string]>)
+    byCall.set(callId, { modelId, effort: null, name: name(modelId) });
   return (callId) => byCall.get(callId);
 }
 
