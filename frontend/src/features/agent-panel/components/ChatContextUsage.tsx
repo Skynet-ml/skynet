@@ -2,37 +2,63 @@
 
 import * as React from "react";
 
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ContextMeter } from "@/shared/ui/agent/context-meter";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 
-import { DEFAULT_CONTEXT_WINDOW, contextTokens, meterUsage } from "../lib/session-stats";
-import type { ContextUsage } from "../lib/types";
+import { ChatContextPopover, type ContextCompactControls } from "./ChatContextPopover";
 
 /**
- * The composer's context usage: about how many tokens the next turn sends,
- * against the model's window. The window is the catalog's `max_input_tokens`
- * for the chat's model, or the backend's default without it. A local CLI's
- * own report, when it gives one, replaces the estimate.
+ * The composer's context square. It shows the chat's latest `context_usage`
+ * report: the route's exact total against the route's own window. A click
+ * opens the context popover with the same numbers. Without a report there is
+ * nothing to show, so it renders nothing: Skynet does not estimate.
  */
 export function ChatContextUsage({
-  messages,
-  contextWindow,
-  streaming = false,
-  cliUsage = null,
+  usage,
+  compact = null,
 }: {
-  messages: readonly AgentMessage[];
-  contextWindow: number | null;
-  streaming?: boolean;
-  cliUsage?: ContextUsage | null;
+  usage: ContextReport | null;
+  compact?: ContextCompactControls | null;
 }) {
-  const window = contextWindow && contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
-  // Each streamed token makes a new `messages`, and the count stringifies every
-  // tool result. Hold the count of the last settled list until the turn ends.
-  const [settled, setSettled] = React.useState(messages);
-  if (!streaming && settled !== messages) setSettled(messages);
-  const meter = React.useMemo(
-    () => meterUsage(() => contextTokens(settled, window), window, cliUsage),
-    [settled, window, cliUsage],
+  const [open, setOpen] = React.useState(false);
+  const panel = React.useMemo(() => contextPanel(usage), [usage]);
+  // With no report (another chat, or a reset) the popover closes, so it does not reopen by itself later.
+  if (!panel && open) setOpen(false);
+  if (!panel) return null;
+  const label =
+    panel.percent == null
+      ? formatMsg("agent.context.aria_tokens", {
+          tokens: panel.used.toLocaleString(getActiveIntlLocale()),
+        })
+      : formatMsg("shared.agent.context_aria", { percent: panel.percent });
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <ContextMeter percent={panel.percent} level={panel.level} aria-label={label} />
+      </PopoverTrigger>
+      <PopoverContent
+        side="top"
+        align="end"
+        className="w-auto p-0"
+        aria-label={msg("shared.agent.context_label")}
+      >
+        <ChatContextPopover
+          panel={panel}
+          breakdown={usage}
+          compact={
+            compact && {
+              ...compact,
+              onCompact: () => {
+                setOpen(false);
+                compact.onCompact();
+              },
+            }
+          }
+        />
+      </PopoverContent>
+    </Popover>
   );
-  return <ContextMeter used={meter.used} window={meter.window} breakdown={cliUsage} />;
 }

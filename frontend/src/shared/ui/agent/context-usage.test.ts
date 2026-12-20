@@ -1,22 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CONTEXT_DOTS, breakdownLines, contextUsage, dotColor, litDots } from "./context-usage.ts";
-
-test("contextUsage rounds percent and thousands", () => {
-  assert.deepEqual(contextUsage(84_400, 200_000), { usage: 42, usedK: 84, windowK: 200 });
-});
-
-test("contextUsage caps usage at the window", () => {
-  assert.deepEqual(contextUsage(250_000, 200_000), { usage: 100, usedK: 200, windowK: 200 });
-});
-
-test("contextUsage is null for unknown or invalid counts", () => {
-  assert.equal(contextUsage(null, 200_000), null);
-  assert.equal(contextUsage(1000, null), null);
-  assert.equal(contextUsage(1000, 0), null);
-  assert.equal(contextUsage(-1, 200_000), null);
-});
+import { CONTEXT_DOTS, breakdownLines, contextPanel, litDots } from "./context-usage.ts";
 
 test("litDots rounds usage to the 16 dots", () => {
   assert.equal(CONTEXT_DOTS, 16);
@@ -26,15 +11,6 @@ test("litDots rounds usage to the 16 dots", () => {
   assert.equal(litDots(50), 8);
   assert.equal(litDots(97), 16);
   assert.equal(litDots(100), 16);
-});
-
-test("dotColor steps to warning at 80% and to destructive at 95%", () => {
-  assert.equal(dotColor(0), "var(--primary)");
-  assert.equal(dotColor(79), "var(--primary)");
-  assert.equal(dotColor(80), "var(--warning)");
-  assert.equal(dotColor(94), "var(--warning)");
-  assert.equal(dotColor(95), "var(--destructive)");
-  assert.equal(dotColor(100), "var(--destructive)");
 });
 
 test("breakdownLines lists input (with the cached part), output and cost, and skips unknown counts", () => {
@@ -48,4 +24,110 @@ test("breakdownLines lists input (with the cached part), output and cost, and sk
     { line: "input", tokens: 1200 },
   ]);
   assert.deepEqual(breakdownLines(null), []);
+});
+
+/** A report with no token or cost counts. */
+const bare = { inputTokens: null, cachedInputTokens: null, outputTokens: null, costUsd: null };
+/** A list of one-decimal percents as whole tenths, so float sums compare exactly. */
+const tenths = (percents: Array<number | null>) => percents.reduce<number>((sum, p) => sum + Math.round((p as number) * 10), 0);
+
+test("each row percent is its tokens over the window, with one decimal", () => {
+  // Each used row is 16.665% of the window, so each shows 16.7, as the issue asks.
+  const panel = contextPanel({
+    ...bare,
+    usedTokens: 99_990,
+    contextWindow: 200_000,
+    bufferTokens: 33_000,
+    rows: [
+      { id: "system_prompt", tokens: 33_330 },
+      { id: "builtin_tools", tokens: 33_330 },
+      { id: "messages", tokens: 33_330 },
+    ],
+  })!;
+  const percents = panel.rows.map((r) => r.percent);
+  assert.equal(panel.percent, 50);
+  assert.ok(percents.every((p) => Number((p as number).toFixed(1)) === p));
+  assert.deepEqual(percents.slice(0, 3), [16.7, 16.7, 16.7]);
+  assert.deepEqual(
+    panel.rows.slice(3).map((r) => [r.id, r.percent]),
+    [
+      ["autocompact_buffer", 16.5],
+      ["free_space", 33.5],
+    ],
+  );
+});
+
+test("a 4,200-token row in a 1M window is 0.4%", () => {
+  const panel = contextPanel({
+    ...bare,
+    usedTokens: 104_200,
+    contextWindow: 1_000_000,
+    rows: [
+      { id: "system_prompt", tokens: 4_200 },
+      { id: "messages", tokens: 100_000 },
+    ],
+  })!;
+  assert.equal(panel.rows.find((r) => r.id === "system_prompt")?.percent, 0.4);
+  assert.equal(tenths(panel.rows.map((r) => r.percent)), 1000);
+});
+
+test("rows that add up to more than the reported total set the used total, so the window adds up to 100%", () => {
+  const panel = contextPanel({
+    ...bare,
+    usedTokens: 50_000,
+    contextWindow: 100_000,
+    bufferTokens: 10_000,
+    rows: [
+      { id: "system_prompt", tokens: 20_000 },
+      { id: "messages", tokens: 40_000 },
+    ],
+  })!;
+  assert.equal(panel.used, 60_000);
+  assert.equal(panel.percent, 60);
+  assert.deepEqual(
+    panel.rows.map((r) => [r.id, r.tokens, r.percent]),
+    [
+      ["messages", 40_000, 40],
+      ["system_prompt", 20_000, 20],
+      ["autocompact_buffer", 10_000, 10],
+      ["free_space", 30_000, 30],
+    ],
+  );
+  assert.equal(
+    panel.rows.reduce((sum, r) => sum + r.tokens, 0),
+    100_000,
+  );
+});
+
+test("rows have no percent without a window", () => {
+  const panel = contextPanel({
+    usedTokens: 1_000,
+    contextWindow: null,
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+  })!;
+  assert.ok(panel.rows.every((r) => r.percent === null));
+});
+
+test("over the window each row percent is still its tokens over the window, with no buffer or free space", () => {
+  const panel = contextPanel({
+    usedTokens: 210_000,
+    contextWindow: 200_000,
+    bufferTokens: 33_000,
+    rows: [
+      { id: "system_prompt", tokens: 70_000 },
+      { id: "builtin_tools", tokens: 70_000 },
+      { id: "messages", tokens: 70_000 },
+    ],
+    inputTokens: null,
+    cachedInputTokens: null,
+    outputTokens: null,
+    costUsd: null,
+  })!;
+  assert.equal(panel.percent, 100);
+  assert.equal(panel.over, 10_000);
+  assert.ok(!panel.rows.some((r) => r.id === "autocompact_buffer" || r.id === "free_space"));
+  assert.deepEqual(panel.rows.map((r) => r.percent), [35, 35, 35]);
 });

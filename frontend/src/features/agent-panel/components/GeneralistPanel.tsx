@@ -112,11 +112,12 @@ import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
-import { compactionTokens, sessionStats } from "../lib/session-stats";
+import { sessionStats } from "../lib/session-stats";
 import { subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
+import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
@@ -1277,6 +1278,28 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // except while the user edits an earlier message.
   const [editingTurn, setEditingTurn] = React.useState(false);
   const pendingInput = shownInput(agent.pendingInputs, editingTurn);
+  // The context popover's compact button: the same /compact as the slash command.
+  // A request that waits for an answer comes first: its turn also counts as busy.
+  const compactBlock: CompactBlock | null =
+    agent.pendingApprovals.length > 0 || agent.pendingInputs.length > 0
+      ? "answer"
+      : activeBusy
+        ? "turn"
+        : chatMedia.tiles.length > 0 || draftFiles.length > 0
+          ? "files"
+          : null;
+  const lastCompactedAt =
+    agent.messages[latestCompactionIndex(agent.messages)]?.compaction?.createdAt || null;
+  const agentCompact = agent.compact;
+  const contextCompact = React.useMemo<ContextCompactControls>(
+    () => ({
+      onCompact: () => agentCompact(""),
+      blocked: compactBlock,
+      compacting: Boolean(agent.compacting),
+      lastCompactedAt,
+    }),
+    [agentCompact, compactBlock, agent.compacting, lastCompactedAt],
+  );
   // Keyed by request id, so a chat the user leaves keeps its half-answered
   // card. Request ids are unique, and an entry is a few answers, so old
   // entries stay until the panel unmounts.
@@ -1603,13 +1626,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
-  // The /session context window: the catalog's for the chat's model; the
-  // stats fall back to the backend's default without it.
-  const contextWindow = React.useMemo(() => {
-    const effective =
-      slashPick ?? (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value;
-    return catalogAll?.find((m) => m.value === effective)?.max_input_tokens ?? null;
-  }, [slashPick, localModels, slashModels, catalogAll]);
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
@@ -1970,11 +1986,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         animatePairs
                         onFork={canFork ? (index) => void handleFork(index) : undefined}
                         editable={!rollbackBlocked}
-                        renderCompaction={(entry, slot) => (
-                          <CompactionMarker
-                            entry={entry}
-                            tokens={compactionTokens(agent.messages, slot, contextWindow)}
-                          />
+                        renderCompaction={(entry) => (
+                          <CompactionMarker entry={entry} />
                         )}
                         compacting={
                           agent.compacting?.reason === "threshold" ? (
@@ -2008,7 +2021,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                             </AnimatePresence>
                             {sessionCardOpen && (
                               <SessionStatsCard
-                                stats={sessionStats(agent.messages, contextWindow)}
+                                stats={sessionStats(agent.messages, agent.contextUsage)}
                                 onClose={closeSessionCard}
                               />
                             )}
@@ -2145,12 +2158,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         modelMenu={
           // The setup chat puts the model menu on the start side; every other chat keeps it here.
           <>
-            <ChatContextUsage
-              messages={agent.messages}
-              contextWindow={contextWindow}
-              streaming={streaming}
-              cliUsage={agent.contextUsage}
-            />
+            <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
             {!setupChat && modelMenuNode}
           </>
         }

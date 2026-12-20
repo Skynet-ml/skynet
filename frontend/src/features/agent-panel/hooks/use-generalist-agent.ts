@@ -28,7 +28,8 @@ import {
   type ThinkingSegment,
 } from "@/shared/lib/thinking-segments";
 
-import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
+import type { AgentMessage, AgentStatus, AgentToolCall, ChatCompaction } from "@/shared/ui/agent/types";
+import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
@@ -70,7 +71,6 @@ import type {
   ApprovalChoice,
   ChatMode,
   ChatTurn,
-  ContextUsage,
   GoalUpdate,
   PendingApprovalPayload,
   ProviderNotice,
@@ -107,8 +107,8 @@ export interface GeneralistAgentState {
   pendingApprovals: PendingApprovalPayload[];
   /** A local CLI's questions that wait for the user's answers, oldest first. */
   pendingInputs: UserInputRequestPayload[];
-  /** The local CLI's latest token use in this chat, or null. */
-  contextUsage: ContextUsage | null;
+  /** The chat's latest `context_usage` report (total, window, rows), or null. */
+  contextUsage: ContextReport | null;
   /**
    * The chip's pick when this chat's last turn started: "" for a turn with no pick, which runs the
    * first model row, and null before the chat's first turn.
@@ -260,7 +260,7 @@ interface SessionView {
   reconnect: ReconnectProgress | null;
   pendingApprovals: PendingApprovalPayload[];
   pendingInputs: UserInputRequestPayload[];
-  contextUsage: ContextUsage | null;
+  contextUsage: ContextReport | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
   /** The chip's pick when the chat's last turn started; "" for a turn with no pick. */
@@ -363,6 +363,20 @@ function cutTail(text: string, count: number): string {
 /** Fast mode for a turn: OpenRouter's, or a local CLI's that declares `fast_mode`. */
 function turnFastMode(fast: boolean, sent: string | null): boolean {
   return sentFastMode(fast, sent) || (fast && !!hostCliCapabilities(sent)?.has("fast_mode"));
+}
+
+/**
+ * `entry` with the total that the ring showed as its "before" count, when the
+ * ring showed one. The backend's own "before" count is an estimate, and the
+ * ring, the popover and the marker must show the same number (SKY-1335).
+ */
+function withShownBefore(
+  entry: ChatCompaction,
+  session: SessionView | undefined,
+  model: string | null,
+): ChatCompaction {
+  const shown = session?.contextUsageModel === model ? contextPanel(session?.contextUsage)?.used : null;
+  return shown != null ? { ...entry, tokensBefore: shown } : entry;
 }
 
 function blankSession(key: string): SessionView {
@@ -944,8 +958,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onCompaction: (raw) => {
               if (ended()) return;
-              const entry = parseCompaction(raw);
-              if (entry) {
+              const parsed = parseCompaction(raw);
+              if (parsed) {
+                const entry = withShownBefore(parsed, sessionsRef.current.get(key), modelRef.current);
                 const anchor = compactionAnchor(run.historyIndices, entry.keptTurns, run.userIndex);
                 patchMessages(key, (prev) => withCompaction(prev, anchor, entry));
               }
@@ -1743,10 +1758,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               },
               onCompaction: (raw) => {
                 if (controller.signal.aborted) return;
-                const entry = parseCompaction(raw);
-                if (!entry) return;
+                const parsed = parseCompaction(raw);
+                if (!parsed) return;
+                const entry = withShownBefore(parsed, sessionsRef.current.get(key), modelRef.current);
                 const anchor = compactionAnchor(sent.indices, entry.keptTurns, null);
                 patchMessages(key, (prev) => withCompaction(prev, anchor, entry));
+                // The compaction's "after" count is a backend estimate, and the ring shows only reported
+                // numbers. No model call follows a /compact, so the ring and popover hide until the next report.
+                patchSession(key, { contextUsage: null });
               },
               // The backend adds a failed call's cost to the latest saved message too.
               onCompactionError: ({ cents }) => {
