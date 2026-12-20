@@ -432,19 +432,22 @@ function SubagentDetail({
           <StopButton name={info.name} onStop={() => source.stop(entry.call.id)} label={msg("agent.subagents.stop")} />
         )}
       </header>
-      <div data-subagent-chat className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
-        <SubagentDefaultsContext.Provider value={source.defaults}>
-          <ChatTranscript
-            messages={messages}
-            streaming={running}
-            editAndResend={() => false}
-            editable={false}
-            renderToolCall={source.renderToolCall}
-            isStepCall={source.isStepCall}
-            stepKind={source.stepKind}
-            stepLabel={source.stepLabel}
-          />
-        </SubagentDefaultsContext.Provider>
+      {/* Padding sits on the inner box, so a sticky code header sticks at the scroll box's top edge. */}
+      <div data-subagent-chat className="min-h-0 flex-1 overflow-y-auto">
+        <div className="px-3 py-3">
+          <SubagentDefaultsContext.Provider value={source.defaults}>
+            <ChatTranscript
+              messages={messages}
+              streaming={running}
+              editAndResend={() => false}
+              editable={false}
+              renderToolCall={source.renderToolCall}
+              isStepCall={source.isStepCall}
+              stepKind={source.stepKind}
+              stepLabel={source.stepLabel}
+            />
+          </SubagentDefaultsContext.Provider>
+        </div>
       </div>
     </div>
   );

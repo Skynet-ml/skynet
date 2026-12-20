@@ -18,7 +18,7 @@ import {
 
 import { isPlainObject } from "../lib/entry-format";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
-import { diffStat, elapsedParts, subagentProgress } from "../lib/tool-row-stats";
+import { diffStat, elapsedParts } from "../lib/tool-row-stats";
 
 // The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
 const EXEC_COMMAND_TOOL = "exec_command";
@@ -53,7 +53,7 @@ interface ToolCallRowProps {
   awaitingApproval?: boolean;
   /** A local CLI subagent's own calls, shown before its args and result. */
   nested?: React.ReactNode;
-  /** A subagent's own calls: the line shows their settled/total count, as in T3 Code. */
+  /** A subagent's own calls; their presence marks the row as a subagent. */
   subagentCalls?: readonly AgentToolCall[];
   /** Stops a running subagent; the open row shows the action. */
   onStop?: () => void;
@@ -127,7 +127,6 @@ export function ToolCallRow({
   const changes = fileChangesOf(payload);
   const stat = diffStat(changes);
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
-  const progress = subagentCalls?.length ? subagentProgress(subagentCalls) : null;
   const elapsed = useElapsedMs(isSubagent ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
   const canOpen = isSubagent && Boolean(onOpen);
@@ -166,16 +165,6 @@ export function ToolCallRow({
         <>
           {isSubagent && <SubagentModelMark callId={call.id} args={args} />}
           {stat && <DiffStat {...stat} />}
-          {progress && (
-            <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
-              <span aria-hidden="true">
-                {progress.settled}/{progress.total}
-              </span>
-              <span className="sr-only">
-                {formatMsg("agent.subagent.progress", { settled: progress.settled, total: progress.total })}
-              </span>
-            </span>
-          )}
           {elapsed !== null && (
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
