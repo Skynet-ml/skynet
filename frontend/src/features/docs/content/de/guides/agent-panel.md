@@ -47,7 +47,7 @@ Zu den destruktiven Aktionen gehören:
 - Einen Durchlauf einreichen, abbrechen, klonen, erneut versuchen, fortsetzen oder neu starten, und viele Durchläufe abbrechen.
 
 > [!NOTE]
-> Der Agent liest das Web nur über einen MCP-Server für die Websuche, den Sie unter **Einstellungen → Connectors** verbinden, zum Beispiel Exa, Tavily, Parallel oder Firecrawl. Ohne einen solchen Server bittet Sie der Agent, den Inhalt einzufügen.
+> Der Agent liest das Web nur über einen MCP-Server für die Websuche, den Sie unter **Einstellungen → Connectors** verbinden, zum Beispiel Exa, Tavily oder Firecrawl. Ohne einen solchen Server bittet Sie der Agent, den Inhalt einzufügen.
 
 ## Vertrauensmodi
 

@@ -40,7 +40,11 @@ from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_brid
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.cli_turn import TurnInterruptedError
-from core.service_gateway.agents.code import AgentStoppedError, _agent_error_payload
+from core.service_gateway.agents.code import (
+    AgentStoppedError,
+    ModelToolsUnsupportedError,
+    _agent_error_payload,
+)
 from core.service_gateway.agents.docs_retrieval import DocsCorpus
 from core.service_gateway.agents.feedback import FeedbackTarget
 from core.service_gateway.agents.generalist import (
@@ -3293,6 +3297,13 @@ async def test_local_resolve_still_wins_instantly(monkeypatch: pytest.MonkeyPatc
     await asyncio.sleep(0)
     assert registry.resolve_or_persist("call-local", False) is True
     assert await task is False
+
+
+def test_agent_error_payload_flags_a_tools_refusal_with_the_host_text() -> None:
+    """A tools refusal gets its code and shows the host's own words, with no class name (SKY-1330)."""
+    exc = ModelToolsUnsupportedError("litellm.BadRequestError: OpenAIException - tools is not supported")
+
+    assert _agent_error_payload(exc) == {"error": "tools is not supported", "code": "model_tools_unsupported"}
 
 
 def test_agent_error_payload_flags_litellm_context_overflow() -> None:

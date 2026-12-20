@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "dependencies": {
     "@ai-sdk/openai-compatible": "3.0.87",
-    "@earendil-works/pi-coding-agent": "0.87.1",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@openai/codex": "0.153.0",
     "ai": "7.0.165",
     "eve": "1.0.0-rc.6",
