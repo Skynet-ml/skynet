@@ -96,8 +96,7 @@ function blockHints(W) {
     lower = String.prototype.toLowerCase,
     lists = new WeakSet(),
     listAdd = WeakSet.prototype.add,
-    listHas = WeakSet.prototype.has,
-    depth = 0;
+    listHas = WeakSet.prototype.has;
   var HINT =
     /(^|[\t\n\f\r ])(dns-prefetch|preconnect|prefetch|prerender|preload|modulepreload)([\t\n\f\r ]|$)/i;
   var TAG = /<([^\t\n\f\r \/>:]+:)?link[\t\n\f\r \/>]/i;
@@ -183,7 +182,7 @@ function blockHints(W) {
     var n = nameOf(a);
     if (n != null && clean(n, R(attrValue, a, [])) === "") R(attrSet, a, [""]);
   }
-  function fix(el) {
+  function fix(el, level) {
     var v = R(getAttr, el, ["rel"]);
     if (v != null && hint(Str(v))) R(removeAttr, el, ["rel"]);
     v = R(getAttr, el, ["srcdoc"]);
@@ -193,12 +192,15 @@ function blockHints(W) {
       try {
         inner = R(content, el, []);
       } catch (e) {}
-      if (inner) scrub(inner);
+      if (inner) scrub(inner, level + 1);
     }
   }
   // Clean a node and every node under it, template contents included. A
-  // value that is not a node passes through.
-  function scrub(root) {
+  // value that is not a node passes through. The level counts template
+  // contents only. A custom element callback can start a new clean in the
+  // middle of this one, and that clean must start again at level 0.
+  function scrub(root, level) {
+    level = level || 0;
     var t;
     try {
       t = R(nodeType, root, []);
@@ -208,19 +210,16 @@ function blockHints(W) {
     var query =
       t === 1 ? queryEl : t === 9 ? queryDoc : t === 11 ? queryFrag : null;
     if (!query) return root;
-    try {
-      // Only template contents nest, so a root this deep is a fragment.
-      // Emptying it fails closed; a throw would stop the observer's pass.
-      if (++depth > 100) {
-        if (t === 11) R(emptyFrag, root, []);
-        return root;
-      }
-      if (t === 1) fix(root);
-      var all = R(query, root, ["[rel],[srcdoc],template"]);
-      for (var i = 0, n = R(count, all, []); i < n; i++) fix(all[i]);
-    } finally {
-      depth--;
+    // Only template contents reach a level above 0, so a root this deep is
+    // a fragment. Emptying it fails closed; a throw would stop the observer's
+    // pass.
+    if (level > 100) {
+      R(emptyFrag, root, []);
+      return root;
     }
+    if (t === 1) fix(root, level);
+    var all = R(query, root, ["[rel],[srcdoc],template"]);
+    for (var i = 0, n = R(count, all, []); i < n; i++) fix(all[i], level);
     return root;
   }
   hook(EP, "setAttribute", "value", function (old) {
@@ -600,14 +599,20 @@ export function innerDocument(run, policy, parser) {
   }
   // A meta refresh navigates with no script, a base element moves every
   // relative URL, and a resource hint resolves a host that the policy does
-  // not check. A chart needs none of them. A declarative shadow root would
-  // put a template's content in the page before the bootstrap runs, so every
-  // template, at every depth, stays inert. This removes only the elements in
-  // the markup; `blockHints` stops the code from adding them at run time.
+  // not check. A chart needs none of them. This parser runs with scripting
+  // off and the frame's parser with scripting on, so a noscript element
+  // holds markup here and text there: a comment in it can close it in the
+  // frame and add a link. A chart has no use for noscript. A declarative
+  // shadow root would put a template's content in the page before the
+  // bootstrap runs, so every template, at every depth, stays inert. This
+  // removes only the elements in the markup; `blockHints` stops the code
+  // from adding them at run time.
   const roots = [doc.body];
   while (roots.length) {
     const root = roots.pop();
-    for (const element of [...root.querySelectorAll("meta, base, link")])
+    for (const element of [
+      ...root.querySelectorAll("meta, base, link, noscript"),
+    ])
       element.remove();
     for (const template of root.querySelectorAll("template")) {
       template.removeAttribute("shadowrootmode");

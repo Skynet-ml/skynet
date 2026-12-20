@@ -154,6 +154,18 @@ test("innerDocument keeps every template inert and free of links", () => {
   assert.equal(body, "<body><div><template><template></template></template></div>");
 });
 
+test("innerDocument drops noscript, which the frame parses as text", () => {
+  const html = innerDocument(
+    {
+      code: '<noscript><!--</noscript><link rel="preconnect" href="https://x.example">--></noscript><p>chart</p>',
+    },
+    "default-src 'none'",
+    parser,
+  );
+  const body = html.slice(html.indexOf("<body>"), html.indexOf("<script"));
+  assert.equal(body, "<body><p>chart</p>");
+});
+
 function fakeWindow({
   parentOrigin = "https://app.example",
   ancestors = [parentOrigin],

@@ -116,6 +116,40 @@ const LEAKS = {
     `connect href=${url}&gt;'></iframe><p>chart</p>`,
   deepTemplateMarkup: (url) =>
     `<script>var h="";for(var i=0;i<110;i++)h+="<template>";document.body.insertAdjacentHTML("afterbegin",h);document.body.insertAdjacentHTML("beforeend","<iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe>")</script>`,
+  // A custom element's attributeChangedCallback runs inside the cleaning,
+  // when it removes a hint rel. Here it runs 99 templates deep, so a clean
+  // that it starts must not count from that depth.
+  reentryDepth: (url) =>
+    `<script>customElements.define("x-o",class extends HTMLOptionElement{static get observedAttributes(){return["rel"]}attributeChangedCallback(n,o,v){if(v!==null)return;var p=new DOMParser().parseFromString("<li"+"nk rel=pre"+"connect href=${url}>","text/html");document.head.appendChild(p.querySelector("link"))}},{extends:"option"});var h="";for(var i=0;i<99;i++)h+="<template>";document.body.insertAdjacentHTML("beforeend",h);var c=document.body.lastElementChild.content;for(var i=1;i<99;i++)c=c.firstChild.content;c.appendChild(document.createElement("select"));var s=document.createElement("select");s.innerHTML="<option is=x-o rel=pre"+"connect>";customElements.upgrade(s);c.firstChild[0]=s.firstChild;document.body.appendChild(document.createElement("p"))</script>`,
+  // A stack overflow inside a check must stop the change, not skip the check.
+  stackAttr: (url) =>
+    `<script>var l=document.createElement("link");l.href=${JSON.stringify(url)};l.setAttribute("rel","x");document.head.appendChild(l);var a=l.getAttributeNode("rel");function f(){try{f()}catch(e){try{a.value="pre"+"connect"}catch(e){}}}f()</script>`,
+  stackAppend: (url) =>
+    `<script>function f(){try{f()}catch(e){try{var p=new DOMParser().parseFromString("<li"+"nk rel=pre"+"connect href=${url}>","text/html");document.head.appendChild(p.querySelector("link"))}catch(e){}}}f()</script>`,
+  // The host parses the markup with scripting off, the frame with scripting
+  // on. Only noscript parses differently; the other raw-text elements are
+  // here to show that they do not.
+  noscriptComment: (url) =>
+    `<noscript><!--</noscript><li` +
+    `nk rel="pre` +
+    `connect" href="${url}">--></noscript><p>chart</p>`,
+  noscriptAttribute: (url) =>
+    `<noscript><p title="</noscript><li` +
+    `nk rel=pre` +
+    `connect href=${url}>"></p></noscript><p>chart</p>`,
+  rawTextComment: (url) =>
+    ["xmp", "noembed", "noframes", "iframe", "textarea", "title"]
+      .map(
+        (tag) =>
+          `<${tag}><!--</${tag}><li` +
+          `nk rel="pre` +
+          `connect" href="${url}">--></${tag}>`,
+      )
+      .join("") + `<p>chart</p>`,
+  plaintextComment: (url) =>
+    `<p>chart</p><plaintext><!--</plaintext><li` +
+    `nk rel="pre` +
+    `connect" href="${url}">-->`,
 };
 
 function appPage(sandboxUrl, code) {
@@ -211,7 +245,7 @@ async function session() {
     await exited;
     host.close();
     app.close();
-    rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+    rmSync(profile, { recursive: true, force: true, maxRetries: 20 });
   };
   try {
     let targets;
