@@ -25,7 +25,7 @@ from .local.vault_key import load_or_create_vault_key
 _ENV_FILE = Path(__file__).parent.parent / ".env"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# With CODE_AGENT_MODEL / GENERALIST_AGENT_MODEL unset, both agents follow
+# With GENERALIST_AGENT_MODEL unset, the generalist agent follows
 # the model catalog's best-value default (see
 # ``model_catalog.agent_model_id``). This id only runs until the boot-time
 # catalog build lands, or when the catalog flags no default. Requires
@@ -1200,8 +1200,10 @@ class Settings(BaseSettings):
     code_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id used by the submit-wizard code agent. Empty "
-            "follows the model catalog's best-value default."
+            "LiteLLM model id for repository summaries when "
+            "EMBEDDINGS_SUMMARY_MODEL is empty, and the last fallback of the "
+            "small-model pick. Empty follows the model catalog's best-value "
+            "default."
         ),
     )
 
@@ -1235,8 +1237,8 @@ class Settings(BaseSettings):
     interview_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id every agent interview runs when the user picks "
-            "none (onboarding and code interview). Empty "
+            "LiteLLM model id that the docs agent and the generalist agent's "
+            "small side calls run when the user picks none. Empty "
             "follows the catalog's measured fastest small featured model."
         ),
     )

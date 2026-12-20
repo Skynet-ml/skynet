@@ -16955,14 +16955,6 @@
         "lineCount": 1
       }
     ],
-    "core/service_gateway/agents/code.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/agents/generalist.py": [
       {
         "rule": "redundant-cast",

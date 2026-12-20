@@ -432,7 +432,7 @@ def metering_token_source(model_config: ModelConfig | None) -> str:
 def _refuse_local_managed() -> None:
     """Refuse a managed model in local mode.
 
-    Catalog ids and the catalog, interview and server defaults all run on
+    Catalog ids and the catalog and server defaults all run on
     managed OpenRouter, and the Mac app has no managed key, so a turn sent
     there fails with a 401. A saved OpenRouter key takes the BYOK route
     instead (see :func:`route_local_byok_model`).
