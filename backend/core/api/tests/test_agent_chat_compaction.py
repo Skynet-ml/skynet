@@ -996,6 +996,62 @@ def test_a_cli_turn_trims_its_replay_to_the_window_the_cli_reported(
     assert len(kept) < len(default_kept)
 
 
+def test_a_cli_switch_does_not_trim_to_the_window_of_the_other_cli(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A window that one CLI reported sizes only that CLI's replay; another CLI's turn uses the default window."""
+    monkeypatch.setattr(agent_mod, "is_host_cli_model", lambda _model: True)
+    monkeypatch.setattr(agent_mod.settings, "local_mode", True)
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: None)
+
+    async def cli_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Record the history, report a 1,000,000-token window, and finish the turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            ``context_usage`` and ``done``.
+        """
+        compaction_env["seen"]["history"] = kwargs["chat_history"]
+        yield {"event": "context_usage", "data": {"used_tokens": 1_000, "context_window": 1_000_000}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", cli_stream)
+    client = compaction_env["client"]
+    engine = compaction_env["engine"]
+    chat = _long_chat(80)
+    full = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+    limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": None}
+    first = _events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text)
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    stored = agent_mod._last_context_state(SimpleNamespace(engine=engine), cid)
+    assert stored is not None
+    assert stored["cli_window"] == 1_000_000
+    assert isinstance(stored["turn_model"], str)
+
+    client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
+    assert compaction_env["seen"]["history"] == compaction.fit_history(full, "go on", None, 1_000_000, **limits)
+
+    # The user switches to a CLI with a smaller window; its new session replays the history.
+    with Session(engine) as session:
+        row = (
+            session.query(AgentMessageModel)
+            .filter_by(conversation_id=cid, role="assistant")
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+            .first()
+        )
+        assert row is not None
+        context = (row.router_metadata or {})["context"]
+        row.router_metadata = {**(row.router_metadata or {}), "context": {**context, "turn_model": "other/cli"}}
+        session.commit()
+    client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
+
+    kept = compaction_env["seen"]["history"]
+    assert kept == compaction.fit_history(full, "go on", None, compaction.DEFAULT_CONTEXT_WINDOW, **limits)
+    assert len(kept) < len(full)
+
+
 def test_failed_summary_cost_is_saved_on_the_turn(
     compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:

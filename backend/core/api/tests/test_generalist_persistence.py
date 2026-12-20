@@ -1017,12 +1017,91 @@ async def test_a_stopped_turn_stores_its_last_context_state(wrapper_engine: Engi
         if event.get("event") == "message_patch":
             break
     await wrapped.aclose()
+    await asyncio.gather(*agent_mod._stopped_context_tasks)
 
     rows = _assistant_rows(wrapper_engine)
     assert [row.content for row in rows] == ["Working"]
     assert (rows[0].router_metadata or {}).get("context") == {**state, "turn_model": "openai/test"}
     assert turn_context.task is not None
     assert turn_context.task.cancelled()
+
+
+async def test_a_stopped_reply_is_saved_before_the_next_user_message(wrapper_engine: Engine) -> None:
+    """A turn that is slow to stop does not hold the salvaged reply, so a message sent at once sorts after it.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded chat.
+    """
+    turn_context = TurnContext()
+    state = {"fingerprint": "f", "system_and_tools": 900}
+
+    async def turn(started: asyncio.Event) -> str:
+        """Wait until the stop, then take a second to report the context.
+
+        Args:
+            started: Set once the turn runs.
+
+        Returns:
+            Nothing; the wait never ends.
+        """
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.shield(asyncio.sleep(1))
+            turn_context.state = state
+        return ""
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Start the turn, send its first text, then wait for more.
+
+        Yields:
+            One ``message_patch``.
+        """
+        started = asyncio.Event()
+        turn_context.task = asyncio.create_task(turn(started))
+        await started.wait()
+        yield {"event": "message_patch", "data": {"chunk": "Working"}}
+        await asyncio.Event().wait()
+
+    async def stopped_context() -> dict[str, Any] | None:
+        """Stop the turn.
+
+        Returns:
+            The state the turn reported.
+        """
+        return await agent_mod._stop_for_context(turn_context)
+
+    # The wrapper is an async generator; its declared type has no ``aclose``.
+    wrapped: Any = agent_mod._wrap_with_persistence(
+        source(),
+        job_store=_StubStore(wrapper_engine),
+        conversation_id=_CONV_ID,
+        title="hi",
+        wizard_state_before={},
+        stopped_context=stopped_context,
+    )
+    async for event in wrapped:
+        if event.get("event") == "message_patch":
+            break
+    closing = asyncio.create_task(wrapped.aclose())
+    await asyncio.sleep(0.2)
+    # The user sends again right after the stop.
+    with Session(wrapper_engine) as session:
+        session.add(AgentMessageModel(conversation_id=_CONV_ID, role="user", content="next"))
+        session.commit()
+    await closing
+    await asyncio.gather(*agent_mod._stopped_context_tasks)
+
+    with Session(wrapper_engine) as session:
+        rows = (
+            session.query(AgentMessageModel)
+            .filter(AgentMessageModel.conversation_id == _CONV_ID, AgentMessageModel.content.in_(["Working", "next"]))
+            .order_by(AgentMessageModel.created_at, AgentMessageModel.id)
+            .all()
+        )
+    assert [row.content for row in rows] == ["Working", "next"]
+    assert (rows[0].router_metadata or {}).get("context") == state
 
 
 async def test_persist_on_done_writes_exactly_once(wrapper_engine: Engine) -> None:

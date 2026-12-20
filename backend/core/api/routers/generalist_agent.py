@@ -163,6 +163,8 @@ _byok_entry_lock = threading.Lock()
 # How long a closed stream waits for its stopped turn's context report. A Pi turn reports in its
 # ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
 _STOPPED_REPORT_SECONDS = 5.0
+# The tasks that store a stopped turn's late context report; the loop keeps only weak references.
+_stopped_context_tasks: set[asyncio.Task[None]] = set()
 # How long a turn waits for its BYOK catalog entry before its stream starts. A cold entry asks the
 # vendor's /models; urlopen's 4 s limit does not cover a slow DNS lookup, and an offline Mac app would
 # wait on it at the start of each turn. The lookup ends in the background and fills the caches.
@@ -1606,6 +1608,7 @@ async def _wrap_with_persistence(
     on_start: Callable[[], None] | None = None,
     proposes_plan: bool = False,
     stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
+    cli_model: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1644,6 +1647,8 @@ async def _wrap_with_persistence(
             proposal that the user can run after a reload too.
         stopped_context: Stops the turn and returns its last context state,
             for a reply that the stream's close salvages; or ``None``.
+        cli_model: A host CLI turn's model pick, stored with the window the
+            CLI reports; ``None`` for other turns.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1809,16 +1814,18 @@ async def _wrap_with_persistence(
         Args:
             content: Final assistant message text for the row.
         """
-        nonlocal persisted, saved_message_id
+        nonlocal persisted
         if persisted or not (conversation_id and job_store is not None):
             return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
-        try:
-            saved_message_id = await _finish_in_thread(
-                _persist_assistant_turn,
+
+        def _persist() -> None:
+            """Store the row, and keep its id also when a cancel ends the wait for the thread."""
+            nonlocal saved_message_id
+            saved_message_id = _persist_assistant_turn(
                 job_store,
                 conversation_id,
                 content,
@@ -1845,6 +1852,9 @@ async def _wrap_with_persistence(
                 }
                 or None,
             )
+
+        try:
+            await _finish_in_thread(_persist)
         except Exception:
             logger.exception("Failed to persist assistant turn")
 
@@ -1900,6 +1910,9 @@ async def _wrap_with_persistence(
                 cli_window = data.get("context_window")
                 if isinstance(cli_window, int) and not isinstance(cli_window, bool) and cli_window > 0:
                     context_state = {"cli_window": cli_window}
+                    if cli_model:
+                        # Another CLI has its own window, so a switch must not trim to this one.
+                        context_state["turn_model"] = cli_model
             elif name == "turn_metadata":
                 raw_allowed = data.get("allowed_tools")
                 if isinstance(raw_allowed, list):
@@ -2005,14 +2018,15 @@ async def _wrap_with_persistence(
                     if call["status"] == "running":
                         call["status"] = "error"
                         call["endedAt"] = ended_at
-                if context_state is None and stopped_context is not None:
-                    # A stopped turn reports its context after the stream closed; without it the next turn
-                    # measures the system prompt and tools again (SKY-1334).
-                    try:
-                        context_state = await stopped_context()
-                    except Exception:
-                        logger.exception("Could not read the stopped turn's context state")
-                await _do_persist("".join(assistant_buf))
+                try:
+                    await _do_persist("".join(assistant_buf))
+                finally:
+                    if context_state is None and stopped_context is not None and saved_message_id is not None:
+                        # The reply is saved first: the user can send again at once after a stop, and a reply
+                        # saved after the stop's wait would sort after the new message (SKY-1334).
+                        task = asyncio.create_task(_store_stopped_context(job_store, saved_message_id, stopped_context))
+                        _stopped_context_tasks.add(task)
+                        task.add_done_callback(_stopped_context_tasks.discard)
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
@@ -2511,6 +2525,26 @@ def _add_side_cents(
         meta = row.router_metadata or {}
         row.router_metadata = {**meta, "side_cents": float(meta.get("side_cents") or 0) + cents}
         session.commit()
+
+
+async def _store_stopped_context(
+    job_store, message_id: int, stopped_context: Callable[[], Awaitable[dict[str, Any] | None]]
+) -> None:
+    """Add a stopped turn's late context report to its saved reply (SKY-1334).
+
+    Without it the next turn measures the system prompt and tools again.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        message_id: The salvaged reply's row.
+        stopped_context: Stops the turn and returns its last context state.
+    """
+    try:
+        state = await stopped_context()
+        if state:
+            await asyncio.to_thread(_save_late_metadata, job_store, message_id, {"context": state})
+    except Exception:
+        logger.exception("Could not store the stopped turn's context state")
 
 
 async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
@@ -3164,7 +3198,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             if cli_turn:
                 # A host CLI compacts its own context and makes no paid summary call here (SKY-1334). Its
                 # replay still drops the oldest turns to fit the window the CLI reported last.
-                reported = last.get("cli_window") if last else None
+                reported = last.get("cli_window") if last and last.get("turn_model") == model_config.name else None
                 cli_window = (
                     reported
                     if isinstance(reported, int) and not isinstance(reported, bool)
@@ -3392,6 +3426,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             on_start=stream_started.set,
             proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
             stopped_context=_stopped_context,
+            cli_model=model_config.name if cli_turn else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:
