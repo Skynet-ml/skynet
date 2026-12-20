@@ -28,7 +28,7 @@ import { ChartTooltip } from "@/shared/charts/chart-utils";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { Spinner } from "@/shared/ui/spinner";
 
-import { parseUiSource, type UiElement } from "./ui-block";
+import { clean, MAX_SOURCE, parseUiSource, type UiElement } from "./ui-block";
 import { str, withDefaults, type UiValue } from "./ui-registry";
 
 export const CHART_TYPES = ["bar", "line", "area", "scatter"] as const;
@@ -237,40 +237,28 @@ export function ChartPlaceholder() {
 }
 
 // A "<" and a chart tag name, in any case, as the parser reads tag names.
-const CHART_START = /<(?:pie-)?chart(?![\w-])/gi;
+const CHART_START = /<(?:pie-)?chart(?![\w-])/iy;
 
 /**
  * Tell whether a chart tag is still streaming at the end of the block.
  *
  * The parser holds back a tag until its last character, so a chart whose data still streams
- * has no node yet. The parser's own tag scan reads each chart tag start from the end: a tag
- * that runs to the end of the text is still streaming. So quotes and braces hide a "/>", and
- * a "<chart" that cannot start a tag, as in `see <chart</text>`, is text.
+ * has no node yet. One complete parse reads a tag that runs to the end of the text as an
+ * unterminated tag, so quotes and braces hide a "/>", and a "<chart" that cannot start a tag,
+ * as in `see <chart</text>`, is text. One parse keeps the check linear in the text.
  *
  * Args:
  *   source: The block's text so far.
  *
  * Returns:
- *   True when the text may end inside a chart tag.
+ *   True when the text ends inside a chart tag.
  */
 export function chartPending(source: string): boolean {
-  const starts = [...source.matchAll(CHART_START)].map((m) => m.index);
-  for (const at of starts.reverse()) {
-    // Parse a window that doubles until it holds the whole first tag. A parse of the whole
-    // tail at each start is quadratic: a long run of "<chart</" took seconds per render.
-    for (let size = 64; ; size *= 2) {
-      const end = at + size;
-      const { nodes, diagnostics } = parseUiSource(source.slice(at, end));
-      if (diagnostics.some((d) => d.code === "unterminated_tag" && d.at === 0)) {
-        if (end >= source.length) return true;
-        continue;
-      }
-      // A complete chart tag ends the search: an earlier tag cannot run past it.
-      if (nodes[0]?.kind === "element") return false;
-      break;
-    }
-  }
-  return false;
+  const at = parseUiSource(source).diagnostics.find((d) => d.code === "unterminated_tag")?.at;
+  if (at === undefined) return false;
+  // Diagnostic offsets count in the text that the parser reads: cut to its cap and cleaned.
+  CHART_START.lastIndex = at;
+  return CHART_START.test(clean(source.slice(0, MAX_SOURCE)));
 }
 
 /** The legend: the colour and name of each series or slice. A chart holds no controls. */

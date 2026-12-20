@@ -110,7 +110,7 @@ const BLANK_SPACE = /(?![ \u3000])[\p{Zs}\u2800\u{1D159}]/gu;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
 /** Drop the characters that draw nothing, so text shows all it holds and nothing more. */
-const clean = (text: string) =>
+export const clean = (text: string) =>
   text
     .replace(LONE_SURROGATE, "\uFFFD")
     .replace(HIDDEN, "")
@@ -947,7 +947,9 @@ export function parseUiSource(
       if (streaming) break;
       // A tag that never ends takes the rest of the source with it, as a quote or brace
       // that never closes would in JSX; this also keeps the scan linear.
-      report("unterminated_tag", lt);
+      // Past the diagnostics cap too: chartPending reads it, and the scan stops here, so it
+      // is the last one.
+      diagnostics.push({ code: "unterminated_tag", at: lt });
       text += source.slice(lt);
       break;
     }

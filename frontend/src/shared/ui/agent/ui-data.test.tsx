@@ -207,14 +207,66 @@ void describe("chartPending", () => {
     assert.equal(chartPending(`<card><chart data={${data}}/>`), false);
   });
 
+  void it("finds a chart tag past 100 diagnostics", () => {
+    const errors = "<chart on=1/>".repeat(100);
+    assert.equal(chartPending(`${errors}<chart data={[{"m":"Ja`), true);
+    assert.equal(chartPending(`${errors}<card title="a`), false);
+  });
+
+  void it("counts offsets in the text without the characters that draw nothing", () => {
+    const hidden = "\u200b".repeat(6);
+    assert.equal(chartPending(`${hidden}<chart<card title="a`), false);
+    assert.equal(chartPending(`<text>${hidden}</text><chart data={[{"m":"Ja`), true);
+  });
+
   void it("reads a long run of '<chart' that starts no tag in linear time", () => {
-    const source = "<chart</".repeat(32_768);
-    const start = performance.now();
-    assert.equal(chartPending(source), false);
-    // The old scan took minutes here; the bound is loose for a loaded machine.
-    assert.ok(performance.now() - start < 500, `${performance.now() - start} ms`);
+    assert.equal(chartPending("<chart</".repeat(4096)), false);
+    const ratio = growth((n) => "<chart</".repeat(n), 4096);
+    assert.ok(ratio < 8, `4x the text took ${ratio.toFixed(1)}x the time`);
+  });
+
+  void it("reads deeply nested braces in chart tags in linear time", () => {
+    const nested = (n: number) => `${"<chart a={".repeat(n)}${"}".repeat(n)}!`;
+    assert.equal(chartPending(nested(1000)), false);
+    const ratio = growth(nested, 1000);
+    assert.ok(ratio < 8, `4x the text took ${ratio.toFixed(1)}x the time`);
   });
 });
+
+/**
+ * Measure how chartPending's time grows when its text grows 4 times.
+ *
+ * A wall-clock bound fails on a loaded machine; a ratio of two times on the same machine does
+ * not. A linear scan gives about 4, a quadratic one about 16. Each time is the best of up to
+ * five rounds, and each round repeats the call until the small text takes about 10 ms.
+ *
+ * Args:
+ *   make: Build the text for a size.
+ *   n: The small size.
+ *
+ * Returns:
+ *   The time for 4n divided by the time for n.
+ */
+function growth(make: (n: number) => string, n: number): number {
+  const small = make(n);
+  const large = make(4 * n);
+  const time = (source: string, calls: number) => {
+    const start = performance.now();
+    for (let i = 0; i < calls; i++) chartPending(source);
+    return performance.now() - start;
+  };
+  time(small, 1);
+  const calls = Math.max(1, Math.ceil(10 / Math.max(time(small, 1), 0.01)));
+  let best = { small: Infinity, large: Infinity };
+  for (let round = 0; round < 5; round++) {
+    best = {
+      small: Math.min(best.small, time(small, calls)),
+      large: Math.min(best.large, time(large, calls)),
+    };
+    if (best.large < 8 * best.small) break;
+  }
+  return best.large / best.small;
+}
 
 void describe("UiChart", () => {
   void it("draws a valid chart as a labelled image with a legend per series", () => {
