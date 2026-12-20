@@ -19,6 +19,7 @@ import {
   Package,
   Repeat,
   Robot,
+  ChartLineUp,
   RocketLaunch,
   Shuffle,
   Tag,
@@ -579,7 +580,7 @@ export function BlackboxConfigCard({
                       </>
                     }
                     value={msg("submit.recipe.anything.title")}
-                    icon={<RocketLaunch />}
+                    icon={<ChartLineUp />}
                   />
                 </div>
                 <MiniGrid rows={generalRows} />

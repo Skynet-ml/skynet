@@ -286,9 +286,9 @@
   --shadow-inset: none;
   --shadow-float: 0 8px 24px -6px rgba(19, 19, 19, 0.14), 0 2px 6px -2px rgba(19, 19, 19, 0.08);
 
-  /* Run-status palette (Light): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Light): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #3f6faa;
   --status-failed: var(--danger);
   --status-pending: #f1dccb;
@@ -433,9 +433,9 @@
 
   --shadow-float: 0 10px 28px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
 
-  /* Run-status palette (Dark): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Dark): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #82b8e6;
   --status-failed: var(--danger);
   --status-pending: #5a3e2c;

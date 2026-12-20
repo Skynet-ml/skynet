@@ -1190,8 +1190,8 @@ void it("keeps a standalone live row shut while its reasoning has no text line",
 const HEBREW = String.fromCharCode(0x5e7, 0x5d5, 0x5e8, 0x5d0);
 
 // jsdom has no layout, so these check the structure that does the work: the
-// padding sits outside the clip box, the clip box runs against the text's
-// direction with an ellipsis, and its alignment follows the row's direction.
+// line spans the full row with no indent of its own, the clip box runs against
+// the text's direction with an ellipsis, and its alignment follows the row's direction.
 void it("lays a short live line at the start and clips a long one at its start", async () => {
   const { host, render, unmount } = liveTurn();
   try {
@@ -1202,8 +1202,9 @@ void it("lays a short live line at the start and clips a long one at its start",
     };
     await render({ thinking: [live("Short.")] });
     const short = parts();
-    assert.ok(short.p.classList.contains("ps-5.5") && short.p.classList.contains("text-start"), short.p.className);
-    assert.ok(!short.p.classList.contains("overflow-hidden"), "the indent is outside the clip");
+    assert.ok(short.p.classList.contains("text-start"), short.p.className);
+    assert.ok(!/(^|\s)(ps|pe)-/.test(short.p.className), "the line starts under the icon, with no indent");
+    assert.ok(!short.p.classList.contains("overflow-hidden"), "the clip box, not the line, clips");
     for (const c of ["overflow-hidden", "text-ellipsis", "whitespace-nowrap", "[text-align:match-parent]"]) {
       assert.ok(short.clip.classList.contains(c), `${c}: ${short.clip.className}`);
     }

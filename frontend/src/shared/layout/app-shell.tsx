@@ -189,7 +189,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-        className="app-shell-header fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
+        className="app-shell-header fixed inset-x-0 top-0 z-30 grid h-[var(--header-height)] grid-cols-[1fr_auto_1fr] items-center border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
         dir="ltr"
         style={{
           borderImage:
@@ -204,11 +204,13 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        <div className="flex flex-1 justify-center px-2">
+        {/* The side columns share the free width equally, so the search stays at
+            the header's true center whatever the side controls hold. */}
+        <div className="flex justify-center px-2">
           <GlobalSearch />
         </div>
 
-        <div className="flex items-center gap-1.5" dir={dir}>
+        <div className="flex items-center justify-self-end gap-1.5" dir={dir}>
           {isRtl && (
             <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}

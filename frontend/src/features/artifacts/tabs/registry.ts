@@ -22,7 +22,8 @@ export type TabKind =
   | "setup"
   | "data"
   | "file"
-  | "subagents";
+  | "subagents"
+  | "optimizations";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "changes",
@@ -33,6 +34,7 @@ export const TAB_KINDS: readonly TabKind[] = [
   "data",
   "file",
   "subagents",
+  "optimizations",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */

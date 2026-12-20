@@ -159,7 +159,8 @@ void describe("MessageMarkdown", () => {
 
   void it("keeps a streaming svg fence as code until it closes", () => {
     const html = render("```svg\n<svg>", undefined, true);
-    assert.ok(!html.includes("<img"), html);
+    // The header's file icon is an image too; only the drawn svg counts.
+    assert.ok(!html.includes('<img src="data:image/svg+xml;charset=utf-8'), html);
     assert.ok(html.includes("&lt;svg&gt;"), html);
   });
 

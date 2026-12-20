@@ -187,7 +187,7 @@ function TodoListCard({ todos }: { todos: TodoList }) {
                 s.status === "completed"
                   ? "text-[var(--success)]"
                   : s.status === "in_progress"
-                    ? "text-primary"
+                    ? "text-[var(--status-running)]"
                     : "text-muted-foreground/40",
               )}
             >
@@ -282,7 +282,7 @@ export function GoalLine({ goal, working }: { goal: GoalUpdate; working: boolean
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" data-status={goal.status}>
       {complete ? (
-        <CheckCircle className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <CheckCircle className="size-3.5 shrink-0 text-[var(--status-success)]" aria-hidden="true" />
       ) : (
         <Target className="size-3.5 shrink-0" aria-hidden="true" />
       )}

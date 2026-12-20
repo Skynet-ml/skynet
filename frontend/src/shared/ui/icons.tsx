@@ -20,7 +20,8 @@
  * hand-editing. Import icons from "@/shared/ui/icons".
  */
 import { forwardRef, createElement } from "react";
-import type { Icon, IconProps } from "@phosphor-icons/react";
+import type { Icon, IconProps, IconWeight } from "@phosphor-icons/react";
+import SSRBase from "@phosphor-icons/react/dist/lib/SSRBase";
 
 import { AppleLogo as AppleLogoBase } from "@phosphor-icons/react/dist/ssr/AppleLogo";
 import { ArrowBendDownRight as ArrowBendDownRightBase } from "@phosphor-icons/react/dist/ssr/ArrowBendDownRight";
@@ -509,5 +510,23 @@ export const WarningOctagon = /* @__PURE__ */ bold(WarningOctagonBase);
 export const Wrench = /* @__PURE__ */ bold(WrenchBase);
 export const X = /* @__PURE__ */ bold(XBase);
 export const XCircle = /* @__PURE__ */ bold(XCircleBase);
+
+// Phosphor has one robot only, so the agent and its subagents share this own drawing: a humanoid
+// bust with a visor. It is drawn at Phosphor's bold stroke, and every weight draws the same shape.
+const agentRobotShape = createElement(
+  "g",
+  { fill: "none", stroke: "currentColor", strokeWidth: 22, strokeLinecap: "round", strokeLinejoin: "round" },
+  createElement("circle", { cx: 128, cy: 88, r: 54 }),
+  createElement("line", { x1: 100, y1: 88, x2: 156, y2: 88, strokeWidth: 26 }),
+  createElement("path", { d: "M40 232a88 72 0 0 1 176 0" }),
+);
+const agentRobotWeights = new Map<IconWeight, ReturnType<typeof createElement>>(
+  (["thin", "light", "regular", "bold", "fill", "duotone"] as const).map((w) => [w, agentRobotShape]),
+);
+/** The agent and subagents icon. */
+export const AgentRobot: Icon = forwardRef<SVGSVGElement, IconProps>((props, ref) =>
+  createElement(SSRBase, { ref, ...props, weights: agentRobotWeights }),
+);
+AgentRobot.displayName = "AgentRobot";
 
 export type { Icon } from "@phosphor-icons/react";

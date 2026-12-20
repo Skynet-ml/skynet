@@ -100,7 +100,6 @@ import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artif
 import {
   openSubagents,
   publishSubagents,
-  SubagentsStrip,
   unpublishSubagents,
   type SubagentsSource,
 } from "@/features/artifacts/tabs/subagents-tab";
@@ -1618,30 +1617,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         .join(" "),
     [subagentItems, subagentStoppable],
   );
-  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
-  React.useEffect(() => {
-    const source: SubagentsSource = {
-      items: subagentItems,
-      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
-      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
-      stepKind,
-      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
-      formatElapsed,
-      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
-      stop: (id) => void agentStopSubagent(id),
-      stopAll: () => void agentStopAllSubagents(),
-    };
-    publishSubagents(source);
-    return () => unpublishSubagents(source);
-  }, [
-    subagentItems,
-    stoppableSubagents,
-    pendingApprovalKey,
-    stepKind,
-    agentStopSubagent,
-    agentStopAllSubagents,
-  ]);
-
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
   // (SKY-604). /model and /thinking list what the model menu lists.
@@ -1687,19 +1662,20 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
+  const effective =
+    slashPick ??
+    (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
+    null;
+  const effectiveRow = slashModels.find((m) => m.value === effective);
+  // As the model menu shows it: a local CLI model checks the level it runs,
+  // so a saved level above the model's top checks the top.
+  const shownEffort =
+    effectiveRow && isHostCliModelId(effectiveRow.value)
+      ? cliEffort(agent.reasoningEffort, slashEfforts(effective, slashModels))
+      : liveEffort(agent.reasoningEffort);
   const slashCommands = React.useMemo(() => {
-    const effective =
-      slashPick ??
-      (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
-      null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
-    // As the model menu shows it: a local CLI model checks the level it runs,
-    // so a saved level above the model's top checks the top.
-    const shownEffort =
-      current && isHostCliModelId(current.value)
-        ? cliEffort(agent.reasoningEffort, efforts)
-        : liveEffort(agent.reasoningEffort);
     const commands: SlashCommand[] = [
       {
         name: "model",
@@ -1789,16 +1765,42 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     commands.push({ name: "settings", description: msg("agent.slash.settings"), icon: Gear });
     return commands;
   }, [
-    slashPick,
-    agent.reasoningEffort,
+    effective,
+    shownEffort,
     agent.conversationId,
     agent.messages,
     canFork,
-    localModels,
     slashModels,
     slashMenuModels,
     setupChat,
     locale,
+  ]);
+
+  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
+  React.useEffect(() => {
+    const source: SubagentsSource = {
+      items: subagentItems,
+      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
+      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
+      stepKind,
+      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
+      formatElapsed,
+      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      stop: (id) => void agentStopSubagent(id),
+      stopAll: () => void agentStopAllSubagents(),
+      defaults: { modelId: effective, effort: shownEffort },
+    };
+    publishSubagents(source);
+    return () => unpublishSubagents(source);
+  }, [
+    subagentItems,
+    stoppableSubagents,
+    pendingApprovalKey,
+    stepKind,
+    agentStopSubagent,
+    agentStopAllSubagents,
+    effective,
+    shownEffort,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -2176,7 +2178,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       </div>
 
       <Composer
-        strip={<SubagentsStrip />}
         value={draft}
         streamingHue={hue}
         onChange={setDraft}

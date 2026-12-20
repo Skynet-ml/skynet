@@ -4,11 +4,14 @@ import * as React from "react";
 
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { SubagentModelChip, subagentModel, type SubagentModel } from "@/shared/ui/agent/subagent-model";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
-import { ArrowLeft, Robot, Square } from "@/shared/ui/icons";
+import { AgentRobot, ArrowLeft, Square } from "@/shared/ui/icons";
+import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 
+import { EmptyState } from "./empty-state";
 import { openPaneTab, type TabProps, type TabView } from "./registry";
 
 /** One subagent call of the chat, with its own calls. */
@@ -33,6 +36,8 @@ export interface SubagentsSource {
   canStop: (call: AgentToolCall) => boolean;
   stop: (callId: string) => void;
   stopAll: () => void;
+  /** The chat's model and effort: a subagent call that names neither runs at these. */
+  defaults?: SubagentModel;
 }
 
 let current: SubagentsSource | null = null;
@@ -82,11 +87,13 @@ export interface SubagentInfo {
   task: string;
   /** "model · effort", or the one that the call names; empty when it names none. */
   model: string;
+  /** The model id the call names, for its logo and name; null when it names none. */
+  modelId: string | null;
+  /** The reasoning effort the call names, or null. */
+  effort: string | null;
   status: SubagentStatus;
   /** Elapsed time while it runs, total time when it ended; null with no start time. */
   elapsedMs: number | null;
-  settled: number;
-  total: number;
   /** The subagent's newest call while it runs. */
   activity: string | null;
   /** The first line of its report once it ended. */
@@ -123,9 +130,8 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   const name =
     (line.length > NAME_CHARS ? `${line.slice(0, NAME_CHARS - 1).trimEnd()}…` : line) ||
     msg("agent.subagents.unnamed");
-  const model = [str(args.model), str(args.effort) ?? str(args.reasoning_effort)]
-    .filter(Boolean)
-    .join(" · ");
+  const { modelId, effort } = subagentModel(args);
+  const model = [modelId, effort].filter(Boolean).join(" · ");
   const status: SubagentStatus =
     payload.stopped === true
       ? "stopped"
@@ -142,10 +148,10 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
     name,
     task,
     model,
+    modelId,
+    effort,
     status,
     elapsedMs: call.startedAt && end ? end - call.startedAt : null,
-    settled: children.filter((c) => c.status !== "running").length,
-    total: children.length,
     activity: status === "running" && last ? (str(last.reason) ?? last.tool) : null,
     report: status !== "running" && result ? result : null,
   };
@@ -224,17 +230,36 @@ const STATUS_LABEL: Record<SubagentStatus, MessageKey> = {
   stopped: "agent.subagents.status.stopped",
 };
 
-const STATUS_DOT: Record<SubagentStatus, string> = {
-  running: "bg-primary motion-safe:animate-pulse",
-  done: "bg-emerald-500",
-  failed: "bg-destructive",
-  stopped: "bg-muted-foreground/50",
+// The same status colors as optimization and chat rows: a running subagent shows the
+// working arc, an ended one a plain dot in its status color.
+const STATUS_COLOR: Record<Exclude<SubagentStatus, "running">, string> = {
+  done: "var(--status-success)",
+  failed: "var(--status-failed)",
+  stopped: "var(--status-cancelled)",
 };
 
 function StatusDot({ status }: { status: SubagentStatus }) {
   return (
-    <span data-status={status} className={`size-1.5 shrink-0 rounded-full ${STATUS_DOT[status]}`}>
-      <span className="sr-only">{msg(STATUS_LABEL[status])}</span>
+    <span data-status={status} className="inline-flex shrink-0">
+      <SidebarRowStatusMark
+        status={status === "running" ? "working" : null}
+        label={msg(STATUS_LABEL[status])}
+        color={status === "running" ? undefined : STATUS_COLOR[status]}
+      />
+    </span>
+  );
+}
+
+/** Whether a subagent shows a model chip: its call or the chat names a model or an effort. */
+function hasModel(info: SubagentModel, defaults?: SubagentModel): boolean {
+  return Boolean(info.modelId ?? info.effort ?? defaults?.modelId ?? defaults?.effort);
+}
+
+/** A quiet middle dot between a row's facts. */
+function Dot() {
+  return (
+    <span aria-hidden="true" className="shrink-0 text-muted-foreground/50">
+      ·
     </span>
   );
 }
@@ -276,35 +301,23 @@ function SubagentRow({
       >
         <span className="flex min-w-0 items-center gap-2 text-sm">
           <StatusDot status={info.status} />
-          <span data-name className="truncate font-medium">
+          <span data-name className="min-w-0 flex-1 truncate font-medium">
             {info.name}
           </span>
-        </span>
-        <span className="flex min-w-0 items-center gap-2 ps-3.5 text-xs text-muted-foreground">
-          {info.model && (
-            <span data-model className="truncate" dir="ltr">
-              {info.model}
-            </span>
-          )}
           {info.elapsedMs !== null && (
-            <span data-elapsed className="shrink-0 tabular-nums">
+            <span data-elapsed className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {source.formatElapsed(info.elapsedMs)}
-            </span>
-          )}
-          {info.total > 0 && (
-            <span data-tools className="shrink-0 font-mono tabular-nums">
-              <span aria-hidden="true">
-                {info.settled}/{info.total}
-              </span>
-              <span className="sr-only">
-                {formatMsg("agent.subagent.progress", { settled: info.settled, total: info.total })}
-              </span>
             </span>
           )}
         </span>
         {detail && (
-          <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground/80">
+          <span data-detail className="truncate ps-3.5 text-xs text-muted-foreground">
             {detail}
+          </span>
+        )}
+        {hasModel(info, source.defaults) && (
+          <span className="flex min-w-0 items-center ps-3.5 text-[0.6875rem] text-muted-foreground">
+            <SubagentModelChip model={info} fallback={source.defaults} />
           </span>
         )}
       </button>
@@ -315,19 +328,26 @@ function SubagentRow({
   );
 }
 
+/** Show the empty Subagents tab as the Tasks, Data and Artifacts tabs show theirs. */
+function SubagentsEmpty() {
+  return <EmptyState icon={AgentRobot} text={formatMsg("artifacts.tab_empty", { tab: msg("agent.subagents.tab") })} />;
+}
+
 function SubagentList({ source, onOpen }: { source: SubagentsSource; onOpen: (id: string) => void }) {
   const active = source.items.filter((e) => e.call.status === "running" && e.call.payload?.stopped !== true);
   const ended = source.items.filter((e) => !active.includes(e));
   const now = useNow(active.length > 0);
   if (!source.items.length)
-    return <p className="p-4 text-sm text-muted-foreground">{msg("agent.subagents.empty")}</p>;
-  const section = (key: string, title: string, entries: readonly SubagentEntry[], action?: React.ReactNode) =>
+    return <SubagentsEmpty />;
+  const section = (key: string, title: string | null, entries: readonly SubagentEntry[], action?: React.ReactNode) =>
     entries.length > 0 && (
       <section data-section={key} className="flex flex-col gap-1">
-        <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
-          {title}
-          {action}
-        </h3>
+        {title !== null && (
+          <h3 className="flex items-center justify-between gap-2 px-2 text-xs font-medium text-muted-foreground">
+            {title}
+            {action}
+          </h3>
+        )}
         <ul className="flex flex-col">
           {entries.map((e) => (
             <SubagentRow key={e.call.id} entry={e} now={now} source={source} onOpen={() => onOpen(e.call.id)} />
@@ -344,7 +364,8 @@ function SubagentList({ source, onOpen }: { source: SubagentsSource; onOpen: (id
         active,
         stoppable && <StopAllButton onStop={source.stopAll} />,
       )}
-      {section("done", msg("agent.subagents.done"), ended)}
+      {/* Finished subagents follow the active ones with no heading of their own. */}
+      {section("done", null, ended)}
     </div>
   );
 }
@@ -392,18 +413,22 @@ function SubagentDetail({
           <span data-name className="truncate text-sm font-medium">
             {info.name}
           </span>
-          <span className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-            {info.model && (
-              <span data-model className="truncate" dir="ltr">
-                {info.model}
-              </span>
-            )}
+          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
             <span data-status-label={info.status} className="inline-flex shrink-0 items-center gap-1.5">
               <StatusDot status={info.status} />
               <span aria-hidden="true">{msg(STATUS_LABEL[info.status])}</span>
             </span>
             {info.elapsedMs !== null && (
-              <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
+              <>
+                <Dot />
+                <span className="shrink-0 tabular-nums">{source.formatElapsed(info.elapsedMs)}</span>
+              </>
+            )}
+            {hasModel(info, source.defaults) && (
+              <>
+                <Dot />
+                <SubagentModelChip model={info} fallback={source.defaults} />
+              </>
             )}
           </span>
         </div>
@@ -437,7 +462,7 @@ function SubagentDetail({
  */
 function SubagentsBody({ ctx, tab }: TabProps) {
   const source = useSubagents();
-  if (!source) return <p className="p-4 text-sm text-muted-foreground">{msg("agent.subagents.empty")}</p>;
+  if (!source) return <SubagentsEmpty />;
   const select = (ref: string | null) => ctx.setTabRef?.(tab.id, ref);
   const entry = tab.ref ? source.items.find((e) => e.call.id === tab.ref) : undefined;
   if (entry) return <SubagentDetail entry={entry} source={source} onBack={() => select(null)} />;
@@ -455,36 +480,12 @@ export function openSubagents(callId: string | null): void {
   openPaneTab({ kind: "subagents", ref: callId, preview: false });
 }
 
-/**
- * The line above the chat's composer: how many subagents the chat has, how
- * many work and how many ended, and Stop all. A click opens the Subagents tab.
- */
-export function SubagentsStrip() {
-  const source = useSubagents();
-  if (!source?.items.length) return null;
-  const counts = subagentCounts(source.items);
-  const stoppable = source.items.some((e) => e.call.status === "running" && source.canStop(e.call));
-  return (
-    <div data-subagents-strip className="mb-2 flex items-center gap-2 px-2 text-xs text-muted-foreground">
-      <button
-        type="button"
-        onClick={() => openSubagents(null)}
-        className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md px-1 py-0.5 hover:bg-accent hover:text-foreground"
-      >
-        <Robot className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="truncate">{formatMsg("agent.subagents.summary", counts)}</span>
-      </button>
-      {counts.working > 0 && stoppable && <StopAllButton onStop={source.stopAll} />}
-    </div>
-  );
-}
-
 function SubagentsLabel() {
   const source = useSubagents();
   const working = source ? subagentCounts(source.items).working : 0;
   return (
     <>
-      <Robot className="size-3.5" aria-hidden />
+      <AgentRobot className="size-3.5" aria-hidden />
       {msg("agent.subagents.tab")}
       {working > 0 && (
         <span data-working-dot className="size-1.5 rounded-full bg-primary">

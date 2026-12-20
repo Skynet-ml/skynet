@@ -81,6 +81,19 @@ const registry = await import("./registry");
 const { dispatchGeneralistEvent } = await import("../../agent-panel/lib/stream-events");
 const { addTranscriptChunk, listSubagents } = await import("../../agent-panel/lib/subagent-calls");
 const { formatMsg, msg } = await import("@/shared/lib/messages");
+const { modelDisplayName } = await import("@/shared/lib/model-provider");
+const { effortLabel } = await import("@/shared/lib/model-efforts");
+const { SubagentModelChip, subagentModel } = await import("@/shared/ui/agent/subagent-model");
+
+// A model chip's name and effort; its provider logo can load later and adds its own text.
+function chip(el: Element | null | undefined): [string | null, string | null] {
+  assert.ok(el, "the row shows a model chip");
+  // The logo and the name are both ltr spans; the name is the last of them.
+  const name = [...el.querySelectorAll(':scope > span[dir="ltr"]')].at(-1) ?? null;
+  const effort = el.lastElementChild === name ? null : el.lastElementChild;
+  return [name?.textContent ?? null, effort?.textContent ?? null];
+}
+const named = (id: string, effort: string) => [modelDisplayName(id), effortLabel(effort)];
 
 after(() => dom.window.close());
 const roots: Array<() => Promise<void>> = [];
@@ -156,10 +169,14 @@ interface Source {
   stopAlls: number;
 }
 
-function publish(messages: AgentMessage[]): Source {
+function publish(
+  messages: AgentMessage[],
+  defaults?: { modelId: string | null; effort: string | null },
+): Source {
   const seen: Source = { stops: [], stopAlls: 0 };
   tab.publishSubagents({
     items: listSubagents(messages),
+    defaults,
     renderToolCall: (c) => <div data-call={c.id}>{c.reason}</div>,
     isStepCall: () => false,
     formatElapsed: (ms) => `${ms} ms`,
@@ -217,7 +234,6 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(done!.model, "gpt-5 · high");
   assert.equal(done!.status, "done");
   assert.equal(done!.elapsedMs, 65_000, "a finished subagent shows its total time");
-  assert.deepEqual([done!.settled, done!.total], [1, 1]);
   assert.equal(done!.report, "The flaky test is test_retry.");
   assert.equal(done!.activity, null);
   assert.equal(stopped!.status, "stopped");
@@ -231,7 +247,6 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(run!.model, "sonnet");
   assert.equal(run!.status, "running");
   assert.equal(run!.elapsedMs, 12_000, "a running subagent shows its live time");
-  assert.deepEqual([run!.settled, run!.total], [1, 2]);
   assert.equal(run!.activity, "grep docs");
   assert.equal(run!.report, null);
   const failed = tab.subagentInfo({ call: call("f", { status: "error" }, { kind: "subagent" }), children: [] }, T0);
@@ -252,17 +267,24 @@ void it("lists Active and Done subagents and stops one or all", async () => {
     [...done.querySelectorAll("[data-subagent]")].map((r) => r.getAttribute("data-subagent")),
     ["sa-stopped", "sa-done"],
   );
+  assert.equal(active.querySelector("h3")!.textContent!.startsWith(msg("agent.subagents.active")), true);
+  assert.equal(done.querySelector("h3"), null, "ended subagents follow the active ones with no heading");
   const row = active.querySelector('[data-subagent="sa-run"]')!;
   assert.equal(row.querySelector("[data-name]")!.textContent, "Check the docs");
-  assert.equal(row.querySelector("[data-model]")!.textContent, "sonnet");
-  assert.equal(row.querySelector("[data-tools]")!.textContent!.startsWith("1/2"), true);
+  assert.deepEqual(chip(row.querySelector("[data-model]")), ["Sonnet", null], "a bare CLI alias reads as its family name");
+  assert.ok(!(row.textContent ?? "").includes("1/2"), "a row shows no call count");
   assert.equal(row.querySelector("[data-detail]")!.textContent, "grep docs");
   assert.ok(row.querySelector("[data-elapsed]"));
   const doneRow = done.querySelector('[data-subagent="sa-done"]')!;
-  assert.equal(doneRow.querySelector("[data-model]")!.textContent, "gpt-5 · high");
+  assert.deepEqual(chip(doneRow.querySelector("[data-model]")), named("gpt-5", "high"));
   assert.equal(doneRow.querySelector("[data-detail]")!.textContent, "The flaky test is test_retry.");
   assert.equal(doneRow.querySelector("[data-elapsed]")!.textContent, "65000 ms", "the chat's own format");
   assert.equal(done.querySelector('[data-subagent="sa-stopped"] [data-status="stopped"]') !== null, true);
+  assert.equal(
+    done.querySelector('[data-subagent="sa-stopped"] [data-model]'),
+    null,
+    "a call that names no model, in a chat with no model, shows no chip",
+  );
   assert.equal(done.querySelectorAll("button").length, 2, "an ended subagent has no Stop");
 
   const stop = [...row.querySelectorAll("button")].find((b) => b.textContent === msg("agent.subagents.stop"));
@@ -270,6 +292,57 @@ void it("lists Active and Done subagents and stops one or all", async () => {
   assert.deepEqual(seen.stops, ["sa-run"]);
   await click(active.querySelector("[data-stop-all]"));
   assert.equal(seen.stopAlls, 1);
+});
+
+void it("shows the chat's model and effort for a subagent call that names none", async () => {
+  publish(savedTurn(), { modelId: "gpt-5", effort: "low" });
+  const host = await mount(<Pane initial={null} />);
+  const stopped = host.querySelector('[data-subagent="sa-stopped"] [data-model]');
+  assert.deepEqual(chip(stopped), named("gpt-5", "low"), "the call names none, so the chat's shows");
+  const own = host.querySelector('[data-subagent="sa-done"] [data-model]');
+  assert.deepEqual(chip(own), named("gpt-5", "high"), "the call's own effort wins");
+});
+
+void it("marks each subagent's status in the colors of optimization and chat rows", async () => {
+  const turn = savedTurn();
+  turn[1]!.toolCalls!.push(call("sa-failed", { status: "error" }, { kind: "subagent", arguments: { task: "Fail" } }));
+  publish(turn);
+  const host = await mount(<Pane initial={null} />);
+  const mark = (id: string) => host.querySelector(`[data-subagent="${id}"] [data-status] [role="img"]`)!;
+  assert.equal(mark("sa-run").getAttribute("aria-label"), msg("agent.subagents.status.running"));
+  assert.ok(mark("sa-run").querySelector("svg"), "a running subagent shows the working arc");
+  const dot = (id: string) => (mark(id).firstElementChild as HTMLElement).style.backgroundColor;
+  assert.equal(dot("sa-done"), "var(--status-success)");
+  assert.equal(dot("sa-failed"), "var(--status-failed)");
+  assert.equal(dot("sa-stopped"), "var(--status-cancelled)");
+  assert.equal(mark("sa-failed").getAttribute("aria-label"), msg("agent.subagents.status.failed"));
+});
+
+void it("reads a subagent call's model and effort, and shows no chip when it names neither", async () => {
+  assert.deepEqual(subagentModel({ model: " gpt-5 ", reasoning_effort: "high" }), { modelId: "gpt-5", effort: "high" });
+  assert.deepEqual(subagentModel({ model: "", effort: "  ", reasoning_effort: 3 }), { modelId: null, effort: null });
+  const none = { modelId: null, effort: null };
+  const host = await mount(
+    <>
+      <div data-case="none">
+        <SubagentModelChip model={none} />
+      </div>
+      <div data-case="effort">
+        <SubagentModelChip model={{ modelId: null, effort: "high" }} />
+      </div>
+      <div data-case="fallback">
+        <SubagentModelChip model={{ modelId: "sonnet", effort: null }} fallback={{ modelId: "gpt-5", effort: "low" }} />
+      </div>
+    </>,
+  );
+  const at = (name: string) => host.querySelector(`[data-case="${name}"]`)!;
+  assert.equal(at("none").innerHTML, "");
+  assert.deepEqual(chip(at("effort").querySelector("[data-model]")), [null, effortLabel("high")]);
+  assert.deepEqual(
+    chip(at("fallback").querySelector("[data-model]")),
+    ["Sonnet", effortLabel("low")],
+    "the call's own model wins, and the chat's effort fills the gap",
+  );
 });
 
 void it("opens a subagent's own chat in order, and goes back to the list", async () => {
@@ -302,7 +375,7 @@ void it("opens a subagent's own chat in order, and goes back to the list", async
   assert.equal(chat.querySelector("textarea"), null, "the user cannot type to a subagent");
   const header = host.querySelector("header")!;
   assert.equal(header.querySelector("[data-name]")!.textContent, "Find the flaky test");
-  assert.equal(header.querySelector("[data-model]")!.textContent, "gpt-5 · high");
+  assert.deepEqual(chip(header.querySelector("[data-model]")), named("gpt-5", "high"));
   assert.equal(header.querySelector("[data-status-label]")!.getAttribute("data-status-label"), "done");
   await click(host.querySelector("[data-back]"));
   assert.equal(host.querySelector("[data-ref]")!.getAttribute("data-ref"), "");
@@ -381,21 +454,4 @@ void it("restores the open tab and its selected subagent after a reload", async 
   const text = chat.textContent ?? "";
   assert.ok(text.includes("I read the tests first."));
   assert.ok(text.includes("It sleeps on a real clock."));
-});
-
-void it("shows the strip above the composer with counts and Stop all", async () => {
-  const seen = publish(savedTurn());
-  const host = await mount(<tab.SubagentsStrip />);
-  const strip = host.querySelector("[data-subagents-strip]")!;
-  assert.ok(strip.textContent!.includes(formatMsg("agent.subagents.summary", { total: 3, working: 1, done: 2 })));
-  const opened: unknown[] = [];
-  const onOpen = (e: Event) => opened.push((e as CustomEvent).detail);
-  window.addEventListener(registry.PANE_TAB_OPEN_EVENT, onOpen);
-  await click(strip.querySelector("button"));
-  window.removeEventListener(registry.PANE_TAB_OPEN_EVENT, onOpen);
-  assert.equal(opened.length, 1);
-  await click(strip.querySelector("[data-stop-all]"));
-  assert.equal(seen.stopAlls, 1);
-  await act(async () => tab.publishSubagents(null));
-  assert.equal(host.querySelector("[data-subagents-strip]"), null, "no subagents, no strip");
 });
