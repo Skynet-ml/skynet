@@ -1204,10 +1204,6 @@ class Settings(BaseSettings):
             "follows the model catalog's best-value default."
         ),
     )
-    code_agent_base_url: str = Field(
-        default="",
-        description="Optional custom base URL for the code agent LM (an OpenAI-compatible gateway)",
-    )
 
     generalist_agent_mcp_url: str = Field(
         default="",

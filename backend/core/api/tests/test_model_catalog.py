@@ -354,7 +354,7 @@ def test_platform_catalog_is_openrouter_only(monkeypatch: pytest.MonkeyPatch) ->
     Whisper dictation) and agent or embedding gateways may be configured —
     none may leak chat models into the platform-billed menu.
     """
-    monkeypatch.setattr(settings, "code_agent_base_url", "https://llm.internal/v1")
+    monkeypatch.setattr(settings, "generalist_agent_base_url", "https://llm.internal/v1")
     monkeypatch.setattr(settings, "embeddings_base_url", "https://embed.internal/v1")
 
     fake_cost: dict = {
@@ -399,7 +399,7 @@ def test_platform_catalog_is_openrouter_only(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_configured_gateways_add_no_data_center(monkeypatch: pytest.MonkeyPatch) -> None:
     """Agent and embedding base URLs never surface as an extra provider endpoint."""
-    monkeypatch.setattr(settings, "code_agent_base_url", "https://llm.internal/v1")
+    monkeypatch.setattr(settings, "generalist_agent_base_url", "https://llm.internal/v1")
     monkeypatch.setattr(settings, "embeddings_base_url", "https://embed.internal/v1")
 
     centers = _provider_data_centers("openai")

@@ -36,7 +36,6 @@ from ...local.cli_catalog import CLI_MODELS
 from ...local.vault_key import VAULT_KEY_FILE
 from ...models import ModelConfig
 from ...service_gateway import language_models
-from ...service_gateway.agents import code as code_agent
 from ...service_gateway.agents import generalist
 from ...service_gateway.language_models import build_language_model
 from ...storage.models import AgentEnginePreferenceModel, Base, BillingProviderKeyModel, UserModel
@@ -137,7 +136,6 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[obje
         model_router,
         language_models,
         byok_vault,
-        code_agent,
     ):
         monkeypatch.setattr(module, "settings", current)
     # An empty cache makes the effortless-model check build a real catalog, which reaches OpenRouter.
@@ -526,22 +524,6 @@ def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
     assert (caught.value.code, caught.value.status_code) == ("models.unknown_model", 422)
     assert all(secrets[base] == key for base, key in asked)
     assert local == []
-
-
-def test_byok_configs_skip_the_managed_gateway_base_url(local: list[object]) -> None:
-    """Send a BYOK call to OpenRouter, never to the configured managed gateway that would receive the key.
-
-    Args:
-        local: The blocked remote addresses.
-    """
-    config_ = ModelConfig(
-        name=_MODEL, token_source=TOKEN_SOURCE_BYOK, byok_provider="openrouter", extra={"api_key": _FAKE_KEY}
-    )
-    lm = code_agent._build_agent_lm(None, "low", 512, model_config=config_)
-    assert lm.model == _MODEL
-    assert lm.kwargs.get("api_key") == _FAKE_KEY
-    assert "base_url" not in lm.kwargs
-    assert "api_base" not in lm.kwargs
 
 
 def test_local_chat_turn_runs_on_the_saved_key(
