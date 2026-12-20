@@ -32,7 +32,7 @@ from urllib.parse import quote
 import dspy
 from sqlalchemy import delete, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
@@ -194,7 +194,12 @@ class SubagentStops:
                 return "taken"
             if row is None:
                 session.add(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
-                session.commit()
+                try:
+                    session.commit()
+                except IntegrityError:
+                    # A second stop for the same call wrote the row first: share its state.
+                    session.rollback()
+                    return "taken" if self._stop_state(key) == "taken" else "waiting"
         return "waiting"
 
     def _stop_state(self, key: str) -> Literal["waiting", "taken", "gone"]:

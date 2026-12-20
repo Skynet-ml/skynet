@@ -159,7 +159,7 @@ export interface GeneralistAgentState {
    * `stop_subagent`, or of a Skynet Pi chat; the turn goes on. When the CLI does not stop it, the turn stops.
    */
   stopSubagent: (callId: string) => Promise<void>;
-  /** Stop every running subagent of the turn on screen, one after the other; the turn goes on. */
+  /** Stop every running subagent of the turn on screen, all at once; the turn goes on. */
   stopAllSubagents: () => Promise<void>;
   /** Start a fresh empty chat; every other chat keeps streaming untouched. */
   newSession: () => void;

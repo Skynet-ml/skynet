@@ -75,3 +75,29 @@ export function listSubagents(messages: readonly AgentMessage[]): SubagentItem[]
   }
   return items.reverse();
 }
+
+/**
+ * Make a `listSubagents` that returns its last list again while every call and child is the same object.
+ *
+ * Returns:
+ *   The lister. A new list means a subagent call or one of its calls changed.
+ */
+export function stableSubagentLister(): (messages: readonly AgentMessage[]) => SubagentItem[] {
+  let last: SubagentItem[] = [];
+  return (messages) => {
+    const next = listSubagents(messages);
+    const same =
+      next.length === last.length &&
+      next.every((item, i) => {
+        const prev = last[i];
+        return (
+          prev !== undefined &&
+          item.call === prev.call &&
+          item.children.length === prev.children.length &&
+          item.children.every((child, j) => child === prev.children[j])
+        );
+      });
+    if (!same) last = next;
+    return last;
+  };
+}

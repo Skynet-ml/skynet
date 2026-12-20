@@ -120,7 +120,7 @@ import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { compactionTokens, sessionStats } from "../lib/session-stats";
-import { listSubagents, subagentChildren } from "../lib/subagent-calls";
+import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
@@ -1571,7 +1571,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [],
   );
   // The Subagents tab and the strip above the composer read the chat's subagents (SKY-1341).
-  const subagentItems = React.useMemo(() => listSubagents(agent.messages), [agent.messages]);
+  // Each streamed token gives new messages; the lister keeps its last list while the calls stay the
+  // same, so the tab and the strip do not publish and render again on every token.
+  const [subagentLister] = React.useState(stableSubagentLister);
+  const subagentItems = React.useMemo(() => subagentLister(agent.messages), [subagentLister, agent.messages]);
   const agentStopAllSubagents = agent.stopAllSubagents;
   React.useEffect(() => {
     const source: SubagentsSource = {
