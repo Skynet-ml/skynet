@@ -94,6 +94,28 @@ const LEAKS = {
     `<script>var f=document.createElement("iframe");f.srcdoc="<iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe>";document.body.appendChild(f)</script>`,
   parseSrcdoc: (url) =>
     `<script>var d=new DOMParser().parseFromString("<iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe>","text/html");document.body.appendChild(document.importNode(d.querySelector("iframe"),true))</script>`,
+  // The document observer does not see into a shadow root.
+  shadowInnerHtml: (url) =>
+    `<div id=h></div><script>var s=document.getElementById("h").attachShadow({mode:"open"});s.innerHTML="<iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe>"</script>`,
+  shadowSetHtml: (url) =>
+    `<div id=h></div><script>document.getElementById("h").setHTMLUnsafe("<div><template shadowrootmode=open><iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe></template></div>")</script>`,
+  // The frame's parser attaches a declarative shadow root before the
+  // bootstrap runs.
+  shadowStaticLink: (url) =>
+    `<div><template shadowrootmode="open"><li` +
+    `nk rel="pre` +
+    `connect" href="${url}"></template></div><p>chart</p>`,
+  shadowStaticSrcdoc: (url) =>
+    `<div><template shadowrootmode="open"><iframe srcdoc='&lt;li` +
+    `nk rel=pre` +
+    `connect href=${url}&gt;'></iframe></template></div><p>chart</p>`,
+  // Templates nested past the depth limit must not stop the observer.
+  deepTemplateStatic: (url) =>
+    `${"<template>".repeat(110)}${"</template>".repeat(110)}<iframe srcdoc='&lt;li` +
+    `nk rel=pre` +
+    `connect href=${url}&gt;'></iframe><p>chart</p>`,
+  deepTemplateMarkup: (url) =>
+    `<script>var h="";for(var i=0;i<110;i++)h+="<template>";document.body.insertAdjacentHTML("afterbegin",h);document.body.insertAdjacentHTML("beforeend","<iframe srcdoc='&lt;li"+"nk rel=pre"+"connect href=${url}&gt;'></iframe>")</script>`,
 };
 
 function appPage(sandboxUrl, code) {
@@ -328,6 +350,43 @@ test(
       // connection before the policy check, so only requests count for it.
       if (name !== "navigate" && name !== "anchor")
         assert.equal(connections, 0, `${name}: ${JSON.stringify(report)}`);
+    }
+  },
+);
+
+// Each case returns a value to compare, or throws.
+const LEGIT = `<script>var r={};function t(n,f){try{r[n]=f()}catch(e){r[n]="THROW "+e.message}}
+t("srcdoc",function(){var f=document.createElement("iframe");f.srcdoc="<p>chart</p>";document.body.appendChild(f);return f.getAttribute("srcdoc")});
+t("append",function(){var d=document.createElement("div");d.append("hello",document.createElement("b"));document.body.appendChild(d);return d.childNodes.length});
+t("selectAdd",function(){var s=document.createElement("select");s.add(new Option("a","a"));s.options.add(new Option("b","b"));document.body.appendChild(s);return s.options.length});
+t("svg",function(){var d=document.createElement("div");d.innerHTML="<svg><g><rect/></g></svg>";var s=document.createElementNS("http://www.w3.org/2000/svg","svg");s.appendChild(document.createElementNS("http://www.w3.org/2000/svg","rect"));d.appendChild(s);document.body.appendChild(d);return d.querySelectorAll("rect").length});
+t("shadow",function(){var h=document.body.appendChild(document.createElement("div")),s=h.attachShadow({mode:"open"});s.innerHTML="<b>x</b>";return s.innerHTML});
+t("deepTemplate",function(){var h="";for(var i=0;i<110;i++)h+="<template>";document.body.insertAdjacentHTML("beforeend",h);document.body.appendChild(document.createElement("p"));return "ok"});
+setTimeout(function(){parent.postMessage({type:${JSON.stringify(INNER)},kind:"error",message:"probe:"+JSON.stringify(r)},"*")},300)</script>`;
+
+test(
+  "ordinary chart content still works",
+  { skip: !CHROME, timeout: 60_000 },
+  async () => {
+    const chrome = await session();
+    try {
+      const results = await chrome.open(LEGIT, (rs) =>
+        rs.some((r) => r.message?.startsWith("probe:")),
+      );
+      const probe = results.find(
+        (r) => r.type === "error" && r.message.startsWith("probe:"),
+      );
+      assert.ok(probe, `no probe report: ${JSON.stringify(results)}`);
+      assert.deepEqual(JSON.parse(probe.message.slice("probe:".length)), {
+        srcdoc: "<p>chart</p>",
+        append: 2,
+        selectAdd: 2,
+        svg: 2,
+        shadow: "<b>x</b>",
+        deepTemplate: "ok",
+      });
+    } finally {
+      await chrome.close();
     }
   },
 );

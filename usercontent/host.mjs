@@ -56,8 +56,8 @@ export const WEBRTC_NAMES = [
  *   setNamedItem) drop a hint value from a rel.
  * - The HTML parser entry points of the page (innerHTML, outerHTML,
  *   insertAdjacentHTML, setHTML, setHTMLUnsafe, createContextualFragment,
- *   parseHTMLUnsafe, execCommand insertHTML) throw on markup with `<link`.
- *   document.write throws.
+ *   parseHTMLUnsafe, execCommand insertHTML) throw on markup with `<link`,
+ *   a srcdoc or a declarative shadow root. document.write throws.
  * - An iframe's srcdoc, by property or attribute, throws on `<link` or a
  *   nested srcdoc, because the browser parses it with none of these wraps.
  * - The insertion methods (appendChild, insertBefore, replaceChild, append,
@@ -66,8 +66,10 @@ export const WEBRTC_NAMES = [
  *   document.body, table caption, tHead and tFoot setters) clean the
  *   incoming nodes first. DOMParser and XSLT results are cleaned the same
  *   way. Cleaning removes a hint rel and an unsafe srcdoc from the node and
- *   every node under it, also inside template contents at any depth.
- * - A mutation observer cleans the page after each change.
+ *   every node under it, also inside template contents. It empties a
+ *   template nested more than 100 deep, and never throws.
+ * - A mutation observer cleans the page, and every shadow root that
+ *   attachShadow makes, after each change.
  *
  * It keeps its own copies of the built-ins it uses, so code that changes a
  * prototype later cannot turn the checks off. It is best effort. A way to
@@ -102,11 +104,15 @@ function blockHints(W) {
   // A srcdoc inside a srcdoc holds its markup as entities, which no text
   // check of the outer value sees.
   var NESTED = /srcdoc/i;
+  // The observer cannot see into a declarative shadow root, so markup cannot
+  // make one. attachShadow roots are observed.
+  var SHADOW = /shadowroot/i;
   // RegExp.prototype.test looks up `exec` on the pattern, so an own copy
   // keeps a replaced RegExp.prototype.exec out of the check.
   P(HINT, "exec", { value: exec });
   P(TAG, "exec", { value: exec });
   P(NESTED, "exec", { value: exec });
+  P(SHADOW, "exec", { value: exec });
   function proto(name) {
     var C = W[name];
     return C && C.prototype;
@@ -139,6 +145,8 @@ function blockHints(W) {
     if (v == null) return v;
     v = Str(v);
     if (R(test, TAG, [v])) throw new Err("Charts cannot add link elements.");
+    if (R(test, NESTED, [v]) || R(test, SHADOW, [v]))
+      throw new Err("Charts cannot add a srcdoc or a shadow root as markup.");
     return v;
   }
   var EP = proto("Element"),
@@ -157,6 +165,7 @@ function blockHints(W) {
     queryEl = part(EP, "querySelectorAll", "value"),
     queryDoc = part(DP, "querySelectorAll", "value"),
     queryFrag = part(FP, "querySelectorAll", "value"),
+    emptyFrag = part(FP, "replaceChildren", "value"),
     count = part(proto("NodeList"), "length", "get"),
     nodeType = part(NP, "nodeType", "get"),
     localName = part(EP, "localName", "get"),
@@ -200,9 +209,12 @@ function blockHints(W) {
       t === 1 ? queryEl : t === 9 ? queryDoc : t === 11 ? queryFrag : null;
     if (!query) return root;
     try {
-      // Deep nesting fails closed: the insert throws instead of skipping.
-      if (++depth > 100)
-        throw new Err("Charts cannot nest templates this deep.");
+      // Only template contents nest, so a root this deep is a fragment.
+      // Emptying it fails closed; a throw would stop the observer's pass.
+      if (++depth > 100) {
+        if (t === 11) R(emptyFrag, root, []);
+        return root;
+      }
       if (t === 1) fix(root);
       var all = R(query, root, ["[rel],[srcdoc],template"]);
       for (var i = 0, n = R(count, all, []); i < n; i++) fix(all[i]);
@@ -377,16 +389,34 @@ function blockHints(W) {
   hook(proto("DOMParser"), "parseFromString", "value", parsed);
   hook(proto("XSLTProcessor"), "transformToDocument", "value", parsed);
   hook(proto("XSLTProcessor"), "transformToFragment", "value", parsed);
-  var doc = W.document;
-  if (W.MutationObserver && doc && queryDoc)
-    new W.MutationObserver(function () {
-      scrub(doc);
-    }).observe(doc, {
+  var doc = W.document,
+    roots = [],
+    observe = part(proto("MutationObserver"), "observe", "value"),
+    watch = null,
+    what = {
       subtree: true,
       childList: true,
       attributes: true,
       attributeFilter: ["rel", "srcdoc"],
+    };
+  if (W.MutationObserver && observe && doc && queryDoc) {
+    watch = new W.MutationObserver(function () {
+      scrub(doc);
+      for (var i = 0; i < roots.length; i++) scrub(roots[i]);
     });
+    R(observe, watch, [doc, what]);
+  }
+  // A document observer does not see into a shadow root, closed or open.
+  hook(EP, "attachShadow", "value", function (old) {
+    return function () {
+      var root = R(old, this, arguments);
+      if (watch) {
+        roots[roots.length] = root;
+        R(observe, watch, [root, what]);
+      }
+      return root;
+    };
+  });
 }
 
 /**
@@ -570,10 +600,21 @@ export function innerDocument(run, policy, parser) {
   }
   // A meta refresh navigates with no script, a base element moves every
   // relative URL, and a resource hint resolves a host that the policy does
-  // not check. A chart needs none of them. This removes only the elements in
+  // not check. A chart needs none of them. A declarative shadow root would
+  // put a template's content in the page before the bootstrap runs, so every
+  // template, at every depth, stays inert. This removes only the elements in
   // the markup; `blockHints` stops the code from adding them at run time.
-  for (const element of [...doc.body.querySelectorAll("meta, base, link")])
-    element.remove();
+  const roots = [doc.body];
+  while (roots.length) {
+    const root = roots.pop();
+    for (const element of [...root.querySelectorAll("meta, base, link")])
+      element.remove();
+    for (const template of root.querySelectorAll("template")) {
+      template.removeAttribute("shadowrootmode");
+      template.removeAttribute("shadowroot");
+      roots.push(template.content);
+    }
+  }
   const head =
     `<meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${escapeAttribute(policy)}">` +

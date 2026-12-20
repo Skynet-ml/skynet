@@ -142,6 +142,18 @@ test("innerDocument drops meta, base and link elements and escapes script text",
   assert.doesNotMatch(doc.getElementById("skynet-code").textContent, /</);
 });
 
+test("innerDocument keeps every template inert and free of links", () => {
+  const html = innerDocument(
+    {
+      code: '<div><template shadowrootmode="open"><link rel="preconnect" href="https://x.example"><template shadowroot="open"><meta http-equiv="refresh" content="0"></template></template></div>',
+    },
+    "default-src 'none'",
+    parser,
+  );
+  const body = html.slice(html.indexOf("<body>"), html.indexOf("<script"));
+  assert.equal(body, "<body><div><template><template></template></template></div>");
+});
+
 function fakeWindow({
   parentOrigin = "https://app.example",
   ancestors = [parentOrigin],
