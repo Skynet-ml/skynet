@@ -222,9 +222,11 @@ class SubagentStops:
         """
         if self._engine is None:
             return False
+        key = _durable_stop_key(call_id, owner)
         # A database error must not fail the running subagent; the next poll reads again.
         try:
-            removed = self._delete_stop(_durable_stop_key(call_id, owner))
+            # A read first, so the poll writes only when a stop came.
+            removed = self._delete_stop(key) if self._stop_stored(key) else 0
         except SQLAlchemyError:
             logger.warning("Could not read a stored subagent stop", exc_info=True)
             return False
@@ -697,22 +699,27 @@ def subagent_tool(
                 raise SubagentPickError(f"This turn already ran {MAX_SUBAGENTS_PER_TURN} subagents, the limit.")
             started.append(call_id)
         arguments = {"task": task, "model": picked, **({"effort": picked_effort} if picked_effort else {})}
-        emit(
-            {
-                "event": "tool_start",
-                "data": {
-                    "id": call_id,
-                    "tool": SUBAGENT_TOOL,
-                    "reason": "",
-                    "arguments": arguments,
-                    "kind": "subagent",
-                    # The panel offers Stop only for a subagent that a stop can reach.
-                    "stoppable": owner is not None,
-                },
-            }
-        )
+        # Registered before the row shows, so a Stop from the row always finds the subagent.
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
-        future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        try:
+            emit(
+                {
+                    "event": "tool_start",
+                    "data": {
+                        "id": call_id,
+                        "tool": SUBAGENT_TOOL,
+                        "reason": "",
+                        "arguments": arguments,
+                        "kind": "subagent",
+                        # The panel offers Stop only for a subagent that a stop can reach.
+                        "stoppable": owner is not None,
+                    },
+                }
+            )
+            future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        except BaseException:
+            get_subagent_stops().discard(call_id)
+            raise
         next_read = [time.monotonic()]
 
         def cancelled() -> bool:

@@ -3628,7 +3628,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Raises:
             HTTPException: 404 when no stoppable subagent runs under the id, 403
-                when another user's turn runs it, 409 when the CLI gave no outcome in time.
+                when another user's turn in this API task runs it (in another task, such a
+                stop never matches and gets 404), 409 when the CLI gave no outcome in time.
             DomainError: 404 for an id that no remote Pi subagent has, outside local mode.
         """
         # A remote Pi subagent runs in this process in every mode; host CLI turns only in the Mac app.

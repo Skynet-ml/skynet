@@ -246,6 +246,34 @@ async def test_stream_with_llm_metering_marks_the_final_answer_start(
     assert events[-1]["data"]["stats"]["final_answer_at"] == 2000
 
 
+async def test_stream_with_llm_metering_skips_a_subagents_text(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's text (with ``parent_id``) is not the parent's reply, so it does not start the final answer."""
+    _fund(engine, "alice@x.io")
+    clock = iter([1.0, 2.0, 3.0])
+    monkeypatch.setattr(_helpers, "time", SimpleNamespace(monotonic=time.monotonic, time=lambda: next(clock)))
+
+    async def source() -> AsyncIterator[dict[str, Any]]:
+        """Yield text, a subagent call with its own text, the final answer, and done."""
+        yield {"event": "message_patch", "data": {"chunk": "Let me delegate."}}
+        yield {"event": "tool_start", "data": {"id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Looking", "parent_id": "s1"}}
+        yield {"event": "tool_end", "data": {"id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Done."}}
+        yield {"event": "done", "data": {}}
+
+    events = [
+        event
+        async for event in stream_with_llm_metering(
+            source(),
+            job_store=_StubStore(engine),
+            username="alice@x.io",
+            description="Agent chat",
+            usage_sink=[_FakeLm([{"usage": {"prompt_tokens": 10, "completion_tokens": 5}}])],
+        )
+    ]
+    assert events[-1]["data"]["stats"]["final_answer_at"] == 2000
+
+
 async def test_stream_with_llm_metering_sends_stats_for_calls_after_done(engine: Engine) -> None:
     """Usage added after ``done`` arrives in one last ``turn_stats`` event; an unchanged turn sends none."""
     _fund(engine, "alice@x.io")

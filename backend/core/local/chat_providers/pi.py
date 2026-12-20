@@ -1793,6 +1793,9 @@ class PiChatSession:
             # The parent's tool call waits on the dialog, so a failure must still answer it.
             failed, report = True, f"The subagent failed: {error}"
         finally:
+            # A stop that the parent confirmed after the child's last event still decides the report.
+            if call_id in self._stopped:
+                report, failed = STOPPED_REPORT, False
             self._children.pop(call_id, None)
             self._stopped.discard(call_id)
             for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
