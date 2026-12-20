@@ -255,9 +255,10 @@ const ANY_CHART_START = new RegExp(CHART_START.source, "i");
  * Tell whether a chart tag is still streaming at the end of the block.
  *
  * The parser holds back a tag until its last character, so a chart whose data still streams
- * has no node yet. One complete parse reads a tag that runs to the end of the text as an
- * unterminated tag, so quotes and braces hide a "/>", and a "<chart" that cannot start a tag,
- * as in `see <chart</text>`, is text. One parse keeps the check linear in the text.
+ * has no node yet. The streaming parse reports the tag it holds back, so quotes and braces
+ * hide a "/>", a "<chart" that cannot start a tag, as in `see <chart</text>`, is text, and a
+ * "<chart" in a quote that is still open, as in `{"<chart`, is no tag. One parse keeps the
+ * check linear in the text.
  *
  * Args:
  *   source: The block's text so far.
@@ -270,7 +271,7 @@ export function chartPending(source: string): boolean {
   const text = clean(source.slice(0, MAX_SOURCE));
   // Most streaming blocks hold no chart tag; they skip the second parse.
   if (!ANY_CHART_START.test(text)) return false;
-  const at = parseUiSource(source).diagnostics.find((d) => d.code === "unterminated_tag")?.at;
+  const at = parseUiSource(source, true).diagnostics.find((d) => d.code === "pending_tag")?.at;
   if (at === undefined) return false;
   CHART_START.lastIndex = at;
   return CHART_START.test(text);

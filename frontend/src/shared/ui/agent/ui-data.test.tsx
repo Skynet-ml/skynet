@@ -237,6 +237,8 @@ void describe("chartPending", () => {
     assert.equal(chartPending(`<chart title="<chart" data={[{"m":"Ja`), true);
     assert.equal(chartPending(`<card><text>see <chart</text><text>more`), false);
     assert.equal(chartPending(`<card><chart data={[]}/><text>a <chart</text>`), false);
+    assert.equal(chartPending(`<text>{"<chart`), false);
+    assert.equal(chartPending(`<text>{"a"}</text><chart data={[{"m":"Ja`), true);
   });
 
   void it("finds a chart tag that streams past the first parse window", () => {

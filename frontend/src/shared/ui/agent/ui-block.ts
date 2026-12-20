@@ -45,6 +45,7 @@ export type UiDiagnosticCode =
   | "element_limit"
   | "mismatched_close"
   | "unterminated_tag"
+  | "pending_tag"
   | "invalid_attribute"
   | "unclosed_block"
   | "unsupported_expression"
@@ -946,11 +947,14 @@ export function parseUiSource(
     }
     const scan = scanTag(source, lt);
     if (scan.kind === "partial") {
-      if (streaming) break;
+      // Past the diagnostics cap too: chartPending reads the tag that streams, and the scan
+      // stops here, so it is the last one.
+      if (streaming) {
+        diagnostics.push({ code: "pending_tag", at: lt });
+        break;
+      }
       // A tag that never ends takes the rest of the source with it, as a quote or brace
       // that never closes would in JSX; this also keeps the scan linear.
-      // Past the diagnostics cap too: chartPending reads it, and the scan stops here, so it
-      // is the last one.
       diagnostics.push({ code: "unterminated_tag", at: lt });
       text += source.slice(lt);
       break;
