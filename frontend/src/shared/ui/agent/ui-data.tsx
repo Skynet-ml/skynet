@@ -123,7 +123,7 @@ export function chartModel(node: UiElement): ChartModel | null {
   const x = xKey(props, rows);
   if (x === undefined) return null;
   // An empty title would leave the chart image with no accessible name.
-  const title = str(props.title) || undefined;
+  const title = str(props.title)?.trim() || undefined;
   if (node.tag === "pie-chart") {
     const y =
       str(props.y) ??
@@ -155,9 +155,14 @@ export function chartModel(node: UiElement): ChartModel | null {
   if (!CHART_TYPES.includes(type as ChartType)) return null;
   let names: string[];
   if (props.series === undefined) {
-    // With no series prop, each numeric column of the first row is a series.
-    names = Object.keys(rows[0]!).filter(
-      (key) => key !== x && typeof numberCell(rows[0]![key]) === "number",
+    // With no series prop, each column that holds a number and no text is a series, so a
+    // gap in the first row does not drop it.
+    const keys = new Set(rows.flatMap((row) => Object.keys(row)));
+    keys.delete(x);
+    names = [...keys].filter(
+      (key) =>
+        rows.some((row) => typeof numberCell(field(row, key)) === "number") &&
+        rows.every((row) => numberCell(field(row, key)) !== undefined),
     );
   } else {
     const list = Array.isArray(props.series) ? props.series : [props.series];

@@ -72,6 +72,16 @@ void describe("chartModel", () => {
     assert.deepEqual(model.names, ["runs", "wins"]);
   });
 
+  void it("finds a series with no number in the first row, and skips a text column", () => {
+    const model = chartModel(
+      chart(
+        `<chart type="line" data={[{"x":"a","a":null,"n":"ok"},{"x":"b","a":2,"b":3,"n":"5"}]}/>`,
+      ),
+    );
+    assert.deepEqual(model?.kind === "cartesian" && model.names, ["a", "b"]);
+    assert.equal(chartModel(chart(`<chart title="  " ${RUNS}/>`))?.title, undefined);
+  });
+
   void it("sorts numeric x values for a line and keeps a gap for a missing value", () => {
     const model = chartModel(
       chart(
