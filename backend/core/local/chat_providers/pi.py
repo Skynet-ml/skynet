@@ -1694,6 +1694,12 @@ class PiChatSession:
             call_id: The ``skynet_subagent`` tool call.
         """
         args = self._turn_args.get(call_id) or {}
+        if call_id in self._stopped and call_id in self._subagent_calls:
+            # The user stopped it before its dialog came, so it never starts.
+            self._stopped.discard(call_id)
+            self._subagent_calls.discard(call_id)
+            await self._reply(dialog_id, {"value": json.dumps({"report": STOPPED_REPORT, "isError": False})})
+            return
         try:
             # Only a running call of the tool asks once: another extension cannot start a subagent.
             # A Stop already sent cannot reach a child that starts after it, so none starts.
@@ -2046,6 +2052,8 @@ class PiChatSession:
             self._config = config
             self._subagent_count = 0
             self._subagent_calls.clear()
+            # A stop for a call whose dialog never came stays here; only a running child still needs its stop.
+            self._stopped.intersection_update(self._children)
             if not self._child:
                 await self._offer_subagents(config)
             message, images = prompt_message(prompt, config.attachments)
@@ -2213,21 +2221,25 @@ class PiChatSession:
         if self._in_turn:
             await self._abort()
 
-    async def stop_subagent(self, call_id: str) -> Literal["cancelled"] | None:
-        """Stop one running subagent; the parent's turn goes on and gets a stopped report.
+    async def stop_subagent(self, call_id: str) -> Literal["cancelled", "completed"]:
+        """Stop one subagent; the parent's turn goes on and gets a stopped report.
 
         Args:
             call_id: The ``skynet_subagent`` tool call.
 
         Returns:
-            ``cancelled``, or ``None`` when no subagent runs under the id.
+            ``cancelled`` for a subagent that runs or has not started yet; ``completed`` for one
+            that ended, whose report may still be on its way to the parent.
         """
         child = self._children.get(call_id)
-        if child is None:
-            return None
-        self._stopped.add(call_id)
-        await child.interrupt()
-        return "cancelled"
+        if child is not None:
+            self._stopped.add(call_id)
+            await child.interrupt()
+            return "cancelled"
+        if call_id in self._subagent_calls:
+            self._stopped.add(call_id)
+            return "cancelled"
+        return "completed"
 
     async def close(self) -> None:
         """Kill Pi's and its subagents' process groups and remove the temporary folders. Safe to call twice."""

@@ -1716,14 +1716,53 @@ async def test_stopping_one_subagent_lets_the_parent_go_on(tmp_path: Path, fake_
     assert events[-1] == TurnCompleted("/sessions/new.jsonl", "end_turn")
 
 
-async def test_stopping_an_unknown_subagent_returns_none(fake_pi: Path) -> None:
-    """A Stop for an id that runs no subagent changes nothing.
+async def test_stopping_an_ended_subagent_reports_it_completed(fake_pi: Path) -> None:
+    """A Stop for a subagent that ended changes nothing and says so, so the panel does not stop the turn.
 
     Args:
         fake_pi: The fake ``pi`` executable.
     """
     session = pi.PiChatSession(str(fake_pi))
-    assert await session.stop_subagent("s9") is None
+    assert await session.stop_subagent("s9") == "completed"
+    assert session._stopped == set()
+
+
+async def test_a_subagent_stopped_before_its_dialog_reports_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Stop of one subagent before its dialog comes is confirmed, and the subagent never starts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    # No real Pi can start, also when the check regresses.
+    session = pi.PiChatSession(str(tmp_path / "no-pi"))
+    replies: list[tuple[str, dict[str, Any]]] = []
+
+    async def reply(dialog_id: str, answer: dict[str, Any]) -> None:
+        """Record a dialog answer.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: The answer.
+        """
+        replies.append((dialog_id, answer))
+
+    monkeypatch.setattr(session, "_reply", reply)
+    session._in_turn = True
+    session._catalog = _offered_catalog()
+    session._config = _config(tmp_path, "text", ChatMode.FULL_ACCESS)
+    session._subagent_calls.add("s0")
+    session._turn_args["s0"] = {"task": "edit files"}
+
+    assert await session.stop_subagent("s0") == "cancelled"
+    await session._start_subagent("sd0", "s0")
+
+    assert (session._children, session._subagent_count, session._stopped) == ({}, 0, set())
+    assert [(dialog, json.loads(answer["value"])) for dialog, answer in replies] == [
+        ("sd0", {"report": pi.STOPPED_REPORT, "isError": False})
+    ]
 
 
 async def test_a_stop_before_the_subagent_dialog_starts_no_subagent(

@@ -1412,6 +1412,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         rt.pendingRun = null;
         rt.afterCompact = null;
       }
+      // An aborted turn sends no tool_end, so its stopped subagents leave the set here.
+      for (const call of sessionsRef.current.get(key)?.messages.at(-1)?.toolCalls ?? []) {
+        stopAskedRef.current.delete(call.id);
+      }
       queueRef.current = queueRef.current.filter((k) => k !== key);
       if (streamingKeysRef.current.delete(key)) requestPump();
     },
@@ -2074,7 +2078,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     const running = listSubagents(messages.slice(-1)).filter(
       (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
     );
-    for (const { call } of running) await stopSubagent(call.id);
+    // In parallel: a CLI can take seconds to confirm each stop.
+    await Promise.all(running.map(({ call }) => stopSubagent(call.id)));
   }, [stopSubagent]);
 
   const answerInput = React.useCallback(

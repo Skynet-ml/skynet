@@ -1801,6 +1801,7 @@ async def _wrap_with_persistence(
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
+        _mark_stopped(tool_calls)
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
         try:
             saved_message_id = await _finish_in_thread(
@@ -1935,7 +1936,7 @@ async def _wrap_with_persistence(
                 existing = tool_calls.get(tid)
                 if existing is not None:
                     # A stopped subagent is not a failure: the parent gets its report and goes on.
-                    stopped = data.get("status") == "stopped" or _take_stopped(tid)
+                    stopped = data.get("status") == "stopped"
                     existing["status"] = "done" if data.get("status") == "ok" or stopped else "error"
                     existing["endedAt"] = int(datetime.now(UTC).timestamp() * 1000)
                     payload = existing.get("payload") or {}
@@ -2016,8 +2017,9 @@ def _cut_utf16(text: str, count: int) -> str:
     return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
 
 
-# The subagents a stop request stopped, so their stored row says "stopped" after a reload.
-# A local CLI's own tool_end cannot say it, so the route records the stop here first.
+# The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
+# A local CLI's own tool_end cannot say it, and it often comes before the confirmation, so the
+# saved turn reads this set when it is written, not at the tool_end.
 _STOPPED_CALLS: set[str] = set()
 _STOPPED_LOCK = threading.Lock()
 
@@ -2036,6 +2038,18 @@ def _take_stopped(call_id: str) -> bool:
             _STOPPED_CALLS.discard(call_id)
             return True
     return False
+
+
+def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Mark the turn's calls whose stop the CLI confirmed as stopped, as the live panel does.
+
+    Args:
+        tool_calls: The turn's stored calls, by id; changed in place.
+    """
+    for call_id, call in tool_calls.items():
+        if _take_stopped(call_id) and call["status"] != "running":
+            call["status"] = "done"
+            call["payload"] = {**(call.get("payload") or {}), "stopped": True}
 
 
 def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any], tools: int) -> None:
@@ -2754,6 +2768,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
     if engine is not None:
         get_approval_registry().bind_engine(engine)
         get_steer_store().bind_engine(engine)
+        get_pi_subagent_stops().bind_engine(engine)
 
     async def _turn_model_config(
         username: str,
@@ -3585,13 +3600,14 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
         if pi_status == "stopped":
             return SubagentStopResponse(outcome="cancelled")
+        # Another API task may run the turn; it takes the stop from the shared store.
+        if not settings.local_mode and get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
+            return SubagentStopResponse(outcome="cancelled")
         require_local_mode()
-        with _STOPPED_LOCK:
-            _STOPPED_CALLS.add(req.call_id)
         status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
-        if outcome != "cancelled":
+        if outcome == "cancelled":
             with _STOPPED_LOCK:
-                _STOPPED_CALLS.discard(req.call_id)
+                _STOPPED_CALLS.add(req.call_id)
         # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
         if status == "unknown":
             raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")

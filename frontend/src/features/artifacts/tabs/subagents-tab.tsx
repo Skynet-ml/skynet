@@ -5,16 +5,14 @@ import * as React from "react";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
+import { transcriptOf, type SubagentItem } from "@/shared/lib/subagent-transcript";
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { ArrowLeft, Robot, Square } from "@/shared/ui/icons";
 
 import { openPaneTab, type TabProps, type TabView } from "./registry";
 
 /** One subagent call of the chat, with its own calls. */
-export interface SubagentEntry {
-  call: AgentToolCall;
-  children: readonly AgentToolCall[];
-}
+export type SubagentEntry = SubagentItem;
 
 /**
  * What the chat panel gives the Subagents tab and the strip above its composer
@@ -150,28 +148,6 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
   };
 }
 
-/** The stored transcript entry of a subagent call (`payload.transcript`), as the backend saves it. */
-interface Entry {
-  kind: "text" | "thinking";
-  text: string;
-  at: number;
-  end: number;
-  tools: number;
-}
-
-function transcript(call: AgentToolCall): Entry[] {
-  const raw = call.payload?.transcript;
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (e): e is Entry =>
-      typeof e === "object" &&
-      e !== null &&
-      (e.kind === "text" || e.kind === "thinking") &&
-      typeof e.text === "string" &&
-      typeof e.tools === "number",
-  );
-}
-
 /**
  * Build a subagent's own chat for the main chat's renderer: its task as the
  * first message, then its thinking, calls and text in the order they ran, and
@@ -202,7 +178,7 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
     open();
     while (placed < Math.min(upTo, children.length)) cur.toolCalls!.push(children[placed++]!);
   };
-  const entries = transcript(call);
+  const entries = transcriptOf(call.payload);
   entries.forEach((e, i) => {
     place(e.tools);
     if (e.kind === "thinking") {

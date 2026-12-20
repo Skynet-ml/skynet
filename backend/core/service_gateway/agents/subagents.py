@@ -17,21 +17,31 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import copy
+import hashlib
+import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote
 
 import dspy
+from sqlalchemy import delete
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
+from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .host_shell import USE_FOLDER_TOOL
 from .pi_bridge import turn_stopped
 from .pi_react import run_react_program_on_pi
+
+logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
 # A looping model must not fan out without limit. The parent's tool calls run
@@ -40,6 +50,10 @@ SUBAGENT_TOOL = "subagent"
 MAX_SUBAGENTS_PER_TURN = 8
 SUBAGENT_MAX_ITERS = 12
 _STOP_POLL_SECONDS = 0.5
+# How often a running subagent reads a stop that another API task stored, and how long that
+# task waits for the subagent to take it before it says no subagent runs under the id.
+_DURABLE_STOP_POLL_SECONDS = 1.0
+_DURABLE_STOP_WAIT_SECONDS = 3.0
 # Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
 # effort ladder lists it, yet a subagent on the parent's model keeps it.
 _THINKING_OFF = frozenset({"none", "off"})
@@ -64,14 +78,24 @@ _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
 class SubagentStops:
     """The subagents of remote Pi turns that a user can stop, by call id.
 
-    Entries live in this process only, so a stop must reach the API task
-    that runs the turn.
+    Entries live in the process that runs the turn. A stop that reaches
+    another API task goes through the shared ``agent_approvals`` table, as
+    an approval does: that task stores it, and the running subagent takes it.
     """
 
     def __init__(self) -> None:
-        """Start with no running subagent."""
+        """Start with no running subagent and no shared store."""
         self._lock = threading.Lock()
         self._entries: dict[str, tuple[str, threading.Event]] = {}
+        self._engine: Any = None
+
+    def bind_engine(self, engine: Any) -> None:
+        """Attach the app database, which carries a stop to the API task that runs the subagent.
+
+        Args:
+            engine: SQLAlchemy engine for the shared application database.
+        """
+        self._engine = engine
 
     def add(self, call_id: str, owner: str) -> threading.Event:
         """Register a running subagent.
@@ -118,6 +142,78 @@ class SubagentStops:
                 return "forbidden"
             entry[1].set()
         return "stopped"
+
+    def stop_elsewhere(self, call_id: str, owner: str) -> bool:
+        """Store a stop for a subagent that another API task runs, and wait until that task takes it.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the caller.
+
+        Returns:
+            True when the running subagent took the stop; False when no shared store is bound or no
+            subagent of the caller took it in time, so none runs under the id.
+        """
+        if self._engine is None:
+            return False
+        key = _durable_stop_key(call_id, owner)
+        try:
+            with Session(self._engine) as session:
+                session.merge(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
+                session.commit()
+            deadline = time.monotonic() + _DURABLE_STOP_WAIT_SECONDS
+            while time.monotonic() < deadline:
+                time.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
+                with Session(self._engine) as session:
+                    if session.get(AgentApprovalModel, key) is None:
+                        return True
+            # Deleting the row decides the race: if it is gone already, the subagent took the stop.
+            with Session(self._engine) as session:
+                removed = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)).rowcount
+                session.commit()
+        except SQLAlchemyError:
+            logger.warning("Could not store a subagent stop for another API task", exc_info=True)
+            return False
+        return removed == 0
+
+    def take_stored_stop(self, call_id: str, owner: str) -> bool:
+        """Take a stop that another API task stored for a subagent that runs here.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the turn's owner.
+
+        Returns:
+            True when a stop was stored, and this call took it.
+        """
+        if self._engine is None:
+            return False
+        key = _durable_stop_key(call_id, owner)
+        # A database error must not fail the running subagent; the next poll reads again.
+        try:
+            with Session(self._engine) as session:
+                removed = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)).rowcount
+                session.commit()
+        except SQLAlchemyError:
+            logger.warning("Could not read a stored subagent stop", exc_info=True)
+            return False
+        return removed > 0
+
+
+def _durable_stop_key(call_id: str, owner: str) -> str:
+    """Return the ``agent_approvals`` key of a stored stop.
+
+    The owner is part of the key, so a stop from another user never matches.
+
+    Args:
+        call_id: The subagent's ``tool_start`` id.
+        owner: The username of the turn's owner.
+
+    Returns:
+        A key that fits the table's 64-character id.
+    """
+    digest = hashlib.sha256(f"{owner}\0{call_id}".encode()).hexdigest()[:40]
+    return f"subagent-stop:{digest}"
 
 
 _STOPS = SubagentStops()
@@ -331,7 +427,11 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
     return tagged
 
 
-def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message: str) -> Any:
+def _wait_unless_stopped(
+    future: concurrent.futures.Future[Any],
+    stopped_message: str,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Any:
     """Wait for work on the turn's loop, and cancel it when the turn stops.
 
     A stopped turn cannot cancel the tool's thread, so the thread polls the
@@ -340,9 +440,10 @@ def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message
     Args:
         future: The work, sent to the turn's loop.
         stopped_message: The error text when the turn stops first.
+        cancelled: Tells whether the user stopped only this work; checked before the turn's stop.
 
     Returns:
-        The work's value.
+        The work's value, or ``None`` when ``cancelled`` cancelled it.
 
     Raises:
         RuntimeError: When the turn stops before the work ends.
@@ -351,6 +452,9 @@ def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message
         done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
         if done:
             return future.result()
+        if cancelled():
+            future.cancel()
+            return None
         if turn_stopped():
             future.cancel()
             raise RuntimeError(stopped_message)
@@ -570,19 +674,27 @@ def subagent_tool(
         )
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
         future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        next_read = [time.monotonic()]
+
+        def cancelled() -> bool:
+            """Tell whether the user stopped this subagent, here or through another API task.
+
+            Returns:
+                Whether the stop is set.
+            """
+            if not stop.is_set() and owner and time.monotonic() >= next_read[0]:
+                next_read[0] = time.monotonic() + _DURABLE_STOP_POLL_SECONDS
+                if get_subagent_stops().take_stored_stop(call_id, owner):
+                    stop.set()
+            return stop.is_set()
+
         try:
             try:
-                # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
-                while True:
-                    done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
-                    if done:
-                        break
-                    if turn_stopped():
-                        future.cancel()
-                        raise RuntimeError("The agent turn stopped before the subagent finished")
-                    if stop.is_set():
-                        future.cancel()
-                        break
+                report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished", cancelled)
+            except Exception:
+                # A stop that the route confirmed wins over a turn stop or a failure that came at the same time.
+                if not stop.is_set():
+                    raise
             finally:
                 get_subagent_stops().discard(call_id)
             # Checked after the discard: a stop that the route reported also wins over a report that came
@@ -596,7 +708,6 @@ def subagent_tool(
                     }
                 )
                 return STOPPED_REPORT
-            report = future.result()
         except BaseException as error:
             emit(
                 {
