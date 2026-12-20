@@ -215,6 +215,9 @@
   --primary-foreground: #ffffff;
   --primary-hover: #8f4318;
   --primary-fill: #b4521f;
+  /* The composer Send fill matches the Claude app's Code-tab Send button 1:1 (SKY-1344). */
+  --composer-send: #c6613f;
+  --composer-send-hover: #d97757;
   --secondary: #f3eee8;
   --secondary-foreground: #1c1612;
   --muted: #f3eee8;
@@ -369,6 +372,7 @@
      brighten on hover; --primary is a lifted amber because it also colours text on dark. */
   --primary-hover: #c9622a;
   --primary-fill: #b4521f;
+  --composer-send-hover: #db7e5f;
   --secondary: #382f28;
   --secondary-foreground: #f3ede6;
   --muted: #382f28;
@@ -490,6 +494,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
   --color-primary-fill: var(--primary-fill);
+  --color-composer-send: var(--composer-send);
+  --color-composer-send-hover: var(--composer-send-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
