@@ -160,8 +160,8 @@ _BYOK_ENTRY_TTL_SECONDS = 60.0
 _byok_entry_cache: dict[tuple[str, str], tuple[float, Any]] = {}
 # Turns read the cache in worker threads.
 _byok_entry_lock = threading.Lock()
-# How long a closed stream waits for its stopped turn's context report. A Pi turn reports in its
-# ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
+# How long the background task of a stopped turn waits for its context report. A Pi turn reports in
+# its ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
 _STOPPED_REPORT_SECONDS = 5.0
 # The tasks that store a stopped turn's late context report; the loop keeps only weak references.
 _stopped_context_tasks: set[asyncio.Task[None]] = set()
@@ -2551,7 +2551,9 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     """Cancel a turn whose stream closed, and wait a short time for its context report (SKY-1334).
 
     The closed stream would cancel the turn later anyway; the turn emits its
-    context report in its ``finally``, so the wait lets the report land.
+    context report in its ``finally``, so the wait lets the report land. Only
+    the background task :func:`_store_stopped_context` calls this, outside
+    the request's cancel scope, so a plain wait is enough.
 
     Args:
         turn_context: The turn's task and its last context state.
@@ -2562,20 +2564,7 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     task = turn_context.task
     if task is not None and not task.done():
         task.cancel()
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + _STOPPED_REPORT_SECONDS
-        cancelled = False
-        # StreamingResponse cancels an anyio scope on disconnect, and that scope cancels again at every
-        # await, as in ``_finish_in_thread``.
-        with anyio.CancelScope(shield=True):
-            while not task.done() and (left := deadline - loop.time()) > 0:
-                try:
-                    await asyncio.wait({task}, timeout=left)
-                except asyncio.CancelledError:
-                    cancelled = True
-        if cancelled and (current := asyncio.current_task()) is not None:
-            # The salvage still stores the reply: its thread write absorbs this cancel, then raises it.
-            current.cancel()
+        await asyncio.wait({task}, timeout=_STOPPED_REPORT_SECONDS)
     return turn_context.state
 
 
