@@ -327,7 +327,6 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
   const stacked = React.useContext(StackedTableContext);
   const zone = React.useContext(ControlZoneContext);
   const indented = React.useContext(ZoneIndentContext);
-  const open = React.useContext(OpenContext);
   if (node.kind === "text") return <span className="whitespace-pre-wrap">{node.text}</span>;
   if (zone && !KEEPS_PLACE.has(node.tag) && !showsSomething(node)) return null;
   const { children } = node;
