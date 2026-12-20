@@ -66,8 +66,10 @@ DEFAULT_CONTEXT_WINDOW = 128000
 UNMEASURED_OVERHEAD_TOKENS = 12000
 # The tokens one image adds to a measured call. The replay sends only a note
 # for each image, so a turn's measure drops them. A low guess keeps more of the
-# measure, so the check never compacts late.
-IMAGE_TOKENS = 1_000
+# measure, so the check compacts late only for an image that costs less. 85 is
+# OpenAI's low-detail image cost; a Gemini image costs 258 and a Claude image
+# about width x height / 750.
+IMAGE_TOKENS = 85
 TOOL_RESULT_MAX_CHARS = 2000
 _CHARS_PER_TOKEN = 4
 # Each non-ASCII character counts as this many ASCII characters: one token.
