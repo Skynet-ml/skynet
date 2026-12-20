@@ -619,6 +619,8 @@ void it("puts the end dot on the tab that lists the item, and that tab clears it
   await flush();
   assert.equal(dot("tasks"), null);
   assert.ok(dot("optimizations"));
+  // The end dot uses the shared running color, as the Overview marks do.
+  assert.match(dot("optimizations")?.className ?? "", /status-running/);
   await act(async () =>
     view.host.querySelector<HTMLButtonElement>(`[aria-label="${msg("artifacts.new_tab")}"]`)?.click(),
   );

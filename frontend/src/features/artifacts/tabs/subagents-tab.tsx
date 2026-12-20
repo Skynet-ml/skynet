@@ -485,8 +485,8 @@ function SubagentsLabel() {
       <AgentRobot className="size-3.5" aria-hidden />
       {msg("agent.subagents.tab")}
       {working > 0 && (
-        <span data-working-dot className="size-1.5 rounded-full bg-primary">
-          <span className="sr-only">{msg("agent.subagents.status.running")}</span>
+        <span data-working-dot className="inline-flex">
+          <SidebarRowStatusMark status="working" label={msg("agent.subagents.status.running")} />
         </span>
       )}
     </>

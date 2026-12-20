@@ -1663,17 +1663,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
-  const effective =
-    slashPick ??
-    (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
-    null;
-  const effectiveRow = slashModels.find((m) => m.value === effective);
-  // As the model menu shows it: a local CLI model checks the level it runs,
-  // so a saved level above the model's top checks the top.
-  const shownEffort =
-    effectiveRow && isHostCliModelId(effectiveRow.value)
-      ? cliEffort(agent.reasoningEffort, slashEfforts(effective, slashModels))
-      : liveEffort(agent.reasoningEffort);
   // Named from the list the composer's model chip names it from.
   const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);
   const subagentDefaults = React.useMemo(
@@ -1681,8 +1670,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [turnModels, pickSource],
   );
   const slashCommands = React.useMemo(() => {
+    const effective =
+      slashPick ??
+      (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
+      null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
+    // As the model menu shows it: a local CLI model checks the level it runs,
+    // so a saved level above the model's top checks the top.
+    const shownEffort =
+      current && isHostCliModelId(current.value)
+        ? cliEffort(agent.reasoningEffort, efforts)
+        : liveEffort(agent.reasoningEffort);
     const commands: SlashCommand[] = [
       {
         name: "model",
@@ -1772,11 +1771,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     commands.push({ name: "settings", description: msg("agent.slash.settings"), icon: Gear });
     return commands;
   }, [
-    effective,
-    shownEffort,
+    slashPick,
+    agent.reasoningEffort,
     agent.conversationId,
     agent.messages,
     canFork,
+    localModels,
     slashModels,
     slashMenuModels,
     setupChat,

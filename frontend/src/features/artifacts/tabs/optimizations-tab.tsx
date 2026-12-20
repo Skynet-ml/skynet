@@ -50,7 +50,7 @@ export const optimizationsTab: TabView = {
           ? formatMsg("artifacts.optimizations_tab.label_running", { count: running })
           : msg("artifacts.optimizations_tab.label")}
         {ctx.background.runsDot && !active && (
-          <span data-ended-dot className="size-1.5 rounded-full bg-primary">
+          <span data-ended-dot className="size-1.5 rounded-full bg-[var(--status-running)]">
             <span className="sr-only">{msg("artifacts.optimizations_tab.ended")}</span>
           </span>
         )}
