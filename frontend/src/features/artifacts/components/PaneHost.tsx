@@ -582,8 +582,8 @@ export function PaneHost({
       setOpened((s) => ({ ...s, active: tab.id }));
     }
   };
-  // A choice on the New tab page takes the New tab's place, as in Codex.
-  // A hosted chat's jobs and runs live on the host, so its Tasks row says so in place of a count.
+  // A choice on the Overview page opens its tab and leaves the Overview.
+  // A hosted chat's jobs and runs live on the host, so its Tasks and Optimizations rows say so in place of a count.
   const hosted = chatKey !== null && conversationId === null;
   const overviewStatus = (kind: TabKind): { text: string; mark?: SidebarRowStatus } | null => {
     if (kind === "tasks") {
@@ -686,7 +686,7 @@ export function PaneHost({
   const pickFile = (path: string) => {
     setPicking(false);
     ask();
-    // A pick from the New tab page takes the New tab's place.
+    // A pick from the Overview page leaves the Overview.
     setOverview(false);
     enqueue({ kind: "file", ref: path, preview: true });
   };

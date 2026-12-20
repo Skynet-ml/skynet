@@ -189,7 +189,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-        className="app-shell-header fixed inset-x-0 top-0 z-30 grid h-[var(--header-height)] grid-cols-[1fr_auto_1fr] items-center border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
+        className="app-shell-header fixed inset-x-0 top-0 z-30 grid h-[var(--header-height)] grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-center border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
         dir="ltr"
         style={{
           borderImage:
@@ -205,7 +205,8 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* The side columns share the free width equally, so the search stays at
-            the header's true center whatever the side controls hold. */}
+            the header's true center. A side column never shrinks below its
+            controls, so a long label moves the search instead of covering it. */}
         <div className="flex justify-center px-2">
           <GlobalSearch />
         </div>
