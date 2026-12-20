@@ -777,7 +777,18 @@ async def _build_streaming(
     async def fake_program(
         program: AgentProgram, inputs: dict[str, Any], lm: Any, *, emit: Any, **_: Any
     ) -> dict[str, Any]:
-        """Stream like a nested Pi turn: thinking, text, a reset, a pending call, a tool, more text."""
+        """Stream like a nested Pi turn: thinking, text, a reset, a pending call, a tool, more text.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM, unused.
+            emit: The nested turn's emitter.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
         emit({"event": "reasoning_patch", "data": {"chunk": "hmm"}})
         emit({"event": "message_patch", "data": {"chunk": "Looking"}})
         emit({"event": "message_reset", "data": {}})
@@ -795,7 +806,14 @@ async def _build_streaming(
     lookup = tools[0].func
 
     def lookup_with_end(q: str) -> str:
-        """Look a thing up and end its own row, as the approval wrapper does."""
+        """Look a thing up and end its own row, as the approval wrapper does.
+
+        Args:
+            q: The query.
+
+        Returns:
+            The lookup's result.
+        """
         found = lookup(q)
         emit({"event": "tool_end", "data": {"id": "inner", "tool": "lookup", "status": "ok", "result": found}})
         return found
@@ -815,7 +833,11 @@ async def _build_streaming(
 
 
 async def test_subagent_text_thinking_and_tool_end_carry_the_parent_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The nested turn's text, thinking and tool rows carry the subagent's id; its reset and pending rows stay out."""
+    """The nested turn's text, thinking and tool rows carry the subagent's id; its reset and pending rows stay out.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
     turn = _Turn()
     tool, _ = await _build_streaming(monkeypatch, turn)
 
@@ -838,7 +860,11 @@ async def test_subagent_text_thinking_and_tool_end_carry_the_parent_id(monkeypat
 
 
 async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Stop from the owner ends one subagent with the stopped report; the next subagent still runs."""
+    """A Stop from the owner ends one subagent with the stopped report; the next subagent still runs.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
     turn = _Turn()
     tool, streamed = await _build_streaming(monkeypatch, turn, owner="u")
 
@@ -860,7 +886,11 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
 
 
 async def test_stop_all_stops_each_running_subagent_through_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stop all sends one stop for each running subagent; the hosted route stops a remote Pi subagent."""
+    """Stop all sends one stop for each running subagent; the hosted route stops a remote Pi subagent.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn and turns off local mode.
+    """
     monkeypatch.setattr(settings, "local_mode", False)
     turn = _Turn()
     tool, streamed = await _build_streaming(monkeypatch, turn, owner=TEST_USER.username)
@@ -888,7 +918,11 @@ async def test_stop_all_stops_each_running_subagent_through_the_route(monkeypatc
 
 
 async def test_the_saved_turn_keeps_the_subagent_transcript(wrapper_engine: Engine) -> None:
-    """The saved row keeps the subagent's text, thinking and tool order, and a stopped subagent's state."""
+    """The saved row keeps the subagent's text, thinking and tool order, and a stopped subagent's state.
+
+    Args:
+        wrapper_engine: The database the persistence wrapper writes to.
+    """
 
     async def source() -> Any:
         """Stream one stopped subagent with a nested tool, then the parent's reply."""
