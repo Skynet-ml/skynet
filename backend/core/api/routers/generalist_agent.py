@@ -1854,7 +1854,10 @@ async def _wrap_with_persistence(
             if name in ("pending_approval", "user_input_request"):
                 waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
                 await _mark(ACTIVITY_APPROVAL)
-            elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
+            elif name in ("approval_resolved", "approval_expired", "user_input_resolved") or (
+                # A stopped subagent ends its waiting call with no resolve event, while the turn goes on.
+                name == "tool_end" and (False, data.get("id")) in waiting_cards
+            ):
                 waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
                 if not waiting_cards:
                     await _mark(ACTIVITY_WORKING)

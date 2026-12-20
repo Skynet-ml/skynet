@@ -27,7 +27,7 @@ from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
 from core.api.routers import _helpers as helpers_module
 from core.api.routers import generalist_agent as router_module
 from core.api.tests.conftest import TEST_USER, bypass_auth
-from core.api.tests.test_generalist_persistence import _assistant_rows, _drain
+from core.api.tests.test_generalist_persistence import _activity, _assistant_rows, _drain
 from core.api.tests.test_generalist_persistence import wrapper_engine as wrapper_engine
 from core.billing.metering import estimate_run_cents
 from core.config import settings
@@ -1099,6 +1099,32 @@ async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
     assert await asyncio.gather(first, second) == [False, False]
     with Session(engine) as session:
         assert session.query(AgentApprovalModel).count() == 0
+
+
+async def test_a_stopped_subagents_approval_wait_leaves_the_chat_working(wrapper_engine: Engine) -> None:
+    """A subagent call that waited for an approval and ends with no resolve no longer holds the chat waiting.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Wait for a subagent call's approval, end the call as a subagent stop does, then end the turn.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": SUBAGENT_TOOL, "kind": "subagent"}}
+        yield {"event": "pending_approval", "data": {"id": "c1", "tool": "shell"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "error", "result": "cancelled", "parent_id": "s1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert seen == ["approval", "working"]
 
 
 def _sees_stop() -> bool:

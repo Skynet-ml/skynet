@@ -52,6 +52,7 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     TextDelta,
     ToolFinished,
@@ -1800,6 +1801,9 @@ class PiChatSession:
             self._stopped.discard(call_id)
             for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
                 del self._child_requests[request_id]
+                if self._in_turn:
+                    # The parent's card waits on a subagent that is gone, such as a stopped one.
+                    self._events.put_nowait(RequestWithdrawn(request_id))
             await child.close()
         answer = {"report": report.strip() or "The subagent gave no answer.", "isError": failed}
         await self._reply(dialog_id, {"value": json.dumps(answer)})

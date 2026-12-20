@@ -1154,6 +1154,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
                 ...(stopped ? { stopped: true } : {}),
               });
+              // A call that ends can no longer be approved: a stopped subagent ends its waiting call with no
+              // resolve event, while the turn goes on.
+              patchApprovals(key, (prev) =>
+                prev.some((pa) => pa.id === ev.id) ? prev.filter((pa) => pa.id !== ev.id) : prev,
+              );
               patchSession(key, {
                 statusLabel: waitLabel(msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1")),
               });

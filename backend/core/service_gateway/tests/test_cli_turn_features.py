@@ -41,6 +41,7 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
     TextDelta,
@@ -1538,6 +1539,79 @@ async def test_a_stopped_turn_expires_its_open_approval(tmp_path: Path) -> None:
     with pytest.raises(asyncio.CancelledError):
         await turn
     assert len([e for e in events if e["event"] == "approval_expired"]) == 1
+
+
+async def test_a_withdrawn_request_closes_its_card_and_the_turn_goes_on(tmp_path: Path) -> None:
+    """A request the CLI withdraws, as a stopped subagent's, closes its card at once; the turn goes on.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    cards: list[dict[str, Any]] = []
+    asked: list[str] = []
+    question_closed = asyncio.Event()
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Record the card, then wait forever.
+
+        Args:
+            pending: The card.
+
+        Returns:
+            Never returns.
+        """
+        cards.append(pending)
+        return await _never(pending)
+
+    async def ask_input(questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Record the question, then wait until the turn closes it.
+
+        Args:
+            questions: The event's questions.
+
+        Returns:
+            Never returns.
+        """
+        asked.append(questions[0]["id"])
+        try:
+            await asyncio.Event().wait()
+        finally:
+            question_closed.set()
+        return {}
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask for an approval and a question, withdraw both, then go on.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The requests, their withdrawals, more text and the end.
+        """
+        yield ApprovalRequested(request_id="s1/r1", kind="command", title="rm", detail="", input={})
+        yield UserInputRequested("s1/r2", (InputQuestion("q1", "Which?"),))
+        for _ in range(500):
+            if cards and asked:
+                break
+            await asyncio.sleep(0.01)
+        yield RequestWithdrawn("s1/r1")
+        yield RequestWithdrawn("s1/r2")
+        # The question closes before the turn ends, which would close it too.
+        await asyncio.wait_for(question_closed.wait(), 2)
+        yield TextDelta("after")
+        yield TurnCompleted(resume_id=None)
+
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    reply, _ = await asyncio.wait_for(
+        cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, approve, ask_input), 5
+    )
+
+    assert reply == "after"
+    expired = [e for e in events if e["event"] == "approval_expired"]
+    assert expired == [{"event": "approval_expired", "data": {"id": cards[0]["id"]}}]
+    assert events.index(expired[0]) < next(i for i, e in enumerate(events) if e["event"] == "message_patch")
 
 
 class _StoppableProvider(_Provider):

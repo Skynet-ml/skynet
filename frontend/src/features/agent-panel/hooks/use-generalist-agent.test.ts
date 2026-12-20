@@ -679,6 +679,10 @@ test("several approvals wait at once, and each answer settles only its own call 
     // The server's resolve removes only the call it names.
     await act(() => h.onApprovalResolved!({ id: "a3", tool: "Bash", approved: true }));
     assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1"]);
+    // A call that ends with no resolve, as a stopped subagent's call does, takes its card away.
+    await act(() => h.onPendingApproval!(ask("a4", "command")));
+    await act(() => h.onToolEnd!({ id: "a4", tool: "Bash", status: "error", result: "cancelled" }));
+    assert.deepEqual(agent().pendingApprovals.map((pa) => pa.id), ["a1"]);
     await act(() => void agent().confirmApproval("missing", true));
     assert.equal(g.approvalCalls.length, 2);
   } finally {

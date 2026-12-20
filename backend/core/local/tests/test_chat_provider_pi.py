@@ -31,6 +31,7 @@ from core.local.chat_providers.base import (
     McpEndpoint,
     Notice,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     TextDelta,
     ToolFinished,
@@ -1714,6 +1715,27 @@ async def test_stopping_one_subagent_lets_the_parent_go_on(tmp_path: Path, fake_
     finished = [(e.call_id, e.output, e.is_error) for e in events if isinstance(e, ToolFinished)]
     assert finished == [("s0", pi.STOPPED_REPORT, False), ("s1", pi.STOPPED_REPORT, False)]
     assert events[-1] == TurnCompleted("/sessions/new.jsonl", "end_turn")
+
+
+async def test_stopping_a_subagent_withdraws_its_open_approval(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop of a subagent that waits on an approval withdraws the parent's card for it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    try:
+        async for event in session.run_turn(_delegate(tmp_path, "approval", [{"task": "rm"}]), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                assert await session.stop_subagent("s0") == "cancelled"
+    finally:
+        await session.close()
+    assert [e.request_id for e in events if isinstance(e, RequestWithdrawn)] == ["s0/d1"]
+    finished = [(e.call_id, e.output) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert finished == [("s0", pi.STOPPED_REPORT)]
 
 
 async def test_stopping_an_ended_subagent_reports_it_completed(fake_pi: Path) -> None:

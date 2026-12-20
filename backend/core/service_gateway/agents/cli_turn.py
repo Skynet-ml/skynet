@@ -85,6 +85,7 @@ from ...local.chat_providers.base import (
     ProviderEvent,
     ProviderFactory,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
     SubagentOutcome,
@@ -658,6 +659,7 @@ async def _answer(
     approve: Approve,
     waiting: set[str],
     allowed: set[str],
+    cards: dict[str, str],
 ) -> None:
     """Ask the user about one native approval and send the answer to the CLI.
 
@@ -668,6 +670,7 @@ async def _answer(
         approve: Asks the user; returns the answer.
         waiting: The ids of the cards that wait for the user; the card's id is in it while it waits.
         allowed: The actions the user allowed for the chat's session; an answer for the session adds one.
+        cards: The card's id by the CLI's request id, so a withdrawn request can close its card.
     """
     key = _allow_key(provider, event)
     if _skynet_tool(event, tools):
@@ -695,8 +698,10 @@ async def _answer(
             "session_warning": event.session_warning,
         }
         waiting.add(card_id)
+        cards[event.request_id] = card_id
         answer = await approve(pending)
         waiting.discard(card_id)
+        cards.pop(event.request_id, None)
         decision = _decision(*answer)
         if decision is ApprovalDecision.ACCEPT_FOR_SESSION:
             allowed.add(key)
@@ -1090,20 +1095,37 @@ async def _stream_turn(
     helpers: set[asyncio.Task[None]] = set()
     completed: TurnCompleted | None = None
     waiting: set[str] = set()
+    cards: dict[str, str] = {}
+    asking: dict[str, asyncio.Task[None]] = {}
     subagents: set[str] = set()
     text = _TextCoalescer(emit)
     queue: asyncio.Queue[ProviderEvent | None] = asyncio.Queue()
     pump = asyncio.create_task(_pump(provider, config, prompt, queue))
 
-    def start(job: Awaitable[None]) -> None:
+    def start(job: Awaitable[None]) -> asyncio.Task[None]:
         """Run a helper next to the stream until the turn ends.
 
         Args:
             job: The helper coroutine.
+
+        Returns:
+            The helper's task.
         """
         task = asyncio.ensure_future(job)
         helpers.add(task)
         task.add_done_callback(helpers.discard)
+        return task
+
+    def ask(request_id: str, job: Awaitable[None]) -> None:
+        """Run the helper that answers one CLI request, so a withdrawn request can cancel it.
+
+        Args:
+            request_id: The CLI's request id.
+            job: The helper coroutine.
+        """
+        task = start(job)
+        asking[request_id] = task
+        task.add_done_callback(lambda _: asking.pop(request_id, None))
 
     if steer_inbox is not None:
         start(_deliver_steers(provider, steer_inbox))
@@ -1175,9 +1197,20 @@ async def _stream_turn(
                     result["exit_code"] = event.exit_code
                 emit({"event": "tool_end", "data": result})
             elif isinstance(event, ApprovalRequested):
-                start(_answer(provider, event, tools, approve, waiting, session_allowed))
+                ask(event.request_id, _answer(provider, event, tools, approve, waiting, session_allowed, cards))
             elif isinstance(event, UserInputRequested):
-                start(_answer_input(provider, event, ask_input))
+                ask(event.request_id, _answer_input(provider, event, ask_input))
+            elif isinstance(event, RequestWithdrawn):
+                # The turn goes on, so the card closes now, as the turn's end closes it: a cancelled
+                # question closes its own card, and an approval gets approval_expired.
+                withdrawn = asking.pop(event.request_id, None)
+                if withdrawn is not None:
+                    withdrawn.cancel()
+                    await asyncio.gather(withdrawn, return_exceptions=True)
+                card_id = cards.pop(event.request_id, None)
+                if card_id in waiting:
+                    waiting.discard(card_id)
+                    emit({"event": "approval_expired", "data": {"id": card_id}})
             elif isinstance(event, SessionTitled):
                 if on_title is not None:
                     await on_title(event.title)

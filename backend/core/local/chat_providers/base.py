@@ -305,6 +305,14 @@ class UserInputRequested:
 
 
 @dataclass(frozen=True)
+class RequestWithdrawn:
+    """The CLI no longer waits for an approval or questions it asked; their card goes away, and the turn goes on."""
+
+    request_id: str
+    type: Literal["request_withdrawn"] = "request_withdrawn"
+
+
+@dataclass(frozen=True)
 class PlanStep:
     """One step of the CLI's to-do list."""
 
@@ -417,6 +425,7 @@ ProviderEvent = (
     | ToolFinished
     | ApprovalRequested
     | UserInputRequested
+    | RequestWithdrawn
     | PlanUpdated
     | ProposedPlan
     | UsageUpdated
