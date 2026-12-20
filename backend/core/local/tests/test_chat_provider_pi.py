@@ -8,7 +8,9 @@ import os
 import stat
 import sys
 import textwrap
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -1185,7 +1187,7 @@ async def test_unsolicited_agent_start_stops_pi(tmp_path: Path, fake_pi: Path) -
     finally:
         await session.close()
     assert isinstance(events[-1], TurnCompleted)
-    assert events[-1].error is None
+    assert (events[-1].stop_reason, events[-1].error) == ("end_turn", None)
 
 
 async def test_expired_dialog_gets_no_late_answer(tmp_path: Path, fake_pi: Path) -> None:
@@ -1322,3 +1324,90 @@ async def test_a_stop_during_the_fork_sends_no_prompt(tmp_path: Path, fake_pi: P
         await session.close()
     assert events == [TurnCompleted("/s/old.jsonl", "interrupted")]
     assert _commands(tmp_path, "prompt") == []
+
+
+# Pi starts in the chat folder, so a relative PI_BINARY must resolve against the test's folder first.
+_REAL_PI = str(Path(os.environ["PI_BINARY"]).resolve()) if os.environ.get("PI_BINARY") else None
+
+
+class _ScriptedModel(BaseHTTPRequestHandler):
+    """Answer each OpenAI chat-completions request with one streamed ``done`` reply.
+
+    The real Pi talks to this server instead of a model provider, so the test calls no model.
+    """
+
+    requests: list[dict[str, Any]] = []
+
+    def do_POST(self) -> None:
+        """Record the request and stream a fixed reply."""
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).requests.append({"path": self.path, "auth": self.headers["Authorization"], "body": body})
+        chunks = [
+            {"choices": [{"index": 0, "delta": {"role": "assistant", "content": "done"}}]},
+            {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+        ]
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        for chunk in chunks:
+            base = {"id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "scripted"}
+            self.wfile.write(f"data: {json.dumps(base | chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+
+    def log_message(self, format: str, *args: Any) -> None:
+        """Keep the test output quiet.
+
+        Args:
+            format: Unused.
+            *args: Unused.
+        """
+
+
+@pytest.mark.skipif(not _REAL_PI, reason="needs the pinned pi binary (set PI_BINARY)")
+async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> None:
+    """The real Pi reads the model setup and the sign-in from ``~/.pi`` and runs one turn through the provider.
+
+    A scratch HOME stands in for the user's home, and a local scripted server stands in for
+    the model, so the test reads no real ``~/.pi`` and calls no model.
+
+    Args:
+        tmp_path: The test's temporary folder.
+    """
+    _ScriptedModel.requests = []
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _ScriptedModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    session = None
+    try:
+        session = pi.PiChatSession(_REAL_PI)
+        home = tmp_path / "home"
+        agent_dir = home / ".pi" / "agent"
+        agent_dir.mkdir(parents=True)
+        provider = {
+            "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+            "api": "openai-completions",
+            "models": [{"id": "scripted"}],
+        }
+        (agent_dir / "models.json").write_text(json.dumps({"providers": {"scripted": provider}}))
+        # The key sits where Pi's /login stores the user's sign-in, not in models.json.
+        (agent_dir / "auth.json").write_text(json.dumps({"scripted": {"type": "api_key", "key": "sk-from-auth-json"}}))
+        work = tmp_path / "work"
+        work.mkdir()
+        config = SessionConfig(
+            model="scripted/scripted",
+            cwd=work,
+            mode=ChatMode.SUPERVISED,
+            mcp=McpEndpoint(name="skynet", url="http://127.0.0.1:9/mcp", token="tok-123"),
+            env={"HOME": str(home), "PI_OFFLINE": "1"},
+        )
+        events = await asyncio.wait_for(_run(session, config), 60)
+    finally:
+        if session is not None:
+            await session.close()
+        server.shutdown()
+        server.server_close()
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == "done"
+    assert isinstance(events[-1], TurnCompleted)
+    assert (events[-1].stop_reason, events[-1].error) == ("end_turn", None)
+    assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
+    assert _ScriptedModel.requests[0]["body"]["model"] == "scripted"
+    assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"

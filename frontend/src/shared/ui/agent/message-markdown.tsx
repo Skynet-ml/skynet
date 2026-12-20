@@ -51,7 +51,7 @@ import {
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
 import { useSkillHover } from "./skill-hover-card";
-import { UiActionsContext, UiBlock } from "./ui-block-view";
+import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
 import { SkillsContext } from "./skill-names";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
@@ -65,6 +65,8 @@ interface MarkdownContextValue {
   openFenceEnd: number | null;
   /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
   uiBlocks: boolean;
+  /** What a ui block borrows from this message: markdown and math drawing, and its link rule. */
+  uiHost: UiBlockHost;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -72,6 +74,7 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
   userTone: false,
   openFenceEnd: null,
   uiBlocks: false,
+  uiHost: {},
 });
 
 function extractCodeText(node: React.ReactNode): string {
@@ -665,7 +668,7 @@ const urlTransform: UrlTransform = (url, key, node) =>
   key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, uiHost } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -690,7 +693,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
   // Unlike an image, a ui block grows in place as it streams: the parser holds back a half-typed tag.
-  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} />;
+  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} host={uiHost} />;
   // A half-streamed image or formula would flicker, so it shows as code until its fence closes.
   const preview = open ? undefined : isSvgFence(language, code) && !svgFailed ? (
     // An <img> never runs the SVG's scripts or loads its links, unlike inline markup.
@@ -868,9 +871,18 @@ export function MessageMarkdown({
   const openFenceEnd =
     streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
   const uiChat = React.useContext(UiActionsContext) !== null;
+  const uiHost = React.useMemo<UiBlockHost>(
+    () => ({
+      // A markdown element draws plain markdown: no ui fences inside, and the same link rule.
+      renderMarkdown: (text) => <MessageMarkdown content={text} allowLink={allowLink} />,
+      renderMath: (tex) => <MathFormula tex={tex} display />,
+      allowLink,
+    }),
+    [allowLink],
+  );
   const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat],
+    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone, uiHost }),
+    [source, userTone, openFenceEnd, uiBlocks, uiChat, uiHost],
   );
   const skills = React.useContext(SkillsContext);
   const skillHover = useSkillHover(skills);
