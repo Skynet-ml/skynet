@@ -50,6 +50,8 @@ export interface CartesianModel {
   yLabel?: string;
   /** The x values are all numbers, so the x axis is a number line. */
   numericX: boolean;
+  /** Every x value is a whole number, so the x axis draws no fractional ticks. */
+  integerX: boolean;
   /** The user's key of the x values, which a scatter tooltip shows. */
   xName: string;
   names: string[];
@@ -193,6 +195,7 @@ export function chartModel(node: UiElement): ChartModel | null {
     xLabel: str(props.xLabel),
     yLabel: str(props.yLabel),
     numericX,
+    integerX: numericX && shown.every((row) => Number.isInteger(Number(row.x))),
     xName: x,
     names,
     rows: shown,
@@ -215,11 +218,9 @@ export function chartSource(node: UiElement): string {
 // never match.
 /** The colour of series or slice `i`, below MAX_SLICES. */
 export const chartColor = (i: number) => `var(--chart-${i + 1})`;
-const color = chartColor;
 
 const HEIGHT = 240;
-const TICK = { fontSize: 11, fill: "var(--muted-foreground)" };
-const AXIS_LABEL = { fontSize: 11, fill: "var(--muted-foreground)" };
+const AXIS_TEXT = { fontSize: 11, fill: "var(--muted-foreground)" };
 
 /** A small box that holds the place of a chart whose markup is still streaming. */
 export function ChartPlaceholder() {
@@ -278,7 +279,10 @@ function Legend({ names }: { names: string[] }) {
     <ul className="m-0 flex list-none flex-wrap justify-center gap-x-3 gap-y-1 p-0">
       {names.map((name, i) => (
         <li key={i} className="flex items-center gap-1.5 px-1 text-xs text-muted-foreground">
-          <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color(i) }} />
+          <span
+            className="size-2.5 shrink-0 rounded-full"
+            style={{ backgroundColor: chartColor(i) }}
+          />
           <span dir="auto">{name}</span>
         </li>
       ))}
@@ -291,24 +295,24 @@ function seriesMark(type: ChartType, i: number, name: string) {
   const common = { key: i, dataKey: `s${i}`, name, isAnimationActive: false };
   switch (type) {
     case "bar":
-      return <Bar {...common} fill={color(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
+      return <Bar {...common} fill={chartColor(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
     case "line":
       return (
-        <Line {...common} stroke={color(i)} strokeWidth={2} dot={{ r: 2.5 }} type="monotone" />
+        <Line {...common} stroke={chartColor(i)} strokeWidth={2} dot={{ r: 2.5 }} type="monotone" />
       );
     case "area":
       return (
         <Area
           {...common}
-          stroke={color(i)}
-          fill={color(i)}
+          stroke={chartColor(i)}
+          fill={chartColor(i)}
           fillOpacity={0.15}
           strokeWidth={2}
           type="monotone"
         />
       );
     case "scatter":
-      return <Scatter {...common} fill={color(i)} />;
+      return <Scatter {...common} fill={chartColor(i)} />;
   }
 }
 
@@ -366,7 +370,7 @@ function ChartView({ model }: { model: ChartModel }) {
                 isAnimationActive={false}
               >
                 {model.slices.map((_, i) => (
-                  <Cell key={i} fill={color(i)} stroke="var(--background)" />
+                  <Cell key={i} fill={chartColor(i)} stroke="var(--background)" />
                 ))}
               </Pie>
             </PieChart>
@@ -383,23 +387,24 @@ function ChartView({ model }: { model: ChartModel }) {
                 name={model.xLabel ?? model.xName}
                 type={model.numericX && model.type !== "bar" ? "number" : "category"}
                 domain={["dataMin", "dataMax"]}
-                tick={TICK}
+                allowDecimals={!model.integerX}
+                tick={AXIS_TEXT}
                 tickLine={false}
                 axisLine={{ stroke: "var(--border)" }}
                 label={
                   model.xLabel
-                    ? { value: model.xLabel, position: "insideBottom", offset: -4, ...AXIS_LABEL }
+                    ? { value: model.xLabel, position: "insideBottom", offset: -4, ...AXIS_TEXT }
                     : undefined
                 }
               />
               <YAxis
-                tick={TICK}
+                tick={AXIS_TEXT}
                 tickLine={false}
                 axisLine={false}
                 width={48}
                 label={
                   model.yLabel
-                    ? { value: model.yLabel, angle: -90, position: "insideLeft", ...AXIS_LABEL }
+                    ? { value: model.yLabel, angle: -90, position: "insideLeft", ...AXIS_TEXT }
                     : undefined
                 }
               />

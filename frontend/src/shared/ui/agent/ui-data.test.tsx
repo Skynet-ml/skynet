@@ -45,6 +45,7 @@ void describe("chartModel", () => {
       xLabel: undefined,
       yLabel: undefined,
       numericX: false,
+      integerX: false,
       xName: "month",
       names: ["runs"],
       rows: [
@@ -311,55 +312,92 @@ void describe("UiChart", () => {
   });
 });
 
+// Draws a block in jsdom, reads the result, then unmounts. The read runs before the unmount,
+// as a failed assert before it leaves the chart's timers alive and hangs.
+async function drawInBrowser<T>(source: string, read: (container: HTMLElement) => T): Promise<T> {
+  const { JSDOM } = await import("jsdom");
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  // A sized box: jsdom does no layout, and the chart draws nothing at size 0.
+  class FixedResizeObserver {
+    constructor(private readonly callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      this.callback(
+        [{ target, contentRect: { width: 600, height: 240 } } as unknown as ResizeObserverEntry],
+        this as unknown as ResizeObserver,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    HTMLElement: dom.window.HTMLElement,
+    Element: dom.window.Element,
+    Node: dom.window.Node,
+    ResizeObserver: FixedResizeObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const { createRoot } = await import("react-dom/client");
+  const container = dom.window.document.createElement("div");
+  dom.window.document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
+        <UiBlock source={source} open={false} />
+      </UiActionsContext.Provider>,
+    ),
+  );
+  const result = read(container as unknown as HTMLElement);
+  await React.act(async () => root.unmount());
+  dom.window.close();
+  return result;
+}
+
+// Recharts draws the tick labels in a layer of their own, outside the axis group.
+const xTicks = (container: HTMLElement) =>
+  Array.from(
+    container.querySelectorAll('.recharts-cartesian-axis-tick-value[orientation="bottom"]'),
+  ).map((tick) => tick.textContent);
+
 void describe("UiChart in a browser", () => {
   void it("draws every series as SVG, with no control in the chart", async () => {
-    const { JSDOM } = await import("jsdom");
-    const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
-    // A sized box: jsdom does no layout, and the chart draws nothing at size 0.
-    class FixedResizeObserver {
-      constructor(private readonly callback: ResizeObserverCallback) {}
-      observe(target: Element) {
-        this.callback(
-          [{ target, contentRect: { width: 600, height: 240 } } as unknown as ResizeObserverEntry],
-          this as unknown as ResizeObserver,
-        );
-      }
-      unobserve() {}
-      disconnect() {}
-    }
-    Object.assign(globalThis, {
-      window: dom.window,
-      document: dom.window.document,
-      HTMLElement: dom.window.HTMLElement,
-      Element: dom.window.Element,
-      Node: dom.window.Node,
-      ResizeObserver: FixedResizeObserver,
-      IS_REACT_ACT_ENVIRONMENT: true,
-    });
-    const { createRoot } = await import("react-dom/client");
-    const container = dom.window.document.createElement("div");
-    dom.window.document.body.append(container);
-    const root = createRoot(container);
-    await React.act(async () =>
-      root.render(
-        <UiActionsContext.Provider value={{ send: () => {}, busy: false }}>
-          <UiBlock source={`<chart type="line" ${RUNS} x="month"/>`} open={false} />
-        </UiActionsContext.Provider>,
-      ),
+    const { lines, hasSvg, focusable, controls } = await drawInBrowser(
+      `<chart type="line" ${RUNS} x="month"/>`,
+      (container) => {
+        // The plot is one image: nothing inside it takes the keyboard focus.
+        const plot = container.querySelector('[role="img"]')!;
+        return {
+          lines: container.querySelectorAll(".recharts-line").length,
+          hasSvg: plot.querySelector("svg") !== null,
+          focusable:
+            plot.querySelector('[tabindex]:not([tabindex="-1"]), [role="application"]')
+              ?.outerHTML ?? null,
+          controls: container.querySelectorAll("button, input, select, textarea").length,
+        };
+      },
     );
-    assert.equal(container.querySelectorAll(".recharts-line").length, 2);
-    // The plot is one image: nothing inside it takes the keyboard focus. The check runs after
-    // the unmount, as a failed assert before it leaves the chart's timers alive and hangs.
-    const plot = container.querySelector('[role="img"]')!;
-    const hasSvg = plot.querySelector("svg") !== null;
-    const focusable =
-      plot.querySelector('[tabindex]:not([tabindex="-1"]), [role="application"]')?.outerHTML ??
-      null;
-    const controls = container.querySelectorAll("button, input, select, textarea").length;
-    await React.act(async () => root.unmount());
-    dom.window.close();
+    assert.equal(lines, 2);
     assert.ok(hasSvg);
     assert.equal(focusable, null);
     assert.equal(controls, 0);
+  });
+
+  void it("draws whole-number x ticks for whole-number x values, and keeps decimals", async () => {
+    const years = await drawInBrowser(
+      `<chart type="line" data={[{"year":2021,"v":1},{"year":2022,"v":2},{"year":2023,"v":3}]} x="year"/>`,
+      xTicks,
+    );
+    assert.ok(years.length > 0);
+    assert.deepEqual(
+      years.filter((tick) => !/^\d+$/.test(tick ?? "")),
+      [],
+    );
+    const fractions = await drawInBrowser(
+      `<chart type="line" data={[{"t":0.5,"v":1},{"t":1.5,"v":2}]} x="t"/>`,
+      xTicks,
+    );
+    assert.ok(fractions.some((tick) => tick?.includes(".")));
   });
 });
