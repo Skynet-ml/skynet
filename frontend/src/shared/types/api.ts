@@ -755,8 +755,8 @@ export interface CatalogModel {
   featured?: boolean;
   // The best-value default thinker that the composer's Auto mode runs.
   is_default?: boolean;
-  // The fast, cheap model every agent interview runs when the user picks
-  // nothing; at most one model carries it.
+  // The fast, cheap model the docs agent and the generalist agent's
+  // thinking labels run on; at most one model carries it.
   is_interview_default?: boolean;
   // The featured default thinker with the highest intelligence index; the
   // reflection model's Automatic runs it. At most one model carries it.
