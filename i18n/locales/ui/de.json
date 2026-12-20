@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "Connector-Anweisungen",
   "agent.context.row.skills": "Skills",
   "agent.context.row.memory_files": "Speicherdateien",
+  "agent.context.row.custom_agents": "Benutzerdefinierte Agenten",
   "agent.context.row.messages": "Nachrichten",
   "agent.context.row.cli_context": "Nachrichten und CLI-Kontext",
   "agent.context.row.autocompact_buffer": "Puffer für automatische Verdichtung",

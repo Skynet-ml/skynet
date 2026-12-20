@@ -155,6 +155,8 @@ void test("an unknown row id still renders, with its id as words", () => {
   assert.ok(panel.rows.some((r) => r.id === "web_cache"));
   assert.equal(contextRowLabel("web_cache"), "Web cache");
   assert.equal(contextRowLabel("memory_files"), "Memory files");
+  // Claude Code's "Custom agents" category has its own catalog label.
+  assert.equal(contextRowLabel("custom_agents"), "Custom agents");
 });
 
 void test("stream-events reads the context_usage contract, and drops bad rows", () => {

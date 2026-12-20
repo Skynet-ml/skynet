@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "커넥터 지침",
   "agent.context.row.skills": "스킬",
   "agent.context.row.memory_files": "메모리 파일",
+  "agent.context.row.custom_agents": "사용자 지정 에이전트",
   "agent.context.row.messages": "메시지",
   "agent.context.row.cli_context": "메시지 및 CLI 컨텍스트",
   "agent.context.row.autocompact_buffer": "자동 요약 버퍼",

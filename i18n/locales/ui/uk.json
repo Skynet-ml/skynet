@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "Інструкції конекторів",
   "agent.context.row.skills": "Навички",
   "agent.context.row.memory_files": "Файли пам'яті",
+  "agent.context.row.custom_agents": "Користувацькі агенти",
   "agent.context.row.messages": "Повідомлення",
   "agent.context.row.cli_context": "Повідомлення та контекст CLI",
   "agent.context.row.autocompact_buffer": "Резерв для автостиснення",

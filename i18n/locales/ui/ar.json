@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "تعليمات الموصلات",
   "agent.context.row.skills": "المهارات",
   "agent.context.row.memory_files": "ملفات الذاكرة",
+  "agent.context.row.custom_agents": "وكلاء مخصصون",
   "agent.context.row.messages": "الرسائل",
   "agent.context.row.cli_context": "الرسائل وسياق CLI",
   "agent.context.row.autocompact_buffer": "احتياطي التكثيف التلقائي",

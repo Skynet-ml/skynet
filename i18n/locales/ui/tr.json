@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "Bağlayıcı talimatları",
   "agent.context.row.skills": "Beceriler",
   "agent.context.row.memory_files": "Bellek dosyaları",
+  "agent.context.row.custom_agents": "Özel ajanlar",
   "agent.context.row.messages": "Mesajlar",
   "agent.context.row.cli_context": "Mesajlar ve CLI bağlamı",
   "agent.context.row.autocompact_buffer": "Otomatik özetleme arabelleği",

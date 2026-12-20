@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "कनेक्टर निर्देश",
   "agent.context.row.skills": "स्किल",
   "agent.context.row.memory_files": "मेमोरी फ़ाइलें",
+  "agent.context.row.custom_agents": "कस्टम एजेंट",
   "agent.context.row.messages": "संदेश",
   "agent.context.row.cli_context": "संदेश और CLI संदर्भ",
   "agent.context.row.autocompact_buffer": "स्वतः संक्षेपण बफ़र",

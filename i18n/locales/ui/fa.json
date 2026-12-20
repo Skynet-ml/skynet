@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "دستورالعمل‌های اتصال‌دهنده",
   "agent.context.row.skills": "مهارت‌ها",
   "agent.context.row.memory_files": "فایل‌های حافظه",
+  "agent.context.row.custom_agents": "عامل‌های سفارشی",
   "agent.context.row.messages": "پیام‌ها",
   "agent.context.row.cli_context": "پیام‌ها و زمینهٔ CLI",
   "agent.context.row.autocompact_buffer": "ذخیرهٔ فشرده‌سازی خودکار",

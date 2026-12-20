@@ -50,6 +50,7 @@ const ROW_LABELS: Record<string, MessageKey> = {
   connector_instructions: "agent.context.row.connector_instructions",
   skills: "agent.context.row.skills",
   memory_files: "agent.context.row.memory_files",
+  custom_agents: "agent.context.row.custom_agents",
   messages: "agent.context.row.messages",
   [TOTAL_ROW]: "agent.context.row.cli_context",
   [BUFFER_ROW]: "agent.context.row.autocompact_buffer",

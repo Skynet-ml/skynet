@@ -258,6 +258,7 @@
   "agent.context.row.connector_instructions": "Connector instructions",
   "agent.context.row.skills": "Skills",
   "agent.context.row.memory_files": "Memory files",
+  "agent.context.row.custom_agents": "Custom agents",
   "agent.context.row.messages": "Messages",
   "agent.context.row.cli_context": "Messages and CLI context",
   "agent.context.row.autocompact_buffer": "Autocompact buffer",

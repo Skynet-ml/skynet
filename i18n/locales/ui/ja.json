@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "コネクタの指示",
   "agent.context.row.skills": "スキル",
   "agent.context.row.memory_files": "メモリファイル",
+  "agent.context.row.custom_agents": "カスタムエージェント",
   "agent.context.row.messages": "メッセージ",
   "agent.context.row.cli_context": "メッセージと CLI コンテキスト",
   "agent.context.row.autocompact_buffer": "自動要約用バッファ",

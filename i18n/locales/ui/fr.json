@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "Instructions des connecteurs",
   "agent.context.row.skills": "Compétences",
   "agent.context.row.memory_files": "Fichiers de mémoire",
+  "agent.context.row.custom_agents": "Agents personnalisés",
   "agent.context.row.messages": "Messages",
   "agent.context.row.cli_context": "Messages et contexte CLI",
   "agent.context.row.autocompact_buffer": "Réserve de condensation automatique",

@@ -1785,6 +1785,7 @@
   "agent.context.row.connector_instructions": "Инструкции коннекторов",
   "agent.context.row.skills": "Навыки",
   "agent.context.row.memory_files": "Файлы памяти",
+  "agent.context.row.custom_agents": "Пользовательские агенты",
   "agent.context.row.messages": "Сообщения",
   "agent.context.row.cli_context": "Сообщения и контекст CLI",
   "agent.context.row.autocompact_buffer": "Резерв для автосжатия",

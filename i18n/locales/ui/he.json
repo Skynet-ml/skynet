@@ -258,6 +258,7 @@
   "agent.context.row.connector_instructions": "הנחיות חיבורים",
   "agent.context.row.skills": "מיומנויות",
   "agent.context.row.memory_files": "קובצי זיכרון",
+  "agent.context.row.custom_agents": "סוכנים מותאמים אישית",
   "agent.context.row.messages": "הודעות",
   "agent.context.row.cli_context": "הודעות והקשר CLI",
   "agent.context.row.autocompact_buffer": "מרווח לדחיסה אוטומטית",

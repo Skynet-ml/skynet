@@ -1059,6 +1059,7 @@
   "agent.context.row.connector_instructions": "連接器指示",
   "agent.context.row.skills": "技能",
   "agent.context.row.memory_files": "記憶檔案",
+  "agent.context.row.custom_agents": "自訂代理",
   "agent.context.row.messages": "訊息",
   "agent.context.row.cli_context": "訊息同 CLI 上下文",
   "agent.context.row.autocompact_buffer": "自動濃縮緩衝",
