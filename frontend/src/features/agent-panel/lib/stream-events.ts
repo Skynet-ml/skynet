@@ -118,15 +118,6 @@ function todoSteps(value: unknown): TodoStep[] {
   });
 }
 
-/** The first finite number among `values`, else null. */
-function firstNum(...values: unknown[]): number | null {
-  for (const value of values) {
-    const n = num(value);
-    if (n !== null) return n;
-  }
-  return null;
-}
-
 /** A `context_usage` event's rows; a row without an id or a token count drops out. */
 function contextRows(value: unknown): ContextRowReport[] {
   return list(value).flatMap((raw) => {
@@ -137,27 +128,22 @@ function contextRows(value: unknown): ContextRowReport[] {
   });
 }
 
-/**
- * A `context_usage` event's numbers. The older CLI names
- * (`cached_input_tokens`, `cost_usd`) still read, so either backend works.
- */
+/** A `context_usage` event's numbers. */
 function contextUsage(data: Record<string, unknown>): ContextReport {
   const report: ContextReport = {
     usedTokens: num(data.used_tokens),
     contextWindow: num(data.context_window),
     inputTokens: num(data.input_tokens),
-    cachedInputTokens: firstNum(data.cached_tokens, data.cached_input_tokens),
+    cachedInputTokens: num(data.cached_input_tokens),
     outputTokens: num(data.output_tokens),
-    costUsd: firstNum(data.cost, data.cost_usd),
+    costUsd: num(data.cost_usd),
   };
   // The popover's fields come only when the route sends them; a route
   // without a split sends no rows, and the popover shows its total only.
   const threshold = num(data.auto_compact_threshold);
   const buffer = num(data.buffer_tokens);
-  const reasoning = num(data.reasoning_tokens);
   if (threshold != null) report.autoCompactThreshold = threshold;
   if (buffer != null) report.bufferTokens = buffer;
-  if (reasoning != null) report.reasoningTokens = reasoning;
   if (Array.isArray(data.rows)) report.rows = contextRows(data.rows);
   return report;
 }

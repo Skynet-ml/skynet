@@ -57,7 +57,6 @@ export interface ContextRowReport {
 export interface ContextReport extends ContextBreakdown {
   usedTokens: number | null;
   contextWindow: number | null;
-  reasoningTokens?: number | null;
   autoCompactThreshold?: number | null;
   bufferTokens?: number | null;
   rows?: readonly ContextRowReport[];
@@ -211,41 +210,9 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
   };
 }
 
-/** `tokens` as an exact, unrounded share of `base`, in tenths of a percent. */
-const exactTenths = (tokens: number, base: number) => (tokens / base) * 1000;
-
-/**
- * Rounds `rows` to percents of `base` with one decimal that add up to `target`
- * tenths: each row takes its floor in tenths, and the rows with the largest
- * remainders take the missing tenths.
- */
-function roundToTarget(rows: ContextPanelRow[], base: number, target: number): void {
-  const exact = rows.map((r) => exactTenths(r.tokens, base));
-  const tenths = exact.map(Math.floor);
-  let missing = target - tenths.reduce((sum, t) => sum + t, 0);
-  const order = rows.map((_, i) => i).sort((a, b) => (exact[b]! % 1) - (exact[a]! % 1));
-  for (const i of order) {
-    if (missing <= 0) break;
-    tenths[i]!++;
-    missing--;
-  }
-  rows.forEach((r, i) => (r.percent = tenths[i]! / 10));
-}
-
-/**
- * Sets each row's percent, with one decimal. The used rows add up to the used
- * share, which stops at 100.0: over the window they share 100.0% by their own
- * total, by largest remainder. The buffer and free space take the rest of the window.
- */
+/** Sets each row's percent: its tokens as a share of the window, with one decimal. */
 function setRowPercents(rows: ContextPanelRow[], window: number): void {
-  const tail = rows.filter((r) => r.id === BUFFER_ROW || r.id === FREE_ROW);
-  const usedRows = rows.filter((r) => r.id !== BUFFER_ROW && r.id !== FREE_ROW);
-  const sum = (list: ContextPanelRow[]) => list.reduce((total, r) => total + r.tokens, 0);
-  const usedBase = Math.max(window, sum(usedRows));
-  const usedTarget = Math.round(exactTenths(sum(usedRows), usedBase));
-  roundToTarget(usedRows, usedBase, usedTarget);
-  const allTarget = Math.min(1000, Math.round(exactTenths(sum(rows), window)));
-  roundToTarget(tail, window, Math.max(0, allTarget - usedTarget));
+  for (const r of rows) r.percent = Math.round((r.tokens / window) * 1000) / 10;
 }
 
 /**
@@ -263,9 +230,7 @@ export function barSegments(rows: readonly ContextPanelRow[]): ContextPanelRow[]
   const share = folded.every((r) => r.share != null)
     ? folded.reduce((sum, r) => sum + (r.share as number), 0)
     : null;
-  const percent = folded.every((r) => r.percent != null)
-    ? Math.round(folded.reduce((sum, r) => sum + (r.percent as number) * 10, 0)) / 10
-    : null;
+  const percent = share == null ? null : Math.round(share * 1000) / 10;
   return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "other" }, ...tail];
 }
 

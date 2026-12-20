@@ -176,7 +176,6 @@ export function parseCompaction(raw: unknown): ChatCompaction | null {
   const r = raw as Record<string, unknown>;
   const summary = typeof r.summary === "string" ? r.summary.trim() : "";
   if (!summary) return null;
-  const contextWindow = num(r.context_window);
   return {
     summary,
     reason: r.reason === "manual" ? "manual" : "threshold",
@@ -184,7 +183,6 @@ export function parseCompaction(raw: unknown): ChatCompaction | null {
     keptTurns: num(r.kept_turns) ?? 0,
     tokensBefore: num(r.tokens_before) ?? 0,
     tokensAfter: num(r.tokens_after) ?? 0,
-    ...(contextWindow ? { contextWindow } : {}),
     cents: num(r.cents),
     createdAt: typeof r.created_at === "string" ? r.created_at : "",
   };

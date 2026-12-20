@@ -181,10 +181,9 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
         null,
       ],
       input_tokens: 49_000,
-      cached_tokens: 40_000,
+      cached_input_tokens: 40_000,
       output_tokens: 1_000,
-      reasoning_tokens: 200,
-      cost: 0.05,
+      cost_usd: 0.05,
     },
     () => "",
   );
@@ -197,10 +196,9 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
     inputTokens: 49_000,
     cachedInputTokens: 40_000,
     outputTokens: 1_000,
-    reasoningTokens: 200,
     costUsd: 0.05,
   });
-  // A CLI route without a split, with the older field names.
+  // A CLI route without a split.
   dispatchGeneralistEvent(
     handlers as unknown as GeneralistAgentHandlers,
     "context_usage",

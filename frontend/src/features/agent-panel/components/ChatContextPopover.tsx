@@ -123,12 +123,12 @@ function ContextBar({
         const label = contextRowLabel(s.id);
         const amount = f.sig2.format(s.tokens);
         const tip =
-          s.percent == null
+          s.share == null
             ? formatMsg("agent.context.segment_tokens", { label, amount })
             : formatMsg("agent.context.segment", {
                 label,
                 amount,
-                share: f.sig2Percent.format(s.percent / 100),
+                share: f.sig2Percent.format(s.share),
               });
         return (
           <TooltipButton key={s.id} tooltip={tip} side="top">

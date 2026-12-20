@@ -95,8 +95,6 @@ export interface ChatCompaction {
   keptTurns: number;
   tokensBefore: number;
   tokensAfter: number;
-  /** The model's context window when the compaction ran; absent on older entries. */
-  contextWindow?: number;
   /** Billed cost of the summary call in US cents; null when the model reported no usage. */
   cents: number | null;
   createdAt: string;

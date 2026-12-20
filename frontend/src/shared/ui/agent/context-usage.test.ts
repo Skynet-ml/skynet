@@ -31,8 +31,8 @@ const bare = { inputTokens: null, cachedInputTokens: null, outputTokens: null, c
 /** A list of one-decimal percents as whole tenths, so float sums compare exactly. */
 const tenths = (percents: Array<number | null>) => percents.reduce<number>((sum, p) => sum + Math.round((p as number) * 10), 0);
 
-test("row percents have one decimal and add up to the used share and to 100.0", () => {
-  // Each used row is 16.665%: rounding each alone gives 16.7 * 3 = 50.1, not the used 50.0.
+test("each row percent is its tokens over the window, with one decimal", () => {
+  // Each used row is 16.665% of the window, so each shows 16.7, as the issue asks.
   const panel = contextPanel({
     ...bare,
     usedTokens: 99_990,
@@ -47,8 +47,7 @@ test("row percents have one decimal and add up to the used share and to 100.0", 
   const percents = panel.rows.map((r) => r.percent);
   assert.equal(panel.percent, 50);
   assert.ok(percents.every((p) => Number((p as number).toFixed(1)) === p));
-  assert.equal(tenths(percents.slice(0, 3)), 500);
-  assert.equal(tenths(percents), 1000);
+  assert.deepEqual(percents.slice(0, 3), [16.7, 16.7, 16.7]);
   assert.deepEqual(
     panel.rows.slice(3).map((r) => [r.id, r.percent]),
     [
@@ -112,7 +111,7 @@ test("rows have no percent without a window", () => {
   assert.ok(panel.rows.every((r) => r.percent === null));
 });
 
-test("over the window the used-row percents add up to the capped 100%, with no buffer or free space", () => {
+test("over the window each row percent is still its tokens over the window, with no buffer or free space", () => {
   const panel = contextPanel({
     usedTokens: 210_000,
     contextWindow: 200_000,
@@ -130,5 +129,5 @@ test("over the window the used-row percents add up to the capped 100%, with no b
   assert.equal(panel.percent, 100);
   assert.equal(panel.over, 10_000);
   assert.ok(!panel.rows.some((r) => r.id === "autocompact_buffer" || r.id === "free_space"));
-  assert.equal(tenths(panel.rows.map((r) => r.percent)), 1000);
+  assert.deepEqual(panel.rows.map((r) => r.percent), [35, 35, 35]);
 });

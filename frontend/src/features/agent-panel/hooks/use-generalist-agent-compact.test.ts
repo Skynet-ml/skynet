@@ -603,7 +603,6 @@ test("a /compact hides the context usage, because its after count is an estimate
         cachedInputTokens: 120_000,
         outputTokens: 10_000,
         costUsd: 0.42,
-        reasoningTokens: 2_000,
         rows: [
           { id: "system_prompt", tokens: 5_000 },
           { id: "messages", tokens: 155_000 },
@@ -621,11 +620,15 @@ test("a /compact hides the context usage, because its after count is an estimate
         reason: "manual",
         summarized_turns: 1,
         kept_turns: 1,
-        tokens_before: 160_000,
+        tokens_before: 172_000,
         tokens_after: 20_000,
       }),
     );
     assert.equal(agent().contextUsage, null);
+    // The marker's "before" is the total the ring showed, not the backend's estimate.
+    const marked = agent().messages.find((m) => m.compaction)?.compaction;
+    assert.equal(marked?.tokensBefore, 160_000);
+    assert.equal(marked?.tokensAfter, 20_000);
     await act(() => compacts[0]!.close());
     await act(settle);
     assert.equal(agent().contextUsage, null);
