@@ -6682,5 +6682,7 @@ async def run_generalist_agent(
     finally:
         # A closed stream arrives as GeneratorExit, a cancelled request as
         # CancelledError; either way the loop must not outlive the stream.
-        drive_task.cancel()
+        # A second cancel would cut short the loop's stop cleanup (SKY-1334).
+        if not drive_task.cancelling():
+            drive_task.cancel()
         summaries.cancel()

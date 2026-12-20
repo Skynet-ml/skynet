@@ -83,7 +83,8 @@ _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop",
 # The turn model's real context window, which the chat sets before a Pi turn
 # (SKY-1334). ``None`` is an unknown window: Pi then gets
 # _UNKNOWN_CONTEXT_WINDOW, a size no prompt reaches, because Pi's own
-# compaction is off and Skynet sets no threshold for such a model.
+# compaction is off, and the chat router compacts such a model at
+# ``compaction.DEFAULT_CONTEXT_WINDOW``.
 PI_CONTEXT_WINDOW: ContextVar[int | None] = ContextVar("pi_context_window", default=None)
 _UNKNOWN_CONTEXT_WINDOW = 1_000_000
 _PI_MAX_OUTPUT_TOKENS = 64_000

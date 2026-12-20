@@ -1905,14 +1905,13 @@ async def _wrap_with_persistence(
                 # The next turn reads the measured system and tool tokens from the reply's row (SKY-1334).
                 context_state = dict(data) if isinstance(data, dict) else None
                 continue
-            elif name == "context_usage" and context_state is None:
+            elif name == "context_usage" and context_state is None and cli_model is not None:
                 # A host CLI sends no context_state; its next replay is trimmed to the window it reported.
+                # Only a CLI turn stores it: a Pi turn closed before its context_state keeps the
+                # stopped-turn salvage. ``turn_model`` stops a switch to another CLI from trimming to this window.
                 cli_window = data.get("context_window")
                 if isinstance(cli_window, int) and not isinstance(cli_window, bool) and cli_window > 0:
-                    context_state = {"cli_window": cli_window}
-                    if cli_model:
-                        # Another CLI has its own window, so a switch must not trim to this one.
-                        context_state["turn_model"] = cli_model
+                    context_state = {"cli_window": cli_window, "turn_model": cli_model}
             elif name == "turn_metadata":
                 raw_allowed = data.get("allowed_tools")
                 if isinstance(raw_allowed, list):
@@ -2553,7 +2552,9 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     The closed stream would cancel the turn later anyway; the turn emits its
     context report in its ``finally``, so the wait lets the report land. Only
     the background task :func:`_store_stopped_context` calls this, outside
-    the request's cancel scope, so a plain wait is enough.
+    the request's cancel scope, so a plain wait is enough. A turn that is
+    already cancelling gets no second cancel: it would cut short the turn's
+    stop cleanup (the CLI interrupt grace, Pi's stop and kill).
 
     Args:
         turn_context: The turn's task and its last context state.
@@ -2563,7 +2564,8 @@ async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
     """
     task = turn_context.task
     if task is not None and not task.done():
-        task.cancel()
+        if not task.cancelling():
+            task.cancel()
         await asyncio.wait({task}, timeout=_STOPPED_REPORT_SECONDS)
     return turn_context.state
 
@@ -3414,7 +3416,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
             proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
-            stopped_context=_stopped_context,
+            # A CLI turn emits no context_state, so a stop has nothing to wait for.
+            stopped_context=None if cli_turn else _stopped_context,
             cli_model=model_config.name if cli_turn else None,
         )
         if title_task is not None and conversation_id:
