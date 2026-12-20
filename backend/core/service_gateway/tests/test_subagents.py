@@ -642,6 +642,57 @@ async def test_a_turn_runs_at_most_the_cap(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(programs) == MAX_SUBAGENTS_PER_TURN
 
 
+@pytest.mark.parametrize("task", ["", "   "])
+async def test_a_blank_task_takes_no_slot_and_starts_no_turn(monkeypatch: pytest.MonkeyPatch, task: str) -> None:
+    """A blank task is refused as local Pi refuses it, before any route, row, slot or nested turn.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        task: The blank task.
+    """
+    turn = _Turn()
+    tool, programs, _ = await _build(monkeypatch, turn)
+    for _ in range(MAX_SUBAGENTS_PER_TURN + 1):
+        with pytest.raises(SubagentPickError, match=r"Give the subagent its task\."):
+            await asyncio.to_thread(tool, task=task)
+    assert (turn.events, turn.routed, turn.usage_sink, programs) == ([], [], [], [])
+    for _ in range(MAX_SUBAGENTS_PER_TURN):
+        await asyncio.to_thread(tool, task="x")
+    assert len(programs) == MAX_SUBAGENTS_PER_TURN
+
+
+@pytest.mark.parametrize("outputs", [{}, {"report": ""}, {"report": "  \n"}])
+async def test_an_empty_report_reads_as_no_answer(monkeypatch: pytest.MonkeyPatch, outputs: dict[str, Any]) -> None:
+    """A subagent with no report returns the same text as local Pi, on its row and to the model.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        outputs: The nested turn's outputs.
+    """
+    turn = _Turn()
+    tool, _, _ = await _build(monkeypatch, turn)
+
+    async def silent(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Stand in for a nested Pi turn that gives no report.
+
+        Args:
+            program: The nested program.
+            inputs: Its inputs.
+            lm: Its LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The outputs.
+        """
+        return outputs
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", silent)
+    report = await asyncio.to_thread(tool, task="x")
+    assert report == "The subagent gave no answer."
+    assert turn.events[-1]["data"]["status"] == "ok"
+    assert turn.events[-1]["data"]["result"] == report
+
+
 async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch) -> None:
     """End to end on the in-process Pi: the parent calls ``subagent``, which runs its own turn on its own LM.
 

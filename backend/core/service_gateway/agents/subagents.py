@@ -389,10 +389,13 @@ def subagent_tool(
             The subagent's report.
 
         Raises:
-            SubagentPickError: When the catalogue or the parent's route refuses
-                the pick, or the turn already started its last subagent.
+            SubagentPickError: When the task is blank, the catalogue or the
+                parent's route refuses the pick, or the turn already started
+                its last subagent.
             RuntimeError: When the turn stops while the subagent is routed or runs.
         """
+        if not task.strip():
+            raise SubagentPickError("Give the subagent its task.")
         picked, picked_effort = resolve_pick(routing.catalog, model, effort)
         # Route before the count and the row: a refused pick is the model's
         # mistake to fix, not a used subagent or a failed call on screen.
@@ -429,6 +432,7 @@ def subagent_tool(
                 }
             )
             raise
+        report = report.strip() or "The subagent gave no answer."
         emit({"event": "tool_end", "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "ok", "result": report}})
         return report
 
