@@ -22,6 +22,8 @@ import { BUTTON_SIZE, BUTTON_VARIANT } from "./ui-style";
 export interface UiActions {
   send: (text: string) => void;
   busy: boolean;
+  /** Names the chat's own sandbox domain for its charts. */
+  conversationId?: string | null;
 }
 
 export const UiActionsContext = React.createContext<UiActions | null>(null);
