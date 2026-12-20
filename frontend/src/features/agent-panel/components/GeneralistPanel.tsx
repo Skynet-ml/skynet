@@ -1576,30 +1576,35 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const [subagentLister] = React.useState(stableSubagentLister);
   const subagentItems = React.useMemo(() => subagentLister(agent.messages), [subagentLister, agent.messages]);
   const agentStopAllSubagents = agent.stopAllSubagents;
+  // The row renderers change with every token; the source calls the newest ones through this ref, so it
+  // publishes again only when the subagents or the ones that offer Stop change.
+  const subagentRenderers = React.useRef({ renderToolCall, isStepCall, stepLabel });
+  React.useEffect(() => {
+    subagentRenderers.current = { renderToolCall, isStepCall, stepLabel };
+  });
+  const stoppableSubagents = React.useMemo(
+    () =>
+      subagentItems
+        .filter((item) => subagentStoppable(item.call))
+        .map((item) => item.call.id)
+        .join(" "),
+    [subagentItems, subagentStoppable],
+  );
   React.useEffect(() => {
     const source: SubagentsSource = {
       items: subagentItems,
-      renderToolCall,
-      isStepCall,
+      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
+      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
       stepKind,
-      stepLabel,
+      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
       formatElapsed,
-      canStop: subagentStoppable,
+      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
       stop: (id) => void agentStopSubagent(id),
       stopAll: () => void agentStopAllSubagents(),
     };
     publishSubagents(source);
     return () => unpublishSubagents(source);
-  }, [
-    subagentItems,
-    renderToolCall,
-    isStepCall,
-    stepKind,
-    stepLabel,
-    subagentStoppable,
-    agentStopSubagent,
-    agentStopAllSubagents,
-  ]);
+  }, [subagentItems, stoppableSubagents, stepKind, agentStopSubagent, agentStopAllSubagents]);
 
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
