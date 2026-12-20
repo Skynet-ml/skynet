@@ -192,7 +192,7 @@ def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]
     ]
 
 
-def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
+def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
     """List only the models the account's verified BYOK keys can actually run.
 
     Each verified connection contributes exactly the models routable through
@@ -1089,7 +1089,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The account-scoped BYOK model catalog.
         """
-        return _byok_catalog_for_user(vault, user.username)
+        return byok_catalog_for_user(vault, user.username)
 
     @router.put(
         "/billing/byok/keys",

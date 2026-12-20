@@ -1,0 +1,1465 @@
+"""Tests for the ``subagent`` tool, its catalogue check and its parity across chats."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, cast
+
+import dspy
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+
+from core.api import model_router
+from core.api.auth import AuthenticatedUser, get_authenticated_user
+from core.api.errors import DomainError
+from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
+from core.api.routers import _helpers as helpers_module
+from core.api.routers import generalist_agent as router_module
+from core.billing.metering import estimate_run_cents
+from core.config import settings
+from core.constants import TOKEN_SOURCE_BYOK
+from core.local.chat_providers import pi
+from core.models import ModelConfig
+from core.service_gateway.agents import generalist, pi_react, subagents
+from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
+from core.service_gateway.agents.secret_request import secret_request_tool
+from core.service_gateway.agents.subagents import (
+    MAX_SUBAGENTS_PER_TURN,
+    SUBAGENT_TOOL,
+    SubagentPickError,
+    SubagentRouting,
+    build_catalog,
+    model_efforts,
+    resolve_pick,
+    subagent_tool,
+    tag_parent,
+    tool_parameters,
+)
+from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
+from core.storage.models import Base
+
+
+def _entry(
+    value: str,
+    efforts: list[str] | None,
+    *,
+    thinking: bool = True,
+    provider: str = "openrouter",
+    available: bool = True,
+) -> CatalogModel:
+    """Build a catalogue row.
+
+    Args:
+        value: The model id.
+        efforts: The model's effort ladder, or ``None`` when it is unknown.
+        thinking: Whether the model supports thinking.
+        provider: The row's provider.
+        available: Whether a route serves the model.
+
+    Returns:
+        The row.
+    """
+    return CatalogModel(
+        value=value,
+        label=value,
+        provider=provider,
+        supports_thinking=thinking,
+        reasoning_efforts=efforts,
+        available=available,
+    )
+
+
+_ENTRIES = [
+    _entry("openrouter/a/parent", ["low", "medium", "high"]),
+    _entry("openrouter/b/wide", None),
+    _entry("openrouter/c/flat", None, thinking=False),
+    _entry("openrouter/d/odd", ["none", "high", "minimal", "ultra"]),
+]
+
+
+def test_model_efforts_follow_the_catalogue_ladder() -> None:
+    """A listed ladder keeps its known levels in order; unknown gives all; no thinking gives none."""
+    assert model_efforts(_ENTRIES[0]) == ("low", "medium", "high")
+    assert model_efforts(_ENTRIES[1]) == ("minimal", "low", "medium", "high", "xhigh", "max")
+    assert model_efforts(_ENTRIES[2]) == ()
+    assert model_efforts(_ENTRIES[3]) == ("minimal", "high")
+
+
+def test_build_catalog_keeps_a_parent_the_catalogue_does_not_list() -> None:
+    """The parent's own model is always allowed, at the parent's effort only."""
+    catalog = build_catalog(_ENTRIES, "custom/own-model", "high")
+    assert catalog.efforts["custom/own-model"] == ("high",)
+    assert build_catalog(_ENTRIES, "custom/own-model", None).efforts["custom/own-model"] == ()
+
+
+def test_resolve_pick_defaults_to_the_parent() -> None:
+    """No pick runs the parent's model and effort; another model with no effort gets its default."""
+    catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", "medium")
+    assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
+    assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
+    assert resolve_pick(catalog, "openrouter/b/wide", "max") == ("openrouter/b/wide", "max")
+
+
+@pytest.mark.parametrize(
+    ("model", "effort", "message"),
+    [
+        ("openrouter/x/unknown", None, "is not in this chat's model catalogue"),
+        ("openrouter/a/parent", "max", "It accepts: low, medium, high."),
+        ("openrouter/c/flat", "low", "has no effort control"),
+        (None, "xhigh", "It accepts: low, medium, high."),
+    ],
+)
+def test_resolve_pick_refuses_and_never_replaces(model: str | None, effort: str | None, message: str) -> None:
+    """A model or effort outside the catalogue is refused with a clear error, not swapped.
+
+    Args:
+        model: The picked model, or ``None`` for the parent's.
+        effort: The picked effort, or ``None``.
+        message: A part of the expected refusal.
+    """
+    catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
+    with pytest.raises(SubagentPickError, match=message):
+        resolve_pick(catalog, model, effort)
+
+
+@pytest.mark.parametrize(
+    ("entries", "parent", "parent_effort"),
+    [
+        # The composer still sends an effort for a model with no effort control.
+        (_ENTRIES, "openrouter/c/flat", "medium"),
+        # In the Mac app the parent's effort is on the hosted ladder, the subagent's on the BYOK one.
+        ([_entry("byok/m", ["low", "xhigh"])], "byok/m", "high"),
+    ],
+)
+def test_no_picked_effort_inherits_only_an_allowed_parent_effort(
+    entries: list[CatalogModel], parent: str, parent_effort: str
+) -> None:
+    """With no effort picked, the parent's effort carries over only when the model allows it.
+
+    Args:
+        entries: The catalogue rows.
+        parent: The parent's model.
+        parent_effort: The parent's effort, which the model does not allow.
+    """
+    catalog = build_catalog(entries, parent, parent_effort)
+    assert resolve_pick(catalog, None, None) == (parent, None)
+    assert resolve_pick(catalog, parent, None) == (parent, None)
+
+
+@pytest.mark.parametrize(
+    ("catalog", "off"),
+    [
+        # A remote chat sends ``none`` for thinking off.
+        (build_catalog(_ENTRIES, "openrouter/a/parent", "none"), "none"),
+        # A Mac app Pi chat sends ``off``.
+        (pi.build_catalog(_ENTRIES, "openrouter/a/parent", "off"), "off"),
+    ],
+)
+def test_thinking_off_carries_to_a_subagent_on_the_parents_model(catalog: Any, off: str) -> None:
+    """A parent with thinking off gives a subagent on its own model thinking off, in both chats.
+
+    Args:
+        catalog: The chat's catalogue, with the parent's thinking off.
+        off: The chat's value for thinking off.
+    """
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", off)
+    assert resolve_pick(catalog, "openrouter/a/parent", None) == ("openrouter/a/parent", off)
+    # The route checks the resolved pick again.
+    assert resolve_pick(catalog, "openrouter/a/parent", off) == ("openrouter/a/parent", off)
+    assert resolve_pick(catalog, None, "high") == ("openrouter/a/parent", "high")
+    assert resolve_pick(catalog, "openrouter/b/wide", None) == ("openrouter/b/wide", None)
+    with pytest.raises(SubagentPickError):
+        resolve_pick(catalog, "openrouter/b/wide", off)
+
+
+def test_an_unlisted_parent_with_thinking_off_offers_no_off_level() -> None:
+    """Thinking off is not an effort the schema offers, also for a parent the catalogue does not list."""
+    catalog = build_catalog(_ENTRIES, "custom/own-model", "none")
+    assert catalog.efforts["custom/own-model"] == ()
+    assert "none" not in tool_parameters(catalog)["effort"]["anyOf"][0]["enum"]
+    assert resolve_pick(catalog, None, None) == ("custom/own-model", "none")
+
+
+@pytest.mark.parametrize(
+    ("parent", "parent_effort"),
+    [("openrouter/a/parent", "none"), ("openrouter/c/flat", "medium"), ("openrouter/a/parent", "medium")],
+)
+async def test_a_plain_subagent_call_runs_on_the_parent_route(
+    monkeypatch: pytest.MonkeyPatch, parent: str, parent_effort: str
+) -> None:
+    """``subagent(task)`` runs also when the parent's effort is not on the model's ladder.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        parent: The parent's model.
+        parent_effort: The parent's effort.
+    """
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", _report_ok)
+    catalog = build_catalog(_ENTRIES, parent, parent_effort)
+    routed: list[ModelConfig] = []
+
+    async def route(model: str, effort: str | None) -> ModelConfig:
+        """Route as the chat router does, with its own effort check.
+
+        Args:
+            model: The checked model.
+            effort: The checked effort.
+
+        Returns:
+            The config.
+        """
+        routed.append(router_module._with_subagent_effort(ModelConfig(name=model), catalog, model, effort))
+        return routed[-1]
+
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=catalog, route=route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+
+    assert await asyncio.to_thread(tool, task="x") == "ok"
+    expected = {
+        ("openrouter/a/parent", "medium"): {"reasoning_effort": "medium"},
+        ("openrouter/a/parent", "none"): {"reasoning_effort": "none"},
+    }.get((parent, parent_effort), {})
+    assert [(config.name, config.extra) for config in routed] == [(parent, expected)]
+
+
+def test_tool_parameters_list_the_catalogue() -> None:
+    """The schema offers exactly the catalogue's models and the union of their efforts."""
+    params = tool_parameters(build_catalog(_ENTRIES, "openrouter/a/parent", "medium"))
+    assert params["model"]["anyOf"][0]["enum"] == sorted(entry.value for entry in _ENTRIES)
+    assert params["effort"]["anyOf"][0]["enum"] == ["minimal", "low", "medium", "high", "xhigh", "max"]
+    assert "default" not in params["task"]
+
+
+def test_tool_parameters_with_no_effort_ladder_have_no_empty_enum() -> None:
+    """A catalogue with no effort ladder offers ``effort`` as null only, in both chats, and no empty enum."""
+    flat = [_entry("custom/flat", None, thinking=False), _entry("openrouter/c/flat", None, thinking=False)]
+    catalog = build_catalog(flat, "custom/flat", None)
+    params = tool_parameters(catalog)
+    assert params["effort"]["anyOf"] == [{"type": "null"}]
+    assert "[]" not in json.dumps(params).replace(" ", "")
+    assert pi.subagent_offer(catalog)["parameters"]["properties"] == params
+    with pytest.raises(SubagentPickError):
+        resolve_pick(catalog, "openrouter/c/flat", "high")
+
+
+@pytest.mark.parametrize("parent", ["openrouter/a/parent", "custom/own-model"])
+def test_hosted_and_mac_chats_get_the_same_catalogue(monkeypatch: pytest.MonkeyPatch, parent: str) -> None:
+    """Parity: the same catalogue gives the same allowed models, efforts and schema in both chats.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        parent: The parent's model, listed or not.
+    """
+    monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_ENTRIES))
+    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=list(_ENTRIES)))
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_ENTRIES))
+    config = ModelConfig(name=parent, extra={"reasoning_effort": "medium"})
+    monkeypatch.setattr(settings, "local_mode", False)
+    hosted = router_module._subagent_catalog(config, None, "u")
+    monkeypatch.setattr(settings, "local_mode", True)
+    keyed = config.model_copy(update={"token_source": TOKEN_SOURCE_BYOK})
+    mac = router_module._subagent_catalog(keyed, cast(Any, object()), "u")
+    assert hosted == mac
+    assert tool_parameters(hosted) == tool_parameters(mac)
+    for model, efforts in hosted.efforts.items():
+        for effort in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            outcome = []
+            for catalog in (hosted, mac):
+                try:
+                    outcome.append(resolve_pick(catalog, model, effort))
+                except SubagentPickError as error:
+                    outcome.append(str(error))
+            assert outcome[0] == outcome[1]
+            assert (effort in efforts) == isinstance(outcome[0], tuple)
+
+
+# The account's saved keys: an OpenRouter key only. The BYOK registry also lists a Fireworks model.
+_KEYED = [_entry("openrouter/a/parent", ["low", "medium", "high"]), _entry("openrouter/b/wide", None)]
+_REGISTRY = [*_KEYED, _entry("fireworks_ai/f", ["low"], provider="fireworks_ai")]
+
+
+def test_hosted_subagents_list_only_models_a_route_serves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted catalogue lists a model only when the platform has a route for it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    rows = [*_ENTRIES, _entry("openrouter/e/off", ["low"], available=False)]
+    monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=rows))
+    monkeypatch.setattr(settings, "local_mode", False)
+
+    catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u")
+
+    assert set(catalog.efforts) == {entry.value for entry in _ENTRIES}
+
+
+def test_mac_subagents_list_only_models_with_a_saved_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Mac app lists no model of a provider with no saved key, and names the missing key on a pick.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
+    parent = ModelConfig(
+        name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK, extra={"reasoning_effort": "medium"}
+    )
+
+    catalog = router_module._subagent_catalog(parent, cast(Any, object()), "u")
+
+    assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
+    assert "fireworks_ai/f" not in tool_parameters(catalog)["model"]["anyOf"][0]["enum"]
+    with pytest.raises(SubagentPickError, match="No key for fireworks_ai"):
+        resolve_pick(catalog, "fireworks_ai/f", None)
+
+
+def test_mac_managed_subagents_skip_keyed_models_of_another_billing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Mac chat on the linked account lists no model that runs on a saved key, which bills another way.
+
+    A saved key cannot serve a managed chat's subagent, so a pick of a keyed
+    model never asks for a key, and the turn reads no saved key.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
+
+    def no_key_read(vault: Any, user: str) -> Any:
+        """Fail: a managed chat's catalogue needs no saved key.
+
+        Args:
+            vault: Ignored.
+            user: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("read the saved keys")
+
+    monkeypatch.setattr(router_module, "byok_catalog_for_user", no_key_read)
+
+    catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), cast(Any, object()), "u")
+
+    assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
+    assert catalog.missing_keys == {}
+    with pytest.raises(SubagentPickError, match="not in this chat's model catalogue"):
+        resolve_pick(catalog, "fireworks_ai/f", None)
+
+
+def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A setup-screen or coding-CLI turn gets no subagent tool, so it reads no catalogue and no provider listing.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+
+    def no_build(*_: Any) -> Any:
+        """Fail: the turn cannot offer subagents.
+
+        Args:
+            *_: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("built the catalogue")
+
+    monkeypatch.setattr(router_module, "_subagent_catalog", no_build)
+
+    assert router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", False) is None
+
+
+def test_a_failed_catalogue_offers_no_subagent_tool(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A provider listing that fails costs the turn its subagent tool, not the whole turn.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        caplog: Pytest's log capture fixture.
+    """
+
+    def broken(*_: Any) -> Any:
+        """Fail as a provider's /models call can.
+
+        Args:
+            *_: Ignored.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(router_module, "_subagent_catalog", broken)
+
+    with caplog.at_level("WARNING"):
+        catalog = router_module._turn_subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u", True)
+
+    assert catalog is None
+    assert "subagent" in caplog.text
+
+
+async def _report_ok(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+    """Stand in for the nested Pi turn and report ``ok``.
+
+    Args:
+        program: The nested program.
+        inputs: Its inputs.
+        lm: Its LM.
+
+    Returns:
+        The outputs.
+    """
+    return {"report": "ok"}
+
+
+class _Turn:
+    """A fake turn: records events, routed configs and built LMs."""
+
+    def __init__(self) -> None:
+        """Start with nothing recorded."""
+        self.events: list[dict[str, Any]] = []
+        self.routed: list[tuple[str, str | None]] = []
+        self.usage_sink: list[Any] = []
+
+    async def route(self, model: str, effort: str | None) -> ModelConfig:
+        """Route a pick to a fake config.
+
+        Args:
+            model: The checked model.
+            effort: The checked effort.
+
+        Returns:
+            The config.
+
+        Raises:
+            SubagentPickError: For the model the fake route cannot serve.
+        """
+        if model == "openrouter/b/wide" and effort == "max":
+            raise SubagentPickError("This chat cannot run model 'openrouter/b/wide'")
+        self.routed.append((model, effort))
+        return ModelConfig(name=model, extra={"reasoning_effort": effort} if effort else {})
+
+    def build_lm(self, config: ModelConfig) -> Any:
+        """Build a stand-in LM and meter it with the turn.
+
+        Args:
+            config: The routed config.
+
+        Returns:
+            The stand-in.
+        """
+        lm = ("lm", config.name)
+        self.usage_sink.append(lm)
+        return lm
+
+
+def _parent_tools(emit: Any) -> list[dspy.Tool]:
+    """Build a parent tool list whose tool emits its own row, as the approval wrapper does.
+
+    Args:
+        emit: The turn's emitter.
+
+    Returns:
+        The tools, including ones the subagent must not get.
+    """
+
+    def lookup(q: str) -> str:
+        """Look a thing up.
+
+        Args:
+            q: The query.
+
+        Returns:
+            The found text.
+        """
+        emit({"event": "tool_start", "data": {"id": "inner", "tool": "lookup", "arguments": {"q": q}}})
+        return f"found {q}"
+
+    def share_plan(plan: str) -> str:
+        """Share the plan.
+
+        Args:
+            plan: The plan.
+
+        Returns:
+            The plan.
+        """
+        return plan
+
+    return [dspy.Tool(lookup), dspy.Tool(share_plan)]
+
+
+async def _build(monkeypatch: pytest.MonkeyPatch, turn: _Turn) -> tuple[dspy.Tool, list[AgentProgram], list[Any]]:
+    """Build the tool on a fake nested Pi turn that calls ``lookup`` once.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        turn: The fake turn.
+
+    Returns:
+        The tool, the nested programs and the nested LMs.
+    """
+    programs: list[AgentProgram] = []
+    lms: list[Any] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Run the nested program's ``lookup`` in a worker thread, as Pi's bridge does.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        programs.append(program)
+        lms.append(lm)
+        found = await asyncio.to_thread(program.tools["lookup"], q=inputs["task"])
+        return {"report": f"report: {found}"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    emit = tag_parent(turn.events.append)
+    tools = _parent_tools(emit)
+    catalog = build_catalog(_ENTRIES, "openrouter/a/parent", "medium")
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=catalog, route=turn.route),
+        tools=tools,
+        build_lm=turn.build_lm,
+        emit=emit,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=frozenset({"share_plan"}),
+    )
+    tools.append(tool)
+    return tool, programs, lms
+
+
+async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent routes its pick, meters its LM with the turn, and its tool rows nest under it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    tool, programs, lms = await _build(monkeypatch, turn)
+
+    report = await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="high")
+
+    assert report == "report: found x"
+    assert turn.routed == [("openrouter/b/wide", "high")]
+    assert turn.usage_sink == lms == [("lm", "openrouter/b/wide")]
+    assert set(programs[0].tools) == {"lookup", "submit"}
+    start, inner, end = turn.events
+    assert start["data"] == {
+        "id": start["data"]["id"],
+        "tool": SUBAGENT_TOOL,
+        "reason": "",
+        "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
+        "kind": "subagent",
+    }
+    assert inner["data"]["parent_id"] == start["data"]["id"]
+    assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": report}
+
+
+async def test_subagent_defaults_to_the_parent_model_and_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no pick, the subagent runs on the parent's model and effort.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    tool, _, _ = await _build(monkeypatch, turn)
+    await asyncio.to_thread(tool, task="x")
+    assert turn.routed == [("openrouter/a/parent", "medium")]
+
+
+async def test_refused_pick_runs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pick outside the catalogue fails before any row, route or model call.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    tool, programs, _ = await _build(monkeypatch, turn)
+    with pytest.raises(SubagentPickError):
+        await asyncio.to_thread(tool, task="x", model="openrouter/a/parent", effort="max")
+    with pytest.raises(SubagentPickError, match="It accepts"):
+        await asyncio.to_thread(tool, task="x", model=None, effort="max")
+    assert (turn.events, turn.routed, turn.usage_sink, programs) == ([], [], [], [])
+
+
+async def test_route_refusal_shows_no_row_and_uses_no_turn_slot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pick the parent's route cannot serve returns its error to the model, with no row and no used slot.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    tool, programs, _ = await _build(monkeypatch, turn)
+    for _ in range(MAX_SUBAGENTS_PER_TURN + 1):
+        with pytest.raises(SubagentPickError, match="cannot run model"):
+            await asyncio.to_thread(tool, task="x", model="openrouter/b/wide", effort="max")
+    assert (turn.events, turn.usage_sink, programs) == ([], [], [])
+    for _ in range(MAX_SUBAGENTS_PER_TURN):
+        await asyncio.to_thread(tool, task="x")
+    assert len(programs) == MAX_SUBAGENTS_PER_TURN
+
+
+async def test_a_turn_runs_at_most_the_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A looping model cannot start more subagents than the cap in one turn.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    tool, programs, _ = await _build(monkeypatch, turn)
+    for _ in range(MAX_SUBAGENTS_PER_TURN):
+        await asyncio.to_thread(tool, task="x")
+    with pytest.raises(SubagentPickError, match="limit"):
+        await asyncio.to_thread(tool, task="x")
+    assert len(programs) == MAX_SUBAGENTS_PER_TURN
+
+
+@pytest.mark.parametrize("task", ["", "   "])
+async def test_a_blank_task_takes_no_slot_and_starts_no_turn(monkeypatch: pytest.MonkeyPatch, task: str) -> None:
+    """A blank task is refused as local Pi refuses it, before any route, row, slot or nested turn.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        task: The blank task.
+    """
+    turn = _Turn()
+    tool, programs, _ = await _build(monkeypatch, turn)
+    for _ in range(MAX_SUBAGENTS_PER_TURN + 1):
+        with pytest.raises(SubagentPickError, match=r"Give the subagent its task\."):
+            await asyncio.to_thread(tool, task=task)
+    assert (turn.events, turn.routed, turn.usage_sink, programs) == ([], [], [], [])
+    for _ in range(MAX_SUBAGENTS_PER_TURN):
+        await asyncio.to_thread(tool, task="x")
+    assert len(programs) == MAX_SUBAGENTS_PER_TURN
+
+
+@pytest.mark.parametrize("outputs", [{}, {"report": ""}, {"report": "  \n"}])
+async def test_an_empty_report_reads_as_no_answer(monkeypatch: pytest.MonkeyPatch, outputs: dict[str, Any]) -> None:
+    """A subagent with no report returns the same text as local Pi, on its row and to the model.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        outputs: The nested turn's outputs.
+    """
+    turn = _Turn()
+    tool, _, _ = await _build(monkeypatch, turn)
+
+    async def silent(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Stand in for a nested Pi turn that gives no report.
+
+        Args:
+            program: The nested program.
+            inputs: Its inputs.
+            lm: Its LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The outputs.
+        """
+        return outputs
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", silent)
+    report = await asyncio.to_thread(tool, task="x")
+    assert report == "The subagent gave no answer."
+    assert turn.events[-1]["data"]["status"] == "ok"
+    assert turn.events[-1]["data"]["result"] == report
+
+
+async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """End to end on the in-process Pi: the parent calls ``subagent``, which runs its own turn on its own LM.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(pi_react, "run_pi_turn", _simulated_pi)
+    turn = _Turn()
+    child_lm = _ScriptedLM([("lookup", {"q": "a"}), ("submit", {"report": "a is 1"})])
+    built: list[ModelConfig] = []
+
+    def build_lm(config: ModelConfig) -> Any:
+        """Meter and return the child's scripted LM.
+
+        Args:
+            config: The routed config.
+
+        Returns:
+            The scripted LM.
+        """
+        built.append(config)
+        turn.usage_sink.append(child_lm)
+        return child_lm
+
+    emit = tag_parent(turn.events.append)
+    tools = _parent_tools(emit)
+    tools.append(
+        subagent_tool(
+            routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+            tools=tools,
+            build_lm=build_lm,
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            binary="pi",
+        )
+    )
+    task = {"task": "find a", "model": "openrouter/d/odd", "effort": "minimal"}
+    parent_lm = _ScriptedLM([("subagent", task), ("submit", {"answer": "done"})])
+    program = AgentProgram("question: str -> answer: str", tools=tools, max_iters=5)
+
+    outputs = await pi_react.run_react_program_on_pi(
+        program, {"question": "q"}, cast(dspy.LM, parent_lm), input_field="question", binary="pi"
+    )
+
+    assert outputs == {"answer": "done"}
+    assert [config.name for config in built] == ["openrouter/d/odd"]
+    assert built[0].extra == {"reasoning_effort": "minimal"}
+    assert turn.usage_sink == [child_lm]
+    assert len(child_lm.requests) == 2
+    child_tools = {tool["function"]["name"] for tool in child_lm.requests[0]["tools"]}
+    assert child_tools == {"lookup", "share_plan", "submit"}
+    parent_spec = next(tool for tool in parent_lm.requests[0]["tools"] if tool["function"]["name"] == SUBAGENT_TOOL)
+    assert parent_spec["function"]["parameters"]["required"] == ["task"]
+    assert "a is 1" in str(parent_lm.requests[1]["messages"])
+    start, inner, end = turn.events
+    assert inner["data"]["parent_id"] == start["data"]["id"] == end["data"]["id"]
+
+
+async def _bind_folder(path: str) -> dict[str, Any]:
+    """Stand in for a Mac chat's folder binder.
+
+    Args:
+        path: The folder.
+
+    Returns:
+        The bound workspace.
+    """
+    return {"workspace": path}
+
+
+async def test_subagent_gets_no_ask_user_or_set_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent gets no tool that asks the user or moves the parent's chat, so the parent's question still works.
+
+    The tools are a Mac chat's with a folder binder: ``use_folder``, ``request_folder`` and ``request_secret``.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    turn = _Turn()
+    flag = generalist._TurnAuthoringFlag()
+    programs: list[AgentProgram] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Record the nested program and report.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        programs.append(program)
+        return {"report": "ok"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    emit = tag_parent(turn.events.append)
+    ask = generalist.ask_user_tool(flag)
+    tools = [
+        *_parent_tools(emit),
+        ask,
+        generalist.environment_tool(flag, lambda raw: {"error": "not in this test"}),
+        use_folder_tool(_bind_folder),
+        request_folder_tool(),
+        secret_request_tool(),
+    ]
+    tools.append(
+        subagent_tool(
+            routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+            tools=tools,
+            build_lm=turn.build_lm,
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            binary="pi",
+            exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+        )
+    )
+
+    assert await asyncio.to_thread(tools[-1], task="x") == "ok"
+
+    assert set(programs[0].tools) == {"lookup", "submit"}
+    question = {
+        "question": "Which one?",
+        "header": "Pick",
+        "multiSelect": False,
+        "options": [{"label": "A", "description": "a"}, {"label": "B", "description": "b"}],
+    }
+    shown = await ask.acall(questions_json=json.dumps({"questions": [question]}))
+    assert isinstance(shown, dict)
+    assert flag.asked
+
+
+async def test_subagent_tool_description_names_each_tool_the_subagent_lacks() -> None:
+    """The parent reads which of its tools a subagent does not get, so it never hands over a task that needs one."""
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+    )
+
+    missing = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if name not in (tool.desc or ""))
+
+    assert missing == []
+
+
+async def test_a_subagents_scratch_refusal_names_no_tool_it_lacks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's command outside the scratch folder tells it to report the folder, not to call use_folder.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    results: list[str] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Run the subagent's exec_command once, as a command that names a home folder.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        results.append(await asyncio.to_thread(program.tools["exec_command"], cmd="ls ~/Downloads"))
+        return {"report": "ok"}
+
+    def exec_command(cmd: str) -> str:
+        """Refuse the command as the scratch shell does.
+
+        Args:
+            cmd: The command, ignored.
+
+        Returns:
+            The scratch shell's refusal.
+        """
+        return SCRATCH_PATH_REFUSAL.format(path="/Users/u/Downloads")
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[dspy.Tool(exec_command)],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=generalist.SUBAGENT_EXCLUDED_TOOLS,
+    )
+
+    assert await asyncio.to_thread(tool, task="x") == "ok"
+
+    named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", results[0]))
+    assert named == []
+    assert results[0].startswith("Error: the command did not run.")
+    assert "Say in your report which folder the task needs" in results[0]
+
+
+async def test_subagent_tokens_stay_out_of_the_reply_speed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's LM is metered with the turn, but marked as a side call for the reply's speed.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    built: list[Any] = []
+
+    def build_lm(config: ModelConfig) -> Any:
+        """Build a stand-in LM.
+
+        Args:
+            config: The config.
+
+        Returns:
+            The stand-in.
+        """
+        built.append(SimpleNamespace(name=config.name, side_call=False))
+        return built[-1]
+
+    async def drive(*, subagent_lm: Any, **_: Any) -> str:
+        """Build one subagent LM, as the ``subagent`` tool does.
+
+        Args:
+            subagent_lm: The turn's subagent LM builder.
+
+        Returns:
+            The reply.
+        """
+        subagent_lm(ModelConfig(name="openrouter/b/wide"))
+        return "ok"
+
+    monkeypatch.setattr(generalist, "build_turn_lm", build_lm)
+    monkeypatch.setattr(generalist, "_drive_generalist_agent", drive)
+    monkeypatch.setattr(generalist, "served_model_from", lambda lm: None)
+    sink: list[Any] = []
+    async for _event in generalist.run_generalist_agent(
+        wizard_state={},
+        chat_history=[],
+        user_message="hi",
+        model_config=ModelConfig(name="openrouter/a/parent"),
+        usage_sink=sink,
+    ):
+        pass
+
+    parent, child = built
+    assert sink[:2] == [parent, child]
+    assert (parent.side_call, child.side_call) == (False, True)
+
+
+def test_subagent_effort_uses_its_own_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A BYOK effort the hosted ladder lacks stays as picked; an effort the BYOK ladder lacks is refused.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    hosted = [_entry("byok/m", ["low", "high"])]
+    monkeypatch.setattr(model_router, "get_catalog_cached", lambda: SimpleNamespace(models=hosted))
+    # The parent's route would snap the BYOK pick onto the hosted ladder.
+    assert model_router.effective_reasoning_effort("byok/m", "xhigh") == "high"
+    catalog = build_catalog([_entry("byok/m", ["low", "xhigh"])], "byok/parent", None)
+    routed = ModelConfig(name="byok/m", extra={"reasoning_effort": "high"})
+
+    kept = router_module._with_subagent_effort(routed, catalog, "byok/m", "xhigh")
+
+    assert kept.extra["reasoning_effort"] == "xhigh"
+    assert router_module._with_subagent_effort(routed, catalog, "byok/m", None) is routed
+    with pytest.raises(SubagentPickError, match=r"It accepts: low, xhigh\."):
+        router_module._with_subagent_effort(routed, catalog, "byok/m", "medium")
+
+
+# The same models as Pi lists them and as the remote catalogue lists them.
+_PI_ROWS = [
+    {"provider": "anthropic", "id": "claude-x", "reasoning": True, "thinkingLevelMap": {"minimal": None, "xhigh": "x"}},
+    {"provider": "google", "id": "g", "reasoning": True},
+    {"provider": "openai", "id": "gpt-y"},
+    {"provider": "openai", "id": "o-max", "reasoning": True, "thinkingLevelMap": {"xhigh": "x", "max": "m"}},
+]
+_REMOTE_ROWS = [
+    _entry("anthropic/claude-x", ["low", "medium", "high", "xhigh"]),
+    _entry("google/g", ["minimal", "low", "medium", "high"]),
+    _entry("openai/gpt-y", [], thinking=False),
+    _entry("openai/o-max", ["minimal", "low", "medium", "high", "xhigh", "max"]),
+]
+
+
+@pytest.mark.parametrize(("parent", "parent_effort"), [("anthropic/claude-x", "high"), ("default", None)])
+def test_local_pi_and_remote_allow_and_refuse_the_same_picks(
+    monkeypatch: pytest.MonkeyPatch, parent: str, parent_effort: str | None
+) -> None:
+    """Parity: the local Pi path and the remote path allow and refuse the same model and effort picks.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        parent: The parent's model.
+        parent_effort: The parent's effort, or ``None``.
+    """
+    local = pi.build_catalog(pi.catalog_models(_PI_ROWS), parent, parent_effort)
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_REMOTE_ROWS))
+    extra = {"reasoning_effort": parent_effort} if parent_effort else {}
+    remote = router_module._subagent_catalog(ModelConfig(name=parent, extra=extra), None, "u")
+
+    assert tool_parameters(local) == tool_parameters(remote)
+    models = [None, "nope/unknown", *(entry.value for entry in _REMOTE_ROWS)]
+    for model in models:
+        for effort in (None, *REASONING_EFFORTS):
+            outcomes = []
+            for catalog in (local, remote):
+                try:
+                    outcomes.append(resolve_pick(catalog, model, effort))
+                except SubagentPickError as error:
+                    outcomes.append(str(error))
+            assert outcomes[0] == outcomes[1], (model, effort)
+
+
+async def test_a_stop_during_a_slow_route_returns_promptly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Stop while the pick is routed cancels the route and returns at once, with no row and no used slot.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(subagents, "turn_stopped", lambda: True)
+    cancelled = asyncio.Event()
+
+    async def slow_route(model: str, effort: str | None) -> ModelConfig:
+        """Route slower than any test waits.
+
+        Args:
+            model: The checked model.
+            effort: The checked effort.
+
+        Returns:
+            Never.
+        """
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+        return ModelConfig(name=model)
+
+    turn = _Turn()
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=slow_route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+    )
+
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="stopped before the subagent started"):
+        await asyncio.to_thread(tool, task="x")
+
+    assert time.monotonic() - started < 5
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert (turn.events, turn.usage_sink) == ([], [])
+
+
+async def test_subagent_gets_the_parents_environment_instructions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The nested program's instructions carry the parent's environment notes, read when the subagent runs.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    programs: list[AgentProgram] = []
+
+    async def fake_program(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Record the nested program and report.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        programs.append(program)
+        return {"report": "ok"}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    turn = _Turn()
+    notes: list[str] = []
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=[],
+        build_lm=turn.build_lm,
+        emit=turn.events.append,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        environment=notes,
+    )
+    # The parent fills its notes after the tool is built.
+    notes.extend(["HOST SHELL: run commands in /work.", "SKILLS: deploy, review."])
+
+    assert await asyncio.to_thread(tool, task="x") == "ok"
+
+    instructions = programs[0].signature.instructions
+    # A Mac app Pi subagent gets the same instructions as its system prompt.
+    assert instructions == subagents.subagent_instructions(notes)
+    assert instructions.startswith(subagents._SubagentSig.instructions)
+    assert "HOST SHELL: run commands in /work." in instructions
+    assert "SKILLS: deploy, review." in instructions
+
+
+def _host_files_prompt(*, scratch: bool) -> str:
+    """Build the Mac host shell's files prompt as the turn builds it, with attached files.
+
+    Args:
+        scratch: Whether the chat works in its scratch folder.
+
+    Returns:
+        The files prompt.
+    """
+    return (
+        generalist.HOST_SHELL_PROMPT
+        + f"\n\n{generalist.SECRET_IMPORT_PROMPT}"
+        + (f"\n\n{generalist.SCRATCH_SHELL_PROMPT}" if scratch else "")
+        + "\n\nAttached files: the user's files are in /chat/attachments."
+    )
+
+
+@pytest.mark.parametrize("manage_secrets", [False, True])
+@pytest.mark.parametrize(
+    "files_prompt",
+    [
+        None,
+        generalist.FILE_TOOLS_PROMPT,
+        f"{generalist.FILE_TOOLS_PROMPT}\n\n{generalist.REPO_CHECKOUT_PROMPT}",
+        generalist.FOLDER_FILES_PROMPT,
+        _host_files_prompt(scratch=False),
+        _host_files_prompt(scratch=True),
+    ],
+    ids=["none", "attachments", "repo", "folder", "mac-folder", "mac-scratch"],
+)
+def test_subagent_notes_name_no_tool_it_lacks(files_prompt: str | None, manage_secrets: bool) -> None:
+    """A subagent's notes, in every mode, never tell it to call a parent-only tool.
+
+    Args:
+        files_prompt: The parent's files prompt, or ``None``.
+        manage_secrets: Whether the parent can manage secrets.
+    """
+    notes = generalist._subagent_notes(files_prompt, manage_secrets=manage_secrets)
+    notes += [generalist._CHAT_ENVIRONMENT_PROMPT, generalist.SCRATCH_PROMPT]
+    text = "\n\n".join(notes)
+
+    named = sorted(name for name in generalist.SUBAGENT_EXCLUDED_TOOLS if re.search(rf"\b{name}\b", text))
+
+    assert named == []
+    if manage_secrets:
+        assert "list_saved_secrets" in text
+    if files_prompt and generalist.SCRATCH_SHELL_PROMPT in files_prompt:
+        assert "say so in your report" in text
+
+
+def test_a_subagents_tools_do_not_split_the_parents_reasoning() -> None:
+    """A subagent's tool rows neither count as parent tools nor close the parent's open reasoning row."""
+    trail = generalist.ThinkingTrail(clock=lambda: 1.0)
+    assert trail.observe({"event": "reasoning_patch", "data": {"chunk": "thinking about it"}}) is None
+    assert trail.observe({"event": "tool_start", "data": {"id": "inner", "tool": "lookup", "parent_id": "sub"}}) is None
+    assert trail.observe({"event": "tool_end", "data": {"id": "inner", "tool": "lookup", "status": "ok"}}) is None
+    assert trail.open_row() == (0, "thinking about it")
+    assert trail.observe({"event": "tool_start", "data": {"id": "own", "tool": "lookup"}}) == (0, "thinking about it")
+    assert trail.observe({"event": "reasoning_patch", "data": {"chunk": "next"}}) is None
+    assert trail.open_row() == (1, "next")
+
+
+class _TurnConfig:
+    """A stub of the parent turn's route: records each pick, and refuses or bills as told."""
+
+    def __init__(self, result: ModelConfig | Exception) -> None:
+        """Hold the route's answer.
+
+        Args:
+            result: The config to return, or the error to raise.
+        """
+        self.result = result
+        self.calls: list[tuple[str | None, str | None, bool]] = []
+
+    async def __call__(self, model: str | None, effort: str | None, fast_mode: bool) -> ModelConfig:
+        """Route one pick.
+
+        Args:
+            model: The pick.
+            effort: The effort.
+            fast_mode: The fast-mode switch.
+
+        Returns:
+            The held config.
+
+        Raises:
+            Exception: The held error.
+        """
+        self.calls.append((model, effort, fast_mode))
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+_PARENT = ModelConfig(name="openrouter/a/parent", extra={"reasoning_effort": "medium"})
+
+
+def _balance_ok() -> None:
+    """Pass the balance check."""
+
+
+class _LowBalance:
+    """A balance check that always refuses, and counts its calls."""
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls = 0
+
+    def __call__(self) -> None:
+        """Refuse, as enforce_llm_balance does below the minimum.
+
+        Raises:
+            DomainError: Always, with a 402.
+        """
+        self.calls += 1
+        raise DomainError("billing.insufficient_funds", status=402)
+
+
+@pytest.mark.parametrize("model", [_PARENT.name, "openrouter/b/wide"], ids=["parent-model", "other-model"])
+async def test_subagent_config_refuses_a_managed_pick_below_the_balance_minimum(model: str) -> None:
+    """The turn checks the balance once and bills at its end, so each managed subagent checks it again.
+
+    Args:
+        model: The pick: the parent's model or another model.
+    """
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide"))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    low = _LowBalance()
+    with pytest.raises(SubagentPickError, match="balance is too low"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, low, model, None)
+    assert low.calls == 1
+
+
+async def test_subagent_config_skips_the_balance_check_for_byok() -> None:
+    """A BYOK model call bills the user's own key, so the Skynet balance does not gate it."""
+    byok = ModelConfig(name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK)
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
+    catalog = build_catalog(_ENTRIES, byok.name, "medium")
+    low = _LowBalance()
+    config = await router_module._subagent_config(route, byok, byok, catalog, low, "openrouter/b/wide", None)
+    assert config.name == "openrouter/b/wide"
+    assert low.calls == 0
+
+
+class _Billing:
+    """A billing service stub with a fixed spendable balance."""
+
+    def __init__(self, engine: object) -> None:
+        """Take the engine, as StripeBillingService does.
+
+        Args:
+            engine: Ignored.
+        """
+
+    def spendable_cents(self, username: str) -> int:
+        """Return the fixed balance.
+
+        Args:
+            username: Ignored.
+
+        Returns:
+            100 cents.
+        """
+        return 100
+
+
+def test_enforce_llm_balance_counts_the_turns_unbilled_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's check subtracts the turn's spend so far: billing waits for the turn's end.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(helpers_module, "StripeBillingService", _Billing)
+    monkeypatch.setattr(settings, "interactive_min_balance_cents", 50)
+    store = SimpleNamespace(engine=object())
+    helpers_module.enforce_llm_balance(store, "user@x.io", spent_cents=50)
+    with pytest.raises(DomainError):
+        helpers_module.enforce_llm_balance(store, "user@x.io", spent_cents=51)
+
+
+class _UsedLM:
+    """A turn LM double whose history holds one call's token usage."""
+
+    model = _PARENT.name
+
+    def __init__(self) -> None:
+        """Hold one large call, so the turn's spend prices above zero."""
+        self.history = [{"usage": {"prompt_tokens": 2_000_000, "completion_tokens": 500_000}}]
+
+
+def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The chat route's balance check for a subagent counts the LMs in the turn's own usage sink.
+
+    The balance passes the turn's check at zero spend, so a managed pick
+    passes while the sink is empty, and is refused once the sink holds more
+    spend than the headroom above the minimum.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        tmp_path: Pytest's per-test folder, for the SQLite file.
+    """
+    floor = 50
+    spend = estimate_run_cents([_UsedLM()])
+    assert spend > 0
+    picks: list[str] = []
+
+    class _Funds:
+        """A billing stub whose balance covers the minimum, but not the minimum plus ``spend``."""
+
+        def __init__(self, engine: object) -> None:
+            """Take the engine, as StripeBillingService does.
+
+            Args:
+                engine: Ignored.
+            """
+
+        def spendable_cents(self, username: str) -> int:
+            """Return the balance.
+
+            Args:
+                username: Ignored.
+
+            Returns:
+                The minimum plus one cent less than the sink's spend.
+            """
+            return floor + spend - 1
+
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Pick the parent's model for a subagent before and after the turn spends.
+
+        Args:
+            **kwargs: The agent's arguments, with ``subagents`` and ``usage_sink``.
+
+        Yields:
+            One ``done`` event.
+        """
+        for spent in (False, True):
+            if spent:
+                kwargs["usage_sink"].append(_UsedLM())
+            try:
+                await kwargs["subagents"].route(_PARENT.name, None)
+            except SubagentPickError as error:
+                picks.append(str(error))
+            else:
+                picks.append("passed")
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": _PARENT.name}}
+
+    monkeypatch.setattr(settings, "local_mode", False)
+    monkeypatch.setattr(settings, "interactive_min_balance_cents", floor)
+    monkeypatch.setattr(helpers_module, "StripeBillingService", _Funds)
+    monkeypatch.setattr(helpers_module, "meter_llm_run", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(router_module, "queue_conversation_embed", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(router_module, "chat_command_tools", lambda *_args: (None, None))
+    monkeypatch.setattr(router_module, "engine_agent_model", lambda *_args: _PARENT.name)
+    monkeypatch.setattr(router_module, "route_local_byok_model", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(router_module, "route_agent_model", lambda _picked: _PARENT)
+    monkeypatch.setattr(router_module, "effective_reasoning_effort", lambda _name, _effort: "medium")
+    monkeypatch.setattr(router_module, "_context_window", lambda _name: 200_000)
+    monkeypatch.setattr(
+        router_module, "_subagent_catalog", lambda config, _vault, _user: build_catalog(_ENTRIES, config.name, "medium")
+    )
+    monkeypatch.setattr(router_module, "run_generalist_agent", turn)
+    engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    app = FastAPI()
+    app.include_router(router_module.create_generalist_agent_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username="user@x.io", role="user", groups=()
+    )
+
+    res = TestClient(app).post(
+        "/optimizations/generalist-agent",
+        json={"user_message": "look", "chat_history": [], "trust_mode": "ask", "persist": False},
+    )
+    engine.dispose()
+
+    assert res.status_code == 200, res.text
+    assert len(picks) == 2, res.text
+    assert picks[0] == "passed"
+    assert "balance is too low" in picks[1], picks
+
+
+async def test_subagent_config_refuses_a_host_cli_model() -> None:
+    """A host CLI model runs outside the Pi bridge and its metering, so it is refused before any route."""
+    route = _TurnConfig(ModelConfig(name="x"))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="runs on a coding CLI"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "codex-cli/gpt-5", None)
+    assert route.calls == []
+
+
+async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None:
+    """A route's DomainError reaches the model as a pick error it can fix."""
+    route = _TurnConfig(DomainError("models.unknown_model", status=422))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="This chat cannot run model 'openrouter/b/wide'"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "high")
+    assert route.calls == [("openrouter/b/wide", None, False)]
+
+
+async def test_subagent_config_refuses_another_billing_source() -> None:
+    """A model that bills under another source than the parent is refused: the turn meters under one source."""
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    with pytest.raises(SubagentPickError, match="bills another way"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "high")
+
+
+async def test_subagent_config_routes_another_model_at_the_standard_tier() -> None:
+    """Another model routes with no effort and fast mode off, then gets its checked effort."""
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", extra={"reasoning_effort": "low"}))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    config = await router_module._subagent_config(
+        route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "max"
+    )
+    assert route.calls == [("openrouter/b/wide", None, False)]
+    assert config.extra == {"reasoning_effort": "max"}
+
+
+@pytest.mark.parametrize(
+    ("parent_effort", "effort", "expected"),
+    [("high", "high", "high"), ("high", None, "high"), ("none", "none", "none")],
+)
+async def test_subagent_config_reuses_the_parents_config_for_its_model(
+    parent_effort: str, effort: str | None, expected: str
+) -> None:
+    """The parent's model is not routed again: an off-catalogue or custom-endpoint name may not route.
+
+    The subagent gets the parent's standard-tier config, so fast mode is off,
+    with its own checked effort.
+
+    Args:
+        parent_effort: The parent's effort.
+        effort: The pick's effort, or ``None``.
+        expected: The effort the subagent gets.
+    """
+    route = _TurnConfig(DomainError("models.unknown_model", status=422))
+    body = {"provider": {"order": ["fast"]}}
+    standard = ModelConfig(
+        name="custom/stripped",
+        base_url="https://endpoint.example/v1",
+        token_source=TOKEN_SOURCE_BYOK,
+        extra={"reasoning_effort": parent_effort, "temperature": 0.2},
+    )
+    parent = standard.model_copy(update={"extra": {**standard.extra, "extra_body": body}})
+    catalog = build_catalog([], parent.name, parent_effort)
+
+    config = await router_module._subagent_config(route, parent, standard, catalog, _balance_ok, parent.name, effort)
+
+    assert route.calls == []
+    assert config.base_url == standard.base_url
+    assert config.token_source == TOKEN_SOURCE_BYOK
+    assert config.extra == {"temperature": 0.2, "reasoning_effort": expected}
