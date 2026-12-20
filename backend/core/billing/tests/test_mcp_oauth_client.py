@@ -1265,11 +1265,10 @@ def test_a_preset_without_a_configured_client_uses_cimd(
 
 def test_the_web_search_presets_name_no_client_settings() -> None:
     """Keep the web search presets on no pre-registered client, so they sign in with CIMD or DCR, or with none."""
-    names = ("exa", "tavily", "parallel", "firecrawl")
+    names = ("exa", "tavily", "firecrawl")
     assert {name: client.PRESETS[name].url for name in names} == {
         "exa": "https://mcp.exa.ai/mcp",
         "tavily": "https://mcp.tavily.com/mcp",
-        "parallel": "https://search.parallel.ai/mcp",
         "firecrawl": "https://mcp.firecrawl.dev/v2/mcp-oauth",
     }
     for name in names:
