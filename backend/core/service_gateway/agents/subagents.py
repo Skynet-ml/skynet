@@ -26,11 +26,12 @@ from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import quote
 
 import dspy
 from sqlalchemy import delete
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
@@ -71,7 +72,8 @@ _SUBAGENT_MCP_PATH = "/subagent/"
 STOPPED_REPORT = "The user stopped this subagent before it finished."
 # The nested turn's events that go to the subagent's transcript. Its message_reset
 # is left out: the transcript keeps the subagent's text before each tool, and a reset
-# would take back the parent's text. Its pending-call events are the main row's.
+# would take back the parent's text; a paragraph break stands for it. Its pending-call
+# events are the main row's.
 _TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
 
 
@@ -143,7 +145,7 @@ class SubagentStops:
             entry[1].set()
         return "stopped"
 
-    def stop_elsewhere(self, call_id: str, owner: str) -> bool:
+    async def stop_elsewhere(self, call_id: str, owner: str) -> bool:
         """Store a stop for a subagent that another API task runs, and wait until that task takes it.
 
         Args:
@@ -158,23 +160,55 @@ class SubagentStops:
             return False
         key = _durable_stop_key(call_id, owner)
         try:
-            with Session(self._engine) as session:
-                session.merge(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
-                session.commit()
+            await asyncio.to_thread(self._store_stop, key)
             deadline = time.monotonic() + _DURABLE_STOP_WAIT_SECONDS
             while time.monotonic() < deadline:
-                time.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
-                with Session(self._engine) as session:
-                    if session.get(AgentApprovalModel, key) is None:
-                        return True
+                await asyncio.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
+                if not await asyncio.to_thread(self._stop_stored, key):
+                    return True
             # Deleting the row decides the race: if it is gone already, the subagent took the stop.
-            with Session(self._engine) as session:
-                removed = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)).rowcount
-                session.commit()
+            removed = await asyncio.to_thread(self._delete_stop, key)
         except SQLAlchemyError:
             logger.warning("Could not store a subagent stop for another API task", exc_info=True)
             return False
         return removed == 0
+
+    def _store_stop(self, key: str) -> None:
+        """Write a stored stop.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+        """
+        with Session(self._engine) as session:
+            session.merge(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
+            session.commit()
+
+    def _stop_stored(self, key: str) -> bool:
+        """Tell whether a stored stop is still waiting.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+
+        Returns:
+            True while no subagent took the stop.
+        """
+        with Session(self._engine) as session:
+            return session.get(AgentApprovalModel, key) is not None
+
+    def _delete_stop(self, key: str) -> int:
+        """Delete a stored stop.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+
+        Returns:
+            The number of rows deleted: 1 when the stop was still there, else 0.
+        """
+        with Session(self._engine) as session:
+            result = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key))
+            removed = cast("CursorResult[Any]", result).rowcount
+            session.commit()
+        return removed
 
     def take_stored_stop(self, call_id: str, owner: str) -> bool:
         """Take a stop that another API task stored for a subagent that runs here.
@@ -188,12 +222,9 @@ class SubagentStops:
         """
         if self._engine is None:
             return False
-        key = _durable_stop_key(call_id, owner)
         # A database error must not fail the running subagent; the next poll reads again.
         try:
-            with Session(self._engine) as session:
-                removed = session.execute(delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)).rowcount
-                session.commit()
+            removed = self._delete_stop(_durable_stop_key(call_id, owner))
         except SQLAlchemyError:
             logger.warning("Could not read a stored subagent stop", exc_info=True)
             return False
@@ -611,14 +642,22 @@ def subagent_tool(
         signature = _SubagentSig.with_instructions(subagent_instructions(environment))
         program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
 
+        text_since_reset = [False]
+
         def transcript(event: dict[str, Any]) -> None:
             """Send the nested turn's text and thinking as the subagent's, never as the parent's.
 
             Args:
                 event: The nested turn's stream event.
             """
-            if event.get("event") in _TRANSCRIPT_EVENTS:
+            name = event.get("event")
+            if name in _TRANSCRIPT_EVENTS:
+                text_since_reset[0] = text_since_reset[0] or name == "message_patch"
                 emit({**event, "data": {**(event.get("data") or {}), "parent_id": call_id}})
+            elif name == "message_reset" and text_since_reset[0]:
+                # The kept text and the next text are two messages; a break keeps them apart in both views.
+                text_since_reset[0] = False
+                emit({"event": "message_patch", "data": {"chunk": "\n\n", "parent_id": call_id}})
 
         outputs = await run_react_program_on_pi(
             program, {"task": task}, lm, input_field="task", binary=binary, emit=transcript

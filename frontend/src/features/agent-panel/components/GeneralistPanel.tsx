@@ -1402,9 +1402,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
   // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
   // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
+  // The hook stops only the last turn's subagents, so only those offer Stop.
+  const lastTurnCalls = React.useMemo(
+    () => new Set((agent.messages.at(-1)?.toolCalls ?? []).map((c) => c.id)),
+    [agent.messages],
+  );
   const subagentStoppable = React.useCallback(
-    (call: AgentToolCall) => call.payload?.kind === "subagent" && call.payload?.stoppable === true,
-    [],
+    (call: AgentToolCall) =>
+      call.payload?.kind === "subagent" && call.payload?.stoppable === true && lastTurnCalls.has(call.id),
+    [lastTurnCalls],
   );
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {

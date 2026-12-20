@@ -24,6 +24,7 @@ import dataclasses
 import logging
 import re
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1798,6 +1799,10 @@ async def _wrap_with_persistence(
         nonlocal persisted, saved_message_id
         if persisted or not (conversation_id and job_store is not None):
             return
+        # A stop that the CLI still confirms decides whether its row is saved as stopped.
+        await _wait_for_pending_stops(tool_calls)
+        if persisted:
+            return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
@@ -2019,9 +2024,16 @@ def _cut_utf16(text: str, count: int) -> str:
 
 # The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
 # A local CLI's own tool_end cannot say it, and it often comes before the confirmation, so the
-# saved turn reads this set when it is written, not at the tool_end.
-_STOPPED_CALLS: set[str] = set()
+# saved turn reads this set when it is written, not at the tool_end. The values are confirm times:
+# a confirmation that no saved turn takes (its turn ended first) leaves after _STOPPED_TTL_SECONDS.
+_STOPPED_CALLS: dict[str, float] = {}
+# The stops that wait for the CLI's answer, by call id; the saved turn waits for them.
+_PENDING_STOPS: dict[str, int] = {}
 _STOPPED_LOCK = threading.Lock()
+_STOPPED_TTL_SECONDS = 600.0
+# Longer than the CLI registry's wait for an outcome, so a stop's answer comes before the save.
+_PENDING_STOP_WAIT_SECONDS = 6.0
+_PENDING_STOP_POLL_SECONDS = 0.05
 
 
 def _take_stopped(call_id: str) -> bool:
@@ -2034,10 +2046,34 @@ def _take_stopped(call_id: str) -> bool:
         True when the stop route recorded the call.
     """
     with _STOPPED_LOCK:
-        if call_id in _STOPPED_CALLS:
-            _STOPPED_CALLS.discard(call_id)
-            return True
-    return False
+        return _STOPPED_CALLS.pop(call_id, None) is not None
+
+
+def _confirm_stopped(call_id: str) -> None:
+    """Record a stop that the CLI confirmed, and forget confirmations that no saved turn took.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+    """
+    now = time.monotonic()
+    with _STOPPED_LOCK:
+        for old in [key for key, at in _STOPPED_CALLS.items() if now - at > _STOPPED_TTL_SECONDS]:
+            del _STOPPED_CALLS[old]
+        _STOPPED_CALLS[call_id] = now
+
+
+async def _wait_for_pending_stops(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Wait, for a bounded time, until no stop of the turn's calls waits for the CLI's answer.
+
+    Args:
+        tool_calls: The turn's stored calls, by id.
+    """
+    deadline = time.monotonic() + _PENDING_STOP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        with _STOPPED_LOCK:
+            if not any(call_id in _PENDING_STOPS for call_id in tool_calls):
+                return
+        await asyncio.sleep(_PENDING_STOP_POLL_SECONDS)
 
 
 def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
@@ -2062,12 +2098,13 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
     their place among the stored calls.
 
     Args:
-        call: The stored subagent call, or ``None`` when its row is unknown.
+        call: The stored subagent call, or ``None`` when its row is unknown; an ended call keeps its transcript.
         name: ``message_patch`` or ``reasoning_patch``.
         data: The event's data.
         tools: The subagent's tool calls so far.
     """
-    if call is None:
+    # As the live panel: a chunk that the cancelled nested turn sends after the row ended is dropped.
+    if call is None or call.get("status") != "running":
         return
     entries: list[dict[str, Any]] = call["payload"].setdefault("transcript", [])
     chunk = data.get("chunk")
@@ -3579,7 +3616,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         response_model=SubagentStopResponse,
         summary="Stop one subagent of a chat turn",
     )
-    def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
+    async def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
         """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
 
         Args:
@@ -3600,14 +3637,22 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
         if pi_status == "stopped":
             return SubagentStopResponse(outcome="cancelled")
-        # Another API task may run the turn; it takes the stop from the shared store.
-        if not settings.local_mode and get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
+        # Another API task may run the turn; it takes the stop from the shared store. The wait is async,
+        # so stops for ended or unknown ids hold no worker thread.
+        if not settings.local_mode and await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
             return SubagentStopResponse(outcome="cancelled")
         require_local_mode()
-        status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
-        if outcome == "cancelled":
+        with _STOPPED_LOCK:
+            _PENDING_STOPS[req.call_id] = _PENDING_STOPS.get(req.call_id, 0) + 1
+        try:
+            status, outcome = await asyncio.to_thread(get_subagent_stops().stop, req.call_id, current_user.username)
+            if outcome == "cancelled":
+                _confirm_stopped(req.call_id)
+        finally:
             with _STOPPED_LOCK:
-                _STOPPED_CALLS.add(req.call_id)
+                left = _PENDING_STOPS.pop(req.call_id) - 1
+                if left:
+                    _PENDING_STOPS[req.call_id] = left
         # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
         if status == "unknown":
             raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")
