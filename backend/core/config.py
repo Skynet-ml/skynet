@@ -1237,9 +1237,10 @@ class Settings(BaseSettings):
     interview_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id that the docs agent and the generalist agent's "
-            "small side calls run when the user picks none. Empty "
-            "follows the catalog's measured fastest small featured model."
+            "LiteLLM model id for the docs agent's answers and the generalist "
+            "agent's thinking labels; GET /models flags it as "
+            "is_interview_default. Empty follows the catalog's measured "
+            "fastest small featured model."
         ),
     )
 
@@ -1442,7 +1443,7 @@ class Settings(BaseSettings):
         ge=0,
         description=(
             "Minimum spendable balance, in cents, an account must hold before an interactive LLM turn "
-            "(agent chat or interview) starts. A turn is billed after it finishes, so a "
+            "(an agent chat) starts. A turn is billed after it finishes, so a "
             "1-cent balance would otherwise buy an arbitrarily expensive turn. Values below 1 "
             "still require a positive balance."
         ),

@@ -1,6 +1,6 @@
-"""Pick the model agent interviews run on when the user chooses none.
+"""Pick the small, fast model for the docs agent and the generalist agent's thinking labels.
 
-Interviews send short questions and option lists, so the user mostly waits on
+These calls send short replies, so the user mostly waits on
 time to the first token and a short reply. Every input comes from OpenRouter,
 with no list of labs or models written in:
 
@@ -51,10 +51,10 @@ logger = logging.getLogger(__name__)
 _OPENROUTER_PREFIX = "openrouter/"
 _ENDPOINTS_URL = "https://openrouter.ai/api/v1/models/{model}/endpoints"
 _STATS_TTL_SECONDS = 30 * 60
-# Tokens in a typical interview reply: one question and a few short options.
+# Tokens in a typical short reply.
 _REPLY_TOKENS = 150
 # An endpoint that failed more than 1% of requests over the last day would
-# stall interviews more than its speed saves.
+# stall these calls more than its speed saves.
 _MIN_UPTIME_PERCENT = 99.0
 _FETCH_TIMEOUT_SECONDS = 6
 _FETCH_WORKERS = 16
@@ -253,7 +253,7 @@ def _kick_refresh() -> None:
 
 
 def interview_model_id() -> str:
-    """Return the model an agent interview runs when the user picks none.
+    """Return the model the docs agent and the generalist agent's thinking labels run on.
 
     Never blocks: a stale or missing pick starts a background refresh and the
     caller gets the last pick meanwhile.
