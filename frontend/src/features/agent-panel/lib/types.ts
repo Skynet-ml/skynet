@@ -168,16 +168,6 @@ export interface UserInputRequestPayload {
   questions: UserInputQuestion[];
 }
 
-/** A local CLI's token use; null where the CLI did not say. */
-export interface ContextUsage {
-  usedTokens: number | null;
-  contextWindow: number | null;
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  costUsd: number | null;
-}
-
 /** A Codex goal and its state. */
 export interface GoalUpdate {
   objective: string;

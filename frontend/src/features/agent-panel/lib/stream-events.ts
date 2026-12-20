@@ -2,12 +2,12 @@ import type { GeneralistAgentHandlers } from "./stream";
 import type {
   ApprovalKind,
   ApprovalOffer,
-  ContextUsage,
   FileChange,
   ProviderNotice,
   UserInputQuestion,
 } from "./types";
 import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { ContextReport, ContextRowReport } from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -118,9 +118,19 @@ function todoSteps(value: unknown): TodoStep[] {
   });
 }
 
+/** A `context_usage` event's rows; a row without an id or a token count drops out. */
+function contextRows(value: unknown): ContextRowReport[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const id = text(item.id);
+    const tokens = num(item.tokens);
+    return id && tokens !== null && tokens >= 0 ? [{ id, tokens }] : [];
+  });
+}
+
 /** A `context_usage` event's numbers. */
-function contextUsage(data: Record<string, unknown>): ContextUsage {
-  return {
+function contextUsage(data: Record<string, unknown>): ContextReport {
+  const report: ContextReport = {
     usedTokens: num(data.used_tokens),
     contextWindow: num(data.context_window),
     inputTokens: num(data.input_tokens),
@@ -128,6 +138,14 @@ function contextUsage(data: Record<string, unknown>): ContextUsage {
     outputTokens: num(data.output_tokens),
     costUsd: num(data.cost_usd),
   };
+  // The popover's fields come only when the route sends them; a route
+  // without a split sends no rows, and the popover shows its total only.
+  const threshold = num(data.auto_compact_threshold);
+  const buffer = num(data.buffer_tokens);
+  if (threshold != null) report.autoCompactThreshold = threshold;
+  if (buffer != null) report.bufferTokens = buffer;
+  if (Array.isArray(data.rows)) report.rows = contextRows(data.rows);
+  return report;
 }
 
 /** A `provider_notice`; an unknown level reads as info. */

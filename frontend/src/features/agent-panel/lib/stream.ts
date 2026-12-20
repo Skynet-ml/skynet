@@ -3,7 +3,6 @@ import type {
   ApprovalResolvedPayload,
   ChatMode,
   ChatTurn,
-  ContextUsage,
   GoalUpdate,
   InteractionMode,
   PendingApprovalPayload,
@@ -15,6 +14,7 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
@@ -112,8 +112,8 @@ export interface GeneralistAgentHandlers {
   onUserInputResolved?: (requestId: string) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
-  /** A local CLI's token use and context window. */
-  onContextUsage?: (ev: ContextUsage) => void;
+  /** A turn's `context_usage` report: token use, context window and rows. */
+  onContextUsage?: (ev: ContextReport) => void;
   /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */

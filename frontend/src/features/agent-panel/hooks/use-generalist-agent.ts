@@ -29,6 +29,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import type { AgentMessage, AgentStatus, AgentToolCall } from "@/shared/ui/agent/types";
+import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
@@ -70,7 +71,6 @@ import type {
   ApprovalChoice,
   ChatMode,
   ChatTurn,
-  ContextUsage,
   GoalUpdate,
   PendingApprovalPayload,
   ProviderNotice,
@@ -107,8 +107,8 @@ export interface GeneralistAgentState {
   pendingApprovals: PendingApprovalPayload[];
   /** A local CLI's questions that wait for the user's answers, oldest first. */
   pendingInputs: UserInputRequestPayload[];
-  /** The local CLI's latest token use in this chat, or null. */
-  contextUsage: ContextUsage | null;
+  /** The chat's latest `context_usage` report (total, window, rows), or null. */
+  contextUsage: ContextReport | null;
   /**
    * The chip's pick when this chat's last turn started: "" for a turn with no pick, which runs the
    * first model row, and null before the chat's first turn.
@@ -260,7 +260,7 @@ interface SessionView {
   reconnect: ReconnectProgress | null;
   pendingApprovals: PendingApprovalPayload[];
   pendingInputs: UserInputRequestPayload[];
-  contextUsage: ContextUsage | null;
+  contextUsage: ContextReport | null;
   /** The chip's model when the turn that reported ``contextUsage`` started. */
   contextUsageModel: string | null;
   /** The chip's pick when the chat's last turn started; "" for a turn with no pick. */
@@ -1747,6 +1747,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 if (!entry) return;
                 const anchor = compactionAnchor(sent.indices, entry.keptTurns, null);
                 patchMessages(key, (prev) => withCompaction(prev, anchor, entry));
+                // The compaction's "after" count is a backend estimate, and the ring shows only reported
+                // numbers. No model call follows a /compact, so the ring and popover hide until the next report.
+                patchSession(key, { contextUsage: null });
               },
               // The backend adds a failed call's cost to the latest saved message too.
               onCompactionError: ({ cents }) => {
