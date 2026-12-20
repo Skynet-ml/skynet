@@ -15,6 +15,7 @@ import pytest
 from core.api import model_router
 from core.api.errors import DomainError
 from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
+from core.api.routers import _helpers as helpers_module
 from core.api.routers import generalist_agent as router_module
 from core.config import settings
 from core.constants import TOKEN_SOURCE_BYOK
@@ -942,12 +943,87 @@ class _TurnConfig:
 _PARENT = ModelConfig(name="openrouter/a/parent", extra={"reasoning_effort": "medium"})
 
 
+def _balance_ok() -> None:
+    """Pass the balance check."""
+
+
+class _LowBalance:
+    """A balance check that always refuses, and counts its calls."""
+
+    def __init__(self) -> None:
+        """Start with no calls."""
+        self.calls = 0
+
+    def __call__(self) -> None:
+        """Refuse, as enforce_llm_balance does below the minimum.
+
+        Raises:
+            DomainError: Always, with a 402.
+        """
+        self.calls += 1
+        raise DomainError("billing.insufficient_funds", status=402)
+
+
+@pytest.mark.parametrize("model", [_PARENT.name, "openrouter/b/wide"], ids=["parent-model", "other-model"])
+async def test_subagent_config_refuses_a_managed_pick_below_the_balance_minimum(model: str) -> None:
+    """The turn checks the balance once and bills at its end, so each managed subagent checks it again."""
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide"))
+    catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
+    low = _LowBalance()
+    with pytest.raises(SubagentPickError, match="balance is too low"):
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, low, model, None)
+    assert low.calls == 1
+
+
+async def test_subagent_config_skips_the_balance_check_for_byok() -> None:
+    """A BYOK model call bills the user's own key, so the Skynet balance does not gate it."""
+    byok = ModelConfig(name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK)
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
+    catalog = build_catalog(_ENTRIES, byok.name, "medium")
+    low = _LowBalance()
+    config = await router_module._subagent_config(route, byok, byok, catalog, low, "openrouter/b/wide", None)
+    assert config.name == "openrouter/b/wide"
+    assert low.calls == 0
+
+
+class _Billing:
+    """A billing service stub with a fixed spendable balance."""
+
+    def __init__(self, engine: object) -> None:
+        """Take the engine, as StripeBillingService does.
+
+        Args:
+            engine: Ignored.
+        """
+
+    def spendable_cents(self, username: str) -> int:
+        """Return the fixed balance.
+
+        Args:
+            username: Ignored.
+
+        Returns:
+            100 cents.
+        """
+        return 100
+
+
+def test_enforce_llm_balance_counts_the_turns_unbilled_spend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent's check subtracts the turn's spend so far: billing waits for the turn's end."""
+    monkeypatch.setattr(helpers_module, "StripeBillingService", _Billing)
+    monkeypatch.setattr(settings, "interactive_min_balance_cents", 50)
+    store = SimpleNamespace(engine=object())
+    helpers_module.enforce_llm_balance(store, "user@x.io", spent_cents=50)
+    with pytest.raises(DomainError):
+        helpers_module.enforce_llm_balance(store, "user@x.io", spent_cents=51)
+
+
 async def test_subagent_config_refuses_a_host_cli_model() -> None:
     """A host CLI model runs outside the Pi bridge and its metering, so it is refused before any route."""
     route = _TurnConfig(ModelConfig(name="x"))
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="runs on a coding CLI"):
-        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "codex-cli/gpt-5", None)
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "codex-cli/gpt-5", None)
     assert route.calls == []
 
 
@@ -956,7 +1032,7 @@ async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None
     route = _TurnConfig(DomainError("models.unknown_model", status=422))
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="This chat cannot run model 'openrouter/b/wide'"):
-        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "high")
     assert route.calls == [("openrouter/b/wide", None, False)]
 
 
@@ -965,14 +1041,16 @@ async def test_subagent_config_refuses_another_billing_source() -> None:
     route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="bills another way"):
-        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+        await router_module._subagent_config(route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "high")
 
 
 async def test_subagent_config_routes_another_model_at_the_standard_tier() -> None:
     """Another model routes with no effort and fast mode off, then gets its checked effort."""
     route = _TurnConfig(ModelConfig(name="openrouter/b/wide", extra={"reasoning_effort": "low"}))
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
-    config = await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "max")
+    config = await router_module._subagent_config(
+        route, _PARENT, _PARENT, catalog, _balance_ok, "openrouter/b/wide", "max"
+    )
     assert route.calls == [("openrouter/b/wide", None, False)]
     assert config.extra == {"reasoning_effort": "max"}
 
@@ -1000,7 +1078,7 @@ async def test_subagent_config_reuses_the_parents_config_for_its_model(
     parent = standard.model_copy(update={"extra": {**standard.extra, "extra_body": body}})
     catalog = build_catalog([], parent.name, parent_effort)
 
-    config = await router_module._subagent_config(route, parent, standard, catalog, parent.name, effort)
+    config = await router_module._subagent_config(route, parent, standard, catalog, _balance_ok, parent.name, effort)
 
     assert route.calls == []
     assert config.base_url == standard.base_url

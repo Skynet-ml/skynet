@@ -2135,6 +2135,7 @@ async def _subagent_config(
     parent: ModelConfig,
     parent_standard: ModelConfig,
     catalog: SubagentCatalog,
+    check_balance: Callable[[], None],
     model: str,
     effort: str | None,
 ) -> ModelConfig:
@@ -2146,6 +2147,8 @@ async def _subagent_config(
         parent: The parent turn's model config, at its speed tier.
         parent_standard: The parent turn's model config at the standard tier.
         catalog: The chat's subagent catalogue; it checks the effort.
+        check_balance: Raises ``DomainError`` when the account cannot pay
+            for more managed model calls in this turn.
         model: The subagent's model, from the chat's catalogue.
         effort: The subagent's effort, or ``None`` for the model's default.
 
@@ -2156,7 +2159,8 @@ async def _subagent_config(
         SubagentPickError: When the model runs on a host CLI, when the
             route refuses it, when the catalogue refuses the effort, or
             when it bills under another source than the parent: the turn
-            meters all its calls under one source.
+            meters all its calls under one source. Also when a managed
+            pick finds the balance below the turn minimum.
     """
     if is_host_cli_model(model):
         # A host CLI runs outside the Pi bridge and its metering.
@@ -2178,6 +2182,15 @@ async def _subagent_config(
         raise SubagentPickError(
             f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
         )
+    if metering_token_source(config) == TOKEN_SOURCE_MANAGED:
+        # The turn checks the balance once and bills at its end, so each
+        # managed subagent checks again with the turn's spend so far.
+        try:
+            await asyncio.to_thread(check_balance)
+        except DomainError as error:
+            raise SubagentPickError(
+                "The balance is too low to start another subagent in this turn. Do the task yourself."
+            ) from error
     return config
 
 
@@ -2965,6 +2978,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 # The same gate as run_generalist_agent's subagent tool.
                 not cli_turn and wizard_state.get("wizard_screen") is None,
             )
+            usage_sink: list = []
+
+            def subagent_balance() -> None:
+                """Refuse a subagent when the balance, less the turn's spend so far, is below the minimum."""
+                enforce_llm_balance(job_store, current_user.username, spent_cents=estimate_run_cents(usage_sink))
+
             subagents = (
                 None
                 if subagent_catalog is None
@@ -2976,6 +2995,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         model_config,
                         standard_config,
                         subagent_catalog,
+                        subagent_balance,
                     ),
                 )
             )
@@ -3050,7 +3070,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 title_task = _start_title_task(
                     job_store, current_user.username, req.model, conversation_id, first_message, title
                 )
-        usage_sink: list = []
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
         steer_ids: dict[str, int] = {}
