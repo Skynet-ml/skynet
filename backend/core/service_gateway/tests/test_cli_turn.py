@@ -41,11 +41,13 @@ from core.service_gateway.agents import cli_turn, generalist
 from core.service_gateway.agents.agent_program import SUBMIT_TOOL
 from core.service_gateway.agents.approval_choices import ApprovalChoice
 from core.service_gateway.agents.generalist import (
+    SUBAGENT_EXCLUDED_TOOLS,
     ApprovalRegistry,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
 )
+from core.service_gateway.agents.subagents import subagent_mcp_url, tag_parent
 
 # A script gets the session config and the provider, and yields the turn's events.
 Script = Callable[[SessionConfig, "_FakeProvider"], AsyncIterator[ProviderEvent]]
@@ -834,6 +836,123 @@ async def test_a_skynet_tool_call_over_mcp_waits_for_approval(monkeypatch: pytes
     assert calls == [{}]
     assert seen == {"refused": 401, "names": ["delete_job_optimizations"], "text": "deleted", "error": False}
     assert not [e for e in events if e["event"] in ("tool_start", "tool_end") and e["data"]["id"] == "c1"]
+
+
+async def test_a_subagent_over_its_mcp_path_gets_no_parent_only_tool_and_nests_its_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac app Pi subagent gets the remote subagent's tools and instructions, and its tool rows name it.
+
+    The subagent's Pi calls the turn's server under its own path. The parent keeps every tool.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    seen: dict[str, Any] = {}
+
+    async def call(url: str, token: str, name: str) -> tuple[list[str], str, bool | None]:
+        """List the tools and call one, as a CLI does.
+
+        Args:
+            url: The MCP endpoint.
+            token: The bearer token.
+            name: The tool to call.
+
+        Returns:
+            The listed names, the result text and the error flag.
+        """
+        headers = {"Authorization": f"Bearer {token}"}
+        async with (
+            httpx.AsyncClient(headers=headers, timeout=60) as client,
+            streamable_http_client(url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            names = [tool.name for tool in (await session.list_tools()).tools]
+            result = await session.call_tool(name, {})
+            content = result.content[0]
+            assert isinstance(content, types.TextContent)
+            return names, content.text, result.isError
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Call the tools from the parent's and the subagent's endpoints.
+
+        Args:
+            config: Holds the MCP endpoint.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        assert config.mcp is not None
+        seen["prompts"] = (config.system_prompt, config.subagent_prompt)
+        child = subagent_mcp_url(config.mcp.url, "call|sub/1")
+        seen["parent"] = await call(config.mcp.url, config.mcp.token, "list_jobs")
+        seen["child_refused"] = await call(child, config.mcp.token, "use_folder")
+        seen["child"] = await call(child, config.mcp.token, "list_jobs")
+        yield TextDelta("Done.")
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    def async_tool(name: str) -> dspy.Tool:
+        """Build an async tool that returns its name, as the approval wrapper expects.
+
+        Args:
+            name: The tool name.
+
+        Returns:
+            The tool.
+        """
+
+        async def run() -> str:
+            """Return the tool name.
+
+            Returns:
+                The name.
+            """
+            return name
+
+        return dspy.Tool(func=run, name=name, desc="d", args={}, arg_types={}, arg_desc={})
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    emit = tag_parent(events.append)
+    wrapped = [
+        _wrap_tool_with_approval(
+            async_tool(name),
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            authoring_flag=_TurnAuthoringFlag(),
+            approval_owner="alice",
+        )
+        for name in ("use_folder", "list_jobs")
+    ]
+    reply = await cli_turn.run_host_cli_turn(
+        _program(*wrapped),
+        model="fake/m1",
+        cwd=tmp_path,
+        mode=ChatMode.FULL_ACCESS,
+        system_prompt="Be brief.",
+        history=[],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
+        emit=emit,
+        approve=_never,
+        subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+        subagent_prompt="Do the task. Report back.",
+    )
+    assert reply == "Done."
+    assert seen["prompts"] == ("Be brief.", "Do the task. Report back.")
+    assert seen["parent"] == (["use_folder", "list_jobs"], "list_jobs", False)
+    names, text, error = seen["child_refused"]
+    assert names == ["list_jobs"]
+    assert error is True
+    assert text == "Unknown tool: use_folder. You can call: list_jobs."
+    assert seen["child"] == (["list_jobs"], "list_jobs", False)
+    starts = [(e["data"]["tool"], e["data"].get("parent_id")) for e in events if e["event"] == "tool_start"]
+    assert starts == [("list_jobs", None), ("list_jobs", "call|sub/1")]
 
 
 async def test_a_native_approval_card_resolves_through_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:

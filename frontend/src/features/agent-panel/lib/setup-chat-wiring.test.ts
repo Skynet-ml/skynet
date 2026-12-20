@@ -1546,8 +1546,11 @@ function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolea
     withAnswersSoFar: (_q: unknown, answers: string[], typed: string) => `${answers.join()} | ${typed}`,
     agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
     clearLineComments: () => calls.push(["clear comments"]),
+    shownChatId: "conv-1",
   });
   const actions = make();
+  // Charts in the answer use the shown chat's own sandbox domain (SKY-1337).
+  assert.equal(actions.conversationId, "conv-1");
   actions.send("Compare them");
   return { busy: actions.busy, calls };
 }

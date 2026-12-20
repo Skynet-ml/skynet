@@ -358,7 +358,15 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Env]:
 
     @app.exception_handler(DomainError)
     async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
-        """Render domain errors with their stable code."""
+        """Render domain errors with their stable code.
+
+        Args:
+            request: The request that failed; not read.
+            exc: The domain error to render.
+
+        Returns:
+            A JSON response with the error code and params.
+        """
         return JSONResponse(status_code=exc.status_code, content={"code": exc.code, "params": exc.params})
 
     app.include_router(submissions.create_submissions_router(job_store=store))
@@ -475,7 +483,11 @@ def _refuse_after_charging(env: _Env, code: str, billed: int) -> None:
 
 
 def test_enable_inspect_pause_resume_and_next_check(env: _Env) -> None:
-    """A successful run enables one plan with a visible next check; pause and resume toggle it."""
+    """A successful run enables one plan with a visible next check; pause and resume toggle it.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     state = env.client.get(f"/optimizations/{source_id}/continuous").json()
     assert state == {"plan": None, "eligible": True, "held_out": True}
@@ -524,7 +536,11 @@ def test_enable_inspect_pause_resume_and_next_check(env: _Env) -> None:
 
 
 def test_only_a_successful_repository_run_can_enable(env: _Env) -> None:
-    """A failed run is not eligible, and a plan needs at least one model switch on."""
+    """A failed run is not eligible, and a plan needs at least one model switch on.
+
+    Args:
+        env: Test environment.
+    """
     response = env.client.post("/blackbox/run", json=_incumbent_payload())
     optimization_id = response.json()["optimization_id"]
     _finish(env, optimization_id, status="failed")
@@ -561,7 +577,11 @@ def _make_text_target(env: _Env, optimization_id: str) -> None:
 
 
 def test_a_run_without_a_repository_cannot_enable_a_plan(env: _Env) -> None:
-    """A run whose target is not a repository is never eligible, since a check copies a repository run."""
+    """A run whose target is not a repository is never eligible, since a check copies a repository run.
+
+    Args:
+        env: Test environment.
+    """
     optimization_id = _incumbent(env)
     _make_text_target(env, optimization_id)
 
@@ -629,7 +649,11 @@ def test_a_local_plan_with_a_run_budget_below_one_lease_is_accepted(env: _Env, m
 
 
 def test_a_better_model_starts_one_run_on_the_incumbents_exact_request(env: _Env) -> None:
-    """A better model starts one funded run: the incumbent's request and cases, with only the models swapped."""
+    """A better model starts one funded run: the incumbent's request and cases, with only the models swapped.
+
+    Args:
+        env: Test environment.
+    """
     source_id, _, cycle = _started(env)
 
     assert cycle.changes == ["reflection_model"]
@@ -650,7 +674,11 @@ def test_a_better_model_starts_one_run_on_the_incumbents_exact_request(env: _Env
 
 
 def test_an_incumbent_with_the_retired_stop_score_still_starts_a_cycle(env: _Env) -> None:
-    """A run stored with ``budget.stop_at_score`` still starts a check; the new request drops the key (SKY-691)."""
+    """A run stored with ``budget.stop_at_score`` still starts a check; the new request drops the key (SKY-691).
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     stored = env.payload(source_id)
     env.store.update_job(source_id, payload={**stored, "budget": {**stored["budget"], "stop_at_score": 0.9}})
@@ -665,7 +693,12 @@ def test_an_incumbent_with_the_retired_stop_score_still_starts_a_cycle(env: _Env
 
 @pytest.mark.parametrize("value", [0.9, None])
 def test_a_new_run_with_the_retired_stop_score_is_refused(env: _Env, value: float | None) -> None:
-    """``/blackbox/run`` refuses ``budget.stop_at_score``, also as null, and names ``[outcome] target`` (SKY-691)."""
+    """``/blackbox/run`` refuses ``budget.stop_at_score``, also as null, and names ``[outcome] target`` (SKY-691).
+
+    Args:
+        env: Test environment.
+        value: The ``stop_at_score`` value that the run sends.
+    """
     response = env.client.post("/blackbox/run", json={**_incumbent_payload(), "budget": {"stop_at_score": value}})
 
     assert response.status_code == 422
@@ -687,7 +720,12 @@ def test_a_new_run_with_the_retired_stop_score_is_refused(env: _Env, value: floa
     ],
 )
 def test_no_better_model_starts_no_run_and_cannot_be_rerun(env: _Env, models: dict) -> None:
-    """With no better model the check is a visible skip that starts nothing, charges nothing and offers no rerun."""
+    """With no better model the check is a visible skip that starts nothing, charges nothing and offers no rerun.
+
+    Args:
+        env: Test environment.
+        models: Catalog models that are not better, as ``{name: (rating, price)}``.
+    """
     source_id = _incumbent(env)
     plan = _enable(env, source_id)
     env.catalog(**CURRENT_MODELS, **models)
@@ -710,7 +748,11 @@ def test_no_better_model_starts_no_run_and_cannot_be_rerun(env: _Env, models: di
 
 
 def test_a_current_model_missing_its_rating_or_price_is_never_switched(env: _Env) -> None:
-    """A current model the catalog cannot rate or price has nothing to compare with, so nothing beats it."""
+    """A current model the catalog cannot rate or price has nothing to compare with, so nothing beats it.
+
+    Args:
+        env: Test environment.
+    """
     _incumbent_id = _incumbent(env)
     _enable(env, _incumbent_id)
     env.catalog(task=(None, 1e-6), text=(40.0, None), strong=(90.0, 1e-7))
@@ -730,7 +772,13 @@ def test_a_current_model_missing_its_rating_or_price_is_never_switched(env: _Env
     ],
 )
 def test_a_price_that_rises_on_one_side_is_not_better(env: _Env, price_in: float, price_out: float) -> None:
-    """A model must cost no more for input and for output; a higher price on either side rules it out."""
+    """A model must cost no more for input and for output; a higher price on either side rules it out.
+
+    Args:
+        env: Test environment.
+        price_in: The new model's input price per token.
+        price_out: The new model's output price per token.
+    """
     entries = [
         CatalogModel(
             value=f"fixture/{name}",
@@ -758,7 +806,11 @@ def test_a_price_that_rises_on_one_side_is_not_better(env: _Env, price_in: float
 
 
 def test_the_highest_rated_qualifying_model_is_tried(env: _Env) -> None:
-    """Of the models that qualify, the highest-rated one is tried, even when a cheaper one also qualifies."""
+    """Of the models that qualify, the highest-rated one is tried, even when a cheaper one also qualifies.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env), permitted={"reflection_model": True})
     env.catalog(**CURRENT_MODELS, cheap=(50.0, 5e-7), best=(55.0, 1e-6), pricey=(90.0, 3e-6))
 
@@ -769,7 +821,11 @@ def test_the_highest_rated_qualifying_model_is_tried(env: _Env) -> None:
 
 
 def test_only_switched_on_roles_change(env: _Env) -> None:
-    """A repository run has no task model, so only the reflection model changes, even with both switches on."""
+    """A repository run has no task model, so only the reflection model changes, even with both switches on.
+
+    Args:
+        env: Test environment.
+    """
     _, _, cycle = _started(env)
 
     payload = env.payload(cycle.optimization_id)
@@ -779,7 +835,11 @@ def test_only_switched_on_roles_change(env: _Env) -> None:
 
 
 def test_an_old_plan_with_the_models_switch_tries_a_better_model(env: _Env) -> None:
-    """A plan saved with the old ``models`` switch on may switch both roles, before and after the migration."""
+    """A plan saved with the old ``models`` switch on may switch both roles, before and after the migration.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     env.edit_plan(permitted={"data": True, "models": True, "optimizers": False})
     plan = env.client.get(f"/optimizations/{env.plan().source_optimization_id}/continuous").json()["plan"]
@@ -793,7 +853,11 @@ def test_an_old_plan_with_the_models_switch_tries_a_better_model(env: _Env) -> N
 
 
 def test_an_old_plan_without_the_models_switch_stays_skipped(env: _Env) -> None:
-    """A plan saved with only the removed data and optimizer switches has no model switch on, so it never runs."""
+    """A plan saved with only the removed data and optimizer switches has no model switch on, so it never runs.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     env.edit_plan(permitted={"data": True, "models": False, "optimizers": True})
     env.better()
@@ -846,14 +910,22 @@ def test_the_switch_migration_rewrites_only_old_plans_and_can_run_twice() -> Non
 
 
 def test_the_removed_inputs_route_is_gone(env: _Env) -> None:
-    """No route stages a model or optimizer change any more."""
+    """No route stages a model or optimizer change any more.
+
+    Args:
+        env: Test environment.
+    """
     plan = _enable(env, _incumbent(env))
     staged = env.client.post(f"/continuous/{plan['id']}/inputs", json={"task_model": "fixture/strong"})
     assert staged.status_code in {404, 405}
 
 
 def test_overlapping_sweeps_and_retries_create_one_cycle_and_one_spend(env: _Env) -> None:
-    """Parallel workers and a retried check produce one cycle, one run and one budget."""
+    """Parallel workers and a retried check produce one cycle, one run and one budget.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.better()
@@ -886,7 +958,11 @@ def test_overlapping_sweeps_and_retries_create_one_cycle_and_one_spend(env: _Env
 
 
 def test_check_waits_while_a_cycle_runs_or_awaits_review(env: _Env) -> None:
-    """A new check does not start a second run while one is active or unreviewed."""
+    """A new check does not start a second run while one is active or unreviewed.
+
+    Args:
+        env: Test environment.
+    """
     _, _, first = _started(env)
     env.sweep(_due(env))
     first, second = env.cycles()
@@ -899,7 +975,11 @@ def test_check_waits_while_a_cycle_runs_or_awaits_review(env: _Env) -> None:
 
 
 def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> None:
-    """A spent allowance pauses paid work; the next month resumes it and keeps every record."""
+    """A spent allowance pauses paid work; the next month resumes it and keeps every record.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, monthly_limit_cents=CYCLE_BUDGET, cycle_budget_cents=CYCLE_BUDGET)
     env.better()
@@ -939,7 +1019,11 @@ def test_allowance_exhaustion_pauses_and_rollover_keeps_history(env: _Env) -> No
 
 
 def test_a_paused_plan_with_no_better_model_resumes_from_a_system_pause(env: _Env) -> None:
-    """A check that finds no better model costs nothing, so an allowance pause lifts once the allowance has room."""
+    """A check that finds no better model costs nothing, so an allowance pause lifts once the allowance has room.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     env.edit_plan(status="paused", pause_reason="allowance")
 
@@ -951,7 +1035,11 @@ def test_a_paused_plan_with_no_better_model_resumes_from_a_system_pause(env: _En
 
 
 def test_a_finished_cycle_counts_usage_still_awaiting_reconciliation(env: _Env) -> None:
-    """A finished cycle's held coverage stays in the allowance until it settles, not just what it billed."""
+    """A finished cycle's held coverage stays in the allowance until it settles, not just what it billed.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, monthly_limit_cents=CYCLE_BUDGET + 1, cycle_budget_cents=CYCLE_BUDGET)
     env.better()
@@ -978,7 +1066,11 @@ def test_a_finished_cycle_counts_usage_still_awaiting_reconciliation(env: _Env) 
 
 
 def test_a_pending_review_stays_visible_past_the_history_window(env: _Env) -> None:
-    """A candidate waiting for approval is returned even after many newer checks."""
+    """A candidate waiting for approval is returned even after many newer checks.
+
+    Args:
+        env: Test environment.
+    """
     source_id, _, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
     continuous.review_cycle(env.store, cycle.id)
@@ -1004,7 +1096,11 @@ def test_a_pending_review_stays_visible_past_the_history_window(env: _Env) -> No
 
 
 def test_skipped_checks_never_push_runs_out_of_the_history(env: _Env) -> None:
-    """Most checks find no better model; the history lists runs only, so skips cannot crowd them out."""
+    """Most checks find no better model; the history lists runs only, so skips cannot crowd them out.
+
+    Args:
+        env: Test environment.
+    """
     source_id, _, cycle = _started(env)
     plan_id = env.plan().id
     later = datetime.now(UTC) + timedelta(minutes=1)
@@ -1027,7 +1123,11 @@ def test_skipped_checks_never_push_runs_out_of_the_history(env: _Env) -> None:
 
 
 def test_rollover_never_resumes_a_user_pause(env: _Env) -> None:
-    """A new month leaves a customer's pause in place."""
+    """A new month leaves a customer's pause in place.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     plan = _enable(env, source_id)
     env.client.post(f"/continuous/{plan['id']}/pause")
@@ -1043,7 +1143,11 @@ def test_rollover_never_resumes_a_user_pause(env: _Env) -> None:
 
 
 def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
-    """An empty wallet pauses paid work and the balance is never topped up."""
+    """An empty wallet pauses paid work and the balance is never topped up.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.set_balance(5)
@@ -1073,7 +1177,14 @@ def test_wallet_exhaustion_pauses_without_buying_credit(env: _Env) -> None:
     ],
 )
 def test_review_compares_with_the_incumbents_saved_test_score(env: _Env, result: dict, status: str, code: str) -> None:
-    """Only a run that beats the incumbent's saved test score by the margin, on the same test cases, waits for review."""
+    """Only a run that beats the incumbent's saved test score by the margin, on the same test cases, waits for review.
+
+    Args:
+        env: Test environment.
+        result: The candidate run's result.
+        status: The expected cycle status.
+        code: The expected detail code.
+    """
     source_id, plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=result)
 
@@ -1093,7 +1204,11 @@ def test_review_compares_with_the_incumbents_saved_test_score(env: _Env, result:
 
 
 def test_a_gain_of_exactly_the_margin_is_reviewable(env: _Env) -> None:
-    """A gain of exactly 0.01 wins, though 0.57 - 0.56 is a hair under 0.01 in floating point."""
+    """A gain of exactly 0.01 wins, though 0.57 - 0.56 is a hair under 0.01 in floating point.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env, 0.56))
     env.better()
     env.sweep(_due(env))
@@ -1107,7 +1222,11 @@ def test_a_gain_of_exactly_the_margin_is_reviewable(env: _Env) -> None:
 
 
 def test_a_model_that_loses_is_not_tried_again_and_the_next_best_gets_its_turn(env: _Env) -> None:
-    """A compared loss marks the model tried, so the next check picks the next best model instead."""
+    """A compared loss marks the model tried, so the next check picks the next best model instead.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, permitted={"reflection_model": True})
     env.catalog(**CURRENT_MODELS, middle=(50.0, 1e-6), strong=(60.0, 1e-6))
@@ -1135,7 +1254,11 @@ def test_a_model_that_loses_is_not_tried_again_and_the_next_best_gets_its_turn(e
 
 
 def test_a_failed_run_keeps_the_incumbent_and_leaves_its_model_untried(env: _Env) -> None:
-    """A failed run (a provider outage) never replaces the incumbent, and the same model runs again next check."""
+    """A failed run (a provider outage) never replaces the incumbent, and the same model runs again next check.
+
+    Args:
+        env: Test environment.
+    """
     source_id, _, cycle = _started(env)
     baseline = env.plan().baseline_snapshot
     _finish(env, cycle.optimization_id, status="failed")
@@ -1153,7 +1276,11 @@ def test_a_failed_run_keeps_the_incumbent_and_leaves_its_model_untried(env: _Env
 
 
 def test_a_run_on_other_test_cases_is_unscored_and_leaves_its_model_untried(env: _Env) -> None:
-    """A run whose test cases differ from the incumbent's cannot be compared, so its model is tried again."""
+    """A run whose test cases differ from the incumbent's cannot be compared, so its model is tried again.
+
+    Args:
+        env: Test environment.
+    """
     _, plan, cycle = _started(env)
     with Session(env.store.engine) as session, session.begin():
         job = session.get(JobModel, cycle.optimization_id)
@@ -1175,7 +1302,11 @@ def test_a_run_on_other_test_cases_is_unscored_and_leaves_its_model_untried(env:
 
 
 def test_a_better_model_waits_for_explicit_approval_and_a_rejection_keeps_the_incumbent(env: _Env) -> None:
-    """A winning run only offers a review; rejecting it keeps the incumbent and its model counts as tried."""
+    """A winning run only offers a review; rejecting it keeps the incumbent and its model counts as tried.
+
+    Args:
+        env: Test environment.
+    """
     source_id, plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
     env.sweep(_due(env) - timedelta(days=1))
@@ -1195,7 +1326,11 @@ def test_a_better_model_waits_for_explicit_approval_and_a_rejection_keeps_the_in
 
 
 def test_approval_makes_the_new_run_current_and_later_checks_start_from_its_models(env: _Env) -> None:
-    """After approval the new run is the incumbent, and later checks compare against its models and score."""
+    """After approval the new run is the incumbent, and later checks compare against its models and score.
+
+    Args:
+        env: Test environment.
+    """
     _, plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
     env.sweep(_due(env) - timedelta(days=1))
@@ -1223,7 +1358,12 @@ def test_approval_makes_the_new_run_current_and_later_checks_start_from_its_mode
 
 
 def test_pending_setup_usage_retries_the_same_check(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A check whose setup usage awaits confirmation stays claimed and later replays the same budget."""
+    """A check whose setup usage awaits confirmation stays claimed and later replays the same budget.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Restores the real submit.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.better()
@@ -1250,7 +1390,12 @@ def test_pending_setup_usage_retries_the_same_check(env: _Env, monkeypatch: pyte
 def test_a_pending_retry_after_a_catalog_change_keeps_its_first_models_and_budget(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A retried check replays the models it first chose, so its key meets the same request and budget."""
+    """A retried check replays the models it first chose, so its key meets the same request and budget.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Restores the real submit.
+    """
     _enable(env, _incumbent(env))
     env.better()
     submit = continuous.submit_repo_payload
@@ -1277,7 +1422,13 @@ def test_a_pending_retry_after_a_catalog_change_keeps_its_first_models_and_budge
 def test_a_retry_naming_a_role_the_incumbent_lacks_fails_instead_of_sticking(
     env: _Env, monkeypatch: pytest.MonkeyPatch, lacking: str | dict | None
 ) -> None:
-    """A retry whose saved models name a role the incumbent lacks fails with a reason, not a crash."""
+    """A retry whose saved models name a role the incumbent lacks fails with a reason, not a crash.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Restores the real submit.
+        lacking: The incumbent's reflection model block; ``"absent"`` removes the key.
+    """
     incumbent_id = _incumbent(env)
     _enable(env, incumbent_id)
     env.better()
@@ -1301,7 +1452,11 @@ def test_a_retry_naming_a_role_the_incumbent_lacks_fails_instead_of_sticking(
 
 
 def test_a_crashed_check_never_takes_another_users_budget_with_its_key(env: _Env) -> None:
-    """Crash recovery finds the check's budget by its key among the owner's budgets only."""
+    """Crash recovery finds the check's budget by its key among the owner's budgets only.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     [claimed] = continuous._claim_due(env.store.engine, _due(env))
     env.edit_cycle(claimed, snapshot={"budget_key": "shared-key"})
@@ -1314,7 +1469,11 @@ def test_a_crashed_check_never_takes_another_users_budget_with_its_key(env: _Env
 
 
 def test_the_new_run_inlines_the_cases_instead_of_a_staged_upload(env: _Env) -> None:
-    """A run copied from one that also named a staged upload is sent with the cases inline and no upload."""
+    """A run copied from one that also named a staged upload is sent with the cases inline and no upload.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     payload = env.payload(source_id)
     env.store.update_job(source_id, payload={**payload, "staged_dataset_id": "gone"})
@@ -1349,7 +1508,11 @@ def test_the_new_run_inlines_the_cases_instead_of_a_staged_upload(env: _Env) -> 
 
 
 def test_an_unavailable_hosted_model_is_never_chosen(env: _Env) -> None:
-    """A better hosted model the catalog marks unavailable is not tried."""
+    """A better hosted model the catalog marks unavailable is not tried.
+
+    Args:
+        env: Test environment.
+    """
     entries = [
         CatalogModel(
             value=f"fixture/{name}",
@@ -1373,7 +1536,11 @@ def test_an_unavailable_hosted_model_is_never_chosen(env: _Env) -> None:
 
 
 def test_a_cycle_of_another_plan_cannot_be_reviewed_through_this_plan(env: _Env) -> None:
-    """Approve and reject refuse a cycle that belongs to another plan, the owner's own or another user's."""
+    """Approve and reject refuse a cycle that belongs to another plan, the owner's own or another user's.
+
+    Args:
+        env: Test environment.
+    """
     _, plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
     env.sweep(_due(env) - timedelta(days=1))
@@ -1396,7 +1563,12 @@ def test_a_cycle_of_another_plan_cannot_be_reviewed_through_this_plan(env: _Env)
 
 
 def test_a_pending_retry_at_the_allowance_edge_is_not_paused(env: _Env, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A retried check that already holds its budget does not need a second cycle budget of allowance."""
+    """A retried check that already holds its budget does not need a second cycle budget of allowance.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Restores the real submit.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, monthly_limit_cents=CYCLE_BUDGET, cycle_budget_cents=CYCLE_BUDGET)
     env.better()
@@ -1416,7 +1588,11 @@ def test_a_pending_retry_at_the_allowance_edge_is_not_paused(env: _Env, monkeypa
 
 
 def test_a_refused_preflight_counts_its_charge_toward_the_monthly_limit(env: _Env) -> None:
-    """A run refused after its preflight billed setup usage keeps that budget, and the allowance counts it."""
+    """A run refused after its preflight billed setup usage keeps that budget, and the allowance counts it.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, monthly_limit_cents=CYCLE_BUDGET * 2, cycle_budget_cents=CYCLE_BUDGET)
     env.better()
@@ -1433,7 +1609,11 @@ def test_a_refused_preflight_counts_its_charge_toward_the_monthly_limit(env: _En
 
 
 def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
-    """A run refused for funds pauses the plan for funds and still records what its preflight billed."""
+    """A run refused for funds pauses the plan for funds and still records what its preflight billed.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     env.better()
     _refuse_after_charging(env, "billing.insufficient_funds", 4)
@@ -1446,7 +1626,11 @@ def test_a_refused_run_for_funds_pauses_and_keeps_its_charge(env: _Env) -> None:
 
 
 def test_a_deleted_incumbent_fails_the_cycle_without_wedging_the_plan(env: _Env) -> None:
-    """A check whose incumbent run is gone records why instead of staying in ``checking``."""
+    """A check whose incumbent run is gone records why instead of staying in ``checking``.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.better()
@@ -1461,7 +1645,11 @@ def test_a_deleted_incumbent_fails_the_cycle_without_wedging_the_plan(env: _Env)
 
 
 def test_other_users_cannot_read_or_change_a_plan(env: _Env) -> None:
-    """A plan, its checks and its run stay private to the owner on every route."""
+    """A plan, its checks and its run stay private to the owner on every route.
+
+    Args:
+        env: Test environment.
+    """
     source_id, plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result=_result(0.5, 0.9))
     env.sweep(_due(env) - timedelta(days=1))
@@ -1481,7 +1669,11 @@ def test_other_users_cannot_read_or_change_a_plan(env: _Env) -> None:
 
 
 def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
-    """A run another user sent with a check's idempotency key does not count as that check's run."""
+    """A run another user sent with a check's idempotency key does not count as that check's run.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env))
     env.better()
     [claimed] = continuous._claim_due(env.store.engine, _due(env))
@@ -1501,7 +1693,11 @@ def test_another_users_run_with_a_checks_key_is_never_linked(env: _Env) -> None:
 
 
 def test_schedule_change_moves_the_next_check_and_keeps_a_pause(env: _Env) -> None:
-    """A new rule sets the next check from now; a paused plan stays paused with no check."""
+    """A new rule sets the next check from now; a paused plan stays paused with no check.
+
+    Args:
+        env: Test environment.
+    """
     plan = _enable(env, _incumbent(env))
     rule = {"frequency": "monthly", "month_day": 31, "time": "18:30", "timezone": "Asia/Jerusalem"}
     changed = env.client.put(f"/continuous/{plan['id']}/schedule", json=rule).json()
@@ -1528,7 +1724,12 @@ def test_schedule_change_moves_the_next_check_and_keeps_a_pause(env: _Env) -> No
     ],
 )
 def test_an_impossible_schedule_is_refused(env: _Env, rule: dict[str, Any]) -> None:
-    """A rule that can't run, or names an unknown zone, is refused on enable, edit and preview."""
+    """A rule that can't run, or names an unknown zone, is refused on enable, edit and preview.
+
+    Args:
+        env: Test environment.
+        rule: A schedule rule that cannot run.
+    """
     source_id = _incumbent(env)
     assert env.client.post("/continuous/schedule-preview", json=rule).status_code == 422
     body = {"schedule": rule, "permitted": {"task_model": True}, "monthly_limit_cents": 50, "cycle_budget_cents": 10}
@@ -1538,7 +1739,11 @@ def test_an_impossible_schedule_is_refused(env: _Env, rule: dict[str, Any]) -> N
 
 
 def test_preview_lists_the_next_three_checks(env: _Env) -> None:
-    """The preview gives the rule's next three times, at the chosen local time."""
+    """The preview gives the rule's next three times, at the chosen local time.
+
+    Args:
+        env: Test environment.
+    """
     rule = {"frequency": "weekly", "weekdays": [0, 2, 4], "time": "07:15", "timezone": "America/New_York"}
     times = [
         datetime.fromisoformat(t)
@@ -1552,7 +1757,11 @@ def test_preview_lists_the_next_three_checks(env: _Env) -> None:
 
 
 def test_a_plan_saved_before_rules_reads_as_a_rule(env: _Env) -> None:
-    """A stored ``daily`` plan with no rule shows and schedules as daily at 09:00 UTC."""
+    """A stored ``daily`` plan with no rule shows and schedules as daily at 09:00 UTC.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.edit_plan(schedule="daily", schedule_rule=None)
@@ -1564,7 +1773,11 @@ def test_a_plan_saved_before_rules_reads_as_a_rule(env: _Env) -> None:
 
 
 def test_the_sidebar_flags_every_run_of_a_plan(env: _Env) -> None:
-    """The source run and a run a check started are automated; an unrelated run is not."""
+    """The source run and a run a check started are automated; an unrelated run is not.
+
+    Args:
+        env: Test environment.
+    """
     other_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
     source_id, _, cycle = _started(env)
     assert automated_run_ids(env.store, [source_id, cycle.optimization_id, other_id]) == {
@@ -1574,7 +1787,11 @@ def test_the_sidebar_flags_every_run_of_a_plan(env: _Env) -> None:
 
 
 def test_a_plan_cycle_budget_counts_its_setup_in_the_total(env: _Env) -> None:
-    """A plan cycle keeps the policy from before SKY-925, while the source run's budget does not."""
+    """A plan cycle keeps the policy from before SKY-925, while the source run's budget does not.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _, _, cycle = _started(env)
     service = BudgetService(engine=env.store.engine)
@@ -1596,7 +1813,11 @@ def _choose_setup_billing(env: _Env, *, from_wallet: bool) -> None:
 
 
 def test_a_run_budget_counts_setup_in_its_total_when_the_owner_turns_wallet_billing_off(env: _Env) -> None:
-    """The setting off makes a new run's budget count setup against its limit."""
+    """The setting off makes a new run's budget count setup against its limit.
+
+    Args:
+        env: Test environment.
+    """
     _choose_setup_billing(env, from_wallet=False)
     source_id = _incumbent(env)
     budget_id = env.store.get_job(source_id)["execution_budget_id"]
@@ -1604,7 +1825,11 @@ def test_a_run_budget_counts_setup_in_its_total_when_the_owner_turns_wallet_bill
 
 
 def test_a_plan_cycle_counts_setup_in_its_total_whatever_the_owner_chose(env: _Env) -> None:
-    """A plan cycle ignores the setting: with wallet billing on, it still counts setup."""
+    """A plan cycle ignores the setting: with wallet billing on, it still counts setup.
+
+    Args:
+        env: Test environment.
+    """
     _choose_setup_billing(env, from_wallet=True)
     source_id = _incumbent(env)
     _, _, cycle = _started(env)
@@ -1615,7 +1840,11 @@ def test_a_plan_cycle_counts_setup_in_its_total_whatever_the_owner_chose(env: _E
 
 
 def test_a_plan_without_amounts_reuses_the_run_budget_and_has_no_monthly_limit(env: _Env) -> None:
-    """With no amounts, each run gets the source run's budget and only the wallet gates it."""
+    """With no amounts, each run gets the source run's budget and only the wallet gates it.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     source = env.store.get_job(source_id, include_payload=True)
     expected = source["payload"].get("max_cost_cents") or (
@@ -1636,7 +1865,11 @@ def test_a_plan_without_amounts_reuses_the_run_budget_and_has_no_monthly_limit(e
 
 
 def test_a_plan_set_up_while_the_run_works_waits_for_its_success(env: _Env) -> None:
-    """A plan made from the submit wizard waits, then starts when the run succeeds."""
+    """A plan made from the submit wizard waits, then starts when the run succeeds.
+
+    Args:
+        env: Test environment.
+    """
     optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
     plan = _enable(env, optimization_id, monthly_limit_cents=None, cycle_budget_cents=None)
     assert (plan["status"], plan["next_check_at"]) == ("waiting", None)
@@ -1650,7 +1883,11 @@ def test_a_plan_set_up_while_the_run_works_waits_for_its_success(env: _Env) -> N
 
 
 def test_a_waiting_plan_ends_with_a_failed_run(env: _Env) -> None:
-    """A waiting plan ends, with the reason kept, when its run fails; the owner can then delete it."""
+    """A waiting plan ends, with the reason kept, when its run fails; the owner can then delete it.
+
+    Args:
+        env: Test environment.
+    """
     optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
     plan = _enable(env, optimization_id, permitted={"task_model": True})
     _finish(env, optimization_id, status="failed")
@@ -1674,7 +1911,11 @@ def test_a_waiting_plan_ends_with_a_failed_run(env: _Env) -> None:
 
 
 def test_a_run_without_test_cases_cannot_start_a_plan(env: _Env) -> None:
-    """A plan could never replace a run that kept no test cases apart, so none starts from it."""
+    """A plan could never replace a run that kept no test cases apart, so none starts from it.
+
+    Args:
+        env: Test environment.
+    """
     optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
     _finish(env, optimization_id, result=_result(0.5, 0.7, test=0, held_out=False))
     state = env.client.get(f"/optimizations/{optimization_id}/continuous").json()
@@ -1687,7 +1928,11 @@ def test_a_run_without_test_cases_cannot_start_a_plan(env: _Env) -> None:
 
 
 def test_a_run_in_flight_without_a_test_split_cannot_start_a_plan(env: _Env) -> None:
-    """The submit wizard cannot set up a plan for a run whose cases are too few for a test split."""
+    """The submit wizard cannot set up a plan for a run whose cases are too few for a test split.
+
+    Args:
+        env: Test environment.
+    """
     payload = _incumbent_payload()
     # Two cases split into one train and one validation case, with none held out.
     payload["cases"] = payload["cases"][:2]
@@ -1700,7 +1945,11 @@ def test_a_run_in_flight_without_a_test_split_cannot_start_a_plan(env: _Env) -> 
 
 
 def test_a_waiting_plan_ends_when_its_run_keeps_no_test_cases(env: _Env) -> None:
-    """A run with too few cases for a test split succeeds, and its waiting plan ends with the reason."""
+    """A run with too few cases for a test split succeeds, and its waiting plan ends with the reason.
+
+    Args:
+        env: Test environment.
+    """
     optimization_id = env.client.post("/blackbox/run", json=_incumbent_payload()).json()["optimization_id"]
     plan = _enable(env, optimization_id, monthly_limit_cents=None, cycle_budget_cents=None)
     assert plan["status"] == "waiting"
@@ -1713,7 +1962,13 @@ def test_a_waiting_plan_ends_when_its_run_keeps_no_test_cases(env: _Env) -> None
 def test_a_plan_deleted_while_its_check_submits_keeps_the_run(
     env: _Env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A plan deleted mid-check leaves its run as an ordinary run and the check finishes quietly."""
+    """A plan deleted mid-check leaves its run as an ordinary run and the check finishes quietly.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that deletes the plan first.
+        caplog: Captures the log records to check for errors.
+    """
     source_id = _incumbent(env)
     plan = _enable(env, source_id)
     env.better()
@@ -1744,7 +1999,11 @@ def test_a_plan_deleted_while_its_check_submits_keeps_the_run(
 
 
 def test_a_check_that_keeps_crashing_is_closed_and_frees_the_plan(env: _Env) -> None:
-    """A check that loses its worker three times is failed, so later checks run again."""
+    """A check that loses its worker three times is failed, so later checks run again.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.better()
@@ -1760,7 +2019,11 @@ def test_a_check_that_keeps_crashing_is_closed_and_frees_the_plan(env: _Env) -> 
 
 
 def test_the_last_crash_retry_still_links_a_run_its_worker_started(env: _Env) -> None:
-    """A worker that died right after its run was accepted leaves a paid run, which the last retry links."""
+    """A worker that died right after its run was accepted leaves a paid run, which the last retry links.
+
+    Args:
+        env: Test environment.
+    """
     _, _, cycle = _started(env)
     now = _due(env)
     env.edit_cycle(
@@ -1780,7 +2043,11 @@ def test_the_last_crash_retry_still_links_a_run_its_worker_started(env: _Env) ->
 
 
 def test_the_last_crash_retry_keeps_a_budget_its_preflight_charged(env: _Env) -> None:
-    """A worker that died after a preflight billed its budget leaves that charge on the closed check."""
+    """A worker that died after a preflight billed its budget leaves that charge on the closed check.
+
+    Args:
+        env: Test environment.
+    """
     _enable(env, _incumbent(env), monthly_limit_cents=CYCLE_BUDGET * 2)
     now = _due(env)
     [claimed] = continuous._claim_due(env.store.engine, now)
@@ -1805,7 +2072,11 @@ def test_the_last_crash_retry_keeps_a_budget_its_preflight_charged(env: _Env) ->
 
 
 def test_a_worker_that_lost_its_lease_stops_before_it_submits(env: _Env) -> None:
-    """A worker whose check another worker took over submits nothing and writes nothing."""
+    """A worker whose check another worker took over submits nothing and writes nothing.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     [claimed] = continuous._claim_due(env.store.engine, _due(env))
@@ -1828,7 +2099,12 @@ def test_a_worker_that_lost_its_lease_stops_before_it_submits(env: _Env) -> None
 def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
     env: _Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A late worker leaves the outcome to the worker that took over, which links the same run."""
+    """A late worker leaves the outcome to the worker that took over, which links the same run.
+
+    Args:
+        env: Test environment.
+        monkeypatch: Installs the submit that loses the lease.
+    """
     _enable(env, _incumbent(env))
     env.better()
     submit = continuous.submit_repo_payload
@@ -1862,7 +2138,11 @@ def test_a_worker_that_lost_its_lease_while_submitting_writes_nothing(
 
 
 def test_failing_checks_in_a_row_pause_the_plan_until_resumed(env: _Env) -> None:
-    """Runs that keep being refused pause the plan after a few checks instead of failing forever."""
+    """Runs that keep being refused pause the plan after a few checks instead of failing forever.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     plan = _enable(env, source_id, schedule=DAILY)
     env.better()
@@ -1910,7 +2190,11 @@ def test_an_old_plan_with_a_run_budget_below_one_lease_stops_after_a_streak(
 
 
 def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
-    """A check behind another check still running says it is busy, not waiting for a review."""
+    """A check behind another check still running says it is busy, not waiting for a review.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id)
     env.better()
@@ -1923,7 +2207,11 @@ def test_a_waiting_check_is_reported_as_busy(env: _Env) -> None:
 
 
 def test_a_schedule_change_reaches_a_plan_paused_for_its_allowance(env: _Env) -> None:
-    """A plan the system paused still checks, so a new rule moves its next check."""
+    """A plan the system paused still checks, so a new rule moves its next check.
+
+    Args:
+        env: Test environment.
+    """
     plan = _enable(env, _incumbent(env))
     env.edit_plan(status="paused", pause_reason="allowance")
     changed = env.client.put(f"/continuous/{plan['id']}/schedule", json=DAILY).json()
@@ -1934,7 +2222,11 @@ def test_a_schedule_change_reaches_a_plan_paused_for_its_allowance(env: _Env) ->
 
 
 def test_a_schedule_save_forgets_single_checks_that_passed(env: _Env) -> None:
-    """Old single-date changes are dropped on save, so they never fill the slot limit."""
+    """Old single-date changes are dropped on save, so they never fill the slot limit.
+
+    Args:
+        env: Test environment.
+    """
     plan = _enable(env, _incumbent(env))
     past, future = "2020-01-01T09:00", "2099-01-01T09:00"
     rule = {**DAILY, "skip": [past, future], "extra": [past]}
@@ -1967,13 +2259,17 @@ def _byok(monkeypatch: pytest.MonkeyPatch, connections: dict[str, str | None], m
     vault = SimpleNamespace(run_keys=lambda username, **_: views)
     monkeypatch.setattr(continuous, "ProviderKeyVault", lambda engine: vault)
     monkeypatch.setattr(
-        continuous, "_byok_catalog_for_user", lambda vault, username: ModelCatalogResponse(providers=[], models=entries)
+        continuous, "byok_catalog_for_user", lambda vault, username: ModelCatalogResponse(providers=[], models=entries)
     )
     monkeypatch.setattr(continuous, "get_catalog_cached", lambda: ModelCatalogResponse(providers=[], models=[]))
 
 
 def test_a_model_on_a_saved_custom_endpoint_is_never_switched(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A role on a connection with its own endpoint keeps its model even when a better one is listed."""
+    """A role on a connection with its own endpoint keeps its model even when a better one is listed.
+
+    Args:
+        monkeypatch: Serves the BYOK connections and the catalog.
+    """
     _byok(monkeypatch, {"openai": "https://llm.test/v1"}, {"openai/now": 40.0, "openai/strong": 60.0})
     current = {"name": "openai/now", "token_source": "byok", "byok_provider": "openai"}
 
@@ -1983,11 +2279,15 @@ def test_a_model_on_a_saved_custom_endpoint_is_never_switched(monkeypatch: pytes
 def test_a_custom_endpoint_model_without_its_provider_named_is_never_switched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A block that names no provider is matched to its connection by its model prefix, as submission does."""
+    """A block that names no provider is matched to its connection by its model prefix, as submission does.
+
+    Args:
+        monkeypatch: Serves the BYOK connections and the catalog.
+    """
     _byok(monkeypatch, {"openai": "https://llm.test/v1"}, {"openai/strong": 60.0})
     monkeypatch.setattr(
         continuous,
-        "_byok_catalog_for_user",
+        "byok_catalog_for_user",
         lambda vault, username: ModelCatalogResponse(
             providers=[],
             models=[
@@ -2011,7 +2311,11 @@ def test_a_custom_endpoint_model_without_its_provider_named_is_never_switched(
 
 
 def test_a_model_on_a_custom_endpoint_is_never_a_replacement(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A native-key role never moves to a model that only a custom endpoint serves."""
+    """A native-key role never moves to a model that only a custom endpoint serves.
+
+    Args:
+        monkeypatch: Serves the BYOK connections and the catalog.
+    """
     _byok(
         monkeypatch,
         {"openrouter": None, "openai": "https://llm.test/v1"},
@@ -2027,7 +2331,12 @@ def test_a_model_on_a_custom_endpoint_is_never_a_replacement(monkeypatch: pytest
 def test_a_stored_allowed_models_list_does_not_refuse_a_replacement(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An old allowed models list on the key does not refuse the best model."""
+    """An old allowed models list on the key does not refuse the best model.
+
+    Args:
+        tmp_path: The folder for the key database.
+        monkeypatch: Serves the catalog, the real vault and a vault key.
+    """
     _byok(monkeypatch, {}, {"openrouter/now": 40.0, "openrouter/best": 90.0, "openrouter/better": 60.0})
     engine = create_engine(f"sqlite:///{tmp_path / 'keys.db'}")
     Base.metadata.create_all(engine)
@@ -2084,7 +2393,13 @@ def _picks(*ranked: str) -> continuous.ModelPicker:
 def test_a_replacement_billed_another_way_in_another_role_gives_the_next_best_its_turn(
     ranked: tuple[str, ...], expected: dict[str, str], other_role: str
 ) -> None:
-    """One model id under two billing sources is refused at submission, so it is never picked."""
+    """One model id under two billing sources is refused at submission, so it is never picked.
+
+    Args:
+        ranked: Model names that the picker offers, best first.
+        expected: The expected replacement model for each role.
+        other_role: The role that uses ``fixture/b`` with BYOK billing.
+    """
     plan = SimpleNamespace(
         permitted={"task_model": True}, username="alice", baseline_snapshot=None, incumbent_optimization_id=None
     )
@@ -2101,7 +2416,11 @@ def test_a_replacement_billed_another_way_in_another_role_gives_the_next_best_it
 
 
 def test_a_repository_run_with_cases_can_enable_a_plan(env: _Env) -> None:
-    """A successful repository run with inline cases is eligible."""
+    """A successful repository run with inline cases is eligible.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
 
     assert env.client.get(f"/optimizations/{source_id}/continuous").json()["eligible"] is True
@@ -2109,7 +2428,11 @@ def test_a_repository_run_with_cases_can_enable_a_plan(env: _Env) -> None:
 
 
 def test_a_check_on_a_created_repository_publishes_a_draft_pull_request(env: _Env) -> None:
-    """A check never moves ``skynet/best`` before the owner approves it, so it uses the draft pull request path."""
+    """A check never moves ``skynet/best`` before the owner approves it, so it uses the draft pull request path.
+
+    Args:
+        env: Test environment.
+    """
     payload = _incumbent_payload()
     payload["target"]["repo"]["created_by_skynet"] = True
     response = env.client.post("/blackbox/run", json=payload)
@@ -2127,7 +2450,11 @@ def test_a_check_on_a_created_repository_publishes_a_draft_pull_request(env: _En
 
 
 def test_a_scheduled_check_reruns_a_repository_run_from_its_best_patch(env: _Env) -> None:
-    """A check re-runs the repository run from the incumbent's best patch, on the same commit, cases and split."""
+    """A check re-runs the repository run from the incumbent's best patch, on the same commit, cases and split.
+
+    Args:
+        env: Test environment.
+    """
     source_id = _incumbent(env)
     _enable(env, source_id, permitted={"task_model": True, "reflection_model": True})
     env.better()
@@ -2151,7 +2478,11 @@ def test_a_scheduled_check_reruns_a_repository_run_from_its_best_patch(env: _Env
 
 
 def test_a_repository_fingerprint_changes_with_the_commit_or_the_scorer(env: _Env) -> None:
-    """Scores on another commit or under other scorer code are not comparable."""
+    """Scores on another commit or under other scorer code are not comparable.
+
+    Args:
+        env: Test environment.
+    """
     incumbent = env.payload(_incumbent(env))
     other_commit = {**incumbent, "target": {**incumbent["target"], "repo": {**incumbent["target"]["repo"]}}}
     other_commit["target"]["repo"]["commit"] = "b" * 40
@@ -2173,7 +2504,14 @@ def test_a_repository_fingerprint_changes_with_the_commit_or_the_scorer(env: _En
     ],
 )
 def test_a_minimize_review_wins_only_with_a_lower_score(env: _Env, best: float, status: str, code: str) -> None:
-    """For ``[metric] direction = "minimize"`` the candidate must score lower than the incumbent by the margin (SKY-750)."""
+    """For ``[metric] direction = "minimize"`` the candidate must score lower than the incumbent by the margin (SKY-750).
+
+    Args:
+        env: Test environment.
+        best: The candidate's test score.
+        status: The expected cycle status.
+        code: The expected detail code.
+    """
     _source_id, _plan, cycle = _started(env)
     _finish(env, cycle.optimization_id, result={**_result(0.9, best), "direction": "minimize"})
 

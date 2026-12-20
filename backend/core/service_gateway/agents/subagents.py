@@ -1,0 +1,520 @@
+"""The ``subagent`` tool of a chat that runs on the Pi bridge.
+
+A remote Pi turn cannot spawn child ``pi`` processes: it runs offline with
+only the relay model. So the backend runs each subagent as a nested Pi turn
+inside the tool call. The nested turn gets the parent's tools without
+``subagent``, so a subagent never spawns another one.
+
+One catalogue check serves every chat. :func:`build_catalog` turns the
+chat's model catalogue into the allowed models and efforts,
+:func:`tool_parameters` turns that into the tool schema, and
+:func:`resolve_pick` refuses a model or an effort the catalogue does not
+allow. A pick is never replaced by another model or effort.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import copy
+import threading
+import uuid
+from collections.abc import Callable, Coroutine, Iterable, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from typing import Any
+from urllib.parse import quote
+
+import dspy
+
+from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
+from .agent_program import SUBMIT_TOOL, AgentProgram
+from .host_shell import USE_FOLDER_TOOL
+from .pi_bridge import turn_stopped
+from .pi_react import run_react_program_on_pi
+
+SUBAGENT_TOOL = "subagent"
+# A looping model must not fan out without limit. The parent's tool calls run
+# one at a time, so at most one subagent runs at once, and its own tools
+# leave out ``subagent``, so the depth is one.
+MAX_SUBAGENTS_PER_TURN = 8
+SUBAGENT_MAX_ITERS = 12
+_STOP_POLL_SECONDS = 0.5
+# Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
+# effort ladder lists it, yet a subagent on the parent's model keeps it.
+_THINKING_OFF = frozenset({"none", "off"})
+
+# The subagent call that a nested tool runs under. The turn's emitter reads
+# it, so the nested tool's row shows inside the subagent's row.
+_PARENT_CALL: ContextVar[str | None] = ContextVar("subagent_parent_call", default=None)
+# The scratch shell's refusal (host_shell.SCRATCH_PATH_REFUSAL) ends with this step, and a subagent has no
+# use_folder, so its copy of exec_command gives the step back to the parent.
+_PARENT_FOLDER_STEP = f"Call {USE_FOLDER_TOOL} with the absolute path of the user's folder first."
+_SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your parent can pick it."
+# A Mac app Pi subagent calls the turn's tool server under this path, so the server knows which subagent calls.
+_SUBAGENT_MCP_PATH = "/subagent/"
+
+
+class SubagentPickError(ValueError):
+    """A subagent model or effort that the chat's catalogue does not allow."""
+
+
+@dataclass(frozen=True)
+class SubagentCatalog:
+    """The models and efforts a chat's subagents may use.
+
+    Attributes:
+        efforts: Each allowed model id, with the efforts it accepts. An empty
+            tuple means the model has no effort control.
+        parent_model: The model the parent turn runs on.
+        parent_effort: The effort the parent turn runs at, or ``None``.
+        missing_keys: Models the chat does not list because no key is
+            saved for their provider, each with that provider. A pick of one
+            gets a refusal that names the missing key.
+    """
+
+    efforts: Mapping[str, tuple[str, ...]]
+    parent_model: str
+    parent_effort: str | None
+    missing_keys: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class SubagentRouting:
+    """What a chat turn needs to run subagents.
+
+    Attributes:
+        catalog: The allowed models and efforts.
+        route: Resolves a checked pick to the model config the subagent runs
+            on, with the same routing, credentials and billing source as the
+            parent turn. It raises :class:`SubagentPickError` for a pick that
+            the parent's route cannot serve.
+    """
+
+    catalog: SubagentCatalog
+    route: Callable[[str, str | None], Coroutine[Any, Any, Any]]
+
+
+def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
+    """Return the efforts a catalogue model accepts, in ladder order.
+
+    Args:
+        entry: The model's catalogue row.
+
+    Returns:
+        The efforts. A thinking model with an unknown ladder accepts every
+        level, as the composer menu shows it. A model without thinking accepts none.
+    """
+    if not entry.supports_thinking:
+        return ()
+    listed = set(REASONING_EFFORTS if entry.reasoning_efforts is None else entry.reasoning_efforts)
+    return tuple(level for level in REASONING_EFFORTS if level != "none" and level in listed)
+
+
+def build_catalog(
+    entries: Iterable[CatalogModel],
+    parent_model: str,
+    parent_effort: str | None,
+    missing_keys: Mapping[str, str] | None = None,
+) -> SubagentCatalog:
+    """Build a chat's subagent catalogue from its model catalogue.
+
+    Args:
+        entries: The chat's catalogue rows.
+        parent_model: The model the parent turn runs on.
+        parent_effort: The effort the parent turn runs at, or ``None``.
+        missing_keys: Unlisted models that need a key the user did not save,
+            each with its provider.
+
+    Returns:
+        The catalogue. The parent's own model is always in it, also when the
+        catalogue does not list it (a server default or a custom endpoint):
+        then it accepts only the parent's effort, or none with thinking off.
+    """
+    efforts = {entry.value: model_efforts(entry) for entry in entries}
+    if parent_model not in efforts:
+        efforts[parent_model] = (parent_effort,) if parent_effort and parent_effort not in _THINKING_OFF else ()
+    return SubagentCatalog(
+        efforts=efforts,
+        parent_model=parent_model,
+        parent_effort=parent_effort,
+        missing_keys={model: provider for model, provider in (missing_keys or {}).items() if model not in efforts},
+    )
+
+
+def tool_parameters(catalog: SubagentCatalog) -> dict[str, dict[str, Any]]:
+    """Return the ``subagent`` tool's argument schema for a catalogue.
+
+    Args:
+        catalog: The chat's subagent catalogue.
+
+    Returns:
+        The JSON schema of each argument: ``task``, and the optional
+        ``model`` and ``effort`` limited to the catalogue's values. With no
+        effort ladder in the catalogue, ``effort`` accepts only null.
+    """
+    offered = {level for allowed in catalog.efforts.values() for level in allowed}
+    levels = [level for level in REASONING_EFFORTS if level in offered]
+    # An empty ``enum`` is valid JSON Schema, but a provider may reject it and fail the whole turn.
+    effort_types: list[dict[str, Any]] = [{"type": "string", "enum": levels}] if levels else []
+    return {
+        "task": {
+            "type": "string",
+            "description": "The whole task, with all the context the subagent needs. It sees nothing else.",
+        },
+        # ``anyOf`` with null: native tool calls fill an optional argument with
+        # null, and :func:`resolve_pick` gives the clear refusal, not the schema check.
+        "model": {
+            "anyOf": [{"type": "string", "enum": sorted(catalog.efforts)}, {"type": "null"}],
+            "default": None,
+            "description": f"The model to run. Leave it out to use your own model, {catalog.parent_model}.",
+        },
+        "effort": {
+            "anyOf": [*effort_types, {"type": "null"}],
+            "default": None,
+            "description": (
+                "The reasoning effort. Leave it out for your own effort with your own model, "
+                "or for the model's default with another model."
+            ),
+        },
+    }
+
+
+def resolve_pick(catalog: SubagentCatalog, model: str | None, effort: str | None) -> tuple[str, str | None]:
+    """Check a subagent's model and effort against the catalogue.
+
+    Args:
+        catalog: The chat's subagent catalogue.
+        model: The picked model id, or ``None`` for the parent's model.
+        effort: The picked effort, or ``None`` for the default.
+
+    Returns:
+        The model and effort to run. With no model, both are the parent's
+        unless an effort is picked. With no effort, the effort is ``None``
+        (the model's catalogue default), except on the parent's model, which
+        keeps the parent's effort when the model accepts it, and keeps
+        thinking off when the parent runs with thinking off.
+
+    Raises:
+        SubagentPickError: When the model is not in the catalogue, or the
+            model does not accept the effort.
+    """
+    picked = model or catalog.parent_model
+    if picked not in catalog.efforts:
+        provider = catalog.missing_keys.get(picked)
+        if provider:
+            raise SubagentPickError(
+                f"No key for {provider}: model {picked!r} needs a saved {provider} key. "
+                "Save one in Settings, or pick one of the listed models."
+            )
+        raise SubagentPickError(
+            f"Model {picked!r} is not in this chat's model catalogue. Pick one of the listed models."
+        )
+    allowed = catalog.efforts[picked]
+    thinking_off = picked == catalog.parent_model and catalog.parent_effort in _THINKING_OFF
+    # The route checks the resolved pick again, so the parent's thinking off passes as an effort too.
+    if thinking_off and effort in (None, "", catalog.parent_effort):
+        return picked, catalog.parent_effort
+    if not effort:
+        # The composer sends an effort also for a model with no effort control, and
+        # ``none`` for thinking off: neither is a level the subagent can be asked to run.
+        inherited = catalog.parent_effort if picked == catalog.parent_model else None
+        return picked, inherited if inherited in allowed else None
+    if effort not in allowed:
+        if not allowed:
+            raise SubagentPickError(f"Model {picked!r} has no effort control. Leave effort out.")
+        raise SubagentPickError(
+            f"Model {picked!r} does not accept effort {effort!r}. It accepts: {', '.join(allowed)}."
+        )
+    return picked, effort
+
+
+def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, Any]], None]:
+    """Wrap a turn's emitter so a subagent's tool rows name the subagent.
+
+    Args:
+        emit: The turn's emitter.
+
+    Returns:
+        An emitter that adds ``parent_id`` to a ``tool_start`` sent from a
+        subagent's tool call.
+    """
+
+    def tagged(event: dict[str, Any]) -> None:
+        """Send one event, with the subagent's call id on a nested tool start.
+
+        Args:
+            event: The stream event.
+        """
+        parent = _PARENT_CALL.get()
+        if parent and event.get("event") == "tool_start" and isinstance(event.get("data"), dict):
+            event = {**event, "data": {**event["data"], "parent_id": parent}}
+        emit(event)
+
+    return tagged
+
+
+def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message: str) -> Any:
+    """Wait for work on the turn's loop, and cancel it when the turn stops.
+
+    A stopped turn cannot cancel the tool's thread, so the thread polls the
+    stop and cancels the work itself.
+
+    Args:
+        future: The work, sent to the turn's loop.
+        stopped_message: The error text when the turn stops first.
+
+    Returns:
+        The work's value.
+
+    Raises:
+        RuntimeError: When the turn stops before the work ends.
+    """
+    while True:
+        done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
+        if done:
+            return future.result()
+        if turn_stopped():
+            future.cancel()
+            raise RuntimeError(stopped_message)
+
+
+class _SubagentSig(dspy.Signature):
+    """Do the task with your tools. Nobody answers questions while you work.
+
+    When you finish, submit a complete report: what you found or did, with
+    the facts the caller needs. The caller sees only your report.
+    """
+
+    task: str = dspy.InputField(desc="The task from the agent that called you.")
+    report: str = dspy.OutputField(desc="Your complete report of the result.")
+
+
+def run_as_subagent(call_id: str, func: Callable[..., Any], /, **kwargs: Any) -> Any:
+    """Run one parent tool call for a subagent.
+
+    Args:
+        call_id: The subagent call's id, which the turn's emitter puts on the tool's rows.
+        func: The parent's tool.
+        **kwargs: The tool call's arguments.
+
+    Returns:
+        The tool's value, with the folder step of a scratch refusal given back to the parent.
+    """
+    token = _PARENT_CALL.set(call_id)
+    try:
+        result = func(**kwargs)
+    finally:
+        _PARENT_CALL.reset(token)
+    if isinstance(result, str) and _PARENT_FOLDER_STEP in result:
+        return result.replace(_PARENT_FOLDER_STEP, _SUBAGENT_FOLDER_STEP)
+    return result
+
+
+def subagent_instructions(environment: Iterable[str] | None) -> str:
+    """Return a subagent's instructions: its brief, then the parent's notes about its environment.
+
+    Args:
+        environment: The notes, none of which names a tool the subagent does not get.
+
+    Returns:
+        The instructions, the same on the remote and the Mac app Pi paths.
+    """
+    return "\n\n".join([_SubagentSig.instructions, *(note for note in environment or () if note)])
+
+
+def subagent_mcp_url(url: str, call_id: str) -> str:
+    """Return the tool server URL that a Mac app Pi subagent uses.
+
+    Args:
+        url: The turn's MCP endpoint.
+        call_id: The subagent call's id.
+
+    Returns:
+        The endpoint under the subagent's path.
+    """
+    return f"{url}{_SUBAGENT_MCP_PATH}{quote(call_id, safe='')}"
+
+
+def subagent_of_path(path: str) -> str | None:
+    """Return the subagent call that an MCP request path names.
+
+    Args:
+        path: The request's decoded path.
+
+    Returns:
+        The subagent call's id, or ``None`` for a call from the parent.
+    """
+    _, found, call_id = path.partition(_SUBAGENT_MCP_PATH)
+    return call_id if found and call_id else None
+
+
+def _child_tool(tool: dspy.Tool, call_id: str) -> dspy.Tool:
+    """Copy a parent tool so its calls run under a subagent call.
+
+    Args:
+        tool: The parent's tool.
+        call_id: The subagent call's id.
+
+    Returns:
+        A copy whose calls carry ``call_id`` to the emitter and never point to a parent-only tool.
+    """
+    original = tool.func
+
+    def run(**kwargs: Any) -> Any:
+        """Run the parent tool with the subagent call set.
+
+        Args:
+            **kwargs: The tool call's arguments.
+
+        Returns:
+            The tool's value, with the folder step of a scratch refusal given back to the parent.
+        """
+        return run_as_subagent(call_id, original, **kwargs)
+
+    child = copy.copy(tool)
+    child.func = run
+    return child
+
+
+def subagent_tool(
+    *,
+    routing: SubagentRouting,
+    tools: list[Any],
+    build_lm: Callable[[Any], Any],
+    emit: Callable[[dict[str, Any]], None],
+    outer_loop: asyncio.AbstractEventLoop,
+    binary: str,
+    exclude: frozenset[str] = frozenset(),
+    environment: list[str] | None = None,
+) -> dspy.Tool:
+    """Build the ``subagent`` tool of one chat turn.
+
+    Args:
+        routing: The chat's catalogue and model routing.
+        tools: The parent turn's tool list. It is read at call time, so tools
+            added after this one reach the subagent too.
+        build_lm: Builds the metered LM of a routed model config and adds it
+            to the turn's metering.
+        emit: The turn's emitter; safe from any thread.
+        outer_loop: The loop the turn runs on.
+        binary: The ``pi`` executable.
+        exclude: More parent tools the subagent does not get.
+        environment: The parent's instructions about its environment (host
+            shell, scratch folder, files, skills). It is read at call time,
+            so the parent can fill it after this tool is built.
+
+    Returns:
+        The tool.
+    """
+    started: list[str] = []
+    count_lock = threading.Lock()
+    skip = {SUBAGENT_TOOL, SUBMIT_TOOL, *exclude}
+
+    async def run_nested(task: str, config: Any, call_id: str) -> str:
+        """Run the subagent as a nested Pi turn.
+
+        Args:
+            task: The task.
+            config: The subagent's routed model config.
+            call_id: The subagent call's id.
+
+        Returns:
+            The subagent's report.
+        """
+        lm = build_lm(config)
+        child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
+        signature = _SubagentSig.with_instructions(subagent_instructions(environment))
+        program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
+        outputs = await run_react_program_on_pi(program, {"task": task}, lm, input_field="task", binary=binary)
+        return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
+
+    def subagent(task: str, model: str | None = None, effort: str | None = None) -> str:
+        """Run one subagent and return its report.
+
+        Args:
+            task: The task.
+            model: The picked model, or ``None``.
+            effort: The picked effort, or ``None``.
+
+        Returns:
+            The subagent's report.
+
+        Raises:
+            SubagentPickError: When the task is blank, the catalogue or the
+                parent's route refuses the pick, or the turn already started
+                its last subagent.
+            RuntimeError: When the turn stops while the subagent is routed or runs.
+        """
+        if not task.strip():
+            raise SubagentPickError("Give the subagent its task.")
+        picked, picked_effort = resolve_pick(routing.catalog, model, effort)
+        # Route before the count and the row: a refused pick is the model's
+        # mistake to fix, not a used subagent or a failed call on screen.
+        config = _wait_unless_stopped(
+            asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop),
+            "The agent turn stopped before the subagent started",
+        )
+        call_id = uuid.uuid4().hex[:12]
+        with count_lock:
+            if len(started) >= MAX_SUBAGENTS_PER_TURN:
+                raise SubagentPickError(f"This turn already ran {MAX_SUBAGENTS_PER_TURN} subagents, the limit.")
+            started.append(call_id)
+        arguments = {"task": task, "model": picked, **({"effort": picked_effort} if picked_effort else {})}
+        emit(
+            {
+                "event": "tool_start",
+                "data": {
+                    "id": call_id,
+                    "tool": SUBAGENT_TOOL,
+                    "reason": "",
+                    "arguments": arguments,
+                    "kind": "subagent",
+                },
+            }
+        )
+        future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        try:
+            report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished")
+        except BaseException as error:
+            emit(
+                {
+                    "event": "tool_end",
+                    "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "error", "result": str(error)},
+                }
+            )
+            raise
+        report = report.strip() or "The subagent gave no answer."
+        emit({"event": "tool_end", "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "ok", "result": report}})
+        return report
+
+    return dspy.Tool(
+        subagent,
+        name=SUBAGENT_TOOL,
+        desc=(
+            "Hand a self-contained task to a subagent and get its report. The subagent has your tools, "
+            "except this one"
+            + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
+            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use your own."
+        ),
+        args=tool_parameters(routing.catalog),
+    )
+
+
+__all__ = [
+    "MAX_SUBAGENTS_PER_TURN",
+    "SUBAGENT_TOOL",
+    "SubagentCatalog",
+    "SubagentPickError",
+    "SubagentRouting",
+    "build_catalog",
+    "model_efforts",
+    "resolve_pick",
+    "run_as_subagent",
+    "subagent_instructions",
+    "subagent_mcp_url",
+    "subagent_of_path",
+    "subagent_tool",
+    "tag_parent",
+    "tool_parameters",
+]

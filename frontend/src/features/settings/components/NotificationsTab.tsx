@@ -61,7 +61,7 @@ import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import { NumberInput } from "@/shared/ui/number-input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { Ghost } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -125,8 +125,8 @@ function EventHeader({ event }: { event: NotificationEventType }) {
   return (
     // Opens from the label's start edge, so a long detail never spills over the Settings rail.
     <Tip title={msg(keys.label)} detail={msg(keys.tip)} atStart>
-      <span className="inline-flex min-w-0 items-center gap-2 text-sm text-foreground">
-        <EventIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+      <span className={cn("inline-flex min-w-0 items-center gap-3", SETTINGS_TITLE_CLASS)}>
+        <EventIcon className={SETTINGS_ICON_CLASS} aria-hidden="true" />
         <span className="min-w-0 text-pretty break-words">{msg(keys.label)}</span>
       </span>
     </Tip>
@@ -217,7 +217,7 @@ function IconCell({ event, channel, checked, disabled, slackReady, local, onChan
 function EventBone({ event }: { event: NotificationEventType }) {
   const EventIcon = EVENT_ICONS[event];
   return (
-    <span className="inline-flex min-w-0 items-center gap-2 text-sm">
+    <span className="inline-flex min-w-0 items-center gap-3 text-sm font-medium">
       <Ghost>
         <EventIcon className="size-4 shrink-0 rounded" aria-hidden="true" />
       </Ghost>

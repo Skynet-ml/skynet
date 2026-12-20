@@ -128,3 +128,12 @@ def test_meta_prompt_names_the_props_each_text_tag_reads() -> None:
     assert "The other text tags take only the props shown." in prompt
     assert "Text takes color" not in prompt
     assert "maxLines and truncate" not in prompt
+
+
+def test_meta_prompt_teaches_visualize_fences() -> None:
+    """The chat agent learns the chart fence that the chat draws in a sandbox."""
+    assert "the language `visualize`" in META_PROMPT
+    assert "Observable Plot" in META_PROMPT
+    assert "`tip: true`" in META_PROMPT
+    assert "shows or hides a series" in _flat(META_PROMPT)
+    assert "90 by 50 pixels" in META_PROMPT

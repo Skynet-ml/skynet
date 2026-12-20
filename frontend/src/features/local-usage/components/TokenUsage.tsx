@@ -26,6 +26,7 @@ import {
 } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
+import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import {
   ink,
   linePath,
@@ -368,7 +369,9 @@ function ShareBar({
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex items-baseline justify-between gap-3">
-        <h5 className="text-sm font-medium">{title}</h5>
+        <p role="heading" aria-level={3} className={SETTINGS_TITLE_CLASS}>
+          {title}
+        </p>
         {aside && <span className="text-xs text-muted-foreground tabular-nums">{aside}</span>}
       </div>
       <div className="flex h-2 gap-0.5">
@@ -585,13 +588,13 @@ export function TokenUsageBlocks({
           {figures.map(({ key, value, format, icon: FigureIcon }) => (
             <div
               key={key}
-              className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
             >
-              <dt className="flex items-center gap-2 text-base font-semibold text-muted-foreground">
-                <FigureIcon aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
+              <dt className={cn("flex min-w-0 items-center gap-3", SETTINGS_TITLE_CLASS)}>
+                <FigureIcon aria-hidden="true" className={SETTINGS_ICON_CLASS} />
                 {msg(key)}
               </dt>
-              <dd className="text-base font-semibold tabular-nums">
+              <dd className="text-sm font-medium tabular-nums text-foreground">
                 <Rolling value={value} format={format} />
               </dd>
             </div>
@@ -678,7 +681,7 @@ export function TokenUsageBlocks({
       </div>
       <ModelTable usage={usage} color={color} locale={locale} />
       <section className="flex flex-col gap-3">
-        <h4 className="text-sm font-medium">{msg("localUsage.totals")}</h4>
+        <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
         <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
           {totals.map(({ key, value, format, icon: TotalIcon, share }, index) => (
             <div
@@ -686,7 +689,7 @@ export function TokenUsageBlocks({
               className="usage-swap flex flex-col gap-3 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
               style={{ animationDelay: `${index * 40}ms` }}
             >
-              <TotalIcon aria-hidden="true" className="size-4 text-primary" />
+              <TotalIcon aria-hidden="true" className={SETTINGS_ICON_CLASS} />
               <div className="flex flex-col gap-0.5">
                 <dt className="text-xs text-muted-foreground">{msg(key)}</dt>
                 <dd className="text-xl font-semibold tracking-tight tabular-nums">
