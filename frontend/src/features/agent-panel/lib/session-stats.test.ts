@@ -82,3 +82,14 @@ test("side cents on a message add a summary cost that no entry holds", () => {
   ];
   assert.equal(sessionStats(messages, null).cents, 8);
 });
+
+test("the context total is the ring's: rows that add up to more than the reported total set it", () => {
+  const usage: ContextReport = {
+    ...report(10_000, 200_000),
+    rows: [
+      { id: "system_prompt", tokens: 9_000 },
+      { id: "messages", tokens: 3_000 },
+    ],
+  };
+  assert.equal(sessionStats([], usage).contextTokens, 12_000);
+});

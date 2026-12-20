@@ -98,7 +98,7 @@ export interface ContextPanelRow {
   tokens: number;
   /** Tokens over the window, 0 to 1 or more; null when the window is unknown. */
   share: number | null;
-  /** `share` as a percent with one decimal; all rows add up to 100.0 within the window. Null without a window. */
+  /** `share` as a percent, rounded to one decimal for each row. Null without a window. */
   percent: number | null;
   tone: ContextTone;
 }
@@ -115,8 +115,6 @@ export interface ContextPanel {
   level: ContextLevel;
   /** Tokens over the window; 0 when within it or when the window is unknown. */
   over: number;
-  /** True when the route sent no split, so one total row stands for all of it. */
-  totalOnly: boolean;
   /** Used rows largest first, then the autocompact buffer, then free space. */
   rows: ContextPanelRow[];
   /** Null without a known threshold. */
@@ -204,7 +202,6 @@ export function contextPanel(report: ContextReport | null | undefined): ContextP
     percent,
     level: contextLevel(percent),
     over: window ? Math.max(0, used - window) : 0,
-    totalOnly,
     rows,
     autoCompact: left == null ? null : left <= COMPACT_SOON_TOKENS ? { soon: true } : { soon: false, tokens: left },
   };

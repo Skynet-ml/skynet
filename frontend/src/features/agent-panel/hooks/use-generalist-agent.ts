@@ -29,7 +29,7 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import type { AgentMessage, AgentStatus, AgentToolCall, ChatCompaction } from "@/shared/ui/agent/types";
-import { type ContextReport } from "@/shared/ui/agent/context-usage";
+import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
 import { keptOriginals } from "@/shared/ui/agent/file-originals";
 import { splitPastes } from "@/shared/ui/agent/pasted-text";
 import { withApprovalResolved, withAutoReviewDenied } from "@/shared/ui/agent/denied-count";
@@ -375,7 +375,7 @@ function withShownBefore(
   session: SessionView | undefined,
   model: string | null,
 ): ChatCompaction {
-  const shown = session?.contextUsageModel === model ? session?.contextUsage?.usedTokens : null;
+  const shown = session?.contextUsageModel === model ? contextPanel(session?.contextUsage)?.used : null;
   return shown != null ? { ...entry, tokensBefore: shown } : entry;
 }
 

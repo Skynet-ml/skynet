@@ -1,6 +1,8 @@
 // The numbers /session shows, read from the chat's own messages and its latest context report.
 
 import type { ContextReport } from "@/shared/ui/agent/context-usage";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { contextPanel } from "../../../shared/ui/agent/context-usage.ts";
 import type { AgentMessage } from "@/shared/ui/agent/types";
 
 export interface SessionStats {
@@ -45,7 +47,8 @@ export function sessionStats(
     toolCalls += calls.length;
     cents += (m.stats?.cents ?? 0) - (m.stats?.compactionCents ?? 0);
   }
-  const used = usage?.usedTokens;
+  // The ring's own total, so /session and the ring show the same number.
+  const used = contextPanel(usage)?.used;
   const window = usage?.contextWindow;
   return {
     userMessages,

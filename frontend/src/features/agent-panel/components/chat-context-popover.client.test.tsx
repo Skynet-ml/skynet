@@ -70,7 +70,6 @@ void test("tokens the rows do not cover go to Messages", () => {
 
 void test("total-only mode: a route with no split gives one total row", () => {
   const panel = contextPanel(report({ rows: [], autoCompactThreshold: null, bufferTokens: null }))!;
-  assert.equal(panel.totalOnly, true);
   assert.deepEqual(
     panel.rows.map((r) => r.id),
     ["cli_context", "free_space"],
@@ -207,7 +206,10 @@ void test("stream-events reads the context_usage contract, and drops bad rows", 
   );
   const cli = got as ContextReport;
   assert.equal(cli.rows, undefined);
-  assert.equal(contextPanel(cli)!.totalOnly, true);
+  assert.deepEqual(
+    contextPanel(cli)!.rows.map((r) => r.id),
+    ["cli_context"],
+  );
   assert.equal(cli.contextWindow, null);
   assert.equal(cli.cachedInputTokens, 5);
   assert.equal(cli.costUsd, 0.01);
