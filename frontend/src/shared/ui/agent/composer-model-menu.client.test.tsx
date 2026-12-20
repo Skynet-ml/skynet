@@ -830,6 +830,18 @@ void test("the right-side reset returns effort to the model default", async () =
   }
 });
 
+void test("an own-key model has no reset, so the model button spans the whole row", async () => {
+  const m = await mount("high", [OWN_KEY]);
+  try {
+    assert.equal(byLabel("Reset to the model default"), null);
+    const pick = document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!;
+    assert.equal(pick.previousElementSibling, null);
+    assert.equal(pick.nextElementSibling, null);
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("Enter from model search keeps the shared slider", async () => {
   const m = await mount();
   try {

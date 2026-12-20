@@ -1228,6 +1228,8 @@ class Settings(BaseSettings):
         default="",
         description="Optional custom base URL for the generalist agent LM (an OpenAI-compatible gateway)",
     )
+    # The Mac app sets PI_BINARY to the launcher of its bundled Pi (SKY-1343),
+    # so a user's own ``pi`` is not needed. Other runs find ``pi`` on PATH.
     pi_binary: str = Field(default="pi", description="Name or path of the Pi agent harness executable")
     github_mcp_binary: str = Field(
         default="github-mcp-server",

@@ -887,7 +887,7 @@ export function WalletTab() {
             className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
             aria-busy={syncing || undefined}
           >
-            <span className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
+            <span className="flex items-center gap-2 text-base font-semibold text-muted-foreground">
               <Wallet aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
               {msg("billing.popover.title")}
             </span>
@@ -895,7 +895,7 @@ export function WalletTab() {
             <span
               dir="ltr"
               className={cn(
-                "text-3xl font-semibold tracking-tight text-foreground tabular-nums",
+                "text-base font-semibold text-foreground tabular-nums",
                 syncing && "animate-pulse text-muted-foreground",
               )}
             >

@@ -8,6 +8,7 @@ import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
+import { installPiLauncher, piEnv } from "./pi";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -418,8 +419,10 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
   });
+  const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
+  log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const uvEnv = buildChildEnv(process.env, {
-    PATH: loginPath,
+    ...piEnv(piBin, loginPath),
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
     UV_NO_PROGRESS: "1",
     PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),

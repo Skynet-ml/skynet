@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
@@ -100,6 +101,7 @@ from ...service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
     build_catalog,
+    resolve_pick,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
@@ -130,6 +132,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
+from .billing import byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -2109,19 +2112,158 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _subagent_catalog(model_config: ModelConfig) -> SubagentCatalog:
-    """Build the subagent catalogue of a chat turn.
+def _subagent_catalog(model_config: ModelConfig, vault: ProviderKeyVault | None, username: str) -> SubagentCatalog:
+    """Build the subagent catalogue of a chat turn: only models that bill like the parent.
+
+    A subagent is metered with its turn, under the parent's billing source,
+    so the catalogue lists only models that run under that source. In a
+    Mac app chat on a saved key, a BYOK registry model whose provider has no
+    saved key is left out, and a pick of it names the missing key.
 
     Args:
         model_config: The parent turn's model config.
+        vault: The encrypted key vault, or ``None`` with no job store.
+        username: The caller, who owns the keys.
 
     Returns:
-        The catalogue of the chat's composer menu: the BYOK catalogue in the
-        Mac app, the hosted catalogue on the server.
+        On the server, the hosted models a platform route serves. In the Mac
+        app, the models of the account's saved keys for a BYOK parent, or the
+        OpenRouter models of the linked account for a managed parent.
     """
-    entries = get_byok_catalog_cached().models if settings.local_mode else get_catalog_cached().models
     effort = model_config.extra.get("reasoning_effort")
-    return build_catalog(entries, model_config.name, effort if isinstance(effort, str) else None)
+    parent_effort = effort if isinstance(effort, str) else None
+    if not settings.local_mode or vault is None:
+        entries = [entry for entry in get_catalog_cached().models if entry.available]
+        return build_catalog(entries, model_config.name, parent_effort)
+    if metering_token_source(model_config) == TOKEN_SOURCE_MANAGED:
+        # The linked account serves OpenRouter ids only (route_local_byok_model).
+        # A saved key cannot serve this chat (_subagent_config refuses another
+        # billing source), so no pick asks for one.
+        entries = [entry for entry in get_byok_catalog_cached().models if entry.provider == "openrouter"]
+        return build_catalog(entries, model_config.name, parent_effort)
+    keyed = list(byok_catalog_for_user(vault, username).models)
+    providers = {entry.provider for entry in keyed}
+    missing = {
+        entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
+    }
+    return build_catalog(keyed, model_config.name, parent_effort, missing)
+
+
+def _turn_subagent_catalog(
+    model_config: ModelConfig, engine: Any, username: str, offered: bool
+) -> SubagentCatalog | None:
+    """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
+
+    In the Mac app the build can call a provider's ``/models``. A turn that
+    cannot offer subagents skips it, and a failed build costs the turn only
+    its subagent tool.
+
+    Args:
+        model_config: The parent turn's model config.
+        engine: The job store's engine, or ``None`` with no job store.
+        username: The caller, who owns the keys.
+        offered: Whether the turn can offer the subagent tool.
+
+    Returns:
+        The catalogue, or ``None`` when the turn offers no subagent tool.
+    """
+    if not offered:
+        return None
+    try:
+        return _subagent_catalog(model_config, None if engine is None else ProviderKeyVault(engine=engine), username)
+    except Exception:
+        logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
+        return None
+
+
+def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
+    """Set a subagent's effort as the subagent's own catalogue allows it.
+
+    The parent's route snaps an effort onto the hosted catalogue's ladder. In
+    the Mac app the subagent's catalogue is the BYOK one, so a valid BYOK
+    effort could change without a word. The subagent's effort is checked on
+    its own catalogue and is never replaced.
+
+    Args:
+        config: The subagent's routed model config.
+        catalog: The chat's subagent catalogue.
+        model: The subagent's model.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The config with the checked effort; unchanged for no effort.
+
+    Raises:
+        SubagentPickError: When the catalogue does not allow the model or the effort.
+    """
+    _, checked = resolve_pick(catalog, model, effort)
+    if not checked:
+        return config
+    return config.model_copy(update={"extra": {**config.extra, "reasoning_effort": checked}})
+
+
+async def _subagent_config(
+    turn_config: Callable[[str | None, str | None, bool], Awaitable[ModelConfig]],
+    parent: ModelConfig,
+    parent_standard: ModelConfig,
+    catalog: SubagentCatalog,
+    check_balance: Callable[[], None],
+    model: str,
+    effort: str | None,
+) -> ModelConfig:
+    """Route a subagent's checked pick the way the parent turn is routed.
+
+    Args:
+        turn_config: Routes a model pick, an effort and the fast-mode switch
+            for the caller, as the parent turn's route does.
+        parent: The parent turn's model config, at its speed tier.
+        parent_standard: The parent turn's model config at the standard tier.
+        catalog: The chat's subagent catalogue; it checks the effort.
+        check_balance: Raises ``DomainError`` when the account cannot pay
+            for more managed model calls in this turn.
+        model: The subagent's model, from the chat's catalogue.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The subagent's model config, at the standard speed tier.
+
+    Raises:
+        SubagentPickError: When the model runs on a host CLI, when the
+            route refuses it, when the catalogue refuses the effort, or
+            when it bills under another source than the parent: the turn
+            meters all its calls under one source. Also when a managed
+            pick finds the balance below the turn minimum.
+    """
+    if is_host_cli_model(model):
+        # A host CLI runs outside the Pi bridge and its metering.
+        raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
+    if model == parent.name:
+        # The parent's name is a routed id: a server default or a custom endpoint's
+        # stripped name may not route again, and the parent already runs on it.
+        routed = parent_standard.model_copy(
+            update={"extra": {key: value for key, value in parent_standard.extra.items() if key != "reasoning_effort"}}
+        )
+    else:
+        try:
+            # No effort here: the parent's route snaps it onto the hosted ladder.
+            routed = await turn_config(model, None, False)
+        except DomainError as error:
+            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
+    config = _with_subagent_effort(routed, catalog, model, effort)
+    if metering_token_source(config) != metering_token_source(parent):
+        raise SubagentPickError(
+            f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
+        )
+    if metering_token_source(config) == TOKEN_SOURCE_MANAGED:
+        # The turn checks the balance once and bills at its end, so each
+        # managed subagent checks again with the turn's spend so far.
+        try:
+            await asyncio.to_thread(check_balance)
+        except DomainError as error:
+            raise SubagentPickError(
+                "The balance is too low to start another subagent in this turn. Do the task yourself."
+            ) from error
+    return config
 
 
 def _context_window(model_name: str) -> int:
@@ -2478,8 +2620,10 @@ async def _compaction_events(
         previous_summary: The summary from the chat's latest compaction, if any.
         instructions: What the summary should focus on, if anything.
         window: The model's context window.
-        tokens_before: The estimated prompt tokens before the compaction.
-        kept_history: The history entries that stay after the cut.
+        tokens_before: The estimated prompt tokens before the compaction, after
+            old tool results are cleared, as the next turn would send them.
+        kept_history: The history entries that stay after the cut, with their
+            tool results in full: ``tokens_after`` clears them as the next turn does.
         user_message: The new user message, or ``""`` for no new turn.
         reason: ``"threshold"`` or ``"manual"``.
         result: Filled with ``summary`` and ``entry`` on success. A call that
@@ -2544,7 +2688,12 @@ async def _compaction_events(
         "summarized_turns": len(turns),
         "kept_turns": len(kept_history),
         "tokens_before": tokens_before,
-        "tokens_after": compaction.context_tokens(kept_history, user_message, summary),
+        # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
+        "tokens_after": compaction.context_tokens(
+            compaction.clear_tool_results(kept_history, user_message, summary, window), user_message, summary
+        ),
+        # The chat counts the notice's numbers with the window that applied then (SKY-1330).
+        "context_window": window,
         "input_tokens": sum(pair[0] for pair in breakdown.values()) if breakdown else None,
         "output_tokens": sum(pair[1] for pair in breakdown.values()) if breakdown else None,
         "cents": cost(lm),
@@ -2628,14 +2777,41 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         Raises:
             DomainError: When a host CLI pick comes outside the Mac app.
         """
+        _, config = await _turn_model_configs(username, model, reasoning_effort, fast_mode, ultrafast_mode)
+        return config
+
+    async def _turn_model_configs(
+        username: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        fast_mode: bool,
+        ultrafast_mode: bool = False,
+    ) -> tuple[ModelConfig, ModelConfig]:
+        """Resolve a chat turn's model config at the standard tier and at the picked speed tier.
+
+        Args:
+            username: The caller.
+            model: The composer's model pick, or ``None``.
+            reasoning_effort: The composer's effort pick, or ``None``.
+            fast_mode: The composer's fast-mode switch.
+            ultrafast_mode: The composer's Ultrafast choice.
+
+        Returns:
+            The routed config with effort at the standard tier, and the same
+            config with the picked speed tier applied.
+
+        Raises:
+            DomainError: When a host CLI pick comes outside the Mac app.
+        """
         if is_host_cli_model(model):
             # The user's own CLI runs the turn (SKY-1286); only the Mac app has one.
             if not settings.local_mode:
                 raise DomainError("models.unknown_model", status=422)
             # The CLI checks the effort itself; the hosted catalog does not list its models.
-            return ModelConfig(
+            cli_config = ModelConfig(
                 name=str(model).strip(), extra={"reasoning_effort": reasoning_effort} if reasoning_effort else {}
             )
+            return cli_config, cli_config
         picked = await asyncio.to_thread(engine_agent_model, job_store, username, model)
         # A cold model catalog builds on the calling thread, so the catalog
         # reads below run off the event loop (SKY-603).
@@ -2645,37 +2821,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
-        return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
-
-    async def _subagent_config(username: str, parent: ModelConfig, model: str, effort: str | None) -> ModelConfig:
-        """Route a subagent's checked pick the way the parent turn is routed.
-
-        Args:
-            username: The caller.
-            parent: The parent turn's model config.
-            model: The subagent's model, from the chat's catalogue.
-            effort: The subagent's effort, or ``None`` for the model's default.
-
-        Returns:
-            The subagent's model config, at the standard speed tier.
-
-        Raises:
-            SubagentPickError: When the model runs on a host CLI, when the
-                route refuses it, or when it bills under another source than
-                the parent: the turn meters all its calls under one source.
-        """
-        if is_host_cli_model(model):
-            # A host CLI runs outside the Pi bridge and its metering.
-            raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
-        try:
-            config = await _turn_model_config(username, model, effort, False)
-        except DomainError as error:
-            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
-        if metering_token_source(config) != metering_token_source(parent):
-            raise SubagentPickError(
-                f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
-            )
-        return config
+        return model_config, await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
     async def _save_compaction_safely(
         conversation_id: str,
@@ -2899,16 +3045,37 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             guest = owner != current_user.username
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
-            model_config = await _turn_model_config(
+            standard_config, model_config = await _turn_model_configs(
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
             window = await asyncio.to_thread(_context_window, model_config.name)
+            subagent_catalog = await asyncio.to_thread(
+                _turn_subagent_catalog,
+                model_config,
+                engine,
+                current_user.username,
+                # The same gate as run_generalist_agent's subagent tool.
+                not cli_turn and wizard_state.get("wizard_screen") is None,
+            )
+            usage_sink: list = []
+
+            def subagent_balance() -> None:
+                """Refuse a subagent when the balance, less the turn's spend so far, is below the minimum."""
+                enforce_llm_balance(job_store, current_user.username, spent_cents=estimate_run_cents(usage_sink))
+
             subagents = (
                 None
-                if cli_turn
+                if subagent_catalog is None
                 else SubagentRouting(
-                    catalog=await asyncio.to_thread(_subagent_catalog, model_config),
-                    route=partial(_subagent_config, current_user.username, model_config),
+                    catalog=subagent_catalog,
+                    route=partial(
+                        _subagent_config,
+                        partial(_turn_model_config, current_user.username),
+                        model_config,
+                        standard_config,
+                        subagent_catalog,
+                        subagent_balance,
+                    ),
                 )
             )
             if req.media_ids and engine is None:
@@ -2982,7 +3149,6 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 title_task = _start_title_task(
                     job_store, current_user.username, req.model, conversation_id, first_message, title
                 )
-        usage_sink: list = []
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
         steer_ids: dict[str, int] = {}
@@ -3063,7 +3229,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         instructions=None,
                         window=window,
                         tokens_before=tokens,
-                        kept_history=history[cut:],
+                        kept_history=full_history[cut:],
                         user_message=req.user_message,
                         reason="threshold",
                         result=result,
@@ -3288,7 +3454,11 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     previous_summary=req.compaction_summary,
                     instructions=req.instructions,
                     window=window,
-                    tokens_before=compaction.context_tokens(history, "", req.compaction_summary),
+                    tokens_before=compaction.context_tokens(
+                        compaction.clear_tool_results(history, "", req.compaction_summary, window),
+                        "",
+                        req.compaction_summary,
+                    ),
                     kept_history=history[cut:],
                     user_message="",
                     reason="manual",
