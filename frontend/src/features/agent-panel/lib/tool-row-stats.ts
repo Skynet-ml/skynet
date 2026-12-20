@@ -1,4 +1,3 @@
-
 import type { FileChange } from "./types";
 
 /** The kind of each line of a unified diff: an added or removed line, a hunk header, or other text. */
