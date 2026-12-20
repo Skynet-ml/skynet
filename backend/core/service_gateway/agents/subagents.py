@@ -763,16 +763,16 @@ def subagent_tool(
             return stop.is_set()
 
         try:
+            failure: Exception | None = None
             try:
                 report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished", cancelled)
-            except Exception:
-                # A stop that the route confirmed wins over a turn stop or a failure that came at the same time.
-                if not stop.is_set():
-                    raise
+            except Exception as error:
+                failure = error
             finally:
                 get_subagent_stops().discard(call_id)
-            # Checked after the discard: a stop that the route reported also wins over a report that came
-            # in at the same time, so the live row, the saved row and the parent all say stopped.
+            # Checked after the discard: a stop that the route reported also wins over a report, a turn stop
+            # or a failure that came at the same time, so the live row, the saved row and the parent all say
+            # stopped.
             if stop.is_set():
                 future.cancel()
                 emit(
@@ -782,6 +782,8 @@ def subagent_tool(
                     }
                 )
                 return STOPPED_REPORT
+            if failure is not None:
+                raise failure
         except BaseException as error:
             emit(
                 {

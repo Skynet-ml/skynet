@@ -79,7 +79,6 @@ import type {
   UserInputRequestPayload,
   WizardState,
 } from "../lib/types";
-import { withSubagentHandlers } from "../lib/stream-events";
 import { addTranscriptChunk, listSubagents, transcriptOf } from "../lib/subagent-calls";
 
 /** Where a stream event came from, relative to what the panel is showing. */
@@ -718,6 +717,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     (key: string, id: string, kind: "text" | "thinking", chunk: string, replace: number) => {
       patchMessages(key, (prev) => {
         const last = prev[prev.length - 1];
+        // An empty chunk that takes nothing back changes nothing, so it writes no new message.
+        if (!chunk && !replace) return prev;
         if (!last || last.role !== "assistant" || !last.toolCalls?.length) return prev;
         const tools = last.toolCalls.filter((t) => t.payload?.parentId === id).length;
         let changed = false;
@@ -952,7 +953,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ...(Object.keys(run.mediaCards).length ? { media_cards: run.mediaCards } : {}),
             ...(!saved && run.workspace ? { workspace: rawWorkspace(run.workspace)! } : {}),
           },
-          withSubagentHandlers({
+          {
             signal: controller.signal,
             onReconnect: (progress) => {
               if (settled) return;
@@ -1357,7 +1358,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               });
               releaseSlot();
             },
-          }),
+          },
           source,
         ).finally(() => {
           openTailsRef.current.delete(controller);

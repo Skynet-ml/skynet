@@ -2111,6 +2111,9 @@ def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any]
     kind = "text" if name == "message_patch" else "thinking"
     replace = data.get("replace")
     cut = replace if isinstance(replace, int) and replace > 0 else 0
+    # As the live panel: an empty chunk that takes nothing back changes nothing.
+    if not chunk and not cut:
+        return
     now = int(datetime.now(UTC).timestamp() * 1000)
     last = entries[-1] if entries else None
     if last is not None and last["kind"] == kind and last["tools"] == tools:

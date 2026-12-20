@@ -18,7 +18,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
-import { dispatchGeneralistEvent } from "./stream-events";
+import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 
@@ -78,6 +78,8 @@ interface ConversationMetaPayload {
 }
 
 export interface GeneralistAgentHandlers {
+  /** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
+  onSubagentPatch?: (patch: SubagentPatch) => void;
   /** Reasoning text; `replace` is how many UTF-16 units of earlier reasoning it replaces. */
   onReasoningPatch?: (chunk: string, replace?: number) => void;
   /** A one- or two-sentence label for the turn's `index`-th stretch of reasoning. */

@@ -173,31 +173,13 @@ export interface SubagentPatch {
   replace: number;
 }
 
-/** The stream handlers, plus the subagent transcript handler that the chat panel adds. */
-export type SubagentStreamHandlers = GeneralistAgentHandlers & {
-  onSubagentPatch?: (patch: SubagentPatch) => void;
-};
-
-/**
- * Give stream handlers that also take subagent transcript chunks, typed as the stream takes them.
- *
- * Args:
- *   handlers: The handlers, with `onSubagentPatch`.
- *
- * Returns:
- *   The same object.
- */
-export function withSubagentHandlers(handlers: SubagentStreamHandlers): GeneralistAgentHandlers {
-  return handlers;
-}
-
 /**
  * Route one generalist-agent SSE event to its handler.
  *
  * Kept free of runtime imports so the unit-test runner can load it.
  */
 export function dispatchGeneralistEvent(
-  handlers: SubagentStreamHandlers,
+  handlers: GeneralistAgentHandlers,
   event: string,
   data: Record<string, unknown>,
   unknownError: () => string,

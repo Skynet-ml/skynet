@@ -32,7 +32,9 @@ export function transcriptOf(payload: Record<string, unknown> | undefined): Tran
       e !== null &&
       (e.kind === "text" || e.kind === "thinking") &&
       typeof e.text === "string" &&
-      typeof e.tools === "number",
+      typeof e.tools === "number" &&
+      typeof e.at === "number" &&
+      typeof e.end === "number",
   );
 }
 
