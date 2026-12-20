@@ -217,7 +217,7 @@ void test("a plan's headings sit three levels under the card, as in T3", async (
   await view.unmount();
 });
 
-void test("a tool row shows its diff stat, and a running subagent shows its count, time and stop action", async () => {
+void test("a tool row shows its diff stat, and a running subagent shows its elapsed time and stop action", async () => {
   const diff = "@@ -1 +1,2 @@\n-old\n+new\n+more\n";
   const edit = await mount(
     <ToolCallRow
@@ -264,10 +264,9 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
     />,
   );
   const text = sub.container.textContent ?? "";
-  assert.match(text, /1\/2/);
+  // The row shows no settled/total step count, as in the Subagents tab.
+  assert.doesNotMatch(text, /1\/2/);
   assert.match(text, /1m 0[5-9]s/);
-  // A screen reader reads the words, not the bare count.
-  assert.match(sub.container.querySelector(".sr-only")?.textContent ?? "", /1 of 2 steps done/);
   await click(sub.container.querySelector("button"));
   const stop = [...sub.container.querySelectorAll("button")].find(
     (b) => b.textContent === "Stop subagent",

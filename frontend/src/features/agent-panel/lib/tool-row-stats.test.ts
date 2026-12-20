@@ -1,11 +1,9 @@
-/** Tests for a tool row's diff stat, elapsed time and subagent count. */
+/** Tests for a tool row's diff stat and elapsed time. */
 
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { AgentToolCall } from "@/shared/ui/agent/types";
-
-const { diffLineKinds, diffStat, elapsedParts, subagentProgress } = await import("./tool-row-stats.ts");
+const { diffLineKinds, diffStat, elapsedParts } = await import("./tool-row-stats.ts");
 
 test("diffStat counts added and removed lines, not the file headers", () => {
   const diff = "--- a/x.py\n+++ b/x.py\n@@ -1,2 +1,3 @@\n-old\n+new\n+more\n same";
@@ -33,17 +31,4 @@ test("elapsedParts gives seconds, then minutes and seconds, then hours and minut
   assert.deepEqual(elapsedParts(59_999), { unit: "s", seconds: 59 });
   assert.deepEqual(elapsedParts(65_000), { unit: "m", minutes: 1, seconds: "05" });
   assert.deepEqual(elapsedParts(3_725_000), { unit: "h", hours: 1, minutes: "02" });
-});
-
-test("subagentProgress counts every call that is no longer running", () => {
-  const child = (status: AgentToolCall["status"]): AgentToolCall => ({
-    id: status,
-    tool: "Bash",
-    reason: "",
-    status,
-    startedAt: 0,
-    endedAt: null,
-  });
-  assert.deepEqual(subagentProgress([child("running"), child("done"), child("error")]), { settled: 2, total: 3 });
-  assert.deepEqual(subagentProgress([]), { settled: 0, total: 0 });
 });
