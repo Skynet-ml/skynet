@@ -311,7 +311,21 @@ def test_the_turn_start_drops_the_images_the_replay_does_not_send() -> None:
     later = _call(30_000, system="s" * 2_000, output=500)
     _, state = _usage([call, later])
     assert state["turn_start"] == 9_000 - 2 * compaction.IMAGE_TOKENS
-    assert (state["total"], state["output"]) == (30_000, 500)
+
+
+def test_images_do_not_count_as_system_and_tool_tokens() -> None:
+    """Image tokens are not in the split, so a turn with images keeps the system and tool tokens of one without."""
+    plain = _call(6_000, system="s" * 20_000, chat="u" * 400)
+    pictured = _call(6_000 + 2 * compaction.IMAGE_TOKENS, system="s" * 20_000)
+    pictured["messages"][1]["content"] = [
+        {"type": "text", "text": "u" * 400},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,BB"}},
+    ]
+    _, without = _usage([plain])
+    _, with_images = _usage([pictured])
+    assert with_images["system_and_tools"] == without["system_and_tools"]
+    assert with_images["parts"] == without["parts"]
 
 
 def test_a_named_skill_measures_the_split_again_and_its_absence_does_too() -> None:

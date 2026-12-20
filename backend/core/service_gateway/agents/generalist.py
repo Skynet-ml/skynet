@@ -5700,6 +5700,12 @@ def turn_context_usage(
         default=str,
     )
     fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
+    # Image parts count as 0 characters in the split, and the next turn replays this turn without them (SKY-1334).
+    turn_start = max(
+        0,
+        _usage_field(first["usage"], "prompt_tokens")
+        - IMAGE_TOKENS * sum(_image_parts(m) for m in messages if m.get("role") != "system"),
+    )
     stored_parts = previous.get("parts") if previous else None
     stored_total = previous.get("system_and_tools") if previous else None
     if (
@@ -5719,7 +5725,7 @@ def turn_context_usage(
         skills = min(skill_chars, system_chars)
         part_chars = {"system_prompt": system_chars - skills, "skills": skills, **tool_chars}
         system_and_tools, parts = split_system_and_tools(
-            _usage_field(first["usage"], "prompt_tokens"),
+            turn_start,
             system_chars + message_chars + sum(tool_chars.values()),
             message_chars,
             part_chars,
@@ -5749,15 +5755,7 @@ def turn_context_usage(
         "system_and_tools": system_and_tools,
         "parts": parts,
         "fingerprint": fingerprint,
-        "model": model,
-        "total": total,
-        "output": _usage_field(last["usage"], "completion_tokens"),
-        # The next turn replays this turn without its images (SKY-1334).
-        "turn_start": max(
-            0,
-            _usage_field(first["usage"], "prompt_tokens")
-            - IMAGE_TOKENS * sum(_image_parts(m) for m in messages if m.get("role") != "system"),
-        ),
+        "turn_start": turn_start,
     }
     return data, state
 

@@ -2111,8 +2111,9 @@ def _catalog_entry(model_name: str) -> Any:
 def _context_window(model_name: str) -> int | None:
     """Read a model's context window from the model catalog.
 
-    Managed models get it from OpenRouter, BYOK models from the vendor's model
-    API (SKY-1334).
+    Managed models get it from OpenRouter, BYOK models from the static BYOK
+    catalog. A vendor-reported window comes only through ``_byok_user_entry``
+    (SKY-1334).
 
     Args:
         model_name: The LiteLLM id the turn runs on.
