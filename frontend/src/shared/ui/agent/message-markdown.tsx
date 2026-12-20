@@ -27,6 +27,7 @@ import type { CodeToken } from "./markdown-highlight";
 import {
   DISPLAY_MATH_LANG,
   INLINE_MATH_MARK,
+  codeBlockFileNames,
   codeBlockLabel,
   endsInOpenFence,
   guessLanguage,
@@ -42,6 +43,8 @@ import {
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
+import { fileIconId } from "@/shared/ui/file-icons";
+import { FileTypeIcon } from "@/shared/ui/file-tree";
 import {
   FileLinkCode,
   FileLinkContext,
@@ -217,6 +220,12 @@ function CodeThemeStyle() {
 
 const WRAP_CLASS = { on: "whitespace-pre-wrap wrap-anywhere", off: "whitespace-pre" };
 
+/** The file name whose icon the code block's header shows; an unknown language shows the plain file icon. */
+function codeIconName(language: string): string {
+  if (!language) return "code";
+  return codeBlockFileNames(language).find((name) => fileIconId(name) !== "file") ?? "code";
+}
+
 function CodeBlock({
   language,
   guessed,
@@ -246,6 +255,7 @@ function CodeBlock({
     <div ref={root} className="md-code">
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
+        <FileTypeIcon name={codeIconName(language || guessed || "")} className="size-4" />
         <span className="min-w-0 flex-1 truncate text-foreground/70">
           {language
             ? codeBlockLabel(language) || msg("shared.agent.plain_text")

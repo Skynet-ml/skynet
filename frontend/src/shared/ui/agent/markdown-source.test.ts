@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   DISPLAY_MATH_LANG,
   INLINE_MATH_MARK,
+  codeBlockFileNames,
   codeBlockLabel,
   endsInOpenFence,
   guessLanguage,
@@ -19,6 +20,7 @@ import {
   parseFilePath,
   remoteImageHost,
 } from "./markdown-source.ts";
+import { fileIconId } from "../file-icons.ts";
 
 const inline = (tex: string) => "`` " + INLINE_MATH_MARK + tex + " ``";
 
@@ -78,6 +80,22 @@ test("codeBlockLabel shows a language's display name and keeps unknown fences", 
   assert.equal(codeBlockLabel("text"), "");
   assert.equal(codeBlockLabel("plaintext"), "");
   assert.equal(codeBlockLabel("brainfuck"), "brainfuck");
+});
+
+test("codeBlockFileNames finds the Files tab icon from a fence word or its language name", () => {
+  const icon = (language: string) =>
+    codeBlockFileNames(language).map(fileIconId).find((id) => id !== "file") ?? "file";
+  // The fence word itself keeps a more specific icon than its language.
+  assert.equal(codeBlockFileNames("tsx")[0], "code.tsx");
+  assert.equal(icon("ts"), "typescript");
+  assert.equal(icon("typescript"), "typescript");
+  assert.equal(icon("Python"), "python");
+  assert.equal(icon(" rust "), "rust");
+  assert.equal(icon("javascript"), "javascript");
+  assert.equal(icon("markdown"), "markdown");
+  assert.equal(icon("zsh"), "console");
+  assert.equal(icon("go"), "go");
+  assert.equal(icon("brainfuck"), "file");
 });
 
 test("codeBlockLabel names ChatGPT's short aliases, and plain text fences stay plain", () => {

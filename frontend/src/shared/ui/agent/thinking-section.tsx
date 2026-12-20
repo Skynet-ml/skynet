@@ -165,12 +165,12 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
             // One line, never the whole text: the reasoning is still moving.
             // The clip box runs against the text's direction, so a line that
             // does not fit keeps its end in view and gets the "…" at its
-            // start. A line that fits sits at the row's start edge, by the
-            // label, through match-parent. The padding stays outside the
-            // clip, so the indent holds.
+            // start. The block spans the full row width from under the icon,
+            // and a line that fits sits at the row's start edge through
+            // match-parent, whatever the line's own direction.
             <p
               data-live-reasoning
-              className="mb-1.5 ps-5.5 pe-2 text-start text-[0.8125rem] leading-relaxed text-muted-foreground/80"
+              className="mb-1.5 text-start text-[0.8125rem] leading-relaxed text-muted-foreground/80"
             >
               <span
                 data-live-clip

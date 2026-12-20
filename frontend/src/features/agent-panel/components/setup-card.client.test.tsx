@@ -17,6 +17,18 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 Object.assign(globalThis, {
+  // The subagent model chip loads provider logos, which read these at import.
+  customElements: dom.window.customElements,
+  matchMedia: (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }),
   React,
   window: dom.window,
   self: dom.window,

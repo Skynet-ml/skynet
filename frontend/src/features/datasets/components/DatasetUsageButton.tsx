@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowSquareOut, RocketLaunch } from "@/shared/ui/icons";
+import { ArrowSquareOut, ChartLineUp } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { CountPill } from "@/shared/ui/count-badge";
@@ -27,7 +27,7 @@ export function DatasetUsageButton({
     <Popover>
       <PopoverTrigger asChild>
         <Button variant="ghost" size="sm" className="gap-1.5 text-muted-foreground">
-          <RocketLaunch className="size-4" aria-hidden="true" />
+          <ChartLineUp className="size-4" aria-hidden="true" />
           {msg("datasets.detail.tab.usage")}
           {count > 0 && <CountPill>{count}</CountPill>}
         </Button>
@@ -38,7 +38,7 @@ export function DatasetUsageButton({
         ) : optimizations.length === 0 ? (
           <EmptyState
             variant="list"
-            icon={RocketLaunch}
+            icon={ChartLineUp}
             title={msg("datasets.detail.used_by_empty")}
           />
         ) : (

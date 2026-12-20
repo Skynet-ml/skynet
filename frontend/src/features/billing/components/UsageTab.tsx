@@ -8,7 +8,7 @@ import {
   ChartBar,
   Coins,
   type Icon,
-  RocketLaunch,
+  ChartLineUp,
 } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
@@ -768,7 +768,7 @@ export function UsageTab({ localPanel }: { localPanel?: React.ReactNode } = {}) 
           value={formatCentsUsd(data.billed_cents, locale)}
         />
         <StatCard
-          icon={RocketLaunch}
+          icon={ChartLineUp}
           label={msg("usage.stat.runs")}
           value={formatCents(data.runs, locale)}
         />

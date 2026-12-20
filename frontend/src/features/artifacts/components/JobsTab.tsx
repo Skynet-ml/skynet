@@ -18,11 +18,11 @@ import {
   Check,
   CheckCircle,
   DotsThree,
-  FunnelSimple,
   Globe,
   Hourglass,
   Info,
   Pulse,
+  ChartLineUp,
   Square,
   Warning,
 } from "@/shared/ui/icons";
@@ -46,7 +46,6 @@ import {
   TASK_SORTS,
   taskItems,
   useTaskSort,
-  type TaskFilter,
   type TaskSort,
 } from "../hooks/use-artifact-jobs";
 import {
@@ -487,12 +486,6 @@ function useNow(ticking: boolean): number {
   return now;
 }
 
-const FILTERS: ReadonlyArray<{ value: TaskFilter; label: () => string }> = [
-  { value: "all", label: () => msg("artifacts.jobs_tab.filter.all") },
-  { value: "optimizations", label: () => msg("artifacts.jobs_tab.filter.optimizations") },
-  { value: "jobs", label: () => msg("artifacts.jobs_tab.filter.jobs") },
-];
-
 const SORT_LABELS: Record<TaskSort, () => string> = {
   active: () => msg("artifacts.jobs_tab.sort.active"),
   newest: () => msg("artifacts.jobs_tab.sort.newest"),
@@ -500,33 +493,10 @@ const SORT_LABELS: Record<TaskSort, () => string> = {
   cost: () => msg("artifacts.jobs_tab.sort.cost"),
 };
 
-function TasksHeader({
-  filter,
-  onFilter,
-  sort,
-  onSort,
-}: {
-  filter: TaskFilter;
-  onFilter: (filter: TaskFilter) => void;
-  sort: TaskSort;
-  onSort: (sort: TaskSort) => void;
-}) {
+function TasksHeader({ sort, onSort }: { sort: TaskSort; onSort: (sort: TaskSort) => void }) {
   return (
     <div className="flex items-center gap-2">
-      <div role="group" aria-label={msg("artifacts.jobs_tab.filter.label")} className="flex flex-1 flex-wrap gap-1">
-        {FILTERS.map((f) => (
-          <Button
-            key={f.value}
-            variant={filter === f.value ? "secondary" : "ghost"}
-            size="xs"
-            aria-pressed={filter === f.value}
-            data-filter={f.value}
-            onClick={() => onFilter(f.value)}
-          >
-            {f.label()}
-          </Button>
-        ))}
-      </div>
+      <div className="flex-1" />
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" size="xs" data-sort-menu aria-label={formatMsg("artifacts.jobs_tab.sort.label", { sort: SORT_LABELS[sort]() })}>
@@ -554,12 +524,13 @@ function TasksHeader({
 }
 
 /**
- * The Tasks tab (SKY-1069, SKY-1154): the chat's background jobs and its
- * optimization runs in one list, with a kind chip on each row, a kind filter
- * and a sort that the browser saves. A job's details show its state, its end
- * reason, its summary and its output.
+ * The Tasks and Optimizations tabs (SKY-1069, SKY-1154, SKY-1347): `only`
+ * picks the chat's background jobs or its optimization runs. Each row has a
+ * kind chip, and the browser saves the sort. A job's details show its state,
+ * its end reason, its summary and its output.
  */
 export function JobsTab({
+  only,
   jobs,
   runs,
   detailId,
@@ -568,6 +539,8 @@ export function JobsTab({
   loaded,
   error,
 }: {
+  /** The one kind the list shows; the tab then has no kind filter. */
+  only: "jobs" | "optimizations";
   jobs: readonly ArtifactJob[];
   runs: readonly ChatRun[];
   /** The job whose details show, or null for the list. */
@@ -581,16 +554,18 @@ export function JobsTab({
   error: boolean;
 }) {
   const now = useNow(jobs.some(isActiveJob));
-  const [filter, setFilter] = React.useState<TaskFilter>("all");
   const [sort, setSort] = useTaskSort();
-  const all = React.useMemo(() => taskItems(jobs, runs), [jobs, runs]);
-  const shown = React.useMemo(() => sortTasks(filterTasks(all, filter), sort), [all, filter, sort]);
+  const all = React.useMemo(() => filterTasks(taskItems(jobs, runs), only), [jobs, runs, only]);
+  const shown = React.useMemo(() => sortTasks(all, sort), [all, sort]);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
   if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
   // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
     return error ? (
-      <TabLoadError text={msg("artifacts.jobs_tab.load_failed")} onRetry={onChanged} />
+      <TabLoadError
+        text={msg(only === "optimizations" ? "artifacts.optimizations_tab.load_failed" : "artifacts.jobs_tab.load_failed")}
+        onRetry={onChanged}
+      />
     ) : (
       <TabLoading />
     );
@@ -598,32 +573,32 @@ export function JobsTab({
     return (
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
         <EmptyState
-          icon={Pulse}
-          text={formatMsg("artifacts.tab_empty", { tab: msg("artifacts.jobs_tab.label") })}
+          icon={only === "optimizations" ? ChartLineUp : Pulse}
+          text={formatMsg("artifacts.tab_empty", {
+            tab: msg(
+              only === "optimizations"
+                ? "artifacts.optimizations_tab.label"
+                : "artifacts.jobs_tab.label",
+            ),
+          })}
         />
       </div>
     );
   return (
     <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-      <TasksHeader filter={filter} onFilter={setFilter} sort={sort} onSort={setSort} />
-      {shown.length === 0 ? (
-        <EmptyState
-          icon={FunnelSimple}
-          text={msg("artifacts.jobs_tab.empty.filtered")}
-          action={msg("artifacts.jobs_tab.empty.clear_filter")}
-          onAction={() => setFilter("all")}
-        />
-      ) : (
-        <ul aria-label={msg("artifacts.jobs_tab.list")} className="space-y-2">
-          {shown.map((item) =>
-            item.kind === "job" ? (
-              <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
-            ) : (
-              <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
-            ),
-          )}
-        </ul>
-      )}
+      <TasksHeader sort={sort} onSort={setSort} />
+      <ul
+        aria-label={msg(only === "optimizations" ? "artifacts.optimizations_tab.list" : "artifacts.jobs_tab.list")}
+        className="space-y-2"
+      >
+        {shown.map((item) =>
+          item.kind === "job" ? (
+            <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
+          ) : (
+            <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
+          ),
+        )}
+      </ul>
     </div>
   );
 }

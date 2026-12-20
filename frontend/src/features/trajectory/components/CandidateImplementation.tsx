@@ -612,8 +612,8 @@ export function CandidateImplementation({
           </button>
         </HoverTooltip>
       </div>
-      <AgentThread streaming={playing} scrollDeps={[rows, elapsed]} className="px-4 pt-3 pb-6">
-        <div role="log" aria-label={msg("replay.tab.implementation")} className="flex flex-col gap-3">
+      <AgentThread streaming={playing} scrollDeps={[rows, elapsed]} className="px-4">
+        <div role="log" aria-label={msg("replay.tab.implementation")} className="-mt-1 flex flex-col gap-3 pb-2">
           {work.slice(0, rows).map((index, position) => {
             const live = liveShown && position === count;
             return (

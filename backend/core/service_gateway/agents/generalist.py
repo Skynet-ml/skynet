@@ -3765,8 +3765,9 @@ The wizard screen on view:
   question (in ``reply_language``) for the biggest gap. Never say a run
   started: a ``queued`` result means the Setup tab starts it.
 * Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
-  (``ref``: a dataset id), ``tasks``, ``changes``, ``library`` or
-  ``artifact`` (``ref``: an artifact id). A ``queued`` result means the
+  (``ref``: a dataset id), ``tasks`` (background jobs),
+  ``optimizations`` (this chat's optimization runs), ``changes``,
+  ``library`` or ``artifact`` (``ref``: an artifact id). A ``queued`` result means the
   tab opens; an ``error`` result opened nothing.
 * Say only what a tool result confirms. An error result is a failure.
   A refused write changed nothing, and the screen moves only when a navigation tool returns
