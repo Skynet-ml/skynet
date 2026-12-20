@@ -51,6 +51,8 @@ import { Spinner } from "@/shared/ui/spinner";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { LoadingState } from "@/shared/ui/loading-state";
+import { PanelHeading } from "@/shared/ui/panel-heading";
+import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
@@ -1199,13 +1201,9 @@ export function McpConnectionsList({
     >
       {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
       {showHeading && (
-        <h4
-          id="mcp-connections-heading"
-          className="flex items-center gap-1.5 text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground"
-        >
-          <Plug className="size-3.5 shrink-0" aria-hidden="true" />
+        <SettingsHeading id="mcp-connections-heading" icon={Plug}>
           {msg("connectors.mcp.heading")}
-        </h4>
+        </SettingsHeading>
       )}
 
       {linksFailed && (
@@ -1281,7 +1279,7 @@ export function McpConnectionsList({
 
       {(available.length > 0 || keyProviders.length > 0) && (
         <div className="flex flex-col gap-1.5">
-          <p className="text-xs font-medium text-foreground">{msg("connectors.mcp.directory")}</p>
+          <PanelHeading className="mb-0">{msg("connectors.mcp.directory")}</PanelHeading>
           <ul className="flex flex-wrap gap-1.5">
             {keyProviders.map((meta) => (
               <li key={meta.id}>

@@ -17,6 +17,11 @@ import { msg, formatMsg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import {
+  SETTINGS_DESCRIPTION_CLASS,
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+} from "@/shared/ui/settings-row";
 import { useByokKeys } from "../providers/byok-provider";
 import { BYOK_PROVIDERS } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -281,11 +286,11 @@ export function ByokJsonImport() {
       {open && (
         <div className="mt-3 flex flex-col gap-3 animate-in fade-in-0 slide-in-from-top-1">
           <div className="flex flex-col gap-1">
-            <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
-              <BracketsCurly className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className={cn("flex items-center gap-3", SETTINGS_TITLE_CLASS)}>
+              <BracketsCurly className={SETTINGS_ICON_CLASS} aria-hidden="true" />
               {msg("settings.keys.json_title")}
             </span>
-            <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+            <p className={SETTINGS_DESCRIPTION_CLASS}>
               {msg("settings.keys.json_intro")}
             </p>
           </div>
