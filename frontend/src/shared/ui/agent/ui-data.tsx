@@ -439,11 +439,9 @@ function ChartView({ model }: { model: ChartModel }) {
  *
  * Args:
  *   node: The chart element.
- *   open: The block's fence is still open, so an unclosed chart may still grow.
  */
-export function UiChart({ node, open }: { node: UiElement; open: boolean }) {
+export function UiChart({ node }: { node: UiElement }) {
   const model = React.useMemo(() => chartModel(node), [node]);
-  if (!node.closed && open) return <ChartPlaceholder />;
   if (!model)
     return (
       <pre

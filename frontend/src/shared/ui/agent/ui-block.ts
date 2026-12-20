@@ -136,8 +136,8 @@ const BLOCK_PARENTS = new Set<string>([
   "list",
 ]);
 
-// Controls and dividers draw no content, so as in HTML their tag needs no close: without
-// this, `<input>` would swallow every sibling after it.
+// Controls, dividers and charts draw no content, so as in HTML their tag needs no close:
+// without this, `<input>` would swallow every sibling after it.
 const VOID_TAGS = new Set<string>([
   "input",
   "textarea",
@@ -150,6 +150,8 @@ const VOID_TAGS = new Set<string>([
   "spacer",
   "progress",
   "loading",
+  "chart",
+  "pie-chart",
 ]);
 
 // A checkbox or button with a text label prop, or a stat with a text value prop, draws nothing

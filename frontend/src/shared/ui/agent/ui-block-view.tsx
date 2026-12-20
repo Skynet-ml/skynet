@@ -624,19 +624,9 @@ function UiNodeView({ node, inPlace = false }: { node: UiNode; inPlace?: boolean
       return <UiSlider node={node} />;
     case "chart":
     case "pie-chart":
-      return <UiChart node={node} open={open} />;
+      return <UiChart node={node} />;
   }
   return null;
-}
-
-/** True when `nodes` hold a chart element whose closing tag has not come yet. */
-function hasOpenChart(nodes: readonly UiNode[]): boolean {
-  return nodes.some(
-    (node) =>
-      node.kind === "element" &&
-      (((node.tag === "chart" || node.tag === "pie-chart") && !node.closed) ||
-        hasOpenChart(node.children)),
-  );
 }
 
 // Elements that draw no child element: a control, inline text, raw text, or a prop value.
@@ -759,8 +749,8 @@ export function UiBlock({
     [source, open],
   );
   const dir = React.useMemo(() => blockDir(nodes), [nodes]);
-  // An unclosed chart element draws its own placeholder; a half-typed chart tag has no node.
-  const pendingChart = open && !hasOpenChart(nodes) && chartPending(source);
+  // A chart tag is void, so a half-typed one has no node: only a second parse finds it.
+  const pendingChart = React.useMemo(() => open && chartPending(source), [source, open]);
   // A block that held only suggestion buttons must not leave an empty box behind. The parser
   // drops blank text, and withoutLooseButtons drops the boxes those buttons emptied.
   if (nodes.length === 0 && !pendingChart) return null;

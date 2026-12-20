@@ -221,7 +221,7 @@ void describe("chartPending", () => {
 
   void it("reads a long run of '<chart' that starts no tag in linear time", () => {
     assert.equal(chartPending("<chart</".repeat(4096)), false);
-    const ratio = growth((n) => "<chart</".repeat(n), 2048);
+    const ratio = growth((n) => "<chart</".repeat(n), 4000);
     assert.ok(ratio < 32, `8x the text took ${ratio.toFixed(1)}x the time`);
   });
 
@@ -239,14 +239,15 @@ void describe("chartPending", () => {
  * A wall-clock bound fails on a loaded machine; a ratio of two times on the same machine does
  * not. A linear scan gives about 8, a quadratic one about 64, so a bound of 32 leaves 4x room
  * for noise. Each round times both texts back to back and repeats the call until the small
- * text takes about 10 ms. The median of five rounds drops a round that a load spike hit.
+ * text takes about 10 ms. Load only adds time, so the fastest of seven rounds for each text
+ * is the closest to its true time.
  *
  * Args:
  *   make: Build the text for a size.
  *   n: The small size. The large text, 8n, must stay under MAX_SOURCE.
  *
  * Returns:
- *   The median of the rounds' time for 8n divided by time for n.
+ *   The fastest time for 8n divided by the fastest time for n.
  */
 function growth(make: (n: number) => string, n: number): number {
   const small = make(n);
@@ -259,11 +260,14 @@ function growth(make: (n: number) => string, n: number): number {
   };
   time(large, 1);
   const calls = Math.max(1, Math.ceil(10 / Math.max(time(small, 1), 0.01)));
-  const ratios = Array.from({ length: 5 }, () => {
-    const t = time(small, calls);
-    return time(large, calls) / Math.max(t, 0.01);
-  }).sort((a, b) => a - b);
-  return ratios[2];
+  let best = { small: Infinity, large: Infinity };
+  for (let round = 0; round < 7; round++) {
+    best = {
+      small: Math.min(best.small, time(small, calls)),
+      large: Math.min(best.large, time(large, calls)),
+    };
+  }
+  return best.large / Math.max(best.small, 0.01);
 }
 
 void describe("UiChart", () => {
@@ -343,7 +347,6 @@ void describe("UiChart", () => {
 
   void it("shows a placeholder while the chart streams, and draws it once complete", () => {
     assert.match(render(`<chart data={[{"m":"Jan","v":`, true), /Drawing the chart/);
-    assert.match(render(`<chart data={[{"m":"a","v":1}]}>`, true), /Drawing the chart/);
     assert.equal(
       render(`<chart data={[{"m":"Jan","v":`, true).match(/Drawing the chart/g)?.length,
       1,
@@ -352,6 +355,17 @@ void describe("UiChart", () => {
       render(`<chart data={[{"m":"a","v":1}]}/>`, true),
       /recharts-responsive-container/,
     );
+  });
+
+  void it("ends a chart tag without '/>', so the elements after it still draw", () => {
+    for (const open of [false, true]) {
+      const html = render(`<chart data={[{"m":"a","v":1}]}><text>after</text></chart>`, open);
+      assert.match(html, /recharts-responsive-container/);
+      assert.match(html, />after</);
+      assert.doesNotMatch(html, /Drawing the chart/);
+    }
+    const html = render(`<pie-chart data={[{"m":"a","v":1}]}><badge>B</badge>`);
+    assert.match(html, />B</);
   });
 
   void it("writes the fallback markup back from the props", () => {
