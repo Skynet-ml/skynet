@@ -79,7 +79,20 @@ void describe("chartModel", () => {
       ),
     );
     assert.deepEqual(model?.kind === "cartesian" && model.names, ["a", "b"]);
-    assert.equal(chartModel(chart(`<chart title="  " ${RUNS}/>`))?.title, undefined);
+    const blank = chartModel(chart(`<chart title="  " xLabel="" yLabel=" " ${RUNS}/>`));
+    assert.deepEqual(blank?.kind === "cartesian" && [blank.title, blank.xLabel, blank.yLabel], [
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  void it("finds the series of rows that each have their own key in linear time", () => {
+    const rows = (n: number) =>
+      `<chart data={${JSON.stringify(Array.from({ length: n }, (_, i) => ({ x: i, [`k${i}`]: 1 })))}}/>`;
+    assert.equal(chartModel(chart(rows(1000))), null);
+    const ratio = growth(rows, 1200, (source) => chartModel(chart(source)));
+    assert.ok(ratio < 32, `8x the rows took ${ratio.toFixed(1)}x the time`);
   });
 
   void it("sorts numeric x values for a line and keeps a gap for a missing value", () => {
@@ -110,6 +123,7 @@ void describe("chartModel", () => {
       `<chart data={[{"m":"Jan"}]} x="m"/>`,
       `<chart data={[{"m":"Jan","v":"0x10"}]}/>`,
       `<chart data={[{"m":"Jan","v":"Infinity"}]}/>`,
+      `<chart data={[{"m":"a","v":null,"w":1},{"m":"b","v":1,"w":1},{"m":"c","v":"12a","w":1}]}/>`,
       `<chart type="scatter" data={[{"t":"0b1","v":1}]}/>`,
     ])
       assert.equal(chartModel(chart(source)), null, source);
@@ -258,7 +272,7 @@ void describe("chartPending", () => {
 });
 
 /**
- * Measure how chartPending's time grows when its text grows 8 times.
+ * Measure how a reader's time grows when its text grows 8 times.
  *
  * A wall-clock bound fails on a loaded machine; a ratio of two times on the same machine does
  * not. A linear scan gives about 8, a quadratic one about 64, so a bound of 32 leaves 4x room
@@ -269,17 +283,22 @@ void describe("chartPending", () => {
  * Args:
  *   make: Build the text for a size.
  *   n: The small size. The large text, 8n, must stay under MAX_SOURCE.
+ *   read: The reader to time.
  *
  * Returns:
  *   The fastest time for 8n divided by the fastest time for n.
  */
-function growth(make: (n: number) => string, n: number): number {
+function growth(
+  make: (n: number) => string,
+  n: number,
+  read: (source: string) => unknown = chartPending,
+): number {
   const small = make(n);
   const large = make(8 * n);
   assert.ok(large.length < MAX_SOURCE, "the parser cuts the large text");
   const time = (source: string, calls: number) => {
     const start = performance.now();
-    for (let i = 0; i < calls; i++) chartPending(source);
+    for (let i = 0; i < calls; i++) read(source);
     return performance.now() - start;
   };
   time(large, 1);

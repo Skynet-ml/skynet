@@ -155,15 +155,17 @@ export function chartModel(node: UiElement): ChartModel | null {
   if (!CHART_TYPES.includes(type as ChartType)) return null;
   let names: string[];
   if (props.series === undefined) {
-    // With no series prop, each column that holds a number and no text is a series, so a
-    // gap in the first row does not drop it.
-    const keys = new Set(rows.flatMap((row) => Object.keys(row)));
-    keys.delete(x);
-    names = [...keys].filter(
-      (key) =>
-        rows.some((row) => typeof numberCell(field(row, key)) === "number") &&
-        rows.every((row) => numberCell(field(row, key)) !== undefined),
-    );
+    // With no series prop, a column is a series when its first cell that is not a gap holds
+    // a number: a gap in the first row does not drop it, and text after a number still
+    // fails the chart below. One pass over the cells, in the order the keys first come.
+    const isSeries = new Map<string, boolean | undefined>();
+    for (const row of rows)
+      for (const key of Object.keys(row)) {
+        if (key === x || isSeries.get(key) !== undefined) continue;
+        const cell = numberCell(field(row, key));
+        isSeries.set(key, cell === null ? undefined : typeof cell === "number");
+      }
+    names = [...isSeries].filter(([, series]) => series).map(([key]) => key);
   } else {
     const list = Array.isArray(props.series) ? props.series : [props.series];
     const keys = list.map(str);
@@ -198,8 +200,8 @@ export function chartModel(node: UiElement): ChartModel | null {
     kind: "cartesian",
     type: type as ChartType,
     title,
-    xLabel: str(props.xLabel),
-    yLabel: str(props.yLabel),
+    xLabel: str(props.xLabel)?.trim() || undefined,
+    yLabel: str(props.yLabel)?.trim() || undefined,
     numericX,
     integerX: numericX && shown.every((row) => Number.isInteger(Number(row.x))),
     xName: x,
