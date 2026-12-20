@@ -112,7 +112,7 @@ import { forkPoints } from "../lib/fork";
 import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
-import { sessionStats } from "../lib/session-stats";
+import { compactionTokens, sessionStats } from "../lib/session-stats";
 import { subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
@@ -1970,7 +1970,12 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         animatePairs
                         onFork={canFork ? (index) => void handleFork(index) : undefined}
                         editable={!rollbackBlocked}
-                        renderCompaction={(entry) => <CompactionMarker entry={entry} />}
+                        renderCompaction={(entry, slot) => (
+                          <CompactionMarker
+                            entry={entry}
+                            tokens={compactionTokens(agent.messages, slot, contextWindow)}
+                          />
+                        )}
                         compacting={
                           agent.compacting?.reason === "threshold" ? (
                             <CompactionHold
