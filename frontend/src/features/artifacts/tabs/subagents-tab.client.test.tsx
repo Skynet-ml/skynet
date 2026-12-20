@@ -124,7 +124,11 @@ function savedTurn(): AgentMessage[] {
       ],
     },
   );
-  const stopped = call("sa-stopped", {}, { kind: "subagent", arguments: { task: "Stop me" }, stopped: true });
+  const stopped = call(
+    "sa-stopped",
+    {},
+    { kind: "subagent", arguments: { task: "Stop me" }, stopped: true, result: "The user stopped this subagent." },
+  );
   const running = call(
     "sa-run",
     { status: "running", endedAt: undefined },
@@ -217,6 +221,11 @@ void it("reads a row's name, model and effort, status, time, calls, activity and
   assert.equal(done!.report, "The flaky test is test_retry.");
   assert.equal(done!.activity, null);
   assert.equal(stopped!.status, "stopped");
+  assert.equal(stopped!.report, null, "the status label, not the English stop report, says it stopped");
+  assert.deepEqual(
+    tab.subagentMessages(items[1]!).map((m) => m.content),
+    ["Stop me", ""],
+  );
   assert.equal(run!.name, "Check the docs");
   assert.equal(run!.task, "Read docs/");
   assert.equal(run!.model, "sonnet");

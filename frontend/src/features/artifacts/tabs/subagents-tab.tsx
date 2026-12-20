@@ -136,7 +136,8 @@ export function subagentInfo(entry: SubagentEntry, now: number): SubagentInfo {
           : "done";
   const end = status === "running" ? Math.max(now, call.startedAt) : call.endedAt;
   const last = children.at(-1);
-  const result = typeof payload.result === "string" ? firstLine(payload.result) : "";
+  // A stopped subagent's result is the backend's English stop report; the status label says it.
+  const result = status !== "stopped" && typeof payload.result === "string" ? firstLine(payload.result) : "";
   return {
     name,
     task,
@@ -193,7 +194,10 @@ export function subagentMessages(entry: SubagentEntry): AgentMessage[] {
     } else cur.content += e.text;
   });
   place(children.length);
-  const result = typeof call.payload?.result === "string" ? call.payload.result.trim() : "";
+  const result =
+    call.payload?.stopped !== true && typeof call.payload?.result === "string"
+      ? call.payload.result.trim()
+      : "";
   if (!running && result && cur.content.trim() !== result) {
     open();
     cur.content = result;

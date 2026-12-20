@@ -762,16 +762,22 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
 
 
 async def _build_streaming(
-    monkeypatch: pytest.MonkeyPatch, turn: _Turn, *, owner: str | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    *,
+    owner: str | None = None,
+    saw_stop: threading.Event | None = None,
 ) -> tuple[dspy.Tool, asyncio.Event]:
     """Build the tool on a fake nested Pi turn that streams text and thinking, then waits.
 
-    A task ``"wait"`` waits until the test cancels it; any other task reports at once.
+    A task ``"wait"`` waits until the test cancels it. A task ``"watch"`` waits in a tool thread until
+    that thread sees a stop. Any other task reports at once.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         turn: The fake turn.
         owner: The user who can stop the subagents.
+        saw_stop: Set when the ``"watch"`` task's tool thread sees a stop.
 
     Returns:
         The tool, and an event that the nested turn sets once it streamed.
@@ -802,6 +808,8 @@ async def _build_streaming(
         streamed.set()
         if inputs["task"] == "wait":
             await asyncio.sleep(3600)
+        if inputs["task"] == "watch" and saw_stop is not None and await asyncio.to_thread(_sees_stop):
+            saw_stop.set()
         return {"report": "done " + inputs["task"]}
 
     monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
@@ -1091,6 +1099,39 @@ async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
     assert await asyncio.gather(first, second) == [False, False]
     with Session(engine) as session:
         assert session.query(AgentApprovalModel).count() == 0
+
+
+def _sees_stop() -> bool:
+    """Wait in a tool thread, as a long tool or an approval wait does, until the turn stop reaches it.
+
+    Returns:
+        Whether the thread saw a stop within 5 seconds.
+    """
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if pi_bridge.turn_stopped():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+async def test_a_subagent_stop_reaches_its_own_tool_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stopped subagent's running tools and approval waits see the stop, so none goes on after it.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    saw_stop = threading.Event()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner="u", saw_stop=saw_stop)
+    running = asyncio.create_task(asyncio.to_thread(tool, task="watch"))
+    await asyncio.wait_for(streamed.wait(), 5)
+
+    assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert await asyncio.to_thread(saw_stop.wait, 5)
+    assert not pi_bridge.turn_stopped()
 
 
 async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.MonkeyPatch) -> None:

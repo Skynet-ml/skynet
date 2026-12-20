@@ -2806,7 +2806,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
     if engine is not None:
         get_approval_registry().bind_engine(engine)
         get_steer_store().bind_engine(engine)
-        get_pi_subagent_stops().bind_engine(engine)
+        # The Mac app's stop route stops a subagent in process, so the database read each second is waste.
+        if not settings.local_mode:
+            get_pi_subagent_stops().bind_engine(engine)
 
     async def _turn_model_config(
         username: str,
