@@ -40,7 +40,7 @@ from ...service_gateway.agents import code as code_agent
 from ...service_gateway.agents import generalist
 from ...service_gateway.language_models import build_language_model
 from ...storage.models import AgentEnginePreferenceModel, Base, BillingProviderKeyModel, UserModel
-from .. import agent_engine, interview_model, model_catalog, model_router
+from .. import agent_engine, model_catalog, model_router
 from .. import auth as auth_mod
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -155,7 +155,6 @@ def local(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[obje
         ),
     )
     monkeypatch.setattr(model_router, "default_model_id", lambda: _MODEL)
-    monkeypatch.setattr(model_router, "interview_model_id", lambda: _MODEL)
     remote: list[object] = []
     real_connect = socket.socket.connect
 
@@ -203,7 +202,7 @@ def test_hosted_mode_never_reads_the_vault(monkeypatch: pytest.MonkeyPatch) -> N
             raise AssertionError("hosted mode read the vault")
 
     assert model_router.route_local_byok_model(_MODEL, job_store=NoDatabase(), username=_USER) is None
-    assert model_router.route_local_byok_model(None, job_store=NoDatabase(), username=_USER, interview=True) is None
+    assert model_router.route_local_byok_model(None, job_store=NoDatabase(), username=_USER) is None
     assert model_router.metering_token_source(None) == "managed"
 
 
@@ -245,8 +244,8 @@ def test_save_route_and_clear_the_key(local: list[object]) -> None:
     listed = client.get("/billing/byok/keys").json()["keys"]
     assert [(k["provider"], k["status"]) for k in listed] == [("openrouter", "verified")]
 
-    for picked, interview in ((None, False), ("", True), ("auto:intelligent", False), (_MODEL, True)):
-        routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER, interview=interview)
+    for picked in (None, "", "auto:intelligent", _MODEL):
+        routed = model_router.route_local_byok_model(picked, job_store=store, username=_USER)
         assert routed is not None
         assert (routed.name, routed.token_source, routed.byok_provider) == (_MODEL, TOKEN_SOURCE_BYOK, "openrouter")
         assert routed.extra["api_key"] == _FAKE_KEY
@@ -334,31 +333,29 @@ def test_explicit_pick_routes_on_the_saved_key_with_the_real_empty_catalog(
 def test_empty_picks_route_the_real_defaults_on_the_saved_key(
     local: list[object], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Route an empty agent pick and an empty interview pick onto the saved key with the real defaults.
+    """Route an empty agent pick onto the saved key with the real default.
 
     The Mac app sends no pick when the user keeps the default, so the real
-    ``default_model_id`` and ``interview_model_id`` pick the model, over the
+    ``default_model_id`` picks the model, over the
     real empty curated catalog. The result must be an OpenRouter id, because
     the user's OpenRouter key pays for it.
 
     Args:
         local: The blocked remote addresses.
-        monkeypatch: Restores the real catalog and default functions and clears the cache.
+        monkeypatch: Restores the real catalog and default function and clears the cache.
     """
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     monkeypatch.setattr(model_catalog, "_cached_response", None)
     monkeypatch.setattr(model_router, "get_catalog_cached", model_catalog.get_catalog_cached)
     monkeypatch.setattr(model_router, "default_model_id", _REAL_DEFAULT_MODEL_ID)
-    monkeypatch.setattr(model_router, "interview_model_id", interview_model.interview_model_id)
     store = SimpleNamespace(engine=_engine())
     _save(_client(store))
 
-    for interview in (False, True):
-        routed = model_router.route_local_byok_model("", job_store=store, username=_USER, interview=interview)
-        assert routed is not None
-        assert re.fullmatch(r"openrouter/[^/\s]+/[^/\s]+", routed.name), routed.name
-        assert (routed.token_source, routed.byok_provider) == (TOKEN_SOURCE_BYOK, "openrouter")
-        assert routed.extra["api_key"] == _FAKE_KEY
+    routed = model_router.route_local_byok_model("", job_store=store, username=_USER)
+    assert routed is not None
+    assert re.fullmatch(r"openrouter/[^/\s]+/[^/\s]+", routed.name), routed.name
+    assert (routed.token_source, routed.byok_provider) == (TOKEN_SOURCE_BYOK, "openrouter")
+    assert routed.extra["api_key"] == _FAKE_KEY
 
 
 def test_key_deleted_between_reads_gives_one_clean_message(

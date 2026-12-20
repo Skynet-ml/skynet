@@ -280,6 +280,10 @@ class AgentTurnModel(Base):
     for the owning replica to act on, the owner's liveness heartbeat, and the
     last time any reader was attached. Rows (and their events) are purged an
     hour after their last heartbeat.
+
+    No code reads or writes this table since SKY-1342 removed the resumable
+    turn endpoints. The model stays so the ORM matches the migrated schema
+    until a migration drops the table.
     """
 
     __tablename__ = "agent_turns"
@@ -408,8 +412,9 @@ class MonthlyActiveUserModel(Base):
 class WizardAgentUsageModel(Base):
     """How many black-box wizard agent turns an identity started on one UTC day.
 
-    The wizard agent is free to use, so instead of a credit charge each turn
-    counts against a daily cap (``settings.wizard_agent_daily_turns``).
+    No code reads or writes this table since SKY-1342 removed the daily
+    wizard agent quota. The model stays so the ORM matches the migrated
+    schema until a migration drops the table.
     """
 
     __tablename__ = "wizard_agent_usage"
