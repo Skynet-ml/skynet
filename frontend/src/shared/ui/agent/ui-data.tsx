@@ -401,7 +401,8 @@ function ChartView({ model }: { model: ChartModel }) {
                 tick={AXIS_TEXT}
                 tickLine={false}
                 axisLine={false}
-                width={48}
+                // Fits the widest tick value, so a value in the millions is not cut at the edge.
+                width="auto"
                 label={
                   model.yLabel
                     ? { value: model.yLabel, angle: -90, position: "insideLeft", ...AXIS_TEXT }

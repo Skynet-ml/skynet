@@ -314,9 +314,14 @@ void describe("UiChart", () => {
 
 // Draws a block in jsdom, reads the result, then unmounts. The read runs before the unmount,
 // as a failed assert before it leaves the chart's timers alive and hangs.
-async function drawInBrowser<T>(source: string, read: (container: HTMLElement) => T): Promise<T> {
+async function drawInBrowser<T>(
+  source: string,
+  read: (container: HTMLElement) => T,
+  setup?: (window: Window) => void,
+): Promise<T> {
   const { JSDOM } = await import("jsdom");
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  setup?.(dom.window as unknown as Window);
   // A sized box: jsdom does no layout, and the chart draws nothing at size 0.
   class FixedResizeObserver {
     constructor(private readonly callback: ResizeObserverCallback) {}
@@ -399,5 +404,45 @@ void describe("UiChart in a browser", () => {
       xTicks,
     );
     assert.ok(fractions.some((tick) => tick?.includes(".")));
+  });
+
+  void it("widens the y axis to fit long tick values", async () => {
+    // jsdom does no layout, so each tick value measures 7 px per character, as at 11 px.
+    const measureTicks = (window: Window) => {
+      const element = (window as unknown as { Element: typeof Element }).Element;
+      const original = element.prototype.getBoundingClientRect;
+      element.prototype.getBoundingClientRect = function (this: Element) {
+        if (!this.classList.contains("recharts-cartesian-axis-tick-value")) {
+          return original.call(this);
+        }
+        const width = (this.textContent ?? "").length * 7;
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          bottom: 11,
+          right: width,
+          width,
+          height: 11,
+        } as DOMRect;
+      };
+    };
+    const { plotLeft, widest } = await drawInBrowser(
+      `<chart data={[{"m":"a","v":1250000},{"m":"b","v":2400000}]}/>`,
+      (container) => ({
+        plotLeft: Number(
+          container.querySelector(".recharts-cartesian-grid-horizontal line")?.getAttribute("x1"),
+        ),
+        widest: Math.max(
+          ...Array.from(
+            container.querySelectorAll('.recharts-cartesian-axis-tick-value[orientation="left"]'),
+          ).map((tick) => (tick.textContent ?? "").length * 7),
+        ),
+      }),
+      measureTicks,
+    );
+    assert.ok(widest >= 49, `widest tick ${widest}`);
+    assert.ok(plotLeft >= widest, `plot starts at ${plotLeft}, widest tick is ${widest}`);
   });
 });
