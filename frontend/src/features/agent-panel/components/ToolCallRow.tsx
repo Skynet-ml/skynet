@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ArrowCounterClockwise, Square, type Icon } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, ArrowSquareOut, Square, type Icon } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
@@ -51,6 +51,8 @@ interface ToolCallRowProps {
   subagentCalls?: readonly AgentToolCall[];
   /** Stops a running subagent; the open row shows the action. */
   onStop?: () => void;
+  /** Opens the subagent's own chat in the Subagents tab; the open row shows the action. */
+  onOpen?: () => void;
 }
 
 /**
@@ -70,6 +72,7 @@ export function ToolCallRow({
   nested,
   subagentCalls,
   onStop,
+  onOpen,
 }: ToolCallRowProps) {
   const meta = getToolMeta(call.tool);
   const derivedTitle = title ?? getCallLabel(call, awaitingApproval);
@@ -121,6 +124,7 @@ export function ToolCallRow({
   const progress = subagentCalls?.length ? subagentProgress(subagentCalls) : null;
   const elapsed = useElapsedMs(isSubagent ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
+  const canOpen = isSubagent && Boolean(onOpen);
   const changesBody = customBody === undefined && changes.length > 0 && (
     <FileChangesList changes={changes} />
   );
@@ -131,6 +135,7 @@ export function ToolCallRow({
     customBody !== undefined ||
     Boolean(nested) ||
     canStop ||
+    canOpen ||
     Boolean(changesBody) ||
     showReasonInBody ||
     (commandBody !== undefined
@@ -178,6 +183,17 @@ export function ToolCallRow({
     >
       {hasBody && (
         <>
+          {canOpen && (
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-label={formatMsg("agent.subagents.open_named", { title: derivedTitle })}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-[0.75rem] text-foreground/80 transition-colors hover:bg-accent"
+            >
+              <ArrowSquareOut className="size-3 rtl:-scale-x-100" aria-hidden="true" />
+              {msg("agent.subagents.open")}
+            </button>
+          )}
           {canStop && (
             <button
               type="button"
@@ -262,7 +278,7 @@ function DiffStat({ additions, deletions }: { additions: number; deletions: numb
   );
 }
 
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const p = elapsedParts(ms);
   if (p.unit === "s") return formatMsg("agent.elapsed.seconds", { seconds: p.seconds });
   if (p.unit === "m") return formatMsg("agent.elapsed.minutes", { minutes: p.minutes, seconds: p.seconds });

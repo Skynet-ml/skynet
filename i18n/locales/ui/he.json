@@ -4942,5 +4942,20 @@
   "agent.input.show": "הצגת השאלה והאפשרויות שלה",
   "agent.input.hide": "הסתרת השאלה והאפשרויות שלה",
   "connectors.mcp.status.sync": "חברו שוב לסנכרון",
-  "connectors.mcp.link_prompt": "התחברו כדי להוסיף שרתים מרוחקים. אותם שרתים מופיעים ב-Mac הזה ובאתר."
+  "connectors.mcp.link_prompt": "התחברו כדי להוסיף שרתים מרוחקים. אותם שרתים מופיעים ב-Mac הזה ובאתר.",
+  "agent.subagents.tab": "סוכני משנה",
+  "agent.subagents.active": "פעילים",
+  "agent.subagents.done": "הסתיימו",
+  "agent.subagents.empty": "אין עדיין סוכני משנה בצ'אט הזה.",
+  "agent.subagents.back": "חזרה לסוכני המשנה",
+  "agent.subagents.open": "פתיחה",
+  "agent.subagents.open_named": "פתיחת סוכן המשנה: {title}",
+  "agent.subagents.stop": "עצירה",
+  "agent.subagents.stop_all": "עצירת הכול",
+  "agent.subagents.summary": "{total, plural, one {סוכן משנה אחד} other {# סוכני משנה}} · פעילים: {working} · הסתיימו: {done}",
+  "agent.subagents.status.running": "פועל",
+  "agent.subagents.status.done": "הסתיים",
+  "agent.subagents.status.failed": "נכשל",
+  "agent.subagents.status.stopped": "נעצר",
+  "agent.subagents.unnamed": "סוכן משנה"
 }

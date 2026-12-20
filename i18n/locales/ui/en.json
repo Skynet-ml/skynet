@@ -4942,5 +4942,20 @@
   "agent.input.show": "Show the question and its options",
   "agent.input.hide": "Hide the question and its options",
   "connectors.mcp.status.sync": "Connect again to sync",
-  "connectors.mcp.link_prompt": "Sign in to add remote servers. They are the same on this Mac and on the web."
+  "connectors.mcp.link_prompt": "Sign in to add remote servers. They are the same on this Mac and on the web.",
+  "agent.subagents.tab": "Subagents",
+  "agent.subagents.active": "Active",
+  "agent.subagents.done": "Done",
+  "agent.subagents.empty": "No subagents in this chat yet.",
+  "agent.subagents.back": "Back to subagents",
+  "agent.subagents.open": "Open",
+  "agent.subagents.open_named": "Open subagent: {title}",
+  "agent.subagents.stop": "Stop",
+  "agent.subagents.stop_all": "Stop all",
+  "agent.subagents.summary": "{total, plural, one {# subagent} other {# subagents}} · {working} working · {done} done",
+  "agent.subagents.status.running": "Working",
+  "agent.subagents.status.done": "Done",
+  "agent.subagents.status.failed": "Failed",
+  "agent.subagents.status.stopped": "Stopped",
+  "agent.subagents.unnamed": "Subagent"
 }

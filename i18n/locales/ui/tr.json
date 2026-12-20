@@ -4942,5 +4942,20 @@
   "local_providers.wizard.step.sign_in": "Oturum aç",
   "local_providers.wizard.title": "Sağlayıcı ekle",
   "connectors.mcp.status.sync": "Eşitlemek için yeniden bağlayın",
-  "connectors.mcp.link_prompt": "Uzak sunucu eklemek için giriş yapın. Bu Mac'te ve web'de aynı sunucular görünür."
+  "connectors.mcp.link_prompt": "Uzak sunucu eklemek için giriş yapın. Bu Mac'te ve web'de aynı sunucular görünür.",
+  "agent.subagents.tab": "Alt ajanlar",
+  "agent.subagents.active": "Etkin",
+  "agent.subagents.done": "Biten",
+  "agent.subagents.empty": "Bu sohbette henüz alt ajan yok.",
+  "agent.subagents.back": "Alt ajanlara dön",
+  "agent.subagents.open": "Aç",
+  "agent.subagents.open_named": "Alt ajanı aç: {title}",
+  "agent.subagents.stop": "Durdur",
+  "agent.subagents.stop_all": "Tümünü durdur",
+  "agent.subagents.summary": "Alt ajanlar: {total} · çalışan: {working} · biten: {done}",
+  "agent.subagents.status.running": "Çalışıyor",
+  "agent.subagents.status.done": "Bitti",
+  "agent.subagents.status.failed": "Başarısız",
+  "agent.subagents.status.stopped": "Durduruldu",
+  "agent.subagents.unnamed": "Alt ajan"
 }

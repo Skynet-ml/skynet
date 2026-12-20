@@ -31,6 +31,7 @@ from core.local.chat_providers.base import (
     McpEndpoint,
     Notice,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     TextDelta,
     ToolFinished,
@@ -296,10 +297,11 @@ _FAKE = textwrap.dedent(
         elif scenario == "interrupt":
             delta("text_delta", "working")
         elif scenario == "answer":
+            delta("thinking_delta", "hmm")
             tool("start", "c1", "bash", args={"command": "ls"})
             tool("end", "c1", "bash", result={"content": [{"type": "text", "text": "a.txt"}]})
-            delta("text_delta", "found ")
-            delta("text_delta", "it")
+            delta("text_delta", "found ", 1)
+            delta("text_delta", "it", 1)
             end()
         elif scenario == "delegate":
             calls = json.loads(os.environ.get("FAKE_PI_SUBAGENTS", '[{"task": "look"}]'))
@@ -719,8 +721,12 @@ async def test_rich_items_usage_compaction_and_notices(tmp_path: Path, fake_pi: 
         ToolStarted("e1", "edit", "edit", {"path": "@a.py"}, "file_change", "x1"),
         ToolFinished("e1", "", False, (FileChange("a.py", "modify", "--- a.py\n+++ a.py\n@@"),)),
         ToolStarted("s1", "subagent", "subagent", {"tasks": []}, "other"),
-        ToolStarted("s1:subagent:0", "scout", "scout", {"task": "look", "model": "m"}, "subagent", "s1"),
-        ToolStarted("s1:subagent:7", "fixer", "fixer", {"task": "fix", "model": None}, "subagent", "s1"),
+        ToolStarted(
+            "s1:subagent:0", "scout", "scout", {"task": "look", "model": "m"}, "subagent", "s1", stoppable=False
+        ),
+        ToolStarted(
+            "s1:subagent:7", "fixer", "fixer", {"task": "fix", "model": None}, "subagent", "s1", stoppable=False
+        ),
         ToolFinished("s1:subagent:0", "found"),
         ToolFinished("s1:subagent:7", ""),
         ToolFinished("s1", "done"),
@@ -1037,7 +1043,7 @@ async def test_rollback_past_history_is_an_error(tmp_path: Path, fake_pi: Path) 
 def test_capabilities() -> None:
     """Pi declares the T3 features it ports, and no plan mode."""
     assert pi.PROVIDER.capabilities == frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "user_input"}
+        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "stop_subagent", "user_input"}
     )
     assert pi.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
@@ -1492,7 +1498,7 @@ async def test_subagent_gets_the_subagent_prompt_not_the_parents(tmp_path: Path,
 
 
 async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: Path) -> None:
-    """A subagent's tools and text show inside the ``skynet_subagent`` row, with ids that cannot clash.
+    """A subagent's tools, text and thinking show inside the ``skynet_subagent`` row, with ids that cannot clash.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1511,6 +1517,7 @@ async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: P
     assert any(isinstance(e, ToolFinished) and e.call_id == "s0/c1" for e in events)
     nested = [e.text for e in events if isinstance(e, TextDelta) and e.parent_call_id == "s0"]
     assert "".join(nested) == "found it"
+    assert [e.text for e in events if isinstance(e, ReasoningDelta) and e.parent_call_id == "s0"] == ["hmm"]
 
 
 async def test_subagent_approval_goes_through_the_parent(tmp_path: Path, fake_pi: Path) -> None:
@@ -1684,6 +1691,100 @@ async def test_stopping_the_parent_kills_the_subagents(tmp_path: Path, fake_pi: 
     _wait_dead(grandchild)
     if stop == "interrupt":
         assert events[-1] == TurnCompleted("/sessions/new.jsonl", "interrupted")
+
+
+async def test_stopping_one_subagent_lets_the_parent_go_on(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop of one subagent gives the parent a stopped report, and the parent starts its next subagent.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    outcomes = []
+    try:
+        config = _delegate(tmp_path, "interrupt", [{"task": "a"}, {"task": "b"}])
+        async for event in session.run_turn(config, "hi"):
+            events.append(event)
+            if isinstance(event, TextDelta) and event.parent_call_id is not None:
+                outcomes.append(await session.stop_subagent(event.parent_call_id))
+    finally:
+        await session.close()
+    assert outcomes == ["cancelled", "cancelled"]
+    finished = [(e.call_id, e.output, e.is_error) for e in events if isinstance(e, ToolFinished)]
+    assert finished == [("s0", pi.STOPPED_REPORT, False), ("s1", pi.STOPPED_REPORT, False)]
+    assert events[-1] == TurnCompleted("/sessions/new.jsonl", "end_turn")
+
+
+async def test_stopping_a_subagent_withdraws_its_open_approval(tmp_path: Path, fake_pi: Path) -> None:
+    """A Stop of a subagent that waits on an approval withdraws the parent's card for it.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    events = []
+    try:
+        async for event in session.run_turn(_delegate(tmp_path, "approval", [{"task": "rm"}]), "hi"):
+            events.append(event)
+            if isinstance(event, ApprovalRequested):
+                assert await session.stop_subagent("s0") == "cancelled"
+    finally:
+        await session.close()
+    assert [e.request_id for e in events if isinstance(e, RequestWithdrawn)] == ["s0/d1"]
+    finished = [(e.call_id, e.output) for e in events if isinstance(e, ToolFinished) and e.call_id == "s0"]
+    assert finished == [("s0", pi.STOPPED_REPORT)]
+
+
+async def test_stopping_an_ended_subagent_reports_it_completed(fake_pi: Path) -> None:
+    """A Stop for a subagent that ended changes nothing and says so, so the panel does not stop the turn.
+
+    Args:
+        fake_pi: The fake ``pi`` executable.
+    """
+    session = pi.PiChatSession(str(fake_pi))
+    assert await session.stop_subagent("s9") == "completed"
+    assert session._stopped == set()
+
+
+async def test_a_subagent_stopped_before_its_dialog_reports_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A Stop of one subagent before its dialog comes is confirmed, and the subagent never starts.
+
+    Args:
+        tmp_path: The test's temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    # No real Pi can start, also when the check regresses.
+    session = pi.PiChatSession(str(tmp_path / "no-pi"))
+    replies: list[tuple[str, dict[str, Any]]] = []
+
+    async def reply(dialog_id: str, answer: dict[str, Any]) -> None:
+        """Record a dialog answer.
+
+        Args:
+            dialog_id: The dialog id.
+            answer: The answer.
+        """
+        replies.append((dialog_id, answer))
+
+    monkeypatch.setattr(session, "_reply", reply)
+    session._in_turn = True
+    session._catalog = _offered_catalog()
+    session._config = _config(tmp_path, "text", ChatMode.FULL_ACCESS)
+    session._subagent_calls.add("s0")
+    session._turn_args["s0"] = {"task": "edit files"}
+
+    assert await session.stop_subagent("s0") == "cancelled"
+    await session._start_subagent("sd0", "s0")
+
+    assert (session._children, session._subagent_count, session._stopped) == ({}, 0, set())
+    assert [(dialog, json.loads(answer["value"])) for dialog, answer in replies] == [
+        ("sd0", {"report": pi.STOPPED_REPORT, "isError": False})
+    ]
 
 
 async def test_a_stop_before_the_subagent_dialog_starts_no_subagent(

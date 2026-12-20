@@ -107,6 +107,7 @@ from ...service_gateway.agents.subagents import (
     build_catalog,
     resolve_pick,
 )
+from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
@@ -1668,6 +1669,8 @@ async def _wrap_with_persistence(
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
+    # Tool calls started so far under each subagent, which places its stored text among them.
+    child_tools: dict[str, int] = {}
     model_used: str | None = None
     served_model_used: str | None = None
     turn_stats: dict[str, Any] | None = None
@@ -1827,6 +1830,7 @@ async def _wrap_with_persistence(
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
+        _mark_stopped(tool_calls)
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
 
         def _persist() -> None:
@@ -1884,16 +1888,27 @@ async def _wrap_with_persistence(
             if name in ("pending_approval", "user_input_request"):
                 waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
                 await _mark(ACTIVITY_APPROVAL)
-            elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
+            elif name in ("approval_resolved", "approval_expired", "user_input_resolved") or (
+                # A stopped subagent ends its waiting call with no resolve event, while the turn goes on.
+                name == "tool_end" and (False, data.get("id")) in waiting_cards
+            ):
                 waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
                 if not waiting_cards:
                     await _mark(ACTIVITY_WORKING)
+            parent = data.get("parent_id")
+            if name in ("message_patch", "reasoning_patch") and isinstance(parent, str) and parent:
+                _add_transcript(
+                    tool_calls.get(parent),
+                    name,
+                    data,
+                    child_tools.get(parent, 0),
+                )
             if name == "message_patch":
                 chunk = data.get("chunk")
                 replace = data.get("replace")
                 cut = replace if isinstance(replace, int) and replace > 0 else 0
                 # A subagent's text is in its card, and commentary is not the reply.
-                if isinstance(chunk, str) and not data.get("parent_id"):
+                if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
                         commentary = _cut_utf16(commentary, cut) + chunk
                     else:
@@ -1963,15 +1978,21 @@ async def _wrap_with_persistence(
                         "payload": {"arguments": data.get("arguments", {}), **_card_start(data)},
                     }
                     tool_order.append(tid)
+                    if isinstance(parent, str) and parent:
+                        child_tools[parent] = child_tools.get(parent, 0) + 1
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
                 if existing is not None:
-                    existing["status"] = "done" if data.get("status") == "ok" else "error"
+                    # A stopped subagent is not a failure: the parent gets its report and goes on.
+                    stopped = data.get("status") == "stopped"
+                    existing["status"] = "done" if data.get("status") == "ok" or stopped else "error"
                     existing["endedAt"] = int(datetime.now(UTC).timestamp() * 1000)
                     payload = existing.get("payload") or {}
                     result = data.get("result")
                     payload["result"] = result
+                    if stopped:
+                        payload["stopped"] = True
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
@@ -1984,6 +2005,9 @@ async def _wrap_with_persistence(
                 served_model_used = raw_served if isinstance(raw_served, str) and raw_served else None
                 raw_stats = data.get("stats")
                 turn_stats = raw_stats if isinstance(raw_stats, dict) else None
+                # A stop that the CLI still confirms decides whether its row is saved as stopped. Only here:
+                # the salvage after a cancel cannot wait, as its scope cancels every await.
+                await _wait_for_pending_stops(tool_calls)
                 await _do_persist(content)
                 await _settle()
             elif name == "thinking_summary" and persisted:
@@ -2051,6 +2075,108 @@ def _cut_utf16(text: str, count: int) -> str:
     """
     units = text.encode("utf-16-le")
     return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+# The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
+# A local CLI's own tool_end cannot say it, and it often comes before the confirmation, so the
+# saved turn reads this set when it is written, not at the tool_end. The values are confirm times:
+# a confirmation that no saved turn takes (its turn ended first) leaves after _STOPPED_TTL_SECONDS,
+# a day, far longer than a chat turn runs.
+_STOPPED_CALLS: dict[str, float] = {}
+# The stops that wait for the CLI's answer, by call id; the saved turn waits for them.
+_PENDING_STOPS: dict[str, int] = {}
+_STOPPED_LOCK = threading.Lock()
+_STOPPED_TTL_SECONDS = 86_400.0
+# Longer than the CLI registry's wait for an outcome, so a stop's answer comes before the save.
+_PENDING_STOP_WAIT_SECONDS = 6.0
+_PENDING_STOP_POLL_SECONDS = 0.05
+
+
+def _take_stopped(call_id: str) -> bool:
+    """Tell whether a stop request stopped a call, and forget it.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+
+    Returns:
+        True when the stop route recorded the call.
+    """
+    with _STOPPED_LOCK:
+        return _STOPPED_CALLS.pop(call_id, None) is not None
+
+
+def _confirm_stopped(call_id: str) -> None:
+    """Record a stop that the CLI confirmed, and forget confirmations that no saved turn took.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+    """
+    now = time.monotonic()
+    with _STOPPED_LOCK:
+        for old in [key for key, at in _STOPPED_CALLS.items() if now - at > _STOPPED_TTL_SECONDS]:
+            del _STOPPED_CALLS[old]
+        _STOPPED_CALLS[call_id] = now
+
+
+async def _wait_for_pending_stops(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Wait, for a bounded time, until no stop of the turn's calls waits for the CLI's answer.
+
+    Args:
+        tool_calls: The turn's stored calls, by id.
+    """
+    deadline = time.monotonic() + _PENDING_STOP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        with _STOPPED_LOCK:
+            if not any(call_id in _PENDING_STOPS for call_id in tool_calls):
+                return
+        await asyncio.sleep(_PENDING_STOP_POLL_SECONDS)
+
+
+def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Mark the turn's calls whose stop the CLI confirmed as stopped, as the live panel does.
+
+    Args:
+        tool_calls: The turn's stored calls, by id; changed in place.
+    """
+    for call_id, call in tool_calls.items():
+        if _take_stopped(call_id) and call["status"] != "running":
+            call["status"] = "done"
+            call["payload"] = {**(call.get("payload") or {}), "stopped": True}
+
+
+def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any], tools: int) -> None:
+    """Add one text or thinking chunk of a subagent to its stored transcript.
+
+    The transcript lets a reloaded chat show the subagent's text and thinking
+    between its tool rows, as they ran. Each entry is ``{"kind": "text" |
+    "thinking", "text", "at", "end", "tools"}``; ``tools`` counts the
+    subagent's tool calls that started before the entry, so the rows keep
+    their place among the stored calls.
+
+    Args:
+        call: The stored subagent call, or ``None`` when its row is unknown; an ended call keeps its transcript.
+        name: ``message_patch`` or ``reasoning_patch``.
+        data: The event's data.
+        tools: The subagent's tool calls so far.
+    """
+    # As the live panel: a chunk that the cancelled nested turn sends after the row ended is dropped.
+    chunk = data.get("chunk")
+    if call is None or call.get("status") != "running" or not isinstance(chunk, str):
+        return
+    entries: list[dict[str, Any]] = call["payload"].setdefault("transcript", [])
+    kind = "text" if name == "message_patch" else "thinking"
+    replace = data.get("replace")
+    cut = replace if isinstance(replace, int) and replace > 0 else 0
+    # As the live panel: an empty chunk that takes nothing back changes nothing.
+    if not chunk and not cut:
+        return
+    now = int(datetime.now(UTC).timestamp() * 1000)
+    last = entries[-1] if entries else None
+    if last is not None and last["kind"] == kind and last["tools"] == tools:
+        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["end"] = now
+    elif chunk:
+        entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
 
 
 def _card_start(data: dict[str, Any]) -> dict[str, Any]:
@@ -2941,6 +3067,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
     if engine is not None:
         get_approval_registry().bind_engine(engine)
         get_steer_store().bind_engine(engine)
+        # The Mac app's stop route stops a subagent in process, so the database read each second is waste.
+        if not settings.local_mode:
+            get_pi_subagent_stops().bind_engine(engine)
 
     async def _turn_model_config(
         username: str,
@@ -3840,12 +3969,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",
-        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
-        dependencies=[Depends(require_local_mode)],
         response_model=SubagentStopResponse,
-        summary="Stop one subagent of a host CLI turn",
+        summary="Stop one subagent of a chat turn",
     )
-    def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
+    async def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
         """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
 
         Args:
@@ -3857,9 +3984,32 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Raises:
             HTTPException: 404 when no stoppable subagent runs under the id, 403
-                when another user's turn runs it, 409 when the CLI gave no outcome in time.
+                when another user's turn in this API task runs it (in another task, such a
+                stop never matches and gets 404), 409 when the CLI gave no outcome in time.
+            DomainError: 404 for an id that no remote Pi subagent has, outside local mode.
         """
-        status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
+        # A remote Pi subagent runs in this process in every mode; host CLI turns only in the Mac app.
+        pi_status = get_pi_subagent_stops().stop(req.call_id, current_user.username)
+        if pi_status == "forbidden":
+            raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
+        if pi_status == "stopped":
+            return SubagentStopResponse(outcome="cancelled")
+        # Another API task may run the turn; it takes the stop from the shared store. The wait is async,
+        # so stops for ended or unknown ids hold no worker thread.
+        if not settings.local_mode and await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
+            return SubagentStopResponse(outcome="cancelled")
+        require_local_mode()
+        with _STOPPED_LOCK:
+            _PENDING_STOPS[req.call_id] = _PENDING_STOPS.get(req.call_id, 0) + 1
+        try:
+            status, outcome = await asyncio.to_thread(get_subagent_stops().stop, req.call_id, current_user.username)
+            if outcome == "cancelled":
+                _confirm_stopped(req.call_id)
+        finally:
+            with _STOPPED_LOCK:
+                left = _PENDING_STOPS.pop(req.call_id) - 1
+                if left:
+                    _PENDING_STOPS[req.call_id] = left
         # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
         if status == "unknown":
             raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")

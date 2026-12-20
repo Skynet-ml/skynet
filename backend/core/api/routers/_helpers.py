@@ -139,7 +139,10 @@ async def stream_with_llm_metering(
     try:
         async for event in source:
             name = event.get("event")
-            if name == "message_patch":
+            data = event.get("data")
+            # A subagent's text streams with parent_id; it is not the parent's reply.
+            nested = isinstance(data, dict) and bool(data.get("parent_id"))
+            if name == "message_patch" and not nested:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
                 if not answer_open:

@@ -4942,5 +4942,20 @@
   "local_providers.wizard.step.sign_in": "Entrar",
   "local_providers.wizard.title": "Adicionar provedor",
   "connectors.mcp.status.sync": "Conecte de novo para sincronizar",
-  "connectors.mcp.link_prompt": "Entre para adicionar servidores remotos. Eles são os mesmos neste Mac e na web."
+  "connectors.mcp.link_prompt": "Entre para adicionar servidores remotos. Eles são os mesmos neste Mac e na web.",
+  "agent.subagents.tab": "Subagentes",
+  "agent.subagents.active": "Ativos",
+  "agent.subagents.done": "Concluídos",
+  "agent.subagents.empty": "Ainda não há subagentes neste chat.",
+  "agent.subagents.back": "Voltar aos subagentes",
+  "agent.subagents.open": "Abrir",
+  "agent.subagents.open_named": "Abrir subagente: {title}",
+  "agent.subagents.stop": "Parar",
+  "agent.subagents.stop_all": "Parar todos",
+  "agent.subagents.summary": "Subagentes: {total} · ativos: {working} · concluídos: {done}",
+  "agent.subagents.status.running": "Trabalhando",
+  "agent.subagents.status.done": "Concluído",
+  "agent.subagents.status.failed": "Falhou",
+  "agent.subagents.status.stopped": "Parado",
+  "agent.subagents.unnamed": "Subagente"
 }

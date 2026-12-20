@@ -4942,5 +4942,20 @@
   "local_providers.wizard.step.sign_in": "Вхід",
   "local_providers.wizard.title": "Додати провайдера",
   "connectors.mcp.status.sync": "Підключіть знову для синхронізації",
-  "connectors.mcp.link_prompt": "Увійдіть, щоб додати віддалені сервери. Вони однакові на цьому Mac і у веб-версії."
+  "connectors.mcp.link_prompt": "Увійдіть, щоб додати віддалені сервери. Вони однакові на цьому Mac і у веб-версії.",
+  "agent.subagents.tab": "Субагенти",
+  "agent.subagents.active": "Активні",
+  "agent.subagents.done": "Завершені",
+  "agent.subagents.empty": "У цьому чаті ще немає субагентів.",
+  "agent.subagents.back": "Назад до субагентів",
+  "agent.subagents.open": "Відкрити",
+  "agent.subagents.open_named": "Відкрити субагента: {title}",
+  "agent.subagents.stop": "Зупинити",
+  "agent.subagents.stop_all": "Зупинити всі",
+  "agent.subagents.summary": "Субагенти: {total} · у роботі: {working} · завершено: {done}",
+  "agent.subagents.status.running": "У роботі",
+  "agent.subagents.status.done": "Завершено",
+  "agent.subagents.status.failed": "Збій",
+  "agent.subagents.status.stopped": "Зупинено",
+  "agent.subagents.unnamed": "Субагент"
 }

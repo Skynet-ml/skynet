@@ -5234,6 +5234,9 @@ class ThinkingTrail:
         """
         name = ev.get("event")
         data = ev.get("data") or {}
+        # A subagent's thinking belongs to its own transcript, not to the parent's rows.
+        if name == "reasoning_patch" and data.get("parent_id"):
+            return None
         if name in ("tool_start", "tool_end") and (data.get("parent_id") or data.get("id") in self._nested):
             # A subagent's tool shows inside the subagent's row: it is no step of the parent's reasoning.
             if name == "tool_start":
@@ -6218,6 +6221,7 @@ async def _drive_generalist_agent(
                     binary=settings.pi_binary,
                     exclude=SUBAGENT_EXCLUDED_TOOLS,
                     environment=subagent_notes,
+                    owner=approval_owner,
                 )
             )
         dspy_tools.append(plan_tool(emit))

@@ -4942,5 +4942,20 @@
   "local_providers.wizard.step.sign_in": "登入",
   "local_providers.wizard.title": "加入供應商",
   "connectors.mcp.status.sync": "重新連接嚟同步",
-  "connectors.mcp.link_prompt": "登入之後先可以加遠端伺服器。呢部 Mac 同網頁版會用同一批伺服器。"
+  "connectors.mcp.link_prompt": "登入之後先可以加遠端伺服器。呢部 Mac 同網頁版會用同一批伺服器。",
+  "agent.subagents.tab": "子代理",
+  "agent.subagents.active": "進行中",
+  "agent.subagents.done": "已完成",
+  "agent.subagents.empty": "呢個對話仲未有子代理。",
+  "agent.subagents.back": "返去子代理列表",
+  "agent.subagents.open": "打開",
+  "agent.subagents.open_named": "打開子代理：{title}",
+  "agent.subagents.stop": "停止",
+  "agent.subagents.stop_all": "全部停止",
+  "agent.subagents.summary": "子代理：{total} · 進行中：{working} · 已完成：{done}",
+  "agent.subagents.status.running": "進行中",
+  "agent.subagents.status.done": "已完成",
+  "agent.subagents.status.failed": "失敗",
+  "agent.subagents.status.stopped": "已停止",
+  "agent.subagents.unnamed": "子代理"
 }

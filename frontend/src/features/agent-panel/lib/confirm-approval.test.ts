@@ -11,7 +11,8 @@ const stubs: Record<string, string> = {
     "export const apiUrl = (path) => path;" +
     "export const fetchWithAuthRetry = async (url, init) => {" +
     "  globalThis.confirmTestBodies.push(JSON.parse(init.body));" +
-    "  return new Response(JSON.stringify({ resolved: true }), { status: globalThis.confirmTestStatus ?? 200 });" +
+    "  const body = globalThis.confirmTestResponse ?? { resolved: true };" +
+    "  return new Response(JSON.stringify(body), { status: globalThis.confirmTestStatus ?? 200 });" +
     "};",
 };
 registerHooks({
@@ -41,16 +42,21 @@ void test("the confirm sends the chat scope and the note only when they are set"
   ]);
 });
 
-void test("a subagent stop fails only when the CLI did not confirm it", async () => {
-  const stop = async (status: number) => {
-    (globalThis as { confirmTestStatus?: number }).confirmTestStatus = status;
+void test("a subagent stop is cancelled only when confirmed, and fails only when nothing confirmed it", async () => {
+  const g = globalThis as { confirmTestStatus?: number; confirmTestResponse?: unknown };
+  const stop = async (status: number, outcome?: string) => {
+    g.confirmTestStatus = status;
+    g.confirmTestResponse = outcome ? { outcome } : undefined;
     return stopCliSubagent("s1");
   };
-  assert.equal(await stop(200), true);
+  assert.equal(await stop(200, "cancelled"), "cancelled");
   // The subagent ended before the stop arrived: nothing is left to stop, so the turn goes on.
-  assert.equal(await stop(404), true);
-  assert.equal(await stop(409), false);
-  assert.equal(await stop(500), false);
+  assert.equal(await stop(200, "completed"), "ended");
+  assert.equal(await stop(200, "failed"), "ended");
+  assert.equal(await stop(404), "ended");
+  assert.equal(await stop(409), "failed");
+  assert.equal(await stop(500), "failed");
+  delete g.confirmTestResponse;
 });
 
 void test("an answer to a question the CLI no longer waits for does not bring the card back", async () => {

@@ -34,7 +34,7 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -123,6 +123,26 @@ def turn_stopped() -> bool:
         Whether the stop signal of this turn, or of a turn above it, is set.
     """
     return any(stop.is_set() for stop in _TURN_STOP.get())
+
+
+@contextlib.contextmanager
+def joined_turn_stop(stop: threading.Event) -> Generator[None]:
+    """Add a stop signal to the current turn's stops while the block runs.
+
+    A nested turn that starts in the block copies the context, so its tool
+    threads see this signal through :func:`turn_stopped`, as they see a turn stop.
+
+    Args:
+        stop: The added stop signal, such as one subagent's.
+
+    Yields:
+        Nothing; the stops go back as they were after the block.
+    """
+    token = _TURN_STOP.set((*_TURN_STOP.get(), stop))
+    try:
+        yield
+    finally:
+        _TURN_STOP.reset(token)
 
 
 @dataclass

@@ -980,9 +980,8 @@ class CodexChatSession:
         if method == "item/agentMessage/delta" and params.get("delta"):
             self._on_text_delta(str(params.get("itemId")), str(params["delta"]), parent)
         elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta") and params.get("delta"):
-            # ReasoningDelta has no parent field, so a child's reasoning would mix into the root's.
-            if parent is None:
-                self._emit(ReasoningDelta(str(params["delta"])))
+            # A child's reasoning names its subagent call, so it shows only in that subagent's chat.
+            self._emit(ReasoningDelta(str(params["delta"]), parent_call_id=parent))
         elif method == "item/commandExecution/outputDelta" and params.get("delta"):
             self._emit(ToolOutputDelta(str(params.get("itemId")), str(params["delta"])))
         elif method == "item/plan/delta" and parent is None:

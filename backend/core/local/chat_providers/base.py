@@ -179,10 +179,14 @@ class TextDelta:
 
 @dataclass(frozen=True)
 class ReasoningDelta:
-    """Assistant reasoning text. ``replaces`` is the tail of the reasoning sent before that ``text`` replaces."""
+    """Assistant reasoning text. ``replaces`` is the tail of the reasoning sent before that ``text`` replaces.
+
+    ``parent_call_id`` names the subagent call whose reasoning this is, so it shows only in that subagent's chat.
+    """
 
     text: str
     replaces: str = ""
+    parent_call_id: str | None = None
     type: Literal["reasoning_delta"] = "reasoning_delta"
 
 
@@ -212,6 +216,8 @@ class ToolStarted:
     # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
     mcp_server: str = ""
     mcp_tool: str = ""
+    # For a ``subagent`` row: whether the provider's ``stop_subagent`` can stop this one subagent.
+    stoppable: bool = True
     type: Literal["tool_started"] = "tool_started"
 
 
@@ -296,6 +302,14 @@ class UserInputRequested:
     request_id: str
     questions: tuple[InputQuestion, ...]
     type: Literal["user_input_requested"] = "user_input_requested"
+
+
+@dataclass(frozen=True)
+class RequestWithdrawn:
+    """The CLI no longer waits for an approval or questions it asked; their card goes away, and the turn goes on."""
+
+    request_id: str
+    type: Literal["request_withdrawn"] = "request_withdrawn"
 
 
 @dataclass(frozen=True)
@@ -416,6 +430,7 @@ ProviderEvent = (
     | ToolFinished
     | ApprovalRequested
     | UserInputRequested
+    | RequestWithdrawn
     | PlanUpdated
     | ProposedPlan
     | UsageUpdated

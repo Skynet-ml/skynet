@@ -181,6 +181,16 @@ export function storedTodos(raw: unknown): TodoList | undefined {
   return steps.length ? { explanation: String(data.explanation ?? ""), steps } : undefined;
 }
 
+/** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
+export interface SubagentPatch {
+  /** The subagent call's id. */
+  parentId: string;
+  kind: "text" | "thinking";
+  chunk: string;
+  /** UTF-16 units of the earlier text that the chunk replaces. */
+  replace: number;
+}
+
 /**
  * Route one generalist-agent SSE event to its handler.
  *
@@ -195,6 +205,12 @@ export function dispatchGeneralistEvent(
   switch (event) {
     case "reasoning_patch": {
       const replace = count(data.replace);
+      const parentId = text(data.parent_id);
+      // A subagent's thinking belongs to its own transcript, never to the main chat's thinking.
+      if (parentId) {
+        handlers.onSubagentPatch?.({ parentId, kind: "thinking", chunk: String(data.chunk ?? ""), replace });
+        break;
+      }
       if (replace) handlers.onReasoningPatch?.(String(data.chunk ?? ""), replace);
       else handlers.onReasoningPatch?.(String(data.chunk ?? ""));
       break;
@@ -235,6 +251,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
+        ...(data.stoppable === true ? { stoppable: true } : {}),
       });
       break;
     }
@@ -299,6 +316,7 @@ export function dispatchGeneralistEvent(
       const parentId = text(data.parent_id);
       const chunk = String(data.chunk ?? "");
       const replace = count(data.replace);
+      if (parentId) handlers.onSubagentPatch?.({ parentId, kind: "text", chunk, replace });
       if (phase || parentId || replace)
         handlers.onMessagePatch?.(chunk, {
           ...(phase ? { phase } : {}),

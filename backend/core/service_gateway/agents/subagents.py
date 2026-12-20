@@ -17,21 +17,32 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import copy
+import hashlib
+import logging
 import threading
+import time
 import uuid
 from collections.abc import Callable, Coroutine, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any
+from datetime import UTC, datetime
+from typing import Any, Literal, cast
 from urllib.parse import quote
 
 import dspy
+from sqlalchemy import delete, update
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import Session
 
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
+from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .host_shell import USE_FOLDER_TOOL
-from .pi_bridge import turn_stopped
+from .pi_bridge import joined_turn_stop, turn_stopped
 from .pi_react import run_react_program_on_pi
+
+logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
 # A looping model must not fan out without limit. The parent's tool calls run
@@ -40,6 +51,10 @@ SUBAGENT_TOOL = "subagent"
 MAX_SUBAGENTS_PER_TURN = 8
 SUBAGENT_MAX_ITERS = 12
 _STOP_POLL_SECONDS = 0.5
+# How often a running subagent reads a stop that another API task stored, and how long that
+# task waits for the subagent to take it before it says no subagent runs under the id.
+_DURABLE_STOP_POLL_SECONDS = 1.0
+_DURABLE_STOP_WAIT_SECONDS = 3.0
 # Thinking off: ``none`` in a remote chat, ``off`` in a Mac app Pi chat. No
 # effort ladder lists it, yet a subagent on the parent's model keeps it.
 _THINKING_OFF = frozenset({"none", "off"})
@@ -53,6 +68,230 @@ _PARENT_FOLDER_STEP = f"Call {USE_FOLDER_TOOL} with the absolute path of the use
 _SUBAGENT_FOLDER_STEP = "Say in your report which folder the task needs, so your parent can pick it."
 # A Mac app Pi subagent calls the turn's tool server under this path, so the server knows which subagent calls.
 _SUBAGENT_MCP_PATH = "/subagent/"
+# The parent gets this report from a subagent that the user stopped, and its turn goes on.
+STOPPED_REPORT = "The user stopped this subagent before it finished."
+# The nested turn's events that go to the subagent's transcript. Its message_reset
+# is left out: the transcript keeps the subagent's text before each tool, and a reset
+# would take back the parent's text; a paragraph break stands for it. Its pending-call
+# events are the main row's.
+_TRANSCRIPT_EVENTS = frozenset({"message_patch", "reasoning_patch"})
+
+
+class SubagentStops:
+    """The subagents of remote Pi turns that a user can stop, by call id.
+
+    Entries live in the process that runs the turn. A stop that reaches
+    another API task goes through the shared ``agent_approvals`` table, as
+    an approval does: that task stores it, and the running subagent takes it.
+    """
+
+    def __init__(self) -> None:
+        """Start with no running subagent and no shared store."""
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[str, threading.Event]] = {}
+        self._engine: Any = None
+
+    def bind_engine(self, engine: Any) -> None:
+        """Attach the app database, which carries a stop to the API task that runs the subagent.
+
+        Args:
+            engine: SQLAlchemy engine for the shared application database.
+        """
+        self._engine = engine
+
+    def add(self, call_id: str, owner: str) -> threading.Event:
+        """Register a running subagent.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the turn's owner.
+
+        Returns:
+            The event that a stop sets.
+        """
+        event = threading.Event()
+        with self._lock:
+            self._entries[call_id] = (owner, event)
+        return event
+
+    def discard(self, call_id: str) -> None:
+        """Forget a subagent that ended.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+        """
+        with self._lock:
+            self._entries.pop(call_id, None)
+
+    def stop(self, call_id: str, owner: str) -> Literal["stopped", "unknown", "forbidden"]:
+        """Ask one running subagent to stop.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the caller.
+
+        Returns:
+            ``stopped`` when the stop is set, ``unknown`` when no subagent runs
+            under the id, ``forbidden`` when another user's turn runs it.
+        """
+        # The stop is set under the lock, so a subagent that checks it after its discard sees every
+        # stop that this method reported.
+        with self._lock:
+            entry = self._entries.get(call_id)
+            if entry is None:
+                return "unknown"
+            if entry[0] != owner:
+                return "forbidden"
+            entry[1].set()
+        return "stopped"
+
+    async def stop_elsewhere(self, call_id: str, owner: str) -> bool:
+        """Store a stop for a subagent that another API task runs, and wait until that task takes it.
+
+        The stored row's ``approved`` is True while the stop waits and False once the subagent took
+        it, so a requester answers "stopped" only for a stop that a subagent took.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the caller.
+
+        Returns:
+            True when the running subagent took the stop; False when no shared store is bound or no
+            subagent of the caller took it in time, so none runs under the id.
+        """
+        if self._engine is None:
+            return False
+        key = _durable_stop_key(call_id, owner)
+        try:
+            state = await asyncio.to_thread(self._store_stop, key)
+            deadline = time.monotonic() + _DURABLE_STOP_WAIT_SECONDS
+            while state == "waiting" and time.monotonic() < deadline:
+                await asyncio.sleep(_DURABLE_STOP_POLL_SECONDS / 2)
+                state = await asyncio.to_thread(self._stop_state, key)
+            if state == "waiting":
+                # Deleting the waiting row decides the race: if it is not there, the subagent took it.
+                removed = await asyncio.to_thread(self._delete_stop, key, waiting_only=True)
+                state = "gone" if removed else await asyncio.to_thread(self._stop_state, key)
+            if state == "taken":
+                await asyncio.to_thread(self._delete_stop, key)
+        except SQLAlchemyError:
+            logger.warning("Could not store a subagent stop for another API task", exc_info=True)
+            return False
+        return state == "taken"
+
+    def _store_stop(self, key: str) -> Literal["waiting", "taken"]:
+        """Write a waiting stop, unless a subagent already took one under the key.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+
+        Returns:
+            ``taken`` when a subagent already took a stop under the key, else ``waiting``.
+        """
+        with Session(self._engine) as session:
+            row = session.get(AgentApprovalModel, key)
+            if row is not None and not row.approved:
+                return "taken"
+            if row is None:
+                session.add(AgentApprovalModel(call_id=key, approved=True, created_at=datetime.now(UTC)))
+                try:
+                    session.commit()
+                except IntegrityError:
+                    # A second stop for the same call wrote the row first: share its state.
+                    session.rollback()
+                    return "taken" if self._stop_state(key) == "taken" else "waiting"
+        return "waiting"
+
+    def _stop_state(self, key: str) -> Literal["waiting", "taken", "gone"]:
+        """Read a stored stop's state.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+
+        Returns:
+            ``waiting``, ``taken``, or ``gone`` when another requester gave up and deleted it.
+        """
+        with Session(self._engine) as session:
+            row = session.get(AgentApprovalModel, key)
+        if row is None:
+            return "gone"
+        return "waiting" if row.approved else "taken"
+
+    def _delete_stop(self, key: str, *, waiting_only: bool = False) -> int:
+        """Delete a stored stop.
+
+        Args:
+            key: The stop's ``agent_approvals`` key.
+            waiting_only: Delete only a stop that no subagent took.
+
+        Returns:
+            The number of rows deleted.
+        """
+        query = delete(AgentApprovalModel).where(AgentApprovalModel.call_id == key)
+        if waiting_only:
+            query = query.where(AgentApprovalModel.approved.is_(True))
+        with Session(self._engine) as session:
+            removed = cast("CursorResult[Any]", session.execute(query)).rowcount
+            session.commit()
+        return removed
+
+    def take_stored_stop(self, call_id: str, owner: str) -> bool:
+        """Take a stop that another API task stored for a subagent that runs here.
+
+        Args:
+            call_id: The subagent's ``tool_start`` id.
+            owner: The username of the turn's owner.
+
+        Returns:
+            True when a waiting stop was stored, and this call took it.
+        """
+        if self._engine is None:
+            return False
+        key = _durable_stop_key(call_id, owner)
+        # A database error must not fail the running subagent; the next poll reads again.
+        try:
+            # A read first, so the poll writes only when a stop came.
+            if self._stop_state(key) != "waiting":
+                return False
+            with Session(self._engine) as session:
+                taken = session.execute(
+                    update(AgentApprovalModel)
+                    .where(AgentApprovalModel.call_id == key, AgentApprovalModel.approved.is_(True))
+                    .values(approved=False)
+                )
+                session.commit()
+        except SQLAlchemyError:
+            logger.warning("Could not read a stored subagent stop", exc_info=True)
+            return False
+        return cast("CursorResult[Any]", taken).rowcount > 0
+
+
+def _durable_stop_key(call_id: str, owner: str) -> str:
+    """Return the ``agent_approvals`` key of a stored stop.
+
+    The owner is part of the key, so a stop from another user never matches.
+
+    Args:
+        call_id: The subagent's ``tool_start`` id.
+        owner: The username of the turn's owner.
+
+    Returns:
+        A key that fits the table's 64-character id.
+    """
+    digest = hashlib.sha256(f"{owner}\0{call_id}".encode()).hexdigest()[:40]
+    return f"subagent-stop:{digest}"
+
+
+_STOPS = SubagentStops()
+
+
+def get_subagent_stops() -> SubagentStops:
+    """Return the process's registry of stoppable remote Pi subagents.
+
+    Returns:
+        The registry.
+    """
+    return _STOPS
 
 
 class SubagentPickError(ValueError):
@@ -236,25 +475,29 @@ def tag_parent(emit: Callable[[dict[str, Any]], None]) -> Callable[[dict[str, An
         emit: The turn's emitter.
 
     Returns:
-        An emitter that adds ``parent_id`` to a ``tool_start`` sent from a
-        subagent's tool call.
+        An emitter that adds ``parent_id`` to a ``tool_start`` and a
+        ``tool_end`` sent from a subagent's tool call.
     """
 
     def tagged(event: dict[str, Any]) -> None:
-        """Send one event, with the subagent's call id on a nested tool start.
+        """Send one event, with the subagent's call id on a nested tool row.
 
         Args:
             event: The stream event.
         """
         parent = _PARENT_CALL.get()
-        if parent and event.get("event") == "tool_start" and isinstance(event.get("data"), dict):
+        if parent and event.get("event") in ("tool_start", "tool_end") and isinstance(event.get("data"), dict):
             event = {**event, "data": {**event["data"], "parent_id": parent}}
         emit(event)
 
     return tagged
 
 
-def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message: str) -> Any:
+def _wait_unless_stopped(
+    future: concurrent.futures.Future[Any],
+    stopped_message: str,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> Any:
     """Wait for work on the turn's loop, and cancel it when the turn stops.
 
     A stopped turn cannot cancel the tool's thread, so the thread polls the
@@ -263,9 +506,10 @@ def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message
     Args:
         future: The work, sent to the turn's loop.
         stopped_message: The error text when the turn stops first.
+        cancelled: Tells whether the user stopped only this work; checked before the turn's stop.
 
     Returns:
-        The work's value.
+        The work's value, or ``None`` when ``cancelled`` cancelled it.
 
     Raises:
         RuntimeError: When the turn stops before the work ends.
@@ -274,6 +518,9 @@ def _wait_unless_stopped(future: concurrent.futures.Future[Any], stopped_message
         done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
         if done:
             return future.result()
+        if cancelled():
+            future.cancel()
+            return None
         if turn_stopped():
             future.cancel()
             raise RuntimeError(stopped_message)
@@ -387,6 +634,7 @@ def subagent_tool(
     binary: str,
     exclude: frozenset[str] = frozenset(),
     environment: list[str] | None = None,
+    owner: str | None = None,
 ) -> dspy.Tool:
     """Build the ``subagent`` tool of one chat turn.
 
@@ -403,6 +651,8 @@ def subagent_tool(
         environment: The parent's instructions about its environment (host
             shell, scratch folder, files, skills). It is read at call time,
             so the parent can fill it after this tool is built.
+        owner: The username of the turn's owner, who can stop each subagent;
+            ``None`` registers no stop.
 
     Returns:
         The tool.
@@ -426,7 +676,27 @@ def subagent_tool(
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
         signature = _SubagentSig.with_instructions(subagent_instructions(environment))
         program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
-        outputs = await run_react_program_on_pi(program, {"task": task}, lm, input_field="task", binary=binary)
+
+        text_since_reset = [False]
+
+        def transcript(event: dict[str, Any]) -> None:
+            """Send the nested turn's text and thinking as the subagent's, never as the parent's.
+
+            Args:
+                event: The nested turn's stream event.
+            """
+            name = event.get("event")
+            if name in _TRANSCRIPT_EVENTS:
+                text_since_reset[0] = text_since_reset[0] or name == "message_patch"
+                emit({**event, "data": {**(event.get("data") or {}), "parent_id": call_id}})
+            elif name == "message_reset" and text_since_reset[0]:
+                # The kept text and the next text are two messages; a break keeps them apart in both views.
+                text_since_reset[0] = False
+                emit({"event": "message_patch", "data": {"chunk": "\n\n", "parent_id": call_id}})
+
+        outputs = await run_react_program_on_pi(
+            program, {"task": task}, lm, input_field="task", binary=binary, emit=transcript
+        )
         return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
 
     def subagent(task: str, model: str | None = None, effort: str | None = None) -> str:
@@ -438,7 +708,8 @@ def subagent_tool(
             effort: The picked effort, or ``None``.
 
         Returns:
-            The subagent's report.
+            The subagent's report, or :data:`STOPPED_REPORT` when the user
+            stopped this subagent.
 
         Raises:
             SubagentPickError: When the task is blank, the catalogue or the
@@ -461,21 +732,66 @@ def subagent_tool(
                 raise SubagentPickError(f"This turn already ran {MAX_SUBAGENTS_PER_TURN} subagents, the limit.")
             started.append(call_id)
         arguments = {"task": task, "model": picked, **({"effort": picked_effort} if picked_effort else {})}
-        emit(
-            {
-                "event": "tool_start",
-                "data": {
-                    "id": call_id,
-                    "tool": SUBAGENT_TOOL,
-                    "reason": "",
-                    "arguments": arguments,
-                    "kind": "subagent",
-                },
-            }
-        )
-        future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        # Registered before the row shows, so a Stop from the row always finds the subagent.
+        stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
         try:
-            report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished")
+            emit(
+                {
+                    "event": "tool_start",
+                    "data": {
+                        "id": call_id,
+                        "tool": SUBAGENT_TOOL,
+                        "reason": "",
+                        "arguments": arguments,
+                        "kind": "subagent",
+                        # The panel offers Stop only for a subagent that a stop can reach.
+                        "stoppable": owner is not None,
+                    },
+                }
+            )
+            # The nested turn copies this context, so its tool threads and approval waits see the
+            # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
+            with joined_turn_stop(stop):
+                future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+        except BaseException:
+            get_subagent_stops().discard(call_id)
+            raise
+        next_read = [time.monotonic()]
+
+        def cancelled() -> bool:
+            """Tell whether the user stopped this subagent, here or through another API task.
+
+            Returns:
+                Whether the stop is set.
+            """
+            if not stop.is_set() and owner and time.monotonic() >= next_read[0]:
+                next_read[0] = time.monotonic() + _DURABLE_STOP_POLL_SECONDS
+                if get_subagent_stops().take_stored_stop(call_id, owner):
+                    stop.set()
+            return stop.is_set()
+
+        try:
+            failure: Exception | None = None
+            try:
+                report = _wait_unless_stopped(future, "The agent turn stopped before the subagent finished", cancelled)
+            except Exception as error:
+                failure = error
+            finally:
+                get_subagent_stops().discard(call_id)
+            # Checked after the discard: a stop that the route reported also wins over a report, a turn stop
+            # or a failure that came at the same time, so the live row, the saved row and the parent all say
+            # stopped.
+            if stop.is_set():
+                future.cancel()
+                emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "stopped", "result": STOPPED_REPORT},
+                    }
+                )
+                return STOPPED_REPORT
+            if failure is not None:
+                raise failure
         except BaseException as error:
             emit(
                 {
@@ -503,11 +819,14 @@ def subagent_tool(
 
 __all__ = [
     "MAX_SUBAGENTS_PER_TURN",
+    "STOPPED_REPORT",
     "SUBAGENT_TOOL",
     "SubagentCatalog",
     "SubagentPickError",
     "SubagentRouting",
+    "SubagentStops",
     "build_catalog",
+    "get_subagent_stops",
     "model_efforts",
     "resolve_pick",
     "run_as_subagent",

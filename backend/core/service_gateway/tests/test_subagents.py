@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -16,6 +17,8 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 
 from core.api import model_router
 from core.api.auth import AuthenticatedUser, get_authenticated_user
@@ -23,21 +26,27 @@ from core.api.errors import DomainError
 from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
 from core.api.routers import _helpers as helpers_module
 from core.api.routers import generalist_agent as router_module
+from core.api.tests.conftest import TEST_USER, bypass_auth
+from core.api.tests.test_generalist_persistence import _activity, _assistant_rows, _drain
+from core.api.tests.test_generalist_persistence import wrapper_engine as wrapper_engine
 from core.billing.metering import estimate_run_cents
 from core.config import settings
 from core.constants import TOKEN_SOURCE_BYOK
 from core.local.chat_providers import pi
 from core.models import ModelConfig
-from core.service_gateway.agents import generalist, pi_react, subagents
+from core.service_gateway.agents import generalist, pi_bridge, pi_react, subagents
 from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
 from core.service_gateway.agents.subagents import (
     MAX_SUBAGENTS_PER_TURN,
+    STOPPED_REPORT,
     SUBAGENT_TOOL,
     SubagentPickError,
     SubagentRouting,
+    SubagentStops,
     build_catalog,
+    get_subagent_stops,
     model_efforts,
     resolve_pick,
     subagent_tool,
@@ -45,7 +54,7 @@ from core.service_gateway.agents.subagents import (
     tool_parameters,
 )
 from core.service_gateway.tests.test_pi_react import _ScriptedLM, _simulated_pi
-from core.storage.models import Base
+from core.storage.models import AgentApprovalModel, Base
 
 
 def _entry(
@@ -578,6 +587,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "reason": "",
         "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
         "kind": "subagent",
+        "stoppable": False,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": report}
@@ -749,6 +759,429 @@ async def test_subagent_runs_as_a_nested_pi_turn(monkeypatch: pytest.MonkeyPatch
     assert "a is 1" in str(parent_lm.requests[1]["messages"])
     start, inner, end = turn.events
     assert inner["data"]["parent_id"] == start["data"]["id"] == end["data"]["id"]
+
+
+async def _build_streaming(
+    monkeypatch: pytest.MonkeyPatch,
+    turn: _Turn,
+    *,
+    owner: str | None = None,
+    saw_stop: threading.Event | None = None,
+) -> tuple[dspy.Tool, asyncio.Event]:
+    """Build the tool on a fake nested Pi turn that streams text and thinking, then waits.
+
+    A task ``"wait"`` waits until the test cancels it. A task ``"watch"`` waits in a tool thread until
+    that thread sees a stop. Any other task reports at once.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        turn: The fake turn.
+        owner: The user who can stop the subagents.
+        saw_stop: Set when the ``"watch"`` task's tool thread sees a stop.
+
+    Returns:
+        The tool, and an event that the nested turn sets once it streamed.
+    """
+    streamed = asyncio.Event()
+
+    async def fake_program(
+        program: AgentProgram, inputs: dict[str, Any], lm: Any, *, emit: Any, **_: Any
+    ) -> dict[str, Any]:
+        """Stream like a nested Pi turn: thinking, text, a reset, a pending call, a tool, more text.
+
+        Args:
+            program: The nested agent program.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM, unused.
+            emit: The nested turn's emitter.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        emit({"event": "reasoning_patch", "data": {"chunk": "hmm"}})
+        emit({"event": "message_patch", "data": {"chunk": "Looking"}})
+        emit({"event": "message_reset", "data": {}})
+        emit({"event": "tool_pending", "data": {"id": "p1", "tool": "lookup"}})
+        await asyncio.to_thread(program.tools["lookup"], q=inputs["task"])
+        emit({"event": "message_patch", "data": {"chunk": "Found it"}})
+        streamed.set()
+        if inputs["task"] == "wait":
+            await asyncio.sleep(3600)
+        if inputs["task"] == "watch" and saw_stop is not None and await asyncio.to_thread(_sees_stop):
+            saw_stop.set()
+        return {"report": "done " + inputs["task"]}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", fake_program)
+    emit = tag_parent(turn.events.append)
+    tools = _parent_tools(emit)
+    lookup = tools[0].func
+
+    def lookup_with_end(q: str) -> str:
+        """Look a thing up and end its own row, as the approval wrapper does.
+
+        Args:
+            q: The query.
+
+        Returns:
+            The lookup's result.
+        """
+        found = lookup(q)
+        emit({"event": "tool_end", "data": {"id": "inner", "tool": "lookup", "status": "ok", "result": found}})
+        return found
+
+    tools[0] = dspy.Tool(lookup_with_end, name="lookup")
+    tool = subagent_tool(
+        routing=SubagentRouting(catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=turn.route),
+        tools=tools,
+        build_lm=turn.build_lm,
+        emit=emit,
+        outer_loop=asyncio.get_running_loop(),
+        binary="pi",
+        exclude=frozenset({"share_plan"}),
+        owner=owner,
+    )
+    return tool, streamed
+
+
+async def test_subagent_text_thinking_and_tool_end_carry_the_parent_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The nested turn's text, thinking and tool rows carry the subagent's id; a reset is a break, pending rows stay out.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    tool, _ = await _build_streaming(monkeypatch, turn)
+
+    report = await asyncio.to_thread(tool, task="x")
+
+    assert report == "done x"
+    call_id = turn.events[0]["data"]["id"]
+    shown = [
+        (e["event"], e["data"].get("chunk") or e["data"].get("id"), e["data"].get("parent_id")) for e in turn.events
+    ]
+    assert shown == [
+        ("tool_start", call_id, None),
+        ("reasoning_patch", "hmm", call_id),
+        ("message_patch", "Looking", call_id),
+        ("message_patch", "\n\n", call_id),
+        ("tool_start", "inner", call_id),
+        ("tool_end", "inner", call_id),
+        ("message_patch", "Found it", call_id),
+        ("tool_end", call_id, None),
+    ]
+
+
+async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Stop from the owner ends one subagent with the stopped report; the next subagent still runs.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner="u")
+
+    running = asyncio.create_task(asyncio.to_thread(tool, task="wait"))
+    await asyncio.wait_for(streamed.wait(), 5)
+    call_id = turn.events[0]["data"]["id"]
+    assert get_subagent_stops().stop(call_id, "someone-else") == "forbidden"
+    assert get_subagent_stops().stop(call_id, "u") == "stopped"
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert turn.events[-1]["data"] == {
+        "id": call_id,
+        "tool": SUBAGENT_TOOL,
+        "status": "stopped",
+        "result": STOPPED_REPORT,
+    }
+    assert get_subagent_stops().stop(call_id, "u") == "unknown"
+    assert await asyncio.to_thread(tool, task="next") == "done next"
+
+
+async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop that the route reports while the subagent finishes wins over the report, so every view says stopped.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    tool, _ = await _build_streaming(monkeypatch, turn, owner="u")
+    outcomes: list[str] = []
+
+    async def stop_then_report(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Stop this subagent through the registry, then report at once.
+
+        Args:
+            program: The nested agent program, unused.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM, unused.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        outcomes.append(get_subagent_stops().stop(turn.events[0]["data"]["id"], "u"))
+        return {"report": "done " + inputs["task"]}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", stop_then_report)
+
+    assert await asyncio.to_thread(tool, task="x") == STOPPED_REPORT
+    assert outcomes == ["stopped"]
+    assert turn.events[0]["data"]["stoppable"] is True
+    assert turn.events[-1]["data"]["status"] == "stopped"
+
+
+async def test_the_hosted_route_stops_a_remote_pi_subagent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hosted stop route stops a remote Pi subagent of this task, and answers 404 once it ended.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn, turns off local mode and unbinds the shared table.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    # Another test's router may have bound its database; this test has no other API task.
+    monkeypatch.setattr(get_subagent_stops(), "_engine", None)
+    turn = _Turn()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner=TEST_USER.username)
+    app = FastAPI()
+    app.include_router(router_module.create_generalist_agent_router())
+    bypass_auth(app)
+    client = TestClient(app)
+
+    running = asyncio.create_task(asyncio.to_thread(tool, task="wait"))
+    await asyncio.wait_for(streamed.wait(), 5)
+    running_ids = [
+        e["data"]["id"] for e in turn.events if e["event"] == "tool_start" and not e["data"].get("parent_id")
+    ]
+    responses = [
+        await asyncio.to_thread(client.post, "/optimizations/generalist-agent/subagent-stop", json={"call_id": call_id})
+        for call_id in running_ids
+    ]
+
+    assert [(r.status_code, r.json()) for r in responses] == [(200, {"outcome": "cancelled"})]
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    unknown = await asyncio.to_thread(
+        client.post, "/optimizations/generalist-agent/subagent-stop", json={"call_id": running_ids[0]}
+    )
+    assert unknown.status_code == 404
+
+
+async def test_the_saved_turn_keeps_the_subagent_transcript(wrapper_engine: Engine) -> None:
+    """The saved row keeps the subagent's text, thinking and tool order, and a stopped subagent's state.
+
+    Args:
+        wrapper_engine: The database the persistence wrapper writes to.
+    """
+
+    async def source() -> Any:
+        """Stream one stopped subagent with a nested tool, then the parent's reply.
+
+        Yields:
+            The turn's stream events.
+        """
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": SUBAGENT_TOOL, "kind": "subagent", "arguments": {}}}
+        yield {"event": "reasoning_patch", "data": {"chunk": "Let me ", "parent_id": "s1"}}
+        yield {"event": "reasoning_patch", "data": {"chunk": "look", "parent_id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Checking", "parent_id": "s1"}}
+        yield {"event": "tool_start", "data": {"id": "t1", "tool": "lookup", "parent_id": "s1", "arguments": {}}}
+        yield {"event": "tool_end", "data": {"id": "t1", "tool": "lookup", "status": "ok", "parent_id": "s1"}}
+        yield {"event": "message_patch", "data": {"chunk": "Half", "parent_id": "s1"}}
+        yield {"event": "tool_end", "data": {"id": "s1", "status": "stopped", "result": STOPPED_REPORT}}
+        yield {"event": "message_patch", "data": {"chunk": "The reply"}}
+        yield {"event": "done", "data": {}}
+
+    await _drain(source(), wrapper_engine)
+
+    (row,) = _assistant_rows(wrapper_engine)
+    assert row.content == "The reply"
+    calls = {call["id"]: call for call in row.tool_calls or []}
+    subagent = calls["s1"]
+    assert (subagent["status"], subagent["payload"]["stopped"]) == ("done", True)
+    transcript = [(e["kind"], e["text"], e["tools"]) for e in subagent["payload"]["transcript"]]
+    assert transcript == [("thinking", "Let me look", 0), ("text", "Checking", 0), ("text", "Half", 1)]
+    assert calls["t1"]["payload"]["parentId"] == "s1"
+    thinking = (row.router_metadata or {}).get("thinking") or []
+    assert all("look" not in str(item) for item in thinking)
+
+
+async def test_the_saved_turn_marks_stopped_only_a_stop_the_cli_confirmed(wrapper_engine: Engine) -> None:
+    """A CLI stop confirmed after the turn's end marks the subagent stopped; an unconfirmed one keeps its end.
+
+    The save waits for the stop that still waits for the CLI's answer.
+
+    Args:
+        wrapper_engine: The database the persistence wrapper writes to.
+    """
+
+    async def confirm_later() -> None:
+        """Confirm the first subagent's stop after the turn's end, as a slow CLI does."""
+        await asyncio.sleep(0.2)
+        router_module._confirm_stopped("s1")
+        with router_module._STOPPED_LOCK:
+            del router_module._PENDING_STOPS["s1"]
+
+    async def source() -> Any:
+        """Stream two failed subagents; the route still waits for the first one's stop at the end.
+
+        Yields:
+            The turn's stream events.
+        """
+        for call_id in ("s1", "s2"):
+            yield {"event": "tool_start", "data": {"id": call_id, "tool": "Agent", "kind": "subagent", "arguments": {}}}
+            yield {"event": "tool_end", "data": {"id": call_id, "tool": "Agent", "status": "error", "result": "x"}}
+        with router_module._STOPPED_LOCK:
+            router_module._PENDING_STOPS["s1"] = 1
+        yield {"event": "message_patch", "data": {"chunk": "The reply"}}
+        yield {"event": "done", "data": {}}
+
+    confirming = asyncio.create_task(confirm_later())
+    await _drain(source(), wrapper_engine)
+    await confirming
+
+    (row,) = _assistant_rows(wrapper_engine)
+    calls = {call["id"]: call for call in row.tool_calls or []}
+    assert (calls["s1"]["status"], calls["s1"]["payload"].get("stopped")) == ("done", True)
+    assert (calls["s2"]["status"], calls["s2"]["payload"].get("stopped")) == ("error", None)
+    assert "s1" not in router_module._STOPPED_CALLS
+
+
+async def test_a_stop_through_another_api_task_stops_the_subagent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A stop that reaches another API task goes through the shared table; only the turn's owner can send it.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn and binds the shared table.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(get_subagent_stops(), "_engine", engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.5)
+    other_task = SubagentStops()
+    other_task.bind_engine(engine)
+    turn = _Turn()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner="u")
+
+    running = asyncio.create_task(asyncio.to_thread(tool, task="wait"))
+    await asyncio.wait_for(streamed.wait(), 5)
+    call_id = turn.events[0]["data"]["id"]
+
+    assert await other_task.stop_elsewhere(call_id, "someone-else") is False
+    assert await other_task.stop_elsewhere(call_id, "u") is True
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert turn.events[-1]["data"]["status"] == "stopped"
+    assert await other_task.stop_elsewhere(call_id, "u") is False
+    with Session(engine) as session:
+        assert session.query(AgentApprovalModel).count() == 0
+
+
+async def test_two_stops_that_no_subagent_takes_both_report_no_stop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Two stops at once for an ended subagent both answer that none runs, and leave no row.
+
+    Args:
+        monkeypatch: Shortens the waits.
+        tmp_path: Holds the shared database.
+    """
+    engine = create_engine(f"sqlite:///{tmp_path / 'stops.db'}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(subagents, "_DURABLE_STOP_WAIT_SECONDS", 0.3)
+    stops = SubagentStops()
+    stops.bind_engine(engine)
+
+    first = asyncio.create_task(stops.stop_elsewhere("ended", "u"))
+    await asyncio.sleep(0.1)
+    second = asyncio.create_task(stops.stop_elsewhere("ended", "u"))
+
+    assert await asyncio.gather(first, second) == [False, False]
+    with Session(engine) as session:
+        assert session.query(AgentApprovalModel).count() == 0
+
+
+async def test_a_stopped_subagents_approval_wait_leaves_the_chat_working(wrapper_engine: Engine) -> None:
+    """A subagent call that waited for an approval and ends with no resolve no longer holds the chat waiting.
+
+    Args:
+        wrapper_engine: The SQLite engine with the seeded conversation.
+    """
+    seen: list[str | None] = []
+
+    async def _turn() -> AsyncIterator[dict[str, Any]]:
+        """Wait for a subagent call's approval, end the call as a subagent stop does, then end the turn.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "tool_start", "data": {"id": "s1", "tool": SUBAGENT_TOOL, "kind": "subagent"}}
+        yield {"event": "pending_approval", "data": {"id": "c1", "tool": "shell"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "tool_end", "data": {"id": "c1", "status": "error", "result": "cancelled", "parent_id": "s1"}}
+        seen.append(_activity(wrapper_engine)[0])
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    await _drain(_turn(), wrapper_engine)
+
+    assert seen == ["approval", "working"]
+
+
+def _sees_stop() -> bool:
+    """Wait in a tool thread, as a long tool or an approval wait does, until the turn stop reaches it.
+
+    Returns:
+        Whether the thread saw a stop within 5 seconds.
+    """
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if pi_bridge.turn_stopped():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+async def test_a_subagent_stop_reaches_its_own_tool_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stopped subagent's running tools and approval waits see the stop, so none goes on after it.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    saw_stop = threading.Event()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner="u", saw_stop=saw_stop)
+    running = asyncio.create_task(asyncio.to_thread(tool, task="watch"))
+    await asyncio.wait_for(streamed.wait(), 5)
+
+    assert get_subagent_stops().stop(turn.events[0]["data"]["id"], "u") == "stopped"
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert await asyncio.to_thread(saw_stop.wait, 5)
+    assert not pi_bridge.turn_stopped()
+
+
+async def test_a_confirmed_stop_wins_over_a_turn_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A subagent whose stop the route confirmed reports stopped, also when its turn stops at the same time.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    tool, streamed = await _build_streaming(monkeypatch, turn, owner="u")
+    turn_stop = threading.Event()
+    token = pi_bridge._TURN_STOP.set((turn_stop,))
+    try:
+        running = asyncio.create_task(asyncio.to_thread(tool, task="wait"))
+    finally:
+        pi_bridge._TURN_STOP.reset(token)
+    await asyncio.wait_for(streamed.wait(), 5)
+    call_id = turn.events[0]["data"]["id"]
+
+    assert get_subagent_stops().stop(call_id, "u") == "stopped"
+    turn_stop.set()
+
+    assert await asyncio.wait_for(running, 5) == STOPPED_REPORT
+    assert turn.events[-1]["data"]["status"] == "stopped"
 
 
 async def _bind_folder(path: str) -> dict[str, Any]:

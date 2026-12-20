@@ -41,6 +41,7 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
     TextDelta,
@@ -1579,6 +1580,79 @@ async def test_a_stopped_turn_expires_its_open_approval(tmp_path: Path) -> None:
     assert len([e for e in events if e["event"] == "approval_expired"]) == 1
 
 
+async def test_a_withdrawn_request_closes_its_card_and_the_turn_goes_on(tmp_path: Path) -> None:
+    """A request the CLI withdraws, as a stopped subagent's, closes its card at once; the turn goes on.
+
+    Args:
+        tmp_path: The working folder.
+    """
+    cards: list[dict[str, Any]] = []
+    asked: list[str] = []
+    question_closed = asyncio.Event()
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Record the card, then wait forever.
+
+        Args:
+            pending: The card.
+
+        Returns:
+            Never returns.
+        """
+        cards.append(pending)
+        return await _never(pending)
+
+    async def ask_input(questions: list[dict[str, Any]]) -> dict[str, list[str]]:
+        """Record the question, then wait until the turn closes it.
+
+        Args:
+            questions: The event's questions.
+
+        Returns:
+            Never returns.
+        """
+        asked.append(questions[0]["id"])
+        try:
+            await asyncio.Event().wait()
+        finally:
+            question_closed.set()
+        return {}
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Ask for an approval and a question, withdraw both, then go on.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The requests, their withdrawals, more text and the end.
+        """
+        yield ApprovalRequested(request_id="s1/r1", kind="command", title="rm", detail="", input={})
+        yield UserInputRequested("s1/r2", (InputQuestion("q1", "Which?"),))
+        for _ in range(500):
+            if cards and asked:
+                break
+            await asyncio.sleep(0.01)
+        yield RequestWithdrawn("s1/r1")
+        yield RequestWithdrawn("s1/r2")
+        # The question closes before the turn ends, which would close it too.
+        await asyncio.wait_for(question_closed.wait(), 2)
+        yield TextDelta("after")
+        yield TurnCompleted(resume_id=None)
+
+    events: list[dict[str, Any]] = []
+    provider: Any = _Provider(script, True)
+    reply, _ = await asyncio.wait_for(
+        cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, approve, ask_input), 5
+    )
+
+    assert reply == "after"
+    expired = [e for e in events if e["event"] == "approval_expired"]
+    assert expired == [{"event": "approval_expired", "data": {"id": cards[0]["id"]}}]
+    assert events.index(expired[0]) < next(i for i, e in enumerate(events) if e["event"] == "message_patch")
+
+
 class _StoppableProvider(_Provider):
     """A provider session that also stops subagents."""
 
@@ -1640,6 +1714,39 @@ async def test_only_the_turns_owner_stops_a_running_subagent(tmp_path: Path, own
         assert provider.calls == ["stop:a1"]
     await turn
     assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("unknown", None)
+
+
+async def test_only_a_stoppable_subagent_offers_stop_and_its_thinking_nests(tmp_path: Path) -> None:
+    """A subagent row that no stop can reach offers no Stop; a subagent's thinking names its row.
+
+    Args:
+        tmp_path: The working folder.
+    """
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Start a stoppable subagent with thinking, and a nested subagent that no stop reaches.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The subagents' rows, the thinking and the turn's end.
+        """
+        yield ToolStarted(call_id="a1", name="Agent", title="Agent", input={}, kind="subagent")
+        yield ReasoningDelta("hm", parent_call_id="a1")
+        yield ToolStarted(
+            call_id="a1:0", name="scout", title="scout", input={}, kind="subagent", parent_call_id="a1", stoppable=False
+        )
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    provider: Any = _StoppableProvider(script, True)
+    events: list[dict[str, Any]] = []
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never, stop_owner="alice")
+
+    starts = {e["data"]["id"]: e["data"].get("stoppable") for e in events if e["event"] == "tool_start"}
+    assert starts == {"a1": True, "a1:0": None}
+    assert {"event": "reasoning_patch", "data": {"chunk": "hm", "parent_id": "a1"}} in events
 
 
 async def test_a_second_turn_of_the_chat_waits_until_the_first_ends(
