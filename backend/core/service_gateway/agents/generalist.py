@@ -116,6 +116,7 @@ from .host_shell import (
     FOLDER_REQUEST_PROMPT,
     HOST_SHELL_PROMPT,
     NO_FOLDER_SHELL_PROMPT,
+    REQUEST_FOLDER_TOOL,
     SCRATCH_SHELL_ENABLED,
     SCRATCH_SHELL_PROMPT,
     USE_FOLDER_TOOL,
@@ -156,6 +157,7 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
+from .subagents import SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -4767,6 +4769,30 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 SHARE_PLAN_TOOL = "share_plan"
 # Tools that get no pending row: the reply's ``submit`` and the plan.
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL})
+# Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
+# ``set_environment`` change the turn's shared flag: a subagent's question would block the
+# parent's, and a subagent must not move the parent's chat. The folder and secret tools
+# ask the user through a card, and ``use_folder`` would also move the parent's chat.
+SUBAGENT_EXCLUDED_TOOLS = frozenset(
+    {
+        SHARE_PLAN_TOOL,
+        ASK_USER_TOOL,
+        SET_ENVIRONMENT_TOOL,
+        USE_FOLDER_TOOL,
+        REQUEST_FOLDER_TOOL,
+        SECRET_REQUEST_TOOL,
+    }
+)
+# A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
+_SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
+    f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
+)
+# A subagent cannot ask the user for a secret, so its notes leave out request_secret.
+_SUBAGENT_SECRET_PROMPT = (
+    "Managing saved secrets: list_saved_secrets shows the names and hosts, never values. delete_saved_secret "
+    "removes one, and set_secret_hosts replaces the hosts a secret may go to. You cannot ask the user for a "
+    "secret: when the task needs one that is not saved, say so in your report."
+)
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
@@ -4809,6 +4835,22 @@ _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
 _HEADING_BREAK = "\n"
 _MAX_HEADING_WORDS = 8
+
+
+def _subagent_notes(files_prompt: str | None, *, manage_secrets: bool) -> list[str]:
+    """Build a subagent's first environment notes, which name none of SUBAGENT_EXCLUDED_TOOLS.
+
+    Args:
+        files_prompt: The parent's files prompt, before the folder request and secret notes.
+        manage_secrets: Whether the turn has the saved-secret tools.
+
+    Returns:
+        The notes.
+    """
+    notes = [files_prompt.replace(SCRATCH_SHELL_PROMPT, _SUBAGENT_SCRATCH_SHELL_PROMPT)] if files_prompt else []
+    if manage_secrets:
+        notes.append(_SUBAGENT_SECRET_PROMPT)
+    return notes
 
 
 def plan_tool(emit: Callable[[dict], None]) -> dspy.Tool:
@@ -5175,6 +5217,7 @@ class ThinkingTrail:
         self._tools = 0
         self._replying = False
         self._since: int | None = None
+        self._nested: set[Any] = set()
 
     def _now(self) -> int:
         """Return the clock in ms."""
@@ -5191,6 +5234,11 @@ class ThinkingTrail:
         """
         name = ev.get("event")
         data = ev.get("data") or {}
+        if name in ("tool_start", "tool_end") and (data.get("parent_id") or data.get("id") in self._nested):
+            # A subagent's tool shows inside the subagent's row: it is no step of the parent's reasoning.
+            if name == "tool_start":
+                self._nested.add(data.get("id"))
+            return None
         if name == "reasoning_patch":
             chunk = data.get("chunk")
             replace = data.get("replace")
@@ -5787,6 +5835,8 @@ async def _drive_generalist_agent(
     context_window: int | None = None,
     max_output_tokens: int | None = None,
     context_state: dict[str, Any] | None = None,
+    subagents: SubagentRouting | None = None,
+    subagent_lm: Callable[[ModelConfig], Any] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5837,6 +5887,9 @@ async def _drive_generalist_agent(
         max_output_tokens: The model's output limit, or ``None`` when unknown.
         context_state: The context state the chat stored after its last turn,
             or ``None`` to measure the system prompt and tools again.
+        subagents: The chat's subagent catalogue and model routing; ``None``
+            leaves the ``subagent`` tool out.
+        subagent_lm: Builds a subagent's metered LM from its routed config.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6025,6 +6078,8 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        # A subagent gets no folder request tool, so it gets the files prompt without the request.
+        subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -6049,6 +6104,7 @@ async def _drive_generalist_agent(
             manage_tools.append(delete_artifacts_tool(ArtifactStore(feedback_target.engine), feedback_target.username))
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
+        subagent_notes = _subagent_notes(subagent_files_prompt, manage_secrets=bool(manage_tools))
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -6151,6 +6207,19 @@ async def _drive_generalist_agent(
                     approval_owner=approval_owner,
                 )
             )
+        if subagents is not None and subagent_lm is not None and screen is None and not cli_model:
+            dspy_tools.append(
+                subagent_tool(
+                    routing=subagents,
+                    tools=dspy_tools,
+                    build_lm=subagent_lm,
+                    emit=emit,
+                    outer_loop=outer_loop,
+                    binary=settings.pi_binary,
+                    exclude=SUBAGENT_EXCLUDED_TOOLS,
+                    environment=subagent_notes,
+                )
+            )
         dspy_tools.append(plan_tool(emit))
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
@@ -6184,13 +6253,16 @@ async def _drive_generalist_agent(
             if host_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
+            subagent_notes.append(environment)
         if listing_text := skills_prompt(skills):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
+            subagent_notes.append(listing_text)
         picked = mentioned_skills(user_message, found_skills)
         if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
+            subagent_notes.append(SCRATCH_PROMPT)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -6249,6 +6321,8 @@ async def _drive_generalist_agent(
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
+                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+                    subagent_prompt=subagent_instructions(subagent_notes),
                 )
             else:
                 calls = _record_model_calls(lm)
@@ -6505,6 +6579,7 @@ async def run_generalist_agent(
     max_output_tokens: int | None = None,
     context_state: dict[str, Any] | None = None,
     turn_context: TurnContext | None = None,
+    subagents: SubagentRouting | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6587,6 +6662,8 @@ async def run_generalist_agent(
             or ``None`` to measure the system prompt and tools again.
         turn_context: Gets the turn's task and its last ``context_state``, so
             the router can store it when the stream closes first; or ``None``.
+        subagents: The chat's subagent catalogue and model routing, or
+            ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -6613,10 +6690,27 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = partial(_emit_to_queue_threadsafe, loop, out_queue)
+    emit: Callable[[dict], None] = tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue))
     if turn_context is not None:
         emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
+
+    def subagent_lm(config: ModelConfig) -> Any:
+        """Build a subagent's LM and meter it with the turn.
+
+        Args:
+            config: The subagent's routed model config.
+
+        Returns:
+            The LM, marked as a side call: its tokens are billed with the
+            turn but stay out of the reply's speed.
+        """
+        child = build_turn_lm(config)
+        child.side_call = True
+        if usage_sink is not None:
+            usage_sink.append(child)
+        return child
+
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
     reviewer = (
@@ -6652,6 +6746,8 @@ async def run_generalist_agent(
             context_window=context_window,
             max_output_tokens=max_output_tokens,
             context_state=context_state,
+            subagents=subagents,
+            subagent_lm=subagent_lm,
         )
     )
     if turn_context is not None:

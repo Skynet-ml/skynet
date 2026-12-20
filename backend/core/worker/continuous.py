@@ -37,7 +37,7 @@ from ..api.model_billing import routes_through_openrouter
 from ..api.model_catalog import CatalogModel, _reasoning_match_key, get_catalog_cached
 from ..api.model_fast_mode import openrouter_endpoints
 from ..api.observability import advisory_lock
-from ..api.routers.billing import _byok_catalog_for_user
+from ..api.routers.billing import byok_catalog_for_user
 from ..api.routers.submissions import _BLACKBOX_WORKFLOW, submit_repo_payload
 from ..api.submission_idempotency import resolve_submission_replay_keys
 from ..billing import ProviderKeyVault, byok_provider_for_litellm, provider_slug_for_model
@@ -218,7 +218,7 @@ def better_model(
             else model.model_copy(
                 update={"intelligence_index": ratings.get(model.value, ratings.get(_reasoning_match_key(model.value)))}
             )
-            for model in _byok_catalog_for_user(vault, username).models
+            for model in byok_catalog_for_user(vault, username).models
         ]
     else:
         models = [model for model in get_catalog_cached().models if model.available]

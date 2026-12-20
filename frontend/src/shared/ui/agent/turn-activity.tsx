@@ -17,9 +17,9 @@ import {
 } from "@/shared/lib/thinking-segments";
 
 import { ActivityGroup } from "./activity-steps";
-import { CLOSE_S, Reveal } from "./reveal";
+import { CLOSE_S, OPEN_S, Reveal } from "./reveal";
 import { RevealText } from "./reveal-text";
-import { formatSpan, ThinkingSection } from "./thinking-section";
+import { formatSpan, lastLine, ThinkingSection } from "./thinking-section";
 import { deniedCount } from "./denied-count";
 import { DeniedCount } from "./denied-count-note";
 import {
@@ -86,8 +86,9 @@ interface TurnActivityProps {
 // first second) over what the agent said and the tools it ran, then a single
 // shimmering line at the bottom naming what it is thinking about, which gives
 // way to a running tool or to the answer. Each finished stretch of reasoning
-// becomes one folded "Thought for Ns" row at its place among the tools; the
-// stretch still open shows only as that line (SKY-773). Once the answer
+// becomes one folded "Thought for Ns" row at its place among the tools
+// (SKY-773). The stretch still open is that row, live: it stands open on its
+// newest line and folds when the stretch ends (SKY-1338). Once the answer
 // starts, the history folds behind one "Worked for 39s" row with a chevron
 // and a full-width rule; cards and failed steps stay out.
 
@@ -139,9 +140,12 @@ export function TurnActivity({
   // A card can drop out after it rendered (a write that ended with nothing to
   // show) and join the rows around it into the first one's row. ``joined``
   // maps that row to the segments it holds, so the open state, kept by turn
-  // and segment, follows the row the reader opened.
-  const layOut = (rows: Row[], list: Step[]) => {
+  // and segment, follows the row the reader opened. As in Codex, a turn lays
+  // out the same while it runs and after it ends, so nothing moves at the end.
+  // Only the row that just finished stays apart while it folds shut.
+  const layOut = (rows: Row[], list: Step[], turn: number) => {
     const laidOut = interleaveThinking(rows, shown(list));
+    const apart = (segment: Row) => `${turn}:${segment.order}` === settling;
     const joined = new Map<number, number[]>();
     let group: number[] | null = null;
     for (const piece of laidOut) {
@@ -149,21 +153,57 @@ export function TurnActivity({
         group = null;
         continue;
       }
-      if (!group) {
+      const alone = apart(piece.segment);
+      if (!group || alone) {
         group = [];
         joined.set(piece.segment.order, group);
       }
       group.push(piece.segment.order);
+      if (alone) group = null;
     }
     const explore = (step: Step) => isExplore(stepKind?.(step.call) ?? "tool");
-    return { pieces: joinExploration(mergeAdjacentThinking(laidOut), explore), joined };
+    return {
+      pieces: joinExploration(mergeAdjacentThinking(laidOut, apart), explore, apart),
+      joined,
+    };
   };
+  // The segments that streamed live in this turn, by turn index.
+  const [wasLive, setWasLive] = React.useState<ReadonlySet<string>>(() => new Set());
+  const lastKey = `${earlier.length}:${thinking.length - 1}`;
+  // When Pi restarts a thinking block, appendReasoning's ``replace`` empties
+  // the live segment; its row stays and folds shut.
+  const liveRow = liveThinking(thinking, wasLive.has(lastKey));
+  if (liveRow && !wasLive.has(lastKey)) setWasLive(new Set(wasLive).add(lastKey));
+  // The row that just stopped being live keeps its own node until its close
+  // motion ends. Joined at once, it would vanish with no fold, or drop a row
+  // the reader opened into a closed group.
+  const liveKey = liveRow ? lastKey : null;
+  const [lastLive, setLastLive] = React.useState<string | null>(null);
+  const [settling, setSettling] = React.useState<string | null>(null);
+  if (liveKey !== lastLive) {
+    setLastLive(liveKey);
+    if (lastLive !== null) setSettling(lastLive);
+  }
+  React.useEffect(() => {
+    if (settling === null) return;
+    const id = setTimeout(() => setSettling(null), ROW_CLOSE_MS);
+    return () => clearTimeout(id);
+  }, [settling]);
   const thinkingRows = finishedThinking(thinking);
-  const current = layOut(thinkingRows, steps);
-  const earlierLaidOut = earlier.map((t) => layOut(finishedThinking(t.thinking), t.steps));
-  // A steer moves this turn into ``earlier`` under the same index, so an
-  // opened row stays open there and the new turn's rows start folded.
-  const [openRows, setOpenRows] = React.useState<ReadonlySet<string>>(() => new Set());
+  const current = layOut(thinkingRows, steps, earlier.length);
+  // The live row goes last, where the stretch ends: it keeps its node (and
+  // its fold motion) when it finishes and the next tool lands after it.
+  const pieces = liveRow
+    ? [...current.pieces, { kind: "thinking" as const, segment: liveRow }]
+    : current.pieces;
+  const earlierLaidOut = earlier.map((t, i) => layOut(finishedThinking(t.thinking), t.steps, i));
+  // The reader's open or closed choice per row, by turn and segment. A steer
+  // moves this turn into ``earlier`` under the same index, so an opened row
+  // stays open there and the new turn's rows start folded.
+  const [openRows, setOpenRows] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
+  // The groups that took in a row the reader opened, by turn and first call.
+  // Such a group opens too, and stays open until the reader closes it.
+  const [openedGroups, setOpenedGroups] = React.useState<ReadonlySet<string>>(() => new Set());
   // Every call counts, also a dropped card, so the header does not leave
   // and come back when a running write ends with nothing to show. A thinking
   // row counts only once the turn ends: a live segment can reopen (ReActV2's
@@ -173,12 +213,23 @@ export function TurnActivity({
     steps.length > 0 ||
     earlier.length > 0 ||
     (!isLive && thinkingRows.length > 0);
-  const toolRunning = useSettled(steps.some(({ call }) => call.status === "running"));
-  const showThinking = streaming && !answering && !toolRunning;
+  const running = steps.some(({ call }) => call.status === "running");
+  const settled = useSettled(running);
+  // The settle wait keeps a line that shows from blinking out for a fast
+  // tool. A line that does not show (the live row just ended into the tool)
+  // stays off at once; else it would flash in for the wait.
+  const [lineShown, setLineShown] = React.useState(false);
+  const toolRunning = running && (settled || !lineShown);
+  // The live row shows the reasoning, so the line steps aside for it.
+  const showThinking = streaming && !answering && !toolRunning && !liveRow;
+  if (showThinking !== lineShown) setLineShown(showThinking);
   // Codex folds the history once the final answer starts; a click overrides.
   const [openChoice, setOpenChoice] = React.useState<boolean | null>(null);
   const foldable = !isLive || answering;
   const historyOpen = !foldable || (openChoice ?? false);
+  // Codex shows no header until the turn has history to show; a live row
+  // still shows, alone.
+  const headerless = isLive && !hasHistory;
 
   type Laid = ReturnType<typeof layOut>;
   type Piece = Laid["pieces"][number];
@@ -190,10 +241,19 @@ export function TurnActivity({
     const kinds = group.map(({ call }) => stepKind?.(call) ?? "tool");
     const explore = kinds.every(isExplore);
     const running = group.findLast(({ call }) => call.status === "running")?.call;
+    const groupKey = `${turn}:${group[0]?.call.id}`;
+    const opened =
+      openedGroups.has(groupKey) ||
+      inner.some((t) => choiceFor(rowKeys(t.segment, turn, joined)) === true);
+    // The updater form: two groups can open in one render.
+    if (opened && !openedGroups.has(groupKey))
+      setOpenedGroups((prev) => (prev.has(groupKey) ? prev : new Set(prev).add(groupKey)));
     return (
       <ActivityGroup
         key={`steps-${group[0]?.call.id}`}
-        autoOpen={false}
+        // With both set and no click yet, the group stands open.
+        autoOpen={opened}
+        stayOpen={opened}
         activeLabel={
           explore
             ? msg("shared.agent.exploring")
@@ -212,19 +272,29 @@ export function TurnActivity({
     );
   };
 
+  const rowKeys = (segment: Row, turn: number, joined: Laid["joined"]) =>
+    (joined.get(segment.order) ?? [segment.order]).map((o) => `${turn}:${o}`);
+  // The reader's choice for a row. Undefined leaves the row to its own
+  // default: open while live.
+  const choiceFor = (rows: string[]) => {
+    const choices = rows.map((r) => openRows.get(r));
+    return choices.includes(true) ? true : choices.includes(false) ? false : undefined;
+  };
+
   const renderRow = (segment: Row, turn: number, joined: Laid["joined"]) => {
-    const rows = (joined.get(segment.order) ?? [segment.order]).map((o) => `${turn}:${o}`);
+    const rows = rowKeys(segment, turn, joined);
+    const open = choiceFor(rows);
     return (
       <ThinkingSection
         key={`thinking-${segment.order}`}
         thinking={segment}
         compact
-        open={rows.some((r) => openRows.has(r))}
+        open={open}
         onOpenChange={(next) =>
           setOpenRows((prev) => {
-            const out = new Set(prev);
+            const out = new Map(prev);
             for (const r of rows) out.delete(r);
-            if (next) out.add(`${turn}:${segment.order}`);
+            out.set(`${turn}:${segment.order}`, next);
             return out;
           })
         }
@@ -271,14 +341,22 @@ export function TurnActivity({
   // The fold hides only what sits between the cards. A card waits on the
   // user, so it keeps one place in the tree and never remounts when the turn
   // folds; a failed step must not hide behind a fold either.
-  const fold = (key: string, node: React.ReactNode) => (
-    <Reveal key={`fold-${key}`} open={historyOpen} history>
+  const fold = (key: string, node: React.ReactNode, open = historyOpen) => (
+    <Reveal key={`fold-${key}`} open={open} history>
       {node}
     </Reveal>
   );
   const renderFolded = (turn: number, { joined }: Laid) => (piece: Piece) =>
     piece.kind === "thinking" ? (
-      fold(`thinking-${piece.segment.order}`, renderPiece(piece, turn, joined))
+      fold(
+        `thinking-${piece.segment.order}`,
+        renderPiece(piece, turn, joined),
+        // With no header, only the live row shows; once it ends it folds
+        // away, unless the reader opened it.
+        headerless
+          ? piece.segment === liveRow || choiceFor(rowKeys(piece.segment, turn, joined)) === true
+          : historyOpen,
+      )
     ) : piece.kind === "card" ? (
       renderPiece(piece, turn, joined)
     ) : piece.kind === "steps" ? (
@@ -309,15 +387,21 @@ export function TurnActivity({
     </React.Fragment>
   ));
 
-  const thinkingLine = showThinking && (
-    <ThinkingLine
-      label={latestHeading(thinking) ?? msg("shared.agent.thinking")}
-      reasoning={liveReasoning(thinking)}
-    />
+  const thinkingLine = showThinking ? (
+    <ThinkingLine label={latestHeading(thinking) ?? msg("shared.agent.thinking")} />
+  ) : (
+    // The live row's own text changes per token, so a screen reader hears
+    // "Thinking" from here, once.
+    liveRow && (
+      <p role="status" className="sr-only">
+        {msg("shared.agent.thinking")}
+      </p>
+    )
   );
 
-  // Codex shows no header until the turn has history to show.
-  if (isLive && !hasHistory) return thinkingLine || null;
+  // A row that just ended stays mounted, so it can fold away instead of
+  // vanishing.
+  if (headerless && !pieces.length) return thinkingLine || null;
 
   // Between a wizard screen's turns the panel keeps the block live after the
   // turn ended (its measured duration is in). The time holds still there: if it
@@ -339,23 +423,29 @@ export function TurnActivity({
   // Codex ends the turn's row with the actions its auto-review blocked.
   const denied = deniedCount(allSteps.map(({ call }) => call));
 
-  if (!hasHistory) {
+  if (!hasHistory && !headerless) {
     return start === null ? null : <Header label={label} denied={denied} />;
   }
 
   return (
-    <div className="flex flex-col">
-      <Header
-        label={label}
-        denied={denied}
-        open={foldable ? historyOpen : undefined}
-        onToggle={foldable ? () => setOpenChoice(!historyOpen) : undefined}
-      />
+    // Headerless, the turn holds only thinking rows. Once the last one has
+    // folded away it takes no space, so the answer's gap does not double.
+    <div
+      className={headerless && !showThinking ? "hidden flex-col has-[button]:flex" : "flex flex-col"}
+    >
+      {!headerless && (
+        <Header
+          label={label}
+          denied={denied}
+          open={foldable ? historyOpen : undefined}
+          onToggle={foldable ? () => setOpenChoice(!historyOpen) : undefined}
+        />
+      )}
       <div className="flex flex-col empty:hidden">
-        {fold("gap", <div aria-hidden className={planFirst ? "h-0.5" : "h-3.5"} />)}
+        {!headerless && fold("gap", <div aria-hidden className={planFirst ? "h-0.5" : "h-3.5"} />)}
         {earlierNodes}
         {plan && fold("plan", planLine)}
-        {current.pieces.map(renderFolded(earlier.length, current))}
+        {pieces.map(renderFolded(earlier.length, current))}
       </div>
       {thinkingLine}
     </div>
@@ -401,10 +491,25 @@ export function withoutRepeatedReply<T extends { reasoning: string }>(
   return thinking.map((t, i) => (i === at ? { ...t, reasoning: "" } : t));
 }
 
-/** The reasoning of the segment still being thought, which streams in under the thinking line. */
-function liveReasoning(thinking: readonly TurnThinking[]): string {
-  const last = thinking.at(-1);
-  return last?.streaming && last.endedAt === null ? last.reasoning.trim() : "";
+/**
+ * The segment still being thought, as a row, once it has a line of text to
+ * show. Until then (only a fence or bare markup) the thinking line stands
+ * in, so the row never opens on a blank line.
+ *
+ * Args:
+ *   thinking: The turn's thinking segments.
+ *   shown: Whether the segment already showed as a row. Such a row stays
+ *     while the segment is live, also with no text, so it can fold shut.
+ *
+ * Returns:
+ *   The live row, or null.
+ */
+function liveThinking(thinking: readonly TurnThinking[], shown: boolean): Row | null {
+  const order = thinking.length - 1;
+  const last = thinking[order];
+  return last?.streaming && last.endedAt === null && (shown || lastLine(last.reasoning))
+    ? { ...last, order }
+    : null;
 }
 
 /** Codex's exploration: reading and searching, which fold together into one "Exploring" unit. */
@@ -442,6 +547,11 @@ function exploredTitle(kinds: readonly ActivityKind[]): string {
   });
 }
 
+// How long a finished row takes to fold shut before it joins the row or group
+// around it. Under a header, the row's own disclosure closes it in OPEN_S;
+// headerless, the history fold closes it in CLOSE_S. Wait for the longer one.
+const ROW_CLOSE_MS = Math.max(OPEN_S, CLOSE_S) * 1000;
+
 // Most wizard tools answer in tens of ms; swapping the "Thinking" line out
 // for each of them made it blink and the turn jump.
 const TOOL_SETTLE_MS = 300;
@@ -460,41 +570,16 @@ function useSettled(value: boolean): boolean {
   return value && settled;
 }
 
-// The live line shows about three lines, so a longer tail only costs a
-// re-render on every delta. The whole text stays in the ThinkingSection.
-const LIVE_REASONING_CHARS = 2000;
-
-/** The end of ``text``, at most LIVE_REASONING_CHARS long, from a line or word start. */
-function liveTail(text: string): string {
-  if (text.length <= LIVE_REASONING_CHARS) return text;
-  const tail = text.slice(-LIVE_REASONING_CHARS);
-  const line = tail.indexOf("\n");
-  if (line >= 0 && line < tail.length - 1) return tail.slice(line + 1);
-  const word = tail.search(/\s/);
-  return word >= 0 && word < tail.length - 1 ? tail.slice(word + 1) : tail;
-}
-
 /**
  * The one line naming what the agent is thinking about, shimmering while it
- * does. A model that streams its thoughts shows their latest lines under it
- * as they arrive, so a long think never looks stuck.
+ * does. Streamed reasoning shows in the live thinking row instead.
  */
-function ThinkingLine({ label, reasoning }: { label: string; reasoning: string }) {
+function ThinkingLine({ label }: { label: string }) {
   return (
     <div className="flex min-w-0 max-w-full flex-col py-0.5 text-[0.8125rem] leading-5 text-muted-foreground">
       <div role="status" aria-live="polite" className="flex min-w-0 items-center">
         <span className="min-w-0 flex-1 truncate select-none agent-shimmer-text">{label}</span>
       </div>
-      {reasoning && (
-        // Bottom-anchored, so the newest lines stay in view as the text grows.
-        <div
-          data-live-reasoning
-          dir="auto"
-          className="mt-1 flex max-h-[3.75rem] flex-col justify-end overflow-hidden text-muted-foreground/80"
-        >
-          <p className="whitespace-pre-wrap break-words">{liveTail(reasoning)}</p>
-        </div>
-      )}
     </div>
   );
 }

@@ -45,7 +45,17 @@ if (window.location.protocol === "file:") {
     });
     type UpdateStatus = "none" | "downloading" | "ready" | "installing";
     type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
+    // A chart webview is a separate page that the web app cannot reach. The
+    // web app posts its port here, and the main process checks the webview
+    // and hands the port to it.
+    window.addEventListener("message", (event) => {
+      if (event.source !== window || event.origin !== window.location.origin || event.ports.length !== 1) return;
+      const data = event.data as { type?: unknown; guestId?: unknown } | null;
+      if (data?.type !== "skynet-usercontent-bridge" || typeof data.guestId !== "number") return;
+      ipcRenderer.postMessage("usercontent:connect", { guestId: data.guestId }, [...event.ports]);
+    });
     contextBridge.exposeInMainWorld("skynetDesktop", {
+      usercontentWebview: true,
       updateStatus: (): Promise<UpdateStatus> => ipcRenderer.invoke("updates:status"),
       installUpdate: (): Promise<void> => ipcRenderer.invoke("updates:install"),
       onUpdateStatus: (listener: (status: UpdateStatus) => void): (() => void) => {
