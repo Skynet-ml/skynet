@@ -370,6 +370,7 @@ function ChartView({ model }: { model: ChartModel }) {
           {model.kind === "pie" ? (
             // recharts' accessibility layer adds a focusable role="application" inside our
             // role="img", whose children the a11y tree hides; the legend names the slices.
+            // Pie also makes its own layer a tab stop unless rootTabIndex says otherwise.
             <PieChart accessibilityLayer={false}>
               <Tooltip content={<UiTooltip />} />
               <Pie
@@ -380,6 +381,7 @@ function ChartView({ model }: { model: ChartModel }) {
                 outerRadius="80%"
                 paddingAngle={1}
                 isAnimationActive={false}
+                rootTabIndex={-1}
               >
                 {model.slices.map((_, i) => (
                   <Cell key={i} fill={chartColor(i)} stroke="var(--background)" />

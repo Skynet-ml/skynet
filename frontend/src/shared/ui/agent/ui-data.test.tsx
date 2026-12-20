@@ -512,6 +512,27 @@ void describe("UiChart in a browser", () => {
     assert.equal(controls, 0);
   });
 
+  void it("puts no focus stop in any kind of chart", async () => {
+    for (const source of [
+      `<chart type="bar" ${RUNS}/>`,
+      `<chart type="area" ${RUNS}/>`,
+      `<chart type="scatter" data={[{"t":1,"v":2},{"t":2,"v":3}]}/>`,
+      `<pie-chart data={[{"m":"A","v":3},{"m":"B","v":2}]}/>`,
+    ]) {
+      const { hasSvg, focusable } = await drawInBrowser(source, (container) => {
+        const plot = container.querySelector('[role="img"]')!;
+        return {
+          hasSvg: plot.querySelector("svg path") !== null,
+          focusable:
+            plot.querySelector('[tabindex]:not([tabindex="-1"]), [role="application"]')
+              ?.outerHTML ?? null,
+        };
+      });
+      assert.ok(hasSvg, source);
+      assert.equal(focusable, null, source);
+    }
+  });
+
   void it("draws whole-number x ticks for whole-number x values, and keeps decimals", async () => {
     const years = await drawInBrowser(
       `<chart type="line" data={[{"year":2021,"v":1},{"year":2022,"v":2},{"year":2023,"v":3}]} x="year"/>`,
