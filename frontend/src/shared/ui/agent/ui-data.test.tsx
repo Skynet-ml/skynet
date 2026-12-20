@@ -12,7 +12,7 @@ import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
 
-import { parseUiBlock, type UiElement } from "./ui-block";
+import { MAX_SOURCE, parseUiBlock, type UiElement } from "./ui-block";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
@@ -221,51 +221,49 @@ void describe("chartPending", () => {
 
   void it("reads a long run of '<chart' that starts no tag in linear time", () => {
     assert.equal(chartPending("<chart</".repeat(4096)), false);
-    const ratio = growth((n) => "<chart</".repeat(n), 4096);
-    assert.ok(ratio < 8, `4x the text took ${ratio.toFixed(1)}x the time`);
+    const ratio = growth((n) => "<chart</".repeat(n), 2048);
+    assert.ok(ratio < 32, `8x the text took ${ratio.toFixed(1)}x the time`);
   });
 
   void it("reads deeply nested braces in chart tags in linear time", () => {
     const nested = (n: number) => `${"<chart a={".repeat(n)}${"}".repeat(n)}!`;
     assert.equal(chartPending(nested(1000)), false);
     const ratio = growth(nested, 1000);
-    assert.ok(ratio < 8, `4x the text took ${ratio.toFixed(1)}x the time`);
+    assert.ok(ratio < 32, `8x the text took ${ratio.toFixed(1)}x the time`);
   });
 });
 
 /**
- * Measure how chartPending's time grows when its text grows 4 times.
+ * Measure how chartPending's time grows when its text grows 8 times.
  *
  * A wall-clock bound fails on a loaded machine; a ratio of two times on the same machine does
- * not. A linear scan gives about 4, a quadratic one about 16. Each time is the best of up to
- * five rounds, and each round repeats the call until the small text takes about 10 ms.
+ * not. A linear scan gives about 8, a quadratic one about 64, so a bound of 32 leaves 4x room
+ * for noise. Each round times both texts back to back and repeats the call until the small
+ * text takes about 10 ms. The median of five rounds drops a round that a load spike hit.
  *
  * Args:
  *   make: Build the text for a size.
- *   n: The small size.
+ *   n: The small size. The large text, 8n, must stay under MAX_SOURCE.
  *
  * Returns:
- *   The time for 4n divided by the time for n.
+ *   The median of the rounds' time for 8n divided by time for n.
  */
 function growth(make: (n: number) => string, n: number): number {
   const small = make(n);
-  const large = make(4 * n);
+  const large = make(8 * n);
+  assert.ok(large.length < MAX_SOURCE, "the parser cuts the large text");
   const time = (source: string, calls: number) => {
     const start = performance.now();
     for (let i = 0; i < calls; i++) chartPending(source);
     return performance.now() - start;
   };
-  time(small, 1);
+  time(large, 1);
   const calls = Math.max(1, Math.ceil(10 / Math.max(time(small, 1), 0.01)));
-  let best = { small: Infinity, large: Infinity };
-  for (let round = 0; round < 5; round++) {
-    best = {
-      small: Math.min(best.small, time(small, calls)),
-      large: Math.min(best.large, time(large, calls)),
-    };
-    if (best.large < 8 * best.small) break;
-  }
-  return best.large / best.small;
+  const ratios = Array.from({ length: 5 }, () => {
+    const t = time(small, calls);
+    return time(large, calls) / Math.max(t, 0.01);
+  }).sort((a, b) => a - b);
+  return ratios[2];
 }
 
 void describe("UiChart", () => {

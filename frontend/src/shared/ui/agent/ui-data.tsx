@@ -280,17 +280,25 @@ function Legend({ names }: { names: string[] }) {
 
 /** The bars, lines, areas or dots of one series. */
 function seriesMark(type: ChartType, i: number, name: string) {
-  const common = { key: i, dataKey: `s${i}`, name, isAnimationActive: false };
+  const common = { dataKey: `s${i}`, name, isAnimationActive: false };
   switch (type) {
     case "bar":
-      return <Bar {...common} fill={chartColor(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
+      return <Bar key={i} {...common} fill={chartColor(i)} radius={[3, 3, 0, 0]} maxBarSize={48} />;
     case "line":
       return (
-        <Line {...common} stroke={chartColor(i)} strokeWidth={2} dot={{ r: 2.5 }} type="monotone" />
+        <Line
+          key={i}
+          {...common}
+          stroke={chartColor(i)}
+          strokeWidth={2}
+          dot={{ r: 2.5 }}
+          type="monotone"
+        />
       );
     case "area":
       return (
         <Area
+          key={i}
           {...common}
           stroke={chartColor(i)}
           fill={chartColor(i)}
@@ -300,7 +308,7 @@ function seriesMark(type: ChartType, i: number, name: string) {
         />
       );
     case "scatter":
-      return <Scatter {...common} fill={chartColor(i)} />;
+      return <Scatter key={i} {...common} fill={chartColor(i)} />;
   }
 }
 
