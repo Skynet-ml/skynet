@@ -1603,6 +1603,39 @@ async def test_only_the_turns_owner_stops_a_running_subagent(tmp_path: Path, own
     assert await asyncio.to_thread(stops.stop, "a1", "alice") == ("unknown", None)
 
 
+async def test_only_a_stoppable_subagent_offers_stop_and_its_thinking_nests(tmp_path: Path) -> None:
+    """A subagent row that no stop can reach offers no Stop; a subagent's thinking names its row.
+
+    Args:
+        tmp_path: The working folder.
+    """
+
+    async def script(_config: SessionConfig, _provider: _Provider) -> AsyncIterator[ProviderEvent]:
+        """Start a stoppable subagent with thinking, and a nested subagent that no stop reaches.
+
+        Args:
+            _config: Unused.
+            _provider: Unused.
+
+        Yields:
+            The subagents' rows, the thinking and the turn's end.
+        """
+        yield ToolStarted(call_id="a1", name="Agent", title="Agent", input={}, kind="subagent")
+        yield ReasoningDelta("hm", parent_call_id="a1")
+        yield ToolStarted(
+            call_id="a1:0", name="scout", title="scout", input={}, kind="subagent", parent_call_id="a1", stoppable=False
+        )
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    provider: Any = _StoppableProvider(script, True)
+    events: list[dict[str, Any]] = []
+    await cli_turn._stream_turn(provider, _config(tmp_path), "hi", set(), events.append, _never, stop_owner="alice")
+
+    starts = {e["data"]["id"]: e["data"].get("stoppable") for e in events if e["event"] == "tool_start"}
+    assert starts == {"a1": True, "a1:0": None}
+    assert {"event": "reasoning_patch", "data": {"chunk": "hm", "parent_id": "a1"}} in events
+
+
 async def test_a_second_turn_of_the_chat_waits_until_the_first_ends(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

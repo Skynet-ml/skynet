@@ -584,6 +584,7 @@ async def test_subagent_runs_nested_with_metering_and_nested_rows(monkeypatch: p
         "reason": "",
         "arguments": {"task": "x", "model": "openrouter/b/wide", "effort": "high"},
         "kind": "subagent",
+        "stoppable": False,
     }
     assert inner["data"]["parent_id"] == start["data"]["id"]
     assert end["data"] == {"id": start["data"]["id"], "tool": SUBAGENT_TOOL, "status": "ok", "result": report}
@@ -883,6 +884,39 @@ async def test_stopping_one_subagent_reports_stopped_and_the_parent_goes_on(monk
     }
     assert get_subagent_stops().stop(call_id, "u") == "unknown"
     assert await asyncio.to_thread(tool, task="next") == "done next"
+
+
+async def test_a_stop_that_comes_with_the_report_still_reports_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop that the route reports while the subagent finishes wins over the report, so every view says stopped.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    turn = _Turn()
+    tool, _ = await _build_streaming(monkeypatch, turn, owner="u")
+    outcomes: list[str] = []
+
+    async def stop_then_report(program: AgentProgram, inputs: dict[str, Any], lm: Any, **_: Any) -> dict[str, Any]:
+        """Stop this subagent through the registry, then report at once.
+
+        Args:
+            program: The nested agent program, unused.
+            inputs: The nested program's inputs.
+            lm: The subagent's LM, unused.
+            **_: Other run options, ignored.
+
+        Returns:
+            The subagent's report.
+        """
+        outcomes.append(get_subagent_stops().stop(turn.events[0]["data"]["id"], "u"))
+        return {"report": "done " + inputs["task"]}
+
+    monkeypatch.setattr(subagents, "run_react_program_on_pi", stop_then_report)
+
+    assert await asyncio.to_thread(tool, task="x") == STOPPED_REPORT
+    assert outcomes == ["stopped"]
+    assert turn.events[0]["data"]["stoppable"] is True
+    assert turn.events[-1]["data"]["status"] == "stopped"
 
 
 async def test_stop_all_stops_each_running_subagent_through_the_route(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -296,10 +296,11 @@ _FAKE = textwrap.dedent(
         elif scenario == "interrupt":
             delta("text_delta", "working")
         elif scenario == "answer":
+            delta("thinking_delta", "hmm")
             tool("start", "c1", "bash", args={"command": "ls"})
             tool("end", "c1", "bash", result={"content": [{"type": "text", "text": "a.txt"}]})
-            delta("text_delta", "found ")
-            delta("text_delta", "it")
+            delta("text_delta", "found ", 1)
+            delta("text_delta", "it", 1)
             end()
         elif scenario == "delegate":
             calls = json.loads(os.environ.get("FAKE_PI_SUBAGENTS", '[{"task": "look"}]'))
@@ -719,8 +720,12 @@ async def test_rich_items_usage_compaction_and_notices(tmp_path: Path, fake_pi: 
         ToolStarted("e1", "edit", "edit", {"path": "@a.py"}, "file_change", "x1"),
         ToolFinished("e1", "", False, (FileChange("a.py", "modify", "--- a.py\n+++ a.py\n@@"),)),
         ToolStarted("s1", "subagent", "subagent", {"tasks": []}, "other"),
-        ToolStarted("s1:subagent:0", "scout", "scout", {"task": "look", "model": "m"}, "subagent", "s1"),
-        ToolStarted("s1:subagent:7", "fixer", "fixer", {"task": "fix", "model": None}, "subagent", "s1"),
+        ToolStarted(
+            "s1:subagent:0", "scout", "scout", {"task": "look", "model": "m"}, "subagent", "s1", stoppable=False
+        ),
+        ToolStarted(
+            "s1:subagent:7", "fixer", "fixer", {"task": "fix", "model": None}, "subagent", "s1", stoppable=False
+        ),
         ToolFinished("s1:subagent:0", "found"),
         ToolFinished("s1:subagent:7", ""),
         ToolFinished("s1", "done"),
@@ -1492,7 +1497,7 @@ async def test_subagent_gets_the_subagent_prompt_not_the_parents(tmp_path: Path,
 
 
 async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: Path) -> None:
-    """A subagent's tools and text show inside the ``skynet_subagent`` row, with ids that cannot clash.
+    """A subagent's tools, text and thinking show inside the ``skynet_subagent`` row, with ids that cannot clash.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -1511,6 +1516,7 @@ async def test_subagent_rows_nest_under_the_tool_call(tmp_path: Path, fake_pi: P
     assert any(isinstance(e, ToolFinished) and e.call_id == "s0/c1" for e in events)
     nested = [e.text for e in events if isinstance(e, TextDelta) and e.parent_call_id == "s0"]
     assert "".join(nested) == "found it"
+    assert [e.text for e in events if isinstance(e, ReasoningDelta) and e.parent_call_id == "s0"] == ["hmm"]
 
 
 async def test_subagent_approval_goes_through_the_parent(tmp_path: Path, fake_pi: Path) -> None:

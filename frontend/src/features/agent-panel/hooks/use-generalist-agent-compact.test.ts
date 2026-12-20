@@ -32,7 +32,7 @@ const stubs: Record<string, string> = {
     " globalThis.compactTestCalls.push({ req, handlers, close: resolve }));" +
     "export const confirmGeneralistApproval = async () => true;" +
     "export const submitUserInput = async () => true;" +
-    "export const stopCliSubagent = async () => true;" +
+    "export const stopCliSubagent = async () => 'cancelled';" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",

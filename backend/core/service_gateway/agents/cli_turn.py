@@ -821,7 +821,8 @@ def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """
     if isinstance(event, ReasoningDelta):
         replace = {"replace": _utf16_length(event.replaces)} if event.replaces else {}
-        return {"event": "reasoning_patch", "data": {"chunk": event.text, **replace}}
+        parent = {"parent_id": event.parent_call_id} if event.parent_call_id else {}
+        return {"event": "reasoning_patch", "data": {"chunk": event.text, **replace, **parent}}
     if isinstance(event, PlanUpdated):
         steps = [{"step": step.step, "status": step.status} for step in event.steps]
         plan = {"explanation": event.explanation, "steps": steps, "status": event.status}
@@ -1143,9 +1144,11 @@ async def _stream_turn(
                 }
                 if event.parent_call_id is not None:
                     data["parent_id"] = event.parent_call_id
-                if stop_owner is not None and event.kind == "subagent":
+                if stop_owner is not None and event.kind == "subagent" and event.stoppable:
                     get_subagent_stops().add(event.call_id, stop_owner, cast(SubagentStopper, provider))
                     subagents.add(event.call_id)
+                    # The panel offers Stop only for a subagent that a stop can reach.
+                    data["stoppable"] = True
                 emit({"event": "tool_start", "data": data})
             elif isinstance(event, ToolOutputDelta):
                 if event.call_id not in skynet_calls:

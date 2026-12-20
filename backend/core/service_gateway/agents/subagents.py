@@ -108,13 +108,15 @@ class SubagentStops:
             ``stopped`` when the stop is set, ``unknown`` when no subagent runs
             under the id, ``forbidden`` when another user's turn runs it.
         """
+        # The stop is set under the lock, so a subagent that checks it after its discard sees every
+        # stop that this method reported.
         with self._lock:
             entry = self._entries.get(call_id)
-        if entry is None:
-            return "unknown"
-        if entry[0] != owner:
-            return "forbidden"
-        entry[1].set()
+            if entry is None:
+                return "unknown"
+            if entry[0] != owner:
+                return "forbidden"
+            entry[1].set()
         return "stopped"
 
 
@@ -561,35 +563,40 @@ def subagent_tool(
                     "reason": "",
                     "arguments": arguments,
                     "kind": "subagent",
+                    # The panel offers Stop only for a subagent that a stop can reach.
+                    "stoppable": owner is not None,
                 },
             }
         )
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
         future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
         try:
-            # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
-            while True:
-                done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
-                if done:
-                    report = future.result()
-                    break
-                if turn_stopped():
-                    future.cancel()
-                    raise RuntimeError("The agent turn stopped before the subagent finished")
-                if stop.is_set():
-                    future.cancel()
-                    emit(
-                        {
-                            "event": "tool_end",
-                            "data": {
-                                "id": call_id,
-                                "tool": SUBAGENT_TOOL,
-                                "status": "stopped",
-                                "result": STOPPED_REPORT,
-                            },
-                        }
-                    )
-                    return STOPPED_REPORT
+            try:
+                # A stopped turn cannot cancel this thread, so the thread cancels the nested turn.
+                while True:
+                    done, _ = concurrent.futures.wait((future,), timeout=_STOP_POLL_SECONDS)
+                    if done:
+                        break
+                    if turn_stopped():
+                        future.cancel()
+                        raise RuntimeError("The agent turn stopped before the subagent finished")
+                    if stop.is_set():
+                        future.cancel()
+                        break
+            finally:
+                get_subagent_stops().discard(call_id)
+            # Checked after the discard: a stop that the route reported also wins over a report that came
+            # in at the same time, so the live row, the saved row and the parent all say stopped.
+            if stop.is_set():
+                future.cancel()
+                emit(
+                    {
+                        "event": "tool_end",
+                        "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "stopped", "result": STOPPED_REPORT},
+                    }
+                )
+                return STOPPED_REPORT
+            report = future.result()
         except BaseException as error:
             emit(
                 {
@@ -598,8 +605,6 @@ def subagent_tool(
                 }
             )
             raise
-        finally:
-            get_subagent_stops().discard(call_id)
         report = report.strip() or "The subagent gave no answer."
         emit({"event": "tool_end", "data": {"id": call_id, "tool": SUBAGENT_TOOL, "status": "ok", "result": report}})
         return report

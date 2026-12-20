@@ -355,10 +355,13 @@ export async function confirmGeneralistApproval(
 }
 
 /**
- * Stop one subagent of a local CLI turn, as T3's `stopSubagent`; false when the CLI did not stop it.
- * A 404 means the subagent ended before the stop arrived, so nothing is left to stop.
+ * Stop one subagent of a chat turn, as T3's `stopSubagent`. `cancelled` is a confirmed stop;
+ * `ended` means the subagent ended before the stop reached it; `failed` means the stop did not happen.
  */
-export async function stopCliSubagent(callId: string, source: ApiSource = "local"): Promise<boolean> {
+export async function stopCliSubagent(
+  callId: string,
+  source: ApiSource = "local",
+): Promise<"cancelled" | "ended" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
@@ -368,9 +371,13 @@ export async function stopCliSubagent(callId: string, source: ApiSource = "local
         body: JSON.stringify({ call_id: callId }),
       },
     );
-    return res.ok || res.status === 404;
+    // A 404, or a completed or failed outcome: the subagent ended before the stop reached it.
+    if (res.status === 404) return "ended";
+    if (!res.ok) return "failed";
+    const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
+    return body?.outcome === "cancelled" ? "cancelled" : "ended";
   } catch {
-    return false;
+    return "failed";
   }
 }
 

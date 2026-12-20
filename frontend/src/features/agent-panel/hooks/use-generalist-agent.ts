@@ -1138,6 +1138,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   arguments: ev.arguments,
                   ...(ev.kind ? { kind: ev.kind } : {}),
                   ...(ev.parentId ? { parentId: ev.parentId } : {}),
+                  ...(ev.stoppable ? { stoppable: true } : {}),
                 },
               });
               callbacksRef.current.onToolStart?.(ev, eventContext(key));
@@ -2052,22 +2053,27 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       if (!last?.toolCalls?.some((c) => c.id === callId && c.status === "running")) return;
       const source = runtimesRef.current.get(key)?.source ?? "local";
       const turn = runtimesRef.current.get(key)?.controller;
-      // A local CLI ends the stopped call as done or failed, often before the stop answers, so the
-      // panel marks it stopped by its own ask.
-      stopAskedRef.current.add(callId);
-      // The user asked to stop that work; if the CLI did not, stopping the turn still does, unless
-      // that turn ended and a next queued turn runs now.
-      if (!(await stopCliSubagent(callId, source))) {
-        stopAskedRef.current.delete(callId);
-        if (runtimesRef.current.get(key)?.controller === turn) stopSession(key);
+      const outcome = await stopCliSubagent(callId, source);
+      if (outcome === "cancelled") {
+        // Only a confirmed stop marks the row stopped, as the saved turn does. A local CLI often
+        // ends the stopped call as done or failed before the stop answers.
+        const call = sessionsRef.current.get(key)?.messages.at(-1)?.toolCalls?.find((c) => c.id === callId);
+        if (call?.status === "running") stopAskedRef.current.add(callId);
+        else if (call) finishToolCall(key, callId, "done", call.payload?.result, { stopped: true });
+        return;
       }
+      // The user asked to stop that work; if the CLI did not, stopping the turn still does, unless
+      // that turn ended and a next queued turn runs now. A subagent that already ended keeps its status.
+      if (outcome === "failed" && runtimesRef.current.get(key)?.controller === turn) stopSession(key);
     },
-    [stopSession],
+    [finishToolCall, stopSession],
   );
 
   const stopAllSubagents = React.useCallback(async () => {
     const messages = sessionsRef.current.get(activeKeyRef.current)?.messages ?? [];
-    const running = listSubagents(messages.slice(-1)).filter((s) => s.call.status === "running");
+    const running = listSubagents(messages.slice(-1)).filter(
+      (s) => s.call.status === "running" && s.call.payload?.stoppable === true,
+    );
     for (const { call } of running) await stopSubagent(call.id);
   }, [stopSubagent]);
 

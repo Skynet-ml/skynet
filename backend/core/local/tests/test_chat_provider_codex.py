@@ -804,7 +804,7 @@ async def test_failed_turn_uses_error_details(tmp_path: Path, fake_codex: Path) 
 
 
 async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:
-    """Child-thread events carry the spawning call; each subagent finishes once; strangers are dropped.
+    """Child-thread text, thinking and tools carry the spawning call; each subagent finishes once; strangers are dropped.
 
     Args:
         tmp_path: The test's temporary folder.
@@ -818,6 +818,7 @@ async def test_subagents(tmp_path: Path, fake_codex: Path) -> None:
     assert events == [
         ToolStarted("s1", "spawnAgent", "check tests", {"prompt": "check tests", "model": "gpt-a"}, "subagent"),
         TextDelta("child says", "final", "s1"),
+        ReasoningDelta("hidden", parent_call_id="s1"),
         ToolStarted("cc", "commandExecution", "pytest", {"command": "pytest", "cwd": "/w"}, "command", "s1"),
         ToolFinished("s1", ""),
         ToolStarted("a1", "subAgent", "/root/worker", {"agentPath": "/root/worker"}, "subagent"),

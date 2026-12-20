@@ -1591,8 +1591,11 @@ class PiChatSession:
             if native_id not in running:
                 running.add(native_id)
                 model = task.get("model") if isinstance(task.get("model"), str) else None
+                # Pi's own extension runs these tasks; stop_subagent reaches only skynet_subagent children.
                 self._events.put_nowait(
-                    ToolStarted(native_id, agent, agent, {"task": prompt, "model": model}, "subagent", call_id)
+                    ToolStarted(
+                        native_id, agent, agent, {"task": prompt, "model": model}, "subagent", call_id, stoppable=False
+                    )
                 )
             if completed or task.get("finished") is True:
                 running.discard(native_id)
@@ -1802,7 +1805,7 @@ class PiChatSession:
 
         Returns:
             The event for the parent's chat, or ``None`` for an event that belongs to the subagent
-            only (its usage, reasoning and compaction).
+            only (its usage and compaction).
         """
         tag = f"{call_id}/"
         if isinstance(event, ToolStarted):
@@ -1810,7 +1813,7 @@ class PiChatSession:
             return replace(event, call_id=tag + event.call_id, parent_call_id=parent)
         if isinstance(event, ToolOutputDelta | ToolFinished):
             return replace(event, call_id=tag + event.call_id)
-        if isinstance(event, TextDelta):
+        if isinstance(event, TextDelta | ReasoningDelta):
             return replace(event, parent_call_id=call_id)
         if isinstance(event, ApprovalRequested):
             return replace(event, request_id=tag + event.request_id)

@@ -253,8 +253,6 @@ const RICH_CARD_TOOLS = new Set<string>([
 // Submit tools whose success should mirror the manual wizard submit button:
 // play the splash banner, then route to the new optimization's details.
 const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_post"]);
-// The subagent tool of a Skynet Pi chat on the server; the backend can stop its subagents (SKY-1341).
-const SKYNET_SUBAGENT_TOOL = "subagent";
 const NO_COMMENTS: readonly LineComment[] = [];
 
 /** Whether a composer file is read into dataset rows before it becomes a file card. */
@@ -1402,15 +1400,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ? agent.model
     : localMenu.models?.[0]?.value;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
-  // T3 shows a subagent's Stop only for a CLI that can stop one subagent. The subagent runs on
-  // the CLI of the turn that started it, which a later chip change does not change.
-  const turnPick = agent.turnModel ?? agent.model;
-  const turnCliModel = cliRows?.some((m) => m.value === turnPick) ? turnPick : localMenu.models?.[0]?.value;
-  const cliStoppable = localMenu.capabilities?.get(turnCliModel ?? "")?.has("stop_subagent") === true;
+  // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
+  // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
   const subagentStoppable = React.useCallback(
-    (call: AgentToolCall) =>
-      call.payload?.kind === "subagent" && (cliStoppable || call.tool === SKYNET_SUBAGENT_TOOL),
-    [cliStoppable],
+    (call: AgentToolCall) => call.payload?.kind === "subagent" && call.payload?.stoppable === true,
+    [],
   );
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {

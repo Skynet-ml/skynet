@@ -36,7 +36,7 @@ const stubs: Record<string, string> = {
     " await globalThis.inputGate; return globalThis.inputOk ?? true; };" +
     "export const stopCliSubagent = async (id) => {" +
     " (globalThis.subagentStops ??= []).push(id); await globalThis.subagentGate;" +
-    " return globalThis.subagentStopOk ?? true; };" +
+    " return globalThis.subagentStopOutcome ?? 'cancelled'; };" +
     "export const prewarmHostCli = async () => {};",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
@@ -690,7 +690,7 @@ test("several approvals wait at once, and each answer settles only its own call 
 
 test("Cancel turn declines the approval and stops the turn; a subagent stop stops only that running subagent", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOk?: boolean };
+  const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOutcome?: string };
   g.subagentStops = [];
   g.approvalCalls = [];
   try {
@@ -710,13 +710,13 @@ test("Cancel turn declines the approval and stops the turn; a subagent stop stop
     assert.deepEqual(g.subagentStops, ["s1"]);
     assert.equal(h2.signal.aborted, false, "the turn goes on");
     // A CLI that did not stop the subagent: the turn stops, as the user asked to stop that work.
-    g.subagentStopOk = false;
+    g.subagentStopOutcome = "failed";
     await act(() => void agent().stopSubagent("s1"));
     assert.equal(h2.signal.aborted, true);
   } finally {
     delete g.approvalCalls;
     delete g.subagentStops;
-    delete g.subagentStopOk;
+    delete g.subagentStopOutcome;
     await unmount();
   }
 });
@@ -986,10 +986,57 @@ test("a failed answer brings no old card into the next queued turn", async () =>
   }
 });
 
+test("only a confirmed stop marks a subagent row stopped, before or after its row ends", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { subagentStopOutcome?: string; subagentGate?: Promise<void> };
+  const row = (id: string) => agent().messages.at(-1)?.toolCalls?.find((c) => c.id === id);
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    for (const id of ["s1", "s2", "s3"]) {
+      const start = { id, tool: "Task", reason: "", arguments: {}, kind: "subagent", stoppable: true };
+      await act(() => h.onToolStart!(start));
+    }
+    // Confirmed while the row runs: the CLI then ends it as failed, and the row says stopped.
+    await act(() => void agent().stopSubagent("s1"));
+    await act(() => h.onToolEnd!({ id: "s1", tool: "Task", status: "error", result: "aborted" }));
+    assert.equal(row("s1")?.status, "done");
+    assert.equal(row("s1")?.payload?.stopped, true);
+    // The subagent ended before the stop reached it: the row keeps its own status.
+    g.subagentStopOutcome = "ended";
+    await act(() => void agent().stopSubagent("s2"));
+    await act(() => h.onToolEnd!({ id: "s2", tool: "Task", status: "error", result: "boom" }));
+    assert.equal(row("s2")?.status, "error");
+    assert.equal(row("s2")?.payload?.stopped, undefined);
+    // The CLI ends the row while the stop is on its way, then confirms the stop.
+    g.subagentStopOutcome = "cancelled";
+    let open!: () => void;
+    g.subagentGate = new Promise((resolve) => {
+      open = resolve;
+    });
+    let stopping!: Promise<void>;
+    await act(() => {
+      stopping = agent().stopSubagent("s3");
+    });
+    await act(() => h.onToolEnd!({ id: "s3", tool: "Task", status: "error", result: "aborted" }));
+    assert.equal(row("s3")?.status, "error");
+    open();
+    await React.act(async () => stopping);
+    assert.equal(row("s3")?.status, "done");
+    assert.equal(row("s3")?.payload?.stopped, true);
+    assert.equal(row("s3")?.payload?.result, "aborted");
+    assert.equal(h.signal.aborted, false, "the turn goes on");
+  } finally {
+    delete g.subagentStopOutcome;
+    delete g.subagentGate;
+    await unmount();
+  }
+});
+
 test("a failed subagent stop does not stop the next turn when its own turn ended meanwhile", async () => {
   const { agent, calls, act, unmount } = await mount();
-  const g = globalThis as { subagentStopOk?: boolean; subagentGate?: Promise<void> };
-  g.subagentStopOk = false;
+  const g = globalThis as { subagentStopOutcome?: string; subagentGate?: Promise<void> };
+  g.subagentStopOutcome = "failed";
   let open!: () => void;
   g.subagentGate = new Promise((resolve) => {
     open = resolve;
@@ -1012,7 +1059,7 @@ test("a failed subagent stop does not stop the next turn when its own turn ended
     await React.act(async () => stopped);
     assert.equal(b.signal.aborted, false);
   } finally {
-    delete g.subagentStopOk;
+    delete g.subagentStopOutcome;
     delete g.subagentGate;
     await unmount();
   }
