@@ -625,13 +625,51 @@ test("a /compact hides the context usage, because its after count is an estimate
       }),
     );
     assert.equal(agent().contextUsage, null);
-    // The marker's "before" is the total the ring showed, not the backend's estimate.
+    // The marker shows the backend's saved counts, so it shows the same numbers after a reload.
     const marked = agent().messages.find((m) => m.compaction)?.compaction;
-    assert.equal(marked?.tokensBefore, 160_000);
+    assert.equal(marked?.tokensBefore, 172_000);
     assert.equal(marked?.tokensAfter, 20_000);
     await act(() => compacts[0]!.close());
     await act(settle);
     assert.equal(agent().contextUsage, null);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a threshold compaction in a turn keeps the backend's before count, not the ring's total", async () => {
+  const chat = await mountChat();
+  const { agent, calls, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 80_000,
+        contextWindow: 200_000,
+        inputTokens: 78_000,
+        cachedInputTokens: null,
+        outputTokens: 2_000,
+        costUsd: null,
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    assert.equal(agent().contextUsage?.usedTokens, 80_000);
+
+    await act(() => agent().send("four"));
+    await act(() =>
+      calls[3]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "threshold",
+        summarized_turns: 2,
+        kept_turns: 1,
+        tokens_before: 172_000,
+        tokens_after: 135_000,
+      }),
+    );
+    const marked = agent().messages.find((m) => m.compaction)?.compaction;
+    assert.equal(marked?.tokensBefore, 172_000);
+    assert.equal(marked?.tokensAfter, 135_000);
   } finally {
     await unmount();
   }
