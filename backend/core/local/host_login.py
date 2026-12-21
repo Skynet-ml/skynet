@@ -396,7 +396,7 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
     commands = provider_choices.INSTALL_COMMANDS if kind == "install" else COMMANDS
     if provider is None or not (isinstance(provider, RegistryProviderFactory) or provider_id in commands):
         raise LoginError("unknown_provider")
-    cancel(provider_id)
+    await asyncio.to_thread(cancel, provider_id)
     session = _Session(provider_id, kind)
     _SESSIONS[provider_id] = session
     session.task = asyncio.create_task(_run(session, provider))

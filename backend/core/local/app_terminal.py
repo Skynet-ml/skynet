@@ -41,6 +41,8 @@ _BUSY_RETRIES = 2
 _BUSY_RETRY_SECONDS = 1.5
 _STOP_SECONDS = 3.0
 _PARSE_SECONDS = 5.0
+# Shells whose -n flag parses without running. In nushell -n skips the config and runs.
+_PARSE_SHELLS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
 _MAX_LINE = 4000
 # A trailing single ``&`` sends the command to the background; the tab would not show it.
 _BACKGROUND = re.compile(r"(?<!&)&\s*$")
@@ -300,9 +302,12 @@ async def parse_error(command: str) -> str | None:
         command: The command line.
 
     Returns:
-        ``None`` when it parses, else the shell's error.
+        ``None`` when it parses or the shell has no safe parse-only flag, else the
+        shell's error.
     """
     shell = default_shell()
+    if shell.rsplit("/", 1)[-1] not in _PARSE_SHELLS:
+        return None
     # -f: zsh reads no startup file. The small PATH and the root folder keep the check
     # away from the user's files; -n runs nothing.
     argv = [shell, *(["-f"] if shell.endswith("zsh") else []), "-n", "-c", command]

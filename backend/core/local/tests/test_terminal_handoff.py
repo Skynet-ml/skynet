@@ -104,6 +104,15 @@ async def test_parse_error_reports_a_broken_line(monkeypatch: pytest.MonkeyPatch
     assert await app_terminal.parse_error("echo ok | wc -c") is None
 
 
+async def test_parse_error_skips_a_shell_whose_n_flag_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell outside the known set (nushell's ``-n`` runs the line) is never started."""
+    monkeypatch.setattr(app_terminal, "default_shell", lambda: "/opt/homebrew/bin/nu")
+    started: list[object] = []
+    monkeypatch.setattr(app_terminal.subprocess, "run", lambda *a, **k: started.append(a))
+    assert await app_terminal.parse_error("echo 'open") is None
+    assert started == []
+
+
 @pytest.fixture(params=_SHELLS)
 def chat(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
     """Give a chat whose shell is bash or zsh under a temp ``HOME``, and close it after the test.
