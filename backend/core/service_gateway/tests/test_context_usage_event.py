@@ -412,6 +412,49 @@ def test_the_estimate_prices_cache_writes_as_the_usage_tab_does() -> None:
     assert estimate == pytest.approx(0.087)
 
 
+async def test_a_cli_turn_prices_each_calls_cache_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's estimate gives cache writes the cache-write rate, as ``price_record`` does (SKY-1353).
+
+    Args:
+        monkeypatch: Replaces the price table.
+    """
+    table = cli_token_pricing.build_rate_table(
+        {
+            "cli-cache": {
+                "input_cost_per_token": 3e-06,
+                "output_cost_per_token": 1.5e-05,
+                "cache_read_input_token_cost": 3e-07,
+                "cache_creation_input_token_cost": 3.75e-06,
+            }
+        }
+    )
+    monkeypatch.setattr(cli_turn, "rate_table", lambda state_dir: cli_token_pricing.RateTable(table, "fresh", 0))
+    events: list[ProviderEvent] = [
+        # One call, reported at its start and again with its output: 1,000 uncached, 20,000 writes, 5,000 reads.
+        UsageUpdated(
+            26_001, input_tokens=26_000, cached_input_tokens=5_000, output_tokens=1, cache_write_tokens=20_000
+        ),
+        UsageUpdated(
+            26_500, input_tokens=26_000, cached_input_tokens=5_000, output_tokens=500, cache_write_tokens=20_000
+        ),
+        # A second call: 2,000 uncached, 4,000 writes, 25,000 reads.
+        UsageUpdated(
+            31_300, input_tokens=31_000, cached_input_tokens=25_000, output_tokens=300, cache_write_tokens=4_000
+        ),
+    ]
+    rates = cli_token_pricing.lookup_rates(table, "cli-cache")
+    assert rates is not None
+    expected = sum(
+        cli_token_pricing.price_record(rates, totals).cost_usd
+        for totals in (
+            {"uncached": 1_000, "cached": 5_000, "cache_creation": 20_000, "output": 500},
+            {"uncached": 2_000, "cached": 25_000, "cache_creation": 4_000, "output": 300},
+        )
+    )
+
+    assert await _turn_cost("cli-cache", events) == pytest.approx(expected)
+
+
 @pytest.mark.usefixtures("_priced")
 async def test_a_cli_turn_on_an_unpriced_model_sends_no_cost() -> None:
     """A model with no list price, or a turn with no token counts, sends ``None``, never 0.0 (SKY-1353)."""

@@ -1363,6 +1363,21 @@ async def test_the_cli_context_report_after_the_result_becomes_the_last_usage(fa
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
 
 
+async def test_the_context_report_keeps_the_last_calls_cache_writes(fake_cli: Path, tmp_path: Path) -> None:
+    """The ``get_context_usage`` snapshot keeps the cache writes of the turn's last call (SKY-1353).
+
+    Args:
+        fake_cli: Installs the fake ``claude``.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "rich", env={"FAKE_SCENARIO": "rich", "FAKE_CONTEXT_REPORT": "1"})
+    events = await _collect(session, config)
+    await session.close()
+    usage = [event for event in events if isinstance(event, UsageUpdated)][-1]
+    assert (usage.used_tokens, usage.input_tokens, usage.cache_write_tokens) == (1200, 115, 5)
+
+
 def test_title_input_keeps_2000_utf16_units() -> None:
     """The title input is trimmed and cut to 2000 UTF-16 units without a half surrogate pair."""
     assert claude.title_input("  hi  ") == "hi"
