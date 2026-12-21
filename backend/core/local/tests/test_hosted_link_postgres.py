@@ -30,7 +30,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
 from ...config import app_env, settings
-from ...storage.models import BillingProviderKeyModel, UserConnectorModel
+from ...storage.models import UserConnectorModel
 from .. import hosted_link
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
@@ -57,7 +57,6 @@ def engines() -> Iterator[tuple[Engine, Engine]]:
         conn.execute(text(f'CREATE SCHEMA "{schema}"'))
     pair = tuple(create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema}"}) for _ in range(2))
     UserConnectorModel.__table__.create(pair[0])
-    BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(pair[0])
     try:
         yield pair[0], pair[1]
     finally:

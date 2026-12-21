@@ -1681,7 +1681,7 @@ def _stored_key(engine: Any) -> str:
         status="verified",
         disabled=False,
     )
-    vault.store_synced_key("alice@example.test", key, key_id=None, hosted_key_id="h", digest="d")
+    vault.store_synced_key("alice@example.test", key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a")
     return vault.list_keys("alice@example.test").keys[0].id
 
 
@@ -1696,6 +1696,7 @@ def test_byok_export_gives_secrets_to_a_desktop_token(harness: Any, connector_va
 
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
+    assert response.json()["account"] == "alice@example.test"
     [key] = response.json()["keys"]
     assert key["id"] == key_id
     assert key["secret"] == _SECRET

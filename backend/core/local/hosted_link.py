@@ -31,7 +31,7 @@ from ..api.errors import DomainError
 from ..billing.mcp_oauth_client import KIND_DATASET
 from ..config import HOSTED_TARGET_STAMP, settings
 from ..connectors.vault import ConnectorVault, ConnectorView, vault_cipher
-from ..storage.models import BillingProviderKeyModel, McpServerConnectionModel, UserConnectorModel
+from ..storage.models import McpServerConnectionModel, UserConnectorModel
 from . import hosted_dns
 
 logger = logging.getLogger(__name__)
@@ -335,7 +335,6 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
         raise DomainError("hosted_link.failed", status=400)
     view = _save_pair(engine, username, response.json())
-    _forget_hosted_keys(engine, username)
     logger.info("Linked the Mac app to a hosted account")
     return view
 
@@ -495,7 +494,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
 def clear_link(engine: Engine, username: str) -> None:
     """Delete the hosted link.
 
-    Local runs, datasets, settings and provider keys stay (addendum 2.8).
+    Local runs, datasets and settings stay (addendum 2.8).
 
     Args:
         engine: Local database.
@@ -506,24 +505,6 @@ def clear_link(engine: Engine, username: str) -> None:
             UserConnectorModel.username == username,
             UserConnectorModel.provider == PROVIDER,
         ).delete(synchronize_session=False)
-        session.commit()
-    _forget_hosted_keys(engine, username)
-
-
-def _forget_hosted_keys(engine: Engine, username: str) -> None:
-    """Make the local provider keys forget the hosted keys they mirror.
-
-    The next link can be to another account, whose keys have other ids. The
-    key sync must not read the old ids as keys deleted there (SKY-1363).
-
-    Args:
-        engine: Local database.
-        username: The local user.
-    """
-    with Session(engine) as session:
-        session.query(BillingProviderKeyModel).filter(BillingProviderKeyModel.username == username).update(
-            {"hosted_key_id": None, "hosted_sync_digest": None}, synchronize_session=False
-        )
         session.commit()
 
 

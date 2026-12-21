@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,7 +19,6 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
@@ -43,6 +42,10 @@ class FakeKeyStore:
     keys: dict[str, dict[str, Any]] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
     refused_secrets: set[str] = field(default_factory=set)
+    refused_patches: set[str] = field(default_factory=set)
+    failing_patches: set[str] = field(default_factory=set)
+    export_body: Any = None
+    account: str = "acct-1"
     down: bool = False
 
     def add(self, secret: str, *, provider: str = "openai", label: str | None = None) -> str:
@@ -85,7 +88,9 @@ class FakeKeyStore:
         if self.down:
             return httpx.Response(500, json={"code": "internal"})
         if path == "/desktop/v1/byok-keys":
-            return httpx.Response(200, json={"keys": list(self.keys.values())})
+            if self.export_body is not None:
+                return httpx.Response(200, json=self.export_body)
+            return httpx.Response(200, json={"account": self.account, "keys": list(self.keys.values())})
         body = json.loads(request.content) if request.content else {}
         if request.method == "POST" and path == "/billing/byok/keys":
             if body["secret"] in self.refused_secrets:
@@ -101,6 +106,10 @@ class FakeKeyStore:
             key = self.keys.get(key_id)
             if key is None:
                 return httpx.Response(404, json={"code": "billing.byok_key_not_found"})
+            if key_id in self.refused_patches:
+                return httpx.Response(400, json={"code": "billing.byok_invalid_endpoint"})
+            if key_id in self.failing_patches:
+                return httpx.Response(502, json={"code": "billing.byok_probe_failed"})
             if "label" in body:
                 key["label"] = body["label"] or None
             if body.get("disabled") is not None:
@@ -355,22 +364,114 @@ def test_refused_key_is_not_sent_again(engine: Engine, hosted: FakeHosted, store
     assert _local(engine) == [(_LOCAL_SECRET, None, False)]
 
 
-def test_unlink_keeps_local_keys_and_forgets_pairs(engine: Engine, hosted: FakeHosted, store: FakeKeyStore) -> None:
-    """An unlink keeps the Mac's keys, and a link to another account never deletes them."""
+def test_relink_to_the_same_account_keeps_pending_deletes(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore
+) -> None:
+    """A delete that waits for hosted, or that hosted made while unlinked, still wins after a relink."""
+    _link(engine, hosted)
+    mac = _vault(engine).add_key(_USER, "openai", _LOCAL_SECRET)
+    web_id = store.add(_HOSTED_SECRET)
+    _sync(engine)
+
+    _vault(engine).remove_key(_USER, mac.id)
+    store.down = True
+    _sync(engine)
+    store.down = False
+    hosted_link.unlink(engine, _USER)
+    store.keys.pop(web_id)
+    _link(engine, hosted)
+    _sync(engine)
+
+    assert store.keys == {}
+    assert _local(engine) == []
+
+
+def test_link_to_another_account_deletes_nothing(engine: Engine, hosted: FakeHosted, store: FakeKeyStore) -> None:
+    """A link to another account keeps the Mac's keys, copies them there, and sends no old delete."""
+    _link(engine, hosted)
+    _vault(engine).add_key(_USER, "openai", _LOCAL_SECRET)
+    gone = _vault(engine).add_key(_USER, "anthropic", _HOSTED_SECRET)
+    _sync(engine)
+    _vault(engine).remove_key(_USER, gone.id)
+    store.down = True
+    _sync(engine)
+    store.down = False
+    hosted_link.unlink(engine, _USER)
+
+    store.keys.clear()
+    store.account = "acct-2"
+    store.calls.clear()
+    _link(engine, hosted)
+    _sync(engine)
+
+    assert _local(engine) == [(_LOCAL_SECRET, None, False)]
+    assert _remote(store) == [(_LOCAL_SECRET, None, False)]
+    assert not [call for call in store.calls if call[0] == "DELETE"]
+
+
+def test_a_bad_export_deletes_no_local_key(engine: Engine, hosted: FakeHosted, store: FakeKeyStore) -> None:
+    """An export with no account or no key list stops the sync instead of reading every key as deleted."""
     _link(engine, hosted)
     _vault(engine).add_key(_USER, "openai", _LOCAL_SECRET)
     _sync(engine)
 
-    hosted_link.unlink(engine, _USER)
-    store.keys.clear()
+    for body in ({}, {"account": "acct-1", "keys": None}, {"keys": []}):
+        store.export_body = body
+        assert _sync(engine) is False
+        assert _local(engine) == [(_LOCAL_SECRET, None, False)]
 
-    assert _local(engine) == [(_LOCAL_SECRET, None, False)]
-    with Session(engine) as session:
-        assert session.query(BillingProviderKeyModel.hosted_key_id).scalar() is None
+
+def test_a_pull_keeps_a_local_change_made_during_the_sync(engine: Engine, store: FakeKeyStore) -> None:
+    """The vault does not write a hosted version over a key that changed after the sync read it."""
+    vault = _vault(engine)
+    view = vault.add_key(_USER, "openai", _LOCAL_SECRET)
+    [snapshot] = vault.export_keys(_USER)
+    vault.update_key(_USER, view.id, label="Mine")
+    theirs = replace(snapshot, secret=_HOSTED_SECRET, label="Web")
+
+    stored = vault.store_synced_key(
+        _USER, theirs, key_id=view.id, hosted_key_id="h", digest="d", hosted_account="a", expect=snapshot
+    )
+
+    assert stored is False
+    assert _local(engine) == [(_LOCAL_SECRET, "Mine", False)]
+
+
+def test_a_hosted_change_after_a_refused_change_reaches_the_mac(
+    engine: Engine, hosted: FakeHosted, store: FakeKeyStore
+) -> None:
+    """A refused local change is not sent again, and a later hosted change still reaches the Mac."""
     _link(engine, hosted)
+    view = _vault(engine).add_key(_USER, "openai", _LOCAL_SECRET)
     _sync(engine)
-    assert _local(engine) == [(_LOCAL_SECRET, None, False)]
-    assert _remote(store) == [(_LOCAL_SECRET, None, False)]
+    [hosted_id] = store.keys
+    store.refused_patches.add(hosted_id)
+
+    _vault(engine).update_key(_USER, view.id, label="Refused")
+    _sync(engine)
+    store.calls.clear()
+    _sync(engine)
+    assert [call for call in store.calls if call[0] == "PATCH"] == []
+
+    store.keys[hosted_id]["label"] = "Web"
+    assert _sync(engine) is True
+    assert _local(engine) == [(_LOCAL_SECRET, "Web", False)]
+
+
+def test_one_failing_key_does_not_block_the_others(engine: Engine, hosted: FakeHosted, store: FakeKeyStore) -> None:
+    """A hosted 5xx on one key skips that key, and the other keys still sync."""
+    _link(engine, hosted)
+    first = _vault(engine).add_key(_USER, "openai", _LOCAL_SECRET)
+    second = _vault(engine).add_key(_USER, "anthropic", _HOSTED_SECRET)
+    _sync(engine)
+    first_hosted = next(key_id for key_id, key in store.keys.items() if key["secret"] == _LOCAL_SECRET)
+    store.failing_patches.add(first_hosted)
+
+    _vault(engine).update_key(_USER, first.id, label="One")
+    _vault(engine).update_key(_USER, second.id, label="Two")
+    _sync(engine)
+
+    assert _remote(store) == [(_HOSTED_SECRET, "Two", False), (_LOCAL_SECRET, None, False)]
 
 
 def test_throttle_skips_a_read_sync(engine: Engine, hosted: FakeHosted, store: FakeKeyStore) -> None:

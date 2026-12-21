@@ -321,6 +321,7 @@ class SyncedKey:
     disabled: bool
     hosted_key_id: str | None = None
     hosted_sync_digest: str | None = None
+    hosted_account: str | None = None
     deleted: bool = False
 
 
@@ -367,6 +368,29 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         is_required=bool(row.is_required),
         is_byok_only=bool(row.is_byok_only),
         is_exclusive=bool(row.is_exclusive),
+    )
+
+
+def _row_matches(row: BillingProviderKeyModel, key: SyncedKey, cipher: Fernet) -> bool:
+    """Return whether a stored key still has the synced fields of a sync snapshot.
+
+    Args:
+        row: The stored key row.
+        key: The key as the sync read it.
+        cipher: The vault cipher.
+
+    Returns:
+        True when the secret, endpoint, label and on or off state are the same.
+    """
+    try:
+        secret = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
+    except InvalidToken:
+        return False
+    return (
+        secret == key.secret
+        and (row.api_base or None) == (key.api_base or None)
+        and (row.label or None) == (key.label or None)
+        and bool(row.disabled) == bool(key.disabled)
     )
 
 
@@ -630,6 +654,7 @@ class ProviderKeyVault:
                         disabled=bool(row.disabled),
                         hosted_key_id=row.hosted_key_id,
                         hosted_sync_digest=row.hosted_sync_digest,
+                        hosted_account=row.hosted_account,
                         deleted=row.deleted_at is not None,
                     )
                 )
@@ -643,7 +668,9 @@ class ProviderKeyVault:
         key_id: str | None,
         hosted_key_id: str,
         digest: str,
-    ) -> None:
+        hosted_account: str,
+        expect: SyncedKey | None = None,
+    ) -> bool:
         """Store a key that came from the linked hosted account, with no provider probe.
 
         Hosted verified the key when it was saved there, so the local copy
@@ -655,6 +682,13 @@ class ProviderKeyVault:
             key_id: The local key to overwrite, or ``None`` to add a new key.
             hosted_key_id: Id of the hosted key the local key mirrors.
             digest: The sync digest of the stored fields.
+            hosted_account: Tag of the linked account that holds the hosted key.
+            expect: The local key as the sync read it. When the stored key
+                differs from it now, the user changed it during the sync, so
+                nothing is stored and the next sync sends that change.
+
+        Returns:
+            Whether the key was stored.
 
         Raises:
             DomainError: 400 when the key has no secret, an unknown provider
@@ -691,6 +725,8 @@ class ProviderKeyVault:
                 # The lock makes a local delete that commits first hide the row
                 # (404), so the sync cannot put a secret back into a deleted key.
                 row = self._owned_row(session, username, key_id, lock=True)
+                if expect is not None and not _row_matches(row, expect, self._cipher()):
+                    return False
             row.label = key.label[:120] if key.label else None
             row.api_base = api_base
             row.params = safe_connection_params(key.params)
@@ -700,11 +736,21 @@ class ProviderKeyVault:
             row.disabled = key.disabled
             row.hosted_key_id = hosted_key_id
             row.hosted_sync_digest = digest
+            row.hosted_account = hosted_account
             # The preflight fingerprint reads updated_at.
             row.updated_at = now
             session.commit()
+        return True
 
-    def mark_synced(self, username: str, key_id: str, *, hosted_key_id: str | None, digest: str | None) -> None:
+    def mark_synced(
+        self,
+        username: str,
+        key_id: str,
+        *,
+        hosted_key_id: str | None,
+        digest: str | None,
+        hosted_account: str | None,
+    ) -> None:
         """Record which hosted key a local key mirrors, and its digest at this sync.
 
         Works on deleted keys too, so the sync can forget a deleted key's hosted
@@ -715,13 +761,14 @@ class ProviderKeyVault:
             key_id: Id of the local key, deleted or not.
             hosted_key_id: Id of the hosted key, or ``None`` for no hosted key.
             digest: The sync digest, or ``None``.
+            hosted_account: Tag of the linked account, or ``None``.
         """
         with Session(self._engine) as session:
             session.query(BillingProviderKeyModel).filter(
                 BillingProviderKeyModel.id == key_id,
                 BillingProviderKeyModel.username == username,
             ).update(
-                {"hosted_key_id": hosted_key_id, "hosted_sync_digest": digest},
+                {"hosted_key_id": hosted_key_id, "hosted_sync_digest": digest, "hosted_account": hosted_account},
                 synchronize_session=False,
             )
             session.commit()

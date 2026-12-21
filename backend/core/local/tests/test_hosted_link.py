@@ -27,7 +27,7 @@ from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
-from ...storage.models import BillingProviderKeyModel, McpServerConnectionModel, UserConnectorModel
+from ...storage.models import McpServerConnectionModel, UserConnectorModel
 from .. import hosted_link
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
@@ -65,7 +65,6 @@ def engine() -> Engine:
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
-    BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(eng)
     McpServerConnectionModel.metadata.tables[McpServerConnectionModel.__tablename__].create(eng)
     return eng
 
@@ -628,7 +627,6 @@ def test_unlink_waits_for_a_refresh_in_flight(
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
-    BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     refresh_sent = threading.Event()
@@ -886,7 +884,6 @@ def test_parallel_callers_refresh_once(tmp_path: Path, hosted: FakeHosted) -> No
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
-    BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     hosted.access_ttl = 3600

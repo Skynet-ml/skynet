@@ -183,6 +183,7 @@ class DesktopProviderKey(BaseModel):
 
 
 class DesktopProviderKeys(BaseModel):
+    account: str
     keys: list[DesktopProviderKey]
 
 
@@ -944,10 +945,12 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             response: The answer, marked as not cacheable.
 
         Returns:
-            The keys in key order.
+            The account id, so the Mac can tell one linked account from
+            another, and the keys in key order.
         """
         response.headers["Cache-Control"] = "no-store"
         return DesktopProviderKeys(
+            account=principal.username,
             keys=[
                 DesktopProviderKey(
                     id=key.id,
@@ -960,7 +963,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                     disabled=key.disabled,
                 )
                 for key in vault.export_keys(principal.username)
-            ]
+            ],
         )
 
     @router.get(
