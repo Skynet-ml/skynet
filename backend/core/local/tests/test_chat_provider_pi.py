@@ -2292,3 +2292,32 @@ def test_pi_node_does_not_cache_a_missing_node(monkeypatch: pytest.MonkeyPatch) 
     assert pi._pi_node() is None
     installed["/new/node"] = (24, 21, 0)
     assert pi._pi_node() == "/new/node"
+
+
+def test_pi_node_finds_again_when_the_cached_node_is_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached ``node`` that the user uninstalls gives way to another supported ``node``."""
+    installed: dict[str, tuple[int, ...]] = {"/a/node": (22, 20, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: os.pathsep.join(["/a", "/b"]))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in installed)
+    monkeypatch.setattr(pi, "_node_version", installed.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() == "/a/node"
+    del installed["/a/node"]
+    installed["/b/node"] = (24, 1, 0)
+    assert pi._pi_node() == "/b/node"
+
+
+def test_pi_node_skips_a_volta_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A Volta shim's version follows the project's pin, so the probe does not pick it."""
+    shim = tmp_path / "volta-shim"
+    shim.write_text("")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "node").symlink_to(shim)
+    versions = {str(tmp_path / "bin" / "node"): (24, 0, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: str(tmp_path / "bin"))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() is None

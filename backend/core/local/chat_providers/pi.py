@@ -126,7 +126,9 @@ _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
 # Pi's package.json needs Node >= 22.19. A GUI app's PATH can find an older node first (for example
 # /usr/local/bin before nvm), and Pi's `#!/usr/bin/env node` then dies on a missing `node:module` export.
 _PI_MIN_NODE = (22, 19)
-_NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.volta/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
+# No Volta folder: its `node` is a shim whose version follows the project's `volta.node` pin, so a
+# probe from the backend's folder can read a different Node than Pi then runs in the project.
+_NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
 
@@ -574,20 +576,21 @@ def _pi_node() -> str | None:
     """Find the newest ``node`` on this host that Pi supports.
 
     Only a found binary is cached, so a ``node`` that the user installs after a failed start counts
-    on the next start.
+    on the next start. A cached binary that is gone (the user uninstalled that version) is found again.
 
     Returns:
         The binary's path, or ``None`` when no supported ``node`` is installed.
     """
-    if found := _found_node.get("node"):
+    if (found := _found_node.get("node")) and os.access(found, os.X_OK):
         return found
+    _found_node.pop("node", None)
     candidates = [str(Path(folder) / "node") for folder in search_path().split(os.pathsep) if folder]
     for pattern in _NODE_FOLDERS:
         home = Path.home()
         candidates += [str(folder / "node") for folder in home.glob(pattern.removeprefix("~/"))]
     best: tuple[tuple[int, ...], str] | None = None
     for node in dict.fromkeys(candidates):
-        if not os.access(node, os.X_OK):
+        if not os.access(node, os.X_OK) or Path(node).resolve().name == "volta-shim":
             continue
         version = _node_version(node)
         if version and version[:2] >= _PI_MIN_NODE and (best is None or version > best[0]):
