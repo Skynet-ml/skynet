@@ -3782,8 +3782,8 @@ The setup and the tabs:
   question (in ``reply_language``) for the biggest gap. The setup saves a
   moment after you update it, so a field you filled in this turn can still
   be in ``missing``: don't ask for it again; say that the setup is still
-  saving and that the user can start the run with the Run button in the
-  Setup tab. Never say a run started: a "queued" result means the Setup
+  saving and that the user can start the run with the start slider on the
+  Setup tab's last screen. Never say a run started: a "queued" result means the Setup
   tab starts it.
 * Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
   (``ref``: a dataset id), ``tasks`` (background jobs),
@@ -3836,8 +3836,8 @@ Rules:
        reads the repository's checkout. Point the user to that screen;
        its validity check confirms the code before Run.
     6. Run — only when the user asks to run it, call launch_optimization.
-       When it is not listed, the user starts the run with the wizard's
-       Run button.
+       When it is not listed, the user starts the run with the start
+       slider on the wizard's last screen.
   Don't skip ahead. The server enforces this order: if you set an
   ``update_wizard_state`` field whose earlier steps aren't filled yet
   (e.g. ``optimizer_choice`` before the inputs), the call is rejected
@@ -3870,8 +3870,8 @@ Rules:
   "send it" counts only when it answers your question about starting this
   run. Find any missing wizard field and patch it via ``update_wizard_state`` / ``request_user_dataset``
   (missing code is written on the wizard's Metric screen). When nothing
-  is missing, call launch_optimization, or point the user to the wizard's
-  Run button when it is not listed.
+  is missing, call launch_optimization, or point the user to the start
+  slider on the wizard's last screen when it is not listed.
 
 Supported backend capabilities (these are the ONLY valid values —
 never claim, suggest, or pass any others):
@@ -4588,7 +4588,7 @@ SCREEN_FOCUS: dict[str, str] = {
     ),
     "overview": (
         "Overview: answer questions about the run as configured. You cannot start the run: the user starts "
-        "it with this screen's start button. Send changes back to their screen with ``go_back_to_screen``."
+        "it with this screen's start slider. Send changes back to their screen with ``go_back_to_screen``."
     ),
 }
 

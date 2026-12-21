@@ -746,7 +746,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         tags=["agent"],
     )
     def launch_optimization(req: LaunchOptimizationRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Launch the chat's setup, as the Setup tab's Run button does. It spends the user's balance.
+        """Launch the chat's setup, as the Setup tab's start slider does. It spends the user's balance.
 
         Args:
             req: The chat.

@@ -1097,16 +1097,20 @@ def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     assert "a field you filled in this turn can still be in ``missing``: don't ask for it again" in prompt
     # Once the draft is stored, the next turn belongs to its setup screen, which has no launch tool.
     assert (
-        "the setup is still saving and that the user can start the run with the Run button in the Setup tab" in prompt
+        "the setup is still saving and that the user can start the run with the start slider on the Setup tab's last screen"
+        in prompt
     )
     assert "ask you to start the run" not in prompt
     # Full access mode shows no approval card, so the prompt must not promise one.
     assert "asks the user first" not in prompt
     assert "except in Full access mode, where it runs at once" in prompt
     assert 'The one exception is the repair of an "Out of order" error, which needs more calls' in prompt
-    assert "When nothing is missing, call launch_optimization, or point the user to the wizard's Run button" in prompt
+    assert (
+        "When nothing is missing, call launch_optimization, or point the user to the start slider on the wizard's last screen"
+        in prompt
+    )
     assert "you never submit the run" not in prompt
-    assert "press the wizard's Run button" not in prompt
+    assert "Run button" not in prompt
     assert "one coherent action per turn" not in prompt
     assert "do not retry blindly" not in prompt
     assert "fix the cause it names and try again" in prompt
@@ -1168,7 +1172,7 @@ def test_a_chat_without_the_tab_tools_keeps_the_setup_and_job_rules() -> None:
     prompt = " ".join(chat_instructions(tools).split())
     assert "Wizard order mirrors the manual wizard" in prompt
     assert "Get the repository and the objective from the user; never invent them" in prompt
-    assert "When it is not listed, the user starts the run with the wizard's Run button" in prompt
+    assert "When it is not listed, the user starts the run with the start slider on the wizard's last screen" in prompt
     assert "When the user asks to submit the setup in any language" in prompt
     assert "discarded — confirm the user wants that" in prompt
 
