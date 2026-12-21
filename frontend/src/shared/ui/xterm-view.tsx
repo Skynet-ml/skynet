@@ -232,6 +232,9 @@ export function XtermView({
           term.reset();
           shell = out.id;
           offset = 0;
+          // The new shell starts at the backend's default size; send ours.
+          size = "";
+          sync();
           latest.current.onChunk?.(out);
           continue;
         }

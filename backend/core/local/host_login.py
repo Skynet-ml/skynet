@@ -353,7 +353,8 @@ async def _run(session: _Session, provider: Any) -> None:
             await _start_acp(session, provider)
         else:
             name, args = COMMANDS[session.provider_id]
-            binary = find_cli(name)
+            # find_cli can run a login shell for up to 15 s; keep the event loop free.
+            binary = await asyncio.to_thread(find_cli, name)
             if binary is None:
                 raise LoginError("not_installed")
             _spawn(session, shell_env())
