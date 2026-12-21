@@ -70,7 +70,7 @@ def test_prompt_usage_adds_cached_reads() -> None:
     """agy reports cached reads apart from the input tokens (T3 ``geminiPromptUsage``)."""
     usage = {"inputTokens": 10, "cachedReadTokens": 4, "outputTokens": 6, "thoughtTokens": 2}
     assert _provider().turn_usage({"usage": usage}) == UsageUpdated(
-        20, input_tokens=14, cached_input_tokens=4, output_tokens=6, reasoning_tokens=2
+        20, input_tokens=14, cached_input_tokens=4, output_tokens=6, reasoning_tokens=2, turn_total=True
     )
     assert _provider().turn_usage({}) is None
 

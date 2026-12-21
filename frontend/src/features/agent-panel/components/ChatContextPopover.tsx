@@ -82,12 +82,6 @@ function formats() {
     // A bar segment's share: two significant digits.
     sig2Percent: new Intl.NumberFormat(locale, { style: "percent", maximumSignificantDigits: 2 }),
     count: new Intl.NumberFormat(locale),
-    usd: (n: number) =>
-      n.toLocaleString(locale, {
-        style: "currency",
-        currency: "USD",
-        maximumFractionDigits: n < 1 ? 4 : 2,
-      }),
   };
 }
 
@@ -171,9 +165,7 @@ export function ChatContextPopover({
         tokens: f.count.format(l.tokens),
         cached: f.count.format(l.cached),
       });
-    if (l.line === "output")
-      return formatMsg("shared.agent.context_output", { tokens: f.count.format(l.tokens) });
-    return formatMsg("shared.agent.context_cost", { cost: f.usd(l.usd) });
+    return formatMsg("shared.agent.context_output", { tokens: f.count.format(l.tokens) });
   });
   const showCompact = compact && panel.percent != null && panel.percent >= COMPACT_FROM;
   const blocked = compact?.compacting ? null : (compact?.blocked ?? null);

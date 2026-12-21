@@ -4165,7 +4165,6 @@
   "shared.agent.context_input": "输入：{tokens} 个 token",
   "shared.agent.context_input_cached": "输入：{tokens} 个 token（{cached} 个已缓存）",
   "shared.agent.context_output": "输出：{tokens} 个 token",
-  "shared.agent.context_cost": "费用：{cost}",
   "shared.agent.context_aria": "上下文用量：{percent}%",
   "shared.agent.model_changed": "模型已从 {from} 切换为 {to}。",
   "shared.agent.rail_label": "用户消息",

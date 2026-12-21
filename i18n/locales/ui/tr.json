@@ -4165,7 +4165,6 @@
   "shared.agent.context_input": "Girdi: {tokens} token",
   "shared.agent.context_input_cached": "Girdi: {tokens} token ({cached} önbellekte)",
   "shared.agent.context_output": "Çıktı: {tokens} token",
-  "shared.agent.context_cost": "Maliyet: {cost}",
   "shared.agent.context_aria": "Bağlam kullanımı: %{percent}",
   "shared.agent.model_changed": "Model {from} yerine {to} olarak değişti.",
   "shared.agent.rail_label": "Kullanıcı mesajları",

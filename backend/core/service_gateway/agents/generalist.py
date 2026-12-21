@@ -80,6 +80,7 @@ from ...storage.artifacts import ArtifactJobStore, ArtifactStore
 from ...storage.models import AgentApprovalModel
 from ...storage.scratch_files import ScratchFiles
 from ..language_models import (
+    _usage_reported_cost,
     apply_model_reasoning_config,
     build_language_model,
     served_model_from,
@@ -5566,7 +5567,8 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
         The list that gets one ``{messages, tools, usage, cost}`` dict per
         call; it stays empty for an LM with no history hook. Only the first
         call with input tokens keeps its ``messages`` and ``tools``; the
-        others hold ``None`` there.
+        others hold ``None`` there. ``cost`` is the cost the provider
+        reported in ``usage``, or ``None`` when it reported none.
     """
     calls: list[dict[str, Any]] = []
     original = getattr(lm, "update_history", None)
@@ -5593,7 +5595,9 @@ def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
                     "messages": entry.get("messages") if first else None,
                     "tools": kwargs.get("tools") if first and isinstance(kwargs, Mapping) else None,
                     "usage": usage,
-                    "cost": entry.get("cost"),
+                    # dspy's ``cost`` is LiteLLM's own price, 0.0 for a model it cannot price. Billing
+                    # reads the provider's ``usage.cost``, so the chat shows that one (SKY-1353).
+                    "cost": _usage_reported_cost(usage),
                 }
             )
         original(entry)
@@ -5711,6 +5715,7 @@ def turn_context_usage(
     skill_chars: int,
     window: int | None,
     max_output: int | None,
+    byok: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]] | None:
     """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
 
@@ -5735,9 +5740,13 @@ def turn_context_usage(
             in the system prompt.
         window: The model's context window, or ``None`` when unknown.
         max_output: The model's output limit, or ``None`` when unknown.
+        byok: Whether the turn runs on the user's own key. Skynet does not
+            track its cost, so ``cost_usd`` is ``None``.
 
     Returns:
         The event data and the new state, or ``None`` when no call reported usage.
+        ``cost_usd`` is the sum of the provider-reported costs, or ``None``
+        when the turn is BYOK or a call reported no cost.
     """
     measured = [call for call in calls if _usage_field(call.get("usage"), "prompt_tokens") > 0]
     if not measured:
@@ -5784,6 +5793,8 @@ def turn_context_usage(
         )
     total = _usage_field(last["usage"], "prompt_tokens")
     costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
+    # A part sum would show a cost lower than the bill, so one unknown cost makes the total unknown.
+    known = not byok and len(costs) == len(measured)
     threshold = compact_threshold(window, max_output)
     data = {
         "used_tokens": total,
@@ -5801,7 +5812,7 @@ def turn_context_usage(
         "reasoning_tokens": sum(
             _usage_field(call["usage"], "completion_tokens_details", "reasoning_tokens") for call in measured
         ),
-        "cost_usd": sum(costs) if costs else None,
+        "cost_usd": sum(costs) if known else None,
     }
     state = {
         "system_and_tools": system_and_tools,
@@ -5841,6 +5852,7 @@ async def _drive_generalist_agent(
     context_state: dict[str, Any] | None = None,
     subagents: SubagentRouting | None = None,
     subagent_lm: Callable[[ModelConfig], Any] | None = None,
+    byok: bool = False,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5894,6 +5906,8 @@ async def _drive_generalist_agent(
         subagents: The chat's subagent catalogue and model routing; ``None``
             leaves the ``subagent`` tool out.
         subagent_lm: Builds a subagent's metered LM from its routed config.
+        byok: Whether ``lm`` runs on the user's own key; its ``context_usage``
+            then sends no cost.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -6361,6 +6375,7 @@ async def _drive_generalist_agent(
                             skill_chars=len(listing_text or "") + len(picked_text or ""),
                             window=context_window,
                             max_output=max_output_tokens,
+                            byok=byok,
                         )
                         if report is not None:
                             emit({"event": "context_usage", "data": report[0]})
@@ -6753,6 +6768,7 @@ async def run_generalist_agent(
             context_state=context_state,
             subagents=subagents,
             subagent_lm=subagent_lm,
+            byok=model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK,
         )
     )
     if turn_context is not None:

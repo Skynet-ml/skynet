@@ -4165,7 +4165,6 @@
   "shared.agent.context_input": "ورودی: {tokens} توکن",
   "shared.agent.context_input_cached": "ورودی: {tokens} توکن ({cached} از حافظهٔ نهان)",
   "shared.agent.context_output": "خروجی: {tokens} توکن",
-  "shared.agent.context_cost": "هزینه: {cost}",
   "shared.agent.context_aria": "استفاده از زمینه: {percent}٪",
   "shared.agent.model_changed": "مدل از {from} به {to} تغییر کرد.",
   "shared.agent.rail_label": "پیام‌های کاربر",

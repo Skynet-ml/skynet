@@ -944,7 +944,8 @@ class OpenCodeSession:
         self._steps.add(part_id)
         cache = tokens.get("cache") or {}
         cached = int(cache.get("read") or 0)
-        prompt_tokens = int(tokens.get("input") or 0) + cached + int(cache.get("write") or 0)
+        writes = int(cache.get("write") or 0)
+        prompt_tokens = int(tokens.get("input") or 0) + cached + writes
         output = int(tokens.get("output") or 0)
         return [
             UsageUpdated(
@@ -954,6 +955,7 @@ class OpenCodeSession:
                 cached,
                 output,
                 int(tokens.get("reasoning") or 0),
+                cache_write_tokens=writes,
             )
         ]
 

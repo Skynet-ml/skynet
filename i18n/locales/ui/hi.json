@@ -4165,7 +4165,6 @@
   "shared.agent.context_input": "इनपुट: {tokens} टोकन",
   "shared.agent.context_input_cached": "इनपुट: {tokens} टोकन ({cached} कैश्ड)",
   "shared.agent.context_output": "आउटपुट: {tokens} टोकन",
-  "shared.agent.context_cost": "लागत: {cost}",
   "shared.agent.context_aria": "कॉन्टेक्स्ट उपयोग: {percent}%",
   "shared.agent.model_changed": "मॉडल {from} से {to} में बदला गया।",
   "shared.agent.rail_label": "उपयोगकर्ता संदेश",
