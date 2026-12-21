@@ -14,7 +14,9 @@ import type { CatalogModel } from "@/shared/types/api";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { ComposerModelMenu, hiddenPickEffortStale, modelSections } = await import("./composer-model-menu");
+const { ComposerModelMenu, hiddenPickEffortStale, menuDefaultModel, modelSections } = await import(
+  "./composer-model-menu"
+);
 
 const LISTED: CatalogModel[] = [
   {
@@ -157,5 +159,25 @@ void describe("ComposerModelMenu", () => {
     assert.doesNotMatch(html, /agent\.model_menu\.effort_/);
     // With no side the same pick is stale, so the effort is not set aside.
     assert.match(render("google/gemini-3-pro", TWO_LABS, "max"), /agent\.model_menu\.effort_max/);
+  });
+});
+
+// SKY-1350: the chip and /model name one default model through this rule.
+void describe("menuDefaultModel", () => {
+  const [sonnet, opus] = LISTED as [CatalogModel, CatalogModel];
+
+  void it("skips a given list's unavailable first row, as the chip does", () => {
+    const models = [{ ...opus, available: false }, sonnet];
+    assert.equal(menuDefaultModel(models, [sonnet])?.value, sonnet.value);
+  });
+
+  void it("names the first side row when the given list is empty", () => {
+    assert.equal(menuDefaultModel([], [opus, sonnet])?.value, opus.value);
+  });
+
+  void it("names the catalog's flagged default, not its first row, with no list", () => {
+    const flagged = { ...sonnet, is_default: true };
+    assert.equal(menuDefaultModel(undefined, [opus, flagged])?.value, sonnet.value);
+    assert.equal(menuDefaultModel(undefined, [opus]), null);
   });
 });
