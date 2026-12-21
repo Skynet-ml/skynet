@@ -6,12 +6,14 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
+from core.api.routers.optimizations import usage as usage_route
 from core.api.routers.optimizations.usage import run_usage
 from core.billing import pricing
 from core.billing import run_usage as run_usage_module
@@ -559,6 +561,31 @@ def test_usage_route_flags_a_run_that_used_the_owners_key(overview: dict[str, An
     """Flag a run when any of its models used the owner's key, also when other models did not."""
     job = {"status": "success", "execution_budget_id": None, "payload_overview": overview, "result": {}}
     assert run_usage(object(), job)["own_key"] is own_key
+
+
+@pytest.mark.parametrize(
+    ("policies", "own_key"),
+    [
+        ([_SUBSCRIPTION], False),
+        ([_SUBSCRIPTION, _BYOK], True),
+    ],
+)
+def test_budgeted_run_flags_the_owners_key_only_when_it_made_a_byok_call(
+    monkeypatch: pytest.MonkeyPatch, policies: list[dict[str, Any]], own_key: bool
+) -> None:
+    """Read a budgeted run's own-key flag from its calls, not from its BYOK reflection setting."""
+    records = [_op(policy=policy, cents="0", evidence=_subscription_call()) for policy in policies]
+    monkeypatch.setattr(usage_route, "load_records", lambda _engine, _budget_id: records)
+    monkeypatch.setattr(usage_route, "billed_cents", lambda _engine, _budget_id: 0)
+    # A local CLI-subscription run: local mode makes the reflection model, and so the run, byok.
+    job = {
+        "status": "success",
+        "execution_budget_id": "budget-1",
+        "payload_overview": {"token_source": "byok", "token_sources_by_model": {"openai/gpt-4o-mini": "byok"}},
+        "result": {},
+    }
+    store = SimpleNamespace(engine=object())
+    assert run_usage(store, job)["own_key"] is own_key
 
 
 @pytest.fixture

@@ -36,7 +36,7 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
     Returns:
         ``{"rows", "settling", "proposer", "own_key"}``; a run without a budget is read from its
         own result, except a BYOK run, whose model usage Skynet does not track (SKY-1362).
-        ``own_key`` is whether any model of the run used the owner's key.
+        ``own_key`` is whether the run made a call on the owner's key.
     """
     overview = parse_overview(job_data)
     blackbox = overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE) == OPTIMIZATION_TYPE_BLACKBOX
@@ -47,9 +47,14 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
     result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
     rows = aggregate(records, proposer=blackbox)
     byok = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE) == TOKEN_SOURCE_BYOK
-    # The run-level source is byok only when every model is, so a mixed run needs the per-model map.
-    sources = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL)
-    own_key = byok or (isinstance(sources, dict) and TOKEN_SOURCE_BYOK in sources.values())
+    if budget_id:
+        # Every local run's settings name a BYOK reflection model, also when a subscription CLI
+        # does all the work, so a budgeted run reads what it actually called.
+        own_key = any(record.policy.get("kind") == "byok_model" for record in records)
+    else:
+        # The run-level source is byok only when every model is, so a mixed run needs the per-model map.
+        sources = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL)
+        own_key = byok or (isinstance(sources, dict) and TOKEN_SOURCE_BYOK in sources.values())
     if not budget_id and byok:
         # From 2026-09-27 to 2026-11-03 the end-of-run debit charged budgetless BYOK runs a real
         # Skynet fee; keep only that stamped charge, without the model usage.
