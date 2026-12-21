@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "代理完成之後先傳送",
   "agent.choices.hint": "揀一個,或者喺下面輸入你自己嘅答案。",
   "agent.choices.hint_multi": "揀晒所有適用嘅選項",
+  "agent.choices.hint_multi_enter": "揀晒所有啱用嘅選項，然後撳 Enter",
   "agent.choices.label": "建議嘅答案",
   "agent.choices.next": "下一步",
   "agent.choices.submit": "提交",

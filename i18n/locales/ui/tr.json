@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "Ajan bitirince gönderilir",
   "agent.choices.hint": "Birini seçin ya da aşağıya kendi yanıtınızı yazın.",
   "agent.choices.hint_multi": "Uygun olanların tümünü seçin",
+  "agent.choices.hint_multi_enter": "Uygun olanların hepsini seçin, sonra Enter'a basın",
   "agent.choices.label": "Önerilen yanıtlar",
   "agent.choices.next": "İleri",
   "agent.choices.submit": "Gönder",

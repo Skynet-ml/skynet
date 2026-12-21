@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "Se envía cuando el agente termine",
   "agent.choices.hint": "Elige una o escribe tu propia respuesta abajo.",
   "agent.choices.hint_multi": "Selecciona todas las que correspondan",
+  "agent.choices.hint_multi_enter": "Selecciona todo lo que aplique y pulsa Enter",
   "agent.choices.label": "Respuestas sugeridas",
   "agent.choices.next": "Siguiente",
   "agent.choices.submit": "Enviar",

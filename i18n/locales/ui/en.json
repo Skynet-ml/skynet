@@ -4087,6 +4087,7 @@
   "agent.pending.queued": "Runs after the agent finishes",
   "agent.choices.hint": "Pick one, or type your own answer below.",
   "agent.choices.hint_multi": "Select all that apply",
+  "agent.choices.hint_multi_enter": "Select all that apply, then press Enter",
   "agent.choices.label": "Suggested answers",
   "agent.choices.next": "Next",
   "agent.choices.submit": "Submit",

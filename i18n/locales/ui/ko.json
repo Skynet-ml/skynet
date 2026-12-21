@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "에이전트가 끝나면 보냅니다",
   "agent.choices.hint": "하나를 고르거나 아래에 직접 답변을 입력하세요.",
   "agent.choices.hint_multi": "해당하는 항목을 모두 선택하세요",
+  "agent.choices.hint_multi_enter": "해당하는 항목을 모두 선택한 뒤 Enter를 누르세요",
   "agent.choices.label": "추천 답변",
   "agent.choices.next": "다음",
   "agent.choices.submit": "제출",

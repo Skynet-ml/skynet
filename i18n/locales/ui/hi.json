@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "एजेंट के काम पूरा करने के बाद भेजा जाएगा",
   "agent.choices.hint": "एक चुनें, या नीचे अपना जवाब लिखें।",
   "agent.choices.hint_multi": "जो भी लागू हों, सभी चुनें",
+  "agent.choices.hint_multi_enter": "जो लागू हों सब चुनें, फिर Enter दबाएँ",
   "agent.choices.label": "सुझाए गए जवाब",
   "agent.choices.next": "आगे",
   "agent.choices.submit": "भेजें",

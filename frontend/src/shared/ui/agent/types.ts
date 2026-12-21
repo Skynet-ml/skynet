@@ -151,6 +151,18 @@ export interface AskedQuestion {
   multiSelect: boolean;
 }
 
+/** One answered question, as the transcript's answered card shows it. */
+export interface AnsweredItem {
+  question: string;
+  /** The answer as sent: the picked labels, then the typed text, joined by ", ". */
+  answer: string;
+  /** The question's options, so the card shows them all with the picked ones marked. */
+  options: QuestionChoice[];
+  picks: string[];
+  /** Text the user gave that is not an option; empty when unused. */
+  other: string;
+}
+
 /** The user's answer to one asked question so far. */
 export interface AskAnswer {
   /** Picked option labels. */
@@ -188,14 +200,27 @@ export function unansweredCount(questions: readonly AskedQuestion[], answers: re
   return questions.filter((q, i) => answerValues(q, answers[i]).length === 0).length;
 }
 
-/** The picker's steps: each question, then a review step when there are several. */
-export function stepCount(questionCount: number): number {
-  return questionCount > 1 ? questionCount + 1 : questionCount;
+/** Move `delta` questions, held inside the questions; the picker has no review step. */
+export function moveStep(step: number, delta: number, questionCount: number): number {
+  return Math.min(Math.max(step + delta, 0), questionCount - 1);
 }
 
-/** Move `delta` steps, held inside the picker's steps. */
-export function moveStep(step: number, delta: number, questionCount: number): number {
-  return Math.min(Math.max(step + delta, 0), stepCount(questionCount) - 1);
+/**
+ * The first unanswered question after `from`, wrapping around.
+ *
+ * Returns:
+ *   Its index, or null when every question has an answer and the picker sends.
+ */
+export function nextUnanswered(
+  questions: readonly AskedQuestion[],
+  answers: readonly AskAnswer[],
+  from: number,
+): number | null {
+  for (let k = 1; k <= questions.length; k++) {
+    const index = (from + k) % questions.length;
+    if (answerValues(questions[index]!, answers[index]).length === 0) return index;
+  }
+  return null;
 }
 
 /** The step move of a Left or Right arrow key; the arrows swap in a right-to-left layout. */

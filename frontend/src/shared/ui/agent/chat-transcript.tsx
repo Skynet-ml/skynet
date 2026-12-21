@@ -15,7 +15,13 @@ import { TimestampSeparator } from "./timestamp-separator";
 import { TtftIndicator } from "./ttft-indicator";
 import { UserBubble, UserBubbleEditor } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import type { AgentMessage, AgentThinking, AgentToolCall, ChatCompaction } from "./types";
+import type {
+  AgentMessage,
+  AgentThinking,
+  AgentToolCall,
+  AnsweredItem,
+  ChatCompaction,
+} from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
 
@@ -59,7 +65,7 @@ interface ChatTranscriptProps {
   /** The questions a user message answers through the picker; that message then shows as the answered card. */
   answeredQuestion?: (
     userIndex: number,
-  ) => { answers: Array<{ question: string; answer: string }>; note: string; declined?: boolean } | null;
+  ) => { answers: AnsweredItem[]; note: string; declined?: boolean } | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no

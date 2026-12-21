@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "پس از پایان کار عامل ارسال می‌شود",
   "agent.choices.hint": "یکی را انتخاب کنید یا پاسخ خودتان را در زیر بنویسید.",
   "agent.choices.hint_multi": "همهٔ موارد مناسب را انتخاب کنید",
+  "agent.choices.hint_multi_enter": "همهٔ موارد مناسب را انتخاب کنید و Enter را بزنید",
   "agent.choices.label": "پاسخ‌های پیشنهادی",
   "agent.choices.next": "بعدی",
   "agent.choices.submit": "ارسال",

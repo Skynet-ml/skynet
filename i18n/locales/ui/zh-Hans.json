@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "智能体完成后发送",
   "agent.choices.hint": "选一个,或在下方输入你自己的回答。",
   "agent.choices.hint_multi": "选择所有适用项",
+  "agent.choices.hint_multi_enter": "选择所有适用项，然后按 Enter",
   "agent.choices.label": "建议的回答",
   "agent.choices.next": "下一步",
   "agent.choices.submit": "提交",

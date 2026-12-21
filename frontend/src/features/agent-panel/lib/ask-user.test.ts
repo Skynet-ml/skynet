@@ -12,8 +12,8 @@ import {
   askedQuestions,
   emptyAnswers,
   moveStep,
+  nextUnanswered,
   pickOption,
-  stepCount,
   unansweredCount,
   withAnswersSoFar,
 } from "./ask-user.ts";
@@ -127,6 +127,14 @@ test("answersMessage uses Claude Code's format and leaves out unanswered questio
   assert.equal(unansweredCount(both.questions, [answers[0]!, emptyAnswers(1)[0]!]), 1);
 });
 
+test("nextUnanswered finds the next open question after a pick, and null once all have answers", () => {
+  const picked = { picks: ["Exact match"], other: "" };
+  const none = emptyAnswers(1)[0]!;
+  assert.equal(nextUnanswered(both.questions, [picked, none], 0), 1);
+  assert.equal(nextUnanswered(both.questions, [none, picked], 1), 0);
+  assert.equal(nextUnanswered(both.questions, [picked, { picks: [], other: "typed" }], 0), null);
+});
+
 test("withAnswersSoFar puts the answers before the typed text, and sends the text alone with none", () => {
   assert.equal(withAnswersSoFar(both.questions, emptyAnswers(2), "Wait, why?"), "Wait, why?");
   const answers = [{ picks: ["Exact match"], other: "" }, emptyAnswers(1)[0]!];
@@ -136,12 +144,10 @@ test("withAnswersSoFar puts the answers before the typed text, and sends the tex
   );
 });
 
-test("the steps add a review step for several questions and the arrows swap in RTL", () => {
-  assert.equal(stepCount(1), 1);
-  assert.equal(stepCount(3), 4);
+test("the steps hold inside the questions, with no review step, and the arrows swap in RTL", () => {
   assert.equal(moveStep(0, -1, 3), 0);
-  assert.equal(moveStep(2, 1, 3), 3);
-  assert.equal(moveStep(3, 1, 3), 3);
+  assert.equal(moveStep(1, 1, 3), 2);
+  assert.equal(moveStep(2, 1, 3), 2);
   assert.equal(moveStep(0, 1, 1), 0);
   assert.deepEqual(
     ["ArrowRight", "ArrowLeft", "ArrowUp"].map((key) => [arrowStep(key, false), arrowStep(key, true)]),
@@ -159,7 +165,9 @@ test("answeredQuestion pairs a picked answer with its question in the old shape"
     { role: "user", content: "Judge model" },
   ];
   assert.deepEqual(answeredQuestion(chat, 1), {
-    answers: [{ question: "Which measure?", answer: "Judge model" }],
+    answers: [
+      { question: "Which measure?", answer: "Judge model", options, picks: ["Judge model"], other: "" },
+    ],
     note: "",
   });
 });
@@ -172,8 +180,14 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   ];
   assert.deepEqual(answeredQuestion(chat, 1), {
     answers: [
-      { question: "Which measure?", answer: "Exact match" },
-      { question: "Which files?", answer: "test.csv, a, b" },
+      { question: "Which measure?", answer: "Exact match", options, picks: ["Exact match"], other: "" },
+      {
+        question: "Which files?",
+        answer: "test.csv, a, b",
+        options: files.options,
+        picks: ["test.csv"],
+        other: "a, b",
+      },
     ],
     note: "Also, hurry.",
   });
@@ -181,15 +195,19 @@ test("answeredQuestion reads several answers and the typed text after them", () 
     asked("done", both),
     { role: "user", content: answersMessage(both.questions, [emptyAnswers(1)[0]!, answers[1]!]) },
   ];
-  assert.deepEqual(answeredQuestion(second, 1)?.answers, [{ question: "Which files?", answer: "test.csv, a, b" }]);
+  assert.deepEqual(
+    answeredQuestion(second, 1)?.answers.map(({ question, picks, other }) => ({ question, picks, other })),
+    [{ question: "Which files?", picks: ["test.csv"], other: "a, b" }],
+  );
 });
 
 test("answeredQuestion skips hidden messages, ignores a typed reply and marks a decline", () => {
   const hidden: AgentMessage = { role: "user", content: "note", hidden: true };
   const shown = asked("done", { question: "Which measure?", options });
-  assert.deepEqual(answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2)?.answers, [
-    { question: "Which measure?", answer: "Exact match" },
-  ]);
+  assert.deepEqual(
+    answeredQuestion([shown, hidden, { role: "user", content: "Exact match" }], 2)?.answers.map((a) => a.picks),
+    [["Exact match"]],
+  );
   assert.equal(answeredQuestion([shown, { role: "user", content: "Something else" }], 1), null);
   assert.deepEqual(answeredQuestion([asked("done", both), { role: "user", content: DECLINED_ANSWER }], 1), {
     answers: [],

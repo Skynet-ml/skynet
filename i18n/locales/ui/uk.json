@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "Надішлеться, коли агент завершить",
   "agent.choices.hint": "Оберіть варіант або введіть власну відповідь нижче.",
   "agent.choices.hint_multi": "Виберіть усі відповідні варіанти",
+  "agent.choices.hint_multi_enter": "Виберіть усі відповідні варіанти й натисніть Enter",
   "agent.choices.label": "Запропоновані відповіді",
   "agent.choices.next": "Далі",
   "agent.choices.submit": "Надіслати",

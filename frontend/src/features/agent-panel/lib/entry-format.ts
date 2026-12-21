@@ -128,12 +128,14 @@ export function formatValue(v: unknown): string {
     if (v.length === 0) return "—";
     return v.map((x) => (typeof x === "string" ? shortenId(x) : formatValue(x))).join(", ");
   }
-  try {
-    const json = JSON.stringify(v);
-    return json.length > 240 ? `${json.slice(0, 237)}…` : json;
-  } catch {
-    return String(v);
+  if (isPlainObject(v)) {
+    // A record reads as "key: value" pairs, never as raw JSON.
+    const pairs = Object.entries(v)
+      .map(([k, x]) => `${k}: ${formatValue(x)}`)
+      .join(", ");
+    return pairs.length > 240 ? `${pairs.slice(0, 237)}…` : pairs || "—";
   }
+  return String(v);
 }
 
 export function isPlainObject(v: unknown): v is Record<string, unknown> {

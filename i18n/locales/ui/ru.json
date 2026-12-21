@@ -3857,6 +3857,7 @@
   "agent.pending.queued": "Отправится, когда агент закончит",
   "agent.choices.hint": "Выберите вариант или введите свой ответ ниже.",
   "agent.choices.hint_multi": "Выберите все подходящие варианты",
+  "agent.choices.hint_multi_enter": "Выберите все подходящие варианты и нажмите Enter",
   "agent.choices.label": "Варианты ответа",
   "agent.choices.next": "Далее",
   "agent.choices.submit": "Отправить",

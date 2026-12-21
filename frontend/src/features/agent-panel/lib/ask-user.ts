@@ -1,5 +1,6 @@
 import type {
   AgentMessage,
+  AnsweredItem,
   AskAnswer,
   AskedQuestion,
   QuestionChoice,
@@ -13,8 +14,8 @@ export {
   arrowStep,
   emptyAnswers,
   moveStep,
+  nextUnanswered,
   pickOption,
-  stepCount,
   unansweredCount,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "../../../shared/ui/agent/types.ts";
@@ -32,11 +33,7 @@ export interface AskedSet {
   questions: AskedQuestion[];
 }
 
-/** One answered question, as the transcript shows it. */
-export interface AnsweredItem {
-  question: string;
-  answer: string;
-}
+export type { AnsweredItem };
 
 /** Read the labelled options of one question; a label is required, the rest is optional. */
 function readOptions(raw: unknown): QuestionChoice[] {
@@ -114,6 +111,21 @@ export function withAnswersSoFar(
   return `${answersMessage(questions, answers)}\n\n${typed}`;
 }
 
+/**
+ * One answered question with its options, the picked labels and the typed
+ * rest, split from the sent text as `answerValues` joined it.
+ */
+function answeredItem(question: AskedQuestion, answer: string): AnsweredItem {
+  const picks: string[] = [];
+  let rest = answer;
+  for (const { label } of question.options) {
+    if (rest !== label && !rest.startsWith(`${label}, `)) continue;
+    picks.push(label);
+    rest = rest.slice(label.length + 2);
+  }
+  return { question: question.question, answer, options: question.options, picks, other: rest };
+}
+
 /** Read the answers out of a message built by `answersMessage`, or null when it is not one. */
 function parseAnswers(
   text: string,
@@ -134,7 +146,7 @@ function parseAnswers(
     ].filter((end) => end.at >= 0);
     if (!ends.length) return null;
     const end = ends.reduce((a, b) => (b.at < a.at ? b : a));
-    answers.push({ question: questions[index]!.question, answer: rest.slice(0, end.at) });
+    answers.push(answeredItem(questions[index]!, rest.slice(0, end.at)));
     const last = end.skip !== 3;
     rest = rest.slice(end.at + end.skip);
     if (last) break;
@@ -168,5 +180,5 @@ export function answeredQuestion(
   const [only] = shown.questions;
   if (shown.questions.length !== 1 || !only?.question) return null;
   if (!only.options.some((o) => o.label === text)) return null;
-  return { answers: [{ question: only.question, answer: text }], note: "" };
+  return { answers: [answeredItem(only, text)], note: "" };
 }

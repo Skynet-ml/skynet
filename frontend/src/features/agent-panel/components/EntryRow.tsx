@@ -28,6 +28,47 @@ function BooleanChip({ value }: { value: boolean }) {
   );
 }
 
+// A long list shows its first items; the rest is counted.
+const MAX_ITEMS = 20;
+
+/** A labeled, indented sub-list: one EntryRow for each key, at any depth. */
+function NestedRows({
+  label,
+  labelClass,
+  labelDir,
+  entries,
+  more = 0,
+  labelClassName,
+}: {
+  label: string;
+  labelClass: string;
+  labelDir: "ltr" | undefined;
+  entries: Array<[string, unknown]>;
+  more?: number;
+  labelClassName: string;
+}) {
+  return (
+    <div className="min-w-0">
+      <dt className={labelClass} dir={labelDir}>
+        {label}
+      </dt>
+      <dd>
+        <dl className="ms-2 space-y-1 border-s border-border/40 ps-2">
+          {entries.map(([k, v]) => (
+            <EntryRow key={k} argKey={k} value={v} labelClassName={labelClassName} />
+          ))}
+          {more > 0 && (
+            <div className="text-[0.625rem] italic text-muted-foreground/60">
+              {msg("auto.features.agent.panel.components.toolcallrow.3")}
+              {more}…
+            </div>
+          )}
+        </dl>
+      </dd>
+    </div>
+  );
+}
+
 interface EntryRowProps {
   argKey: string;
   value: unknown;
@@ -85,39 +126,20 @@ export function EntryRow({
         </div>
       );
     }
+    return <NestedRows label={label} labelClass={cn("mb-1", labelBase)} labelDir={labelDir} entries={objEntries} labelClassName={labelClassName} />;
+  }
+
+  // A list of records reads as numbered nested rows, never as a JSON blob.
+  if (Array.isArray(value) && value.some((x) => isPlainObject(x) || Array.isArray(x))) {
     return (
-      <div className="min-w-0">
-        <dt className={cn("mb-1", labelBase)} dir={labelDir}>
-          {label}
-        </dt>
-        <dl className="ms-2 space-y-1 border-s border-border/40 ps-2">
-          {objEntries.map(([k, v]) => {
-            const innerIsUuid = typeof v === "string" && UUID_RE.test(v);
-            const innerHasHebrew = hasHebrewLabel(k);
-            const innerLabel = ARG_LABELS[k] ?? k;
-            return (
-              <div key={k} className="flex items-baseline gap-2 min-w-0">
-                <dt
-                  className={cn(
-                    "shrink-0 text-[0.6875rem]/[1.55]",
-                    innerHasHebrew ? "" : "font-mono",
-                    labelClassName,
-                  )}
-                  dir={innerHasHebrew ? undefined : "ltr"}
-                >
-                  {innerLabel}
-                </dt>
-                <dd
-                  className={cn(valueClasses, "min-w-0 flex-1 break-words font-mono")}
-                  dir={innerIsUuid ? "ltr" : "auto"}
-                >
-                  {typeof v === "boolean" ? <BooleanChip value={v} /> : formatValue(v)}
-                </dd>
-              </div>
-            );
-          })}
-        </dl>
-      </div>
+      <NestedRows
+        label={label}
+        labelClass={cn("mb-1", labelBase)}
+        labelDir={labelDir}
+        entries={value.slice(0, MAX_ITEMS).map((x, i) => [`${i + 1}`, x] as [string, unknown])}
+        more={value.length - MAX_ITEMS}
+        labelClassName={labelClassName}
+      />
     );
   }
 
