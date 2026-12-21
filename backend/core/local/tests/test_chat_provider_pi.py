@@ -2247,3 +2247,22 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     assert [r["path"] for r in _ScriptedModel.requests] == ["/v1/chat/completions"]
     assert _ScriptedModel.requests[0]["body"]["model"] == "scripted"
     assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"
+
+
+def test_pi_starts_with_a_supported_node(tmp_path, monkeypatch):
+    """A Node-script ``pi`` runs under the newest supported ``node``, not the first one on PATH."""
+    script = tmp_path / "pi"
+    script.write_text("#!/usr/bin/env node\n")
+    versions = {"/old/node": (20, 15, 1), "/new/node": (24, 21, 0), "/mid/node": (22, 23, 4)}
+    monkeypatch.setattr(pi, "search_path", lambda: "/old:/new:/mid")
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in versions or path == str(script))
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    pi._pi_node.cache_clear()
+    try:
+        assert pi._pi_command(str(script)) == ["/new/node", str(script)]
+        native = tmp_path / "pi-native"
+        native.write_bytes(b"\xcf\xfa\xed\xfe")
+        assert pi._pi_command(str(native)) == [str(native)]
+    finally:
+        pi._pi_node.cache_clear()
