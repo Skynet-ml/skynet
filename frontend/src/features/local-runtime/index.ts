@@ -16,7 +16,6 @@ export {
   menuPickState,
   type MenuSide,
   runEstimateLabelKey,
-  usageChargedKey,
   usageCostNoteKey,
   RETIRED_AUTO_MODEL,
   subscriptionModels,

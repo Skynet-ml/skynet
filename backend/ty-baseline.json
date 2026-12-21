@@ -7235,12 +7235,6 @@
         "lineCount": 1
       },
       {
-        "rule": "invalid-argument-type",
-        "startColumn": 63,
-        "endColumn": 67,
-        "lineCount": 1
-      },
-      {
         "rule": "missing-union-attribute",
         "startColumn": 17,
         "endColumn": 29,

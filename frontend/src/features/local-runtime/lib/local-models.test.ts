@@ -16,7 +16,6 @@ registerHooks({
 
 const {
   runEstimateLabelKey,
-  usageChargedKey,
   usageCostNoteKey,
   isLocalModelRefusal,
   CLI_MODEL_DEFAULT,
@@ -62,11 +61,6 @@ test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey("byok", true), null);
   assert.equal(runEstimateLabelKey("managed", true), null);
   assert.equal(runEstimateLabelKey(null, true), null);
-});
-
-test("the usage tab names no Skynet charge in local mode", () => {
-  assert.equal(usageChargedKey(false), "usage_tab.charged");
-  assert.equal(usageChargedKey(true), "usage_tab.charged_local");
 });
 
 test("the local usage note says nothing was billed only for a CLI subscription run", () => {
@@ -129,8 +123,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
   ) as Record<string, string>;
   for (const key of [
-    "usage_tab.charged_local",
-    "tooltip.usage_tab.charged_local",
     "usage_tab.subscription_note_local",
     "usage_tab.subscription_api_rates_note_local",
     "usage_tab.api_rate",

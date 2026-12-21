@@ -296,16 +296,6 @@ export function runEstimateLabelKey(
   return "submit.summary.estimate_cost";
 }
 
-/**
- * The usage tab column that sits next to the provider column. The hosted label
- * names a Skynet charge; the local build only draws on its free local balance.
- */
-export function usageChargedKey(
-  localMode: boolean,
-): "usage_tab.charged" | "usage_tab.charged_local" {
-  return localMode ? "usage_tab.charged_local" : "usage_tab.charged";
-}
-
 type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "calls">;
 
 /**
