@@ -1092,7 +1092,11 @@ def test_system_prompt_carries_no_rule_for_a_wizard_screen() -> None:
 def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     """The chat launches a run with its tool, and fixes an error it can fix (SKY-1366)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "when the user asks to run it, call launch_optimization, which asks the user first" in prompt
+    assert "only when the user asks to run it, call launch_optimization" in prompt
+    # Full access mode shows no approval card, so the prompt must not promise one.
+    assert "asks the user first" not in prompt
+    assert "except in Full access mode, where it runs at once" in prompt
+    assert 'The one exception is the repair of an "Out of order" error, which needs more calls' in prompt
     assert "When nothing is missing, call launch_optimization, or point the user to the wizard's Run button" in prompt
     assert "you never submit the run" not in prompt
     assert "press the wizard's Run button" not in prompt

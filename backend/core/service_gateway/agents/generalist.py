@@ -3775,8 +3775,9 @@ The setup and the tabs:
   and you fill it then. End the turn with one short line that the setup is
   open and that you fill it in now, from what the user told you.
 * Launching: when the user asks to run, start or launch the setup in this
-  chat's Setup tab, call ``launch_optimization``. It spends the user's
-  balance, so it asks the user first. When it returns
+  chat's Setup tab, call ``launch_optimization``, and only then: it
+  spends the user's balance. The app asks the user to approve it, except
+  in Full access mode, where it runs at once. When it returns
   ``setup_incomplete``, name its ``missing`` fields and ask one targeted
   question (in ``reply_language``) for the biggest gap. Never say a run
   started: a "queued" result means the Setup tab starts it.
@@ -3830,9 +3831,9 @@ Rules:
     5. Code — on the Metric screen the wizard writes the scorer that
        reads the repository's checkout. Point the user to that screen;
        its validity check confirms the code before Run.
-    6. Run — when the user asks to run it, call launch_optimization,
-       which asks the user first. When it is not listed, the user starts
-       the run with the wizard's Run button.
+    6. Run — only when the user asks to run it, call launch_optimization.
+       When it is not listed, the user starts the run with the wizard's
+       Run button.
   Don't skip ahead. The server enforces this order: if you set an
   ``update_wizard_state`` field whose earlier steps aren't filled yet
   (e.g. ``optimizer_choice`` before the inputs), the call is rejected
@@ -3974,7 +3975,8 @@ Capabilities worth knowing about:
   never ship with a name but no description.
 * Send one ``update_wizard_state`` call per turn, with every field
   you change this turn in its ``patch`` (it accepts every wizard field
-  at once). Splitting "set optimizer, then set model, then set
+  at once). The one exception is the repair of an "Out of order" error,
+  which needs more calls. Splitting "set optimizer, then set model, then set
   the spending limit" into separate calls only bloats the trajectory and never
   unlocks new tools mid-turn: the tool list is computed once at turn
   start from the snapshot you were handed. The unlock happens on the
