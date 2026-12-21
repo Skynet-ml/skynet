@@ -106,6 +106,7 @@ from ...service_gateway.agents.subagents import (
     SubagentPickError,
     SubagentRouting,
     build_catalog,
+    build_cli_parent_catalog,
     resolve_pick,
 )
 from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
@@ -2222,7 +2223,7 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> SubagentCatalog:
+def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> SubagentCatalog | None:
     """Build the subagent catalogue of a chat turn.
 
     On the server a subagent is metered with its turn, under the parent's
@@ -2231,7 +2232,8 @@ def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> 
     catalogue is the composer's Local menu that a Skynet model call can run:
     the saved keys' models and, with a linked account, Managed. A BYOK
     registry model whose provider has no saved key is left out, and a pick
-    of it names the missing key.
+    of it names the missing key. A host CLI parent is left out, because a
+    subagent cannot run on it.
 
     Args:
         model_config: The parent turn's model config.
@@ -2239,18 +2241,21 @@ def _subagent_catalog(model_config: ModelConfig, engine: Any, username: str) -> 
         username: The caller, who owns the keys.
 
     Returns:
-        The catalogue.
+        The catalogue, or ``None`` for a host CLI turn with no model to offer.
     """
     effort = model_config.extra.get("reasoning_effort")
     parent_effort = effort if isinstance(effort, str) else None
+    missing: dict[str, str] | None = None
     if not settings.local_mode or engine is None:
         entries = [entry for entry in get_catalog_cached().models if entry.available]
-        return build_catalog(entries, model_config.name, parent_effort)
-    entries = [row for row, _source in key_and_managed_models(engine, username)]
-    providers = {entry.provider for entry in entries}
-    missing = {
-        entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
-    }
+    else:
+        entries = key_and_managed_models(engine, username)
+        providers = {entry.provider for entry in entries}
+        missing = {
+            entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
+        }
+    if is_host_cli_model(model_config.name):
+        return build_cli_parent_catalog(entries, missing)
     return build_catalog(entries, model_config.name, parent_effort, missing)
 
 

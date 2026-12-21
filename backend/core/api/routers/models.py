@@ -11,7 +11,6 @@ strings explicitly and don't need the catalog/discovery dance.
 
 from __future__ import annotations
 
-import asyncio
 import http.client
 import ipaddress
 import json as _json
@@ -20,7 +19,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable
 from dataclasses import fields
 from decimal import Decimal
 from typing import Annotated, Any, Literal
@@ -297,14 +296,6 @@ class AgentModelEntry(BaseModel):
             "Pick these unless the user or the task asks for another model."
         ),
     )
-    source: Literal["cli", "key", "managed"] | None = Field(
-        default=None,
-        description=(
-            "Mac app only: where the composer's model menu gets this model. ``cli`` runs on the "
-            "user's coding CLI and cannot run a subagent; ``key`` runs on a key saved on this Mac; "
-            "``managed`` runs on Skynet credits."
-        ),
-    )
 
 
 class AgentModelCatalogResponse(BaseModel):
@@ -431,7 +422,6 @@ def create_models_router(
     *,
     http_client: Callable[[], httpx.Client] | None = None,
     logo_cache: LabLogoCache | None = None,
-    local_menu: Callable[[str], Awaitable[Sequence[tuple[CatalogModel, str]]]] | None = None,
 ) -> APIRouter:
     """Build the models router.
 
@@ -439,9 +429,6 @@ def create_models_router(
         http_client: Factory for the client that reads OpenRouter prices; tests
             pass one over a mock transport.
         logo_cache: The lab logo cache; tests pass one over a mock transport.
-        local_menu: Reads a user's Mac app composer menu as ``(model, source)``
-            rows; ``/models/for-agent`` lists it in local mode. ``None`` lists
-            the server catalogue.
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``/models``, ``/models/for-agent``,
@@ -568,10 +555,10 @@ def create_models_router(
         summary="List submit-ready model names (provider-prefixed) for the generalist agent",
         tags=["agent"],
     )
-    async def list_models_for_agent(
+    def list_models_for_agent(
         current_user: AuthenticatedUserDep, query: str | None = None
     ) -> AgentModelCatalogResponse:
-        """List models; copy each entry's ``name`` verbatim into ``model_name`` when submitting. Pass ``query`` to filter by name substring (case-insensitive, e.g. ``query="gpt-5.4"``) — the unfiltered catalog is ~18KB across 130 models, so always pass ``query`` when the user named a model. A filtered list still includes the recommended models (``recommended_for`` not empty). In the Mac app the list is the composer's model menu, read at each call; ``source`` says where each model runs, and a ``cli`` model cannot run a subagent.
+        """List models; copy each entry's ``name`` verbatim into ``model_name`` when submitting. Pass ``query`` to filter by name substring (case-insensitive, e.g. ``query="gpt-5.4"``) — the unfiltered catalog is ~18KB across 130 models, so always pass ``query`` when the user named a model. A filtered list still includes the recommended models (``recommended_for`` not empty).
 
         Args:
             current_user: The authenticated caller (required).
@@ -585,18 +572,7 @@ def create_models_router(
             The (optionally filtered) catalog, plus the recommended rows, projected to
             ``{name, provider, …}`` rows.
         """
-        if settings.local_mode and local_menu is not None:
-            # The Mac app's server catalogue is not what its composer offers; read the menu now,
-            # so a key saved or an account linked mid-chat shows up on the next call.
-            rows = await local_menu(current_user.username)
-            entries = [
-                entry.model_copy(update={"source": source})
-                for entry, (_model, source) in zip(
-                    _catalog_agent_entries([model for model, _source in rows]), rows, strict=True
-                )
-            ]
-        else:
-            entries = await asyncio.to_thread(_catalog_agent_entries, get_catalog_cached().models)
+        entries = _catalog_agent_entries(get_catalog_cached().models)
         if query:
             needle = query.lower()
             # The agent always passes a query (SKY-791), so the recommended

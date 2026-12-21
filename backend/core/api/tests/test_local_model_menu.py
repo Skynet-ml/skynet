@@ -1,15 +1,14 @@
-"""Tests: the Mac app chat agent lists and meters the composer's Local menu models.
+"""Tests: the Mac app chat's subagents list and meter the composer's Local menu models.
 
-The bug: in the Mac app the chat agent's ``list_models_for_agent`` read the
-server catalogue, not the composer's menu, so it said its list was empty.
-Every source here is a fake: no CLI, key, account or network.
+The subagent catalogue reads the saved keys and the linked account's Managed
+models as the composer does; run setup keeps the run catalogue. Every source
+here is a fake: no key, account or network.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
-from functools import partial
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +20,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 
 from core.api import local_model_menu
+from core.api.errors import DomainError
 from core.api.model_catalog import CatalogModel
 from core.api.routers import _helpers as helpers_module
 from core.api.routers import models as models_module
@@ -28,17 +28,14 @@ from core.api.tests.conftest import bypass_auth
 from core.config import settings
 from core.constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 
-_CLI_ROW = {
-    "value": "claude-code/sonnet",
-    "label": "Sonnet",
-    "provider": "claude-code",
-    "provider_label": "Claude Code",
-    "reasoning_efforts": ["low", "high"],
-    "capabilities": [],
-}
-_MANAGED = [
-    CatalogModel(value="openrouter/a/managed", label="Managed", provider="openrouter"),
-    CatalogModel(value="anthropic/claude-direct", label="Direct", provider="anthropic"),
+_HOSTED = [
+    CatalogModel(value="openrouter/a/managed", label="Managed", provider="openrouter", available=True),
+    CatalogModel(value="openrouter/b/off", label="Off", provider="openrouter", available=False),
+    CatalogModel(
+        value="openrouter/c/keyed", label="Keyed", provider="openrouter", byok_provider="openrouter", available=True
+    ),
+    CatalogModel(value="anthropic/claude-direct", label="Direct", provider="anthropic", available=True),
+    CatalogModel(value="claude-code/sonnet", label="Sonnet", provider="claude-code", available=True),
 ]
 _KEYED = [
     CatalogModel(value="openrouter/a/managed", label="Keyed", provider="openrouter", byok_provider="openrouter"),
@@ -63,122 +60,126 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Engine]:
     db.dispose()
 
 
-def _menu_sources(monkeypatch: pytest.MonkeyPatch, link: list[bool]) -> None:
-    """Fake the menu's three sources: one host CLI, two saved keys and the account link.
+def _menu_sources(monkeypatch: pytest.MonkeyPatch, *, linked: bool, hosted: Callable[[str], dict[str, Any]]) -> None:
+    """Fake the menu's sources: two saved keys, the account link and the hosted ``/models`` read.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
-        link: One flag, read on each call, that says whether an account is linked.
+        linked: Whether an account is linked.
+        hosted: Answers a hosted path, or raises as hosted does.
     """
-
-    async def host_cli_models() -> list[dict[str, Any]]:
-        """Return one CLI row, as an installed Claude Code gives.
-
-        Returns:
-            The rows.
-        """
-        return [_CLI_ROW]
-
-    monkeypatch.setattr(local_model_menu.registry, "host_cli_models", host_cli_models)
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
-    monkeypatch.setattr(local_model_menu, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_MANAGED))
-    monkeypatch.setattr(local_model_menu.hosted_link, "link_status", lambda engine, user: object() if link[0] else None)
+    monkeypatch.setattr(local_model_menu.hosted_link, "link_status", lambda engine, user: object() if linked else None)
+    monkeypatch.setattr(local_model_menu.hosted_link, "hosted_get", lambda engine, user, path: hosted(path))
 
 
-def _client(engine: Engine) -> TestClient:
-    """Mount the models router as the app does, with the menu read over ``engine``.
+def _hosted_catalog(path: str) -> dict[str, Any]:
+    """Answer the hosted ``/models`` read with the test catalogue.
 
     Args:
-        engine: The local database.
+        path: The hosted path.
 
     Returns:
-        A client whose caller is the test user.
+        The hosted catalogue, with one row that is not a model.
     """
-    app = FastAPI()
-    app.include_router(
-        models_module.create_models_router(local_menu=partial(local_model_menu.local_menu_models, engine))
-    )
-    bypass_auth(app)
-    return TestClient(app)
+    assert path == "/models"
+    return {"models": [*(row.model_dump() for row in _HOSTED), {"value": 3}]}
 
 
-def test_mac_agent_lists_the_composer_menu_read_at_call_time(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
-    """The Mac app's model list is the composer menu, and an account linked mid-chat shows on the next call.
+def test_managed_lists_the_hosted_catalogue_as_the_composer_does(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Managed is the linked account's ``/models``: available OpenRouter rows with no key, as the composer keeps.
+
+    Before, Managed read the bundled LiteLLM registry, so it listed models the
+    account does not offer and missed the ones it does.
 
     Args:
-        monkeypatch: Pytest's monkeypatch fixture.
         engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
     """
-    monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(models_module, "get_catalog_cached", lambda: SimpleNamespace(models=[]))
-    link = [False]
-    _menu_sources(monkeypatch, link)
-    client = _client(engine)
+    _menu_sources(monkeypatch, linked=True, hosted=_hosted_catalog)
 
-    before = client.get("/models/for-agent").json()["models"]
-    link[0] = True
-    after = client.get("/models/for-agent").json()["models"]
+    rows = local_model_menu.key_and_managed_models(engine, "u")
 
-    assert [(row["name"], row["source"]) for row in before] == [
-        ("claude-code/sonnet", "cli"),
-        ("openrouter::openrouter/a/managed", "key"),
-        ("anthropic/claude-k", "key"),
+    assert [row.value for row in rows] == [
+        "openrouter::openrouter/a/managed",
+        "anthropic/claude-k",
+        "openrouter/a/managed",
     ]
-    assert [(row["name"], row["source"]) for row in after] == [
-        ("claude-code/sonnet", "cli"),
-        ("openrouter::openrouter/a/managed", "key"),
-        ("anthropic/claude-k", "key"),
-        ("openrouter/a/managed", "managed"),
-    ]
-    assert after[0]["supports_thinking"] is True
 
 
-def test_mac_agent_query_filters_the_menu(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
-    """A query narrows the Mac app's menu list by name.
+def test_a_hosted_failure_leaves_managed_empty(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """When hosted does not answer, Managed is empty and the saved keys still list.
 
     Args:
-        monkeypatch: Pytest's monkeypatch fixture.
         engine: The test database.
-    """
-    monkeypatch.setattr(settings, "local_mode", True)
-    _menu_sources(monkeypatch, [True])
-
-    rows = _client(engine).get("/models/for-agent", params={"query": "claude"}).json()["models"]
-
-    assert [row["name"] for row in rows] == ["claude-code/sonnet", "anthropic/claude-k"]
-
-
-def test_server_agent_still_lists_the_server_catalogue(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
-    """On the server the list stays the platform catalogue and reads no menu source.
-
-    Args:
         monkeypatch: Pytest's monkeypatch fixture.
-        engine: The test database.
     """
-    monkeypatch.setattr(settings, "local_mode", False)
-    monkeypatch.setattr(models_module, "get_catalog_cached", lambda: SimpleNamespace(models=_MANAGED))
 
-    async def no_menu(username: str) -> list[Any]:
-        """Fail: the server reads no menu.
+    def down(path: str) -> dict[str, Any]:
+        """Fail as an unreachable hosted does.
 
         Args:
-            username: Ignored.
+            path: Ignored.
+
+        Raises:
+            DomainError: Always.
+        """
+        raise DomainError("hosted_link.unreachable", status=503)
+
+    _menu_sources(monkeypatch, linked=True, hosted=down)
+
+    rows = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert [row.value for row in rows] == ["openrouter::openrouter/a/managed", "anthropic/claude-k"]
+
+
+def test_no_link_reads_no_hosted_catalogue(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no linked account there is no Managed group, and hosted is not called.
+
+    Args:
+        engine: The test database.
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+
+    def no_call(path: str) -> dict[str, Any]:
+        """Fail: an unlinked Mac does not call hosted.
+
+        Args:
+            path: Ignored.
 
         Raises:
             AssertionError: Always.
         """
-        raise AssertionError("read the Mac menu")
+        raise AssertionError("called hosted")
 
+    _menu_sources(monkeypatch, linked=False, hosted=no_call)
+
+    rows = local_model_menu.key_and_managed_models(engine, "u")
+
+    assert [row.value for row in rows] == ["openrouter::openrouter/a/managed", "anthropic/claude-k"]
+
+
+def test_mac_run_setup_lists_only_the_run_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In the Mac app ``/models/for-agent`` still lists the run catalogue, with no CLI or keyed id.
+
+    The setup agent copies a listed ``name`` into a run's model config, and
+    no run path accepts a host CLI, keyed or custom-endpoint id.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(models_module, "get_catalog_cached", lambda: SimpleNamespace(models=_HOSTED[:1]))
     app = FastAPI()
-    app.include_router(models_module.create_models_router(local_menu=no_menu))
+    app.include_router(models_module.create_models_router())
     bypass_auth(app)
 
     rows = TestClient(app).get("/models/for-agent").json()["models"]
 
-    assert [(row["name"], row["source"]) for row in rows] == [
-        ("openrouter/a/managed", None),
-        ("anthropic/claude-direct", None),
-    ]
+    assert [row["name"] for row in rows] == ["openrouter/a/managed"]
+    assert "source" not in rows[0]
 
 
 class _LM:

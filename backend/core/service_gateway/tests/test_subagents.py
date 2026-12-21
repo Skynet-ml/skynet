@@ -46,6 +46,7 @@ from core.service_gateway.agents.subagents import (
     STOPPED_REPORT,
     SUBAGENT_MAX_ITERS,
     SUBAGENT_TOOL,
+    SubagentCatalog,
     SubagentHeadroom,
     SubagentPickError,
     SubagentRouting,
@@ -286,10 +287,10 @@ def test_hosted_and_mac_chats_get_the_same_catalogue(monkeypatch: pytest.MonkeyP
     _mac_menu(monkeypatch, keyed=_ENTRIES, registry=_ENTRIES, linked=False)
     config = ModelConfig(name=parent, extra={"reasoning_effort": "medium"})
     monkeypatch.setattr(settings, "local_mode", False)
-    hosted = router_module._subagent_catalog(config, None, "u")
+    hosted = _catalog_of(config, None, "u")
     monkeypatch.setattr(settings, "local_mode", True)
     keyed = config.model_copy(update={"token_source": TOKEN_SOURCE_BYOK})
-    mac = router_module._subagent_catalog(keyed, cast(Any, object()), "u")
+    mac = _catalog_of(keyed, cast(Any, object()), "u")
     assert hosted == mac
     assert tool_parameters(hosted) == tool_parameters(mac)
     for model, efforts in hosted.efforts.items():
@@ -309,6 +310,22 @@ _KEYED = [_entry("openrouter/a/parent", ["low", "medium", "high"]), _entry("open
 _REGISTRY = [*_KEYED, _entry("fireworks_ai/f", ["low"], provider="fireworks_ai")]
 
 
+def _catalog_of(config: ModelConfig, engine: Any, username: str) -> SubagentCatalog:
+    """Build a turn's subagent catalogue, which these chats always get.
+
+    Args:
+        config: The parent turn's model config.
+        engine: The job store's engine, or ``None``.
+        username: The caller.
+
+    Returns:
+        The catalogue.
+    """
+    catalog = router_module._subagent_catalog(config, engine, username)
+    assert catalog is not None
+    return catalog
+
+
 def _mac_menu(
     monkeypatch: pytest.MonkeyPatch, *, keyed: list[CatalogModel], registry: list[CatalogModel], linked: bool
 ) -> None:
@@ -317,11 +334,15 @@ def _mac_menu(
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
         keyed: The rows the saved keys serve.
-        registry: The BYOK registry rows, which Managed also lists.
+        registry: The BYOK registry rows, which the linked account's hosted ``/models`` also lists.
         linked: Whether a Skynet account is linked.
     """
     monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
-    monkeypatch.setattr(local_model_menu, "get_byok_catalog_cached", lambda: SimpleNamespace(models=registry))
+    monkeypatch.setattr(
+        local_model_menu.hosted_link,
+        "hosted_get",
+        lambda engine, user, path: {"models": [row.model_dump() for row in registry]},
+    )
     monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=registry))
     monkeypatch.setattr(local_model_menu.hosted_link, "link_status", lambda engine, user: object() if linked else None)
 
@@ -336,7 +357,7 @@ def test_hosted_subagents_list_only_models_a_route_serves(monkeypatch: pytest.Mo
     monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=rows))
     monkeypatch.setattr(settings, "local_mode", False)
 
-    catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), None, "u")
+    catalog = _catalog_of(ModelConfig(name="openrouter/a/parent"), None, "u")
 
     assert set(catalog.efforts) == {entry.value for entry in _ENTRIES}
 
@@ -353,7 +374,7 @@ def test_mac_subagents_list_only_models_with_a_saved_key(monkeypatch: pytest.Mon
         name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK, extra={"reasoning_effort": "medium"}
     )
 
-    catalog = router_module._subagent_catalog(parent, cast(Any, object()), "u")
+    catalog = _catalog_of(parent, cast(Any, object()), "u")
 
     assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
     assert "fireworks_ai/f" not in tool_parameters(catalog)["model"]["anyOf"][0]["enum"]
@@ -382,7 +403,7 @@ def test_mac_subagents_list_the_menus_keyed_and_managed_models_for_any_parent(
     _mac_menu(monkeypatch, keyed=keyed, registry=_ENTRIES, linked=True)
     parent = ModelConfig(name="openrouter/a/parent", token_source=parent_source)
 
-    catalog = router_module._subagent_catalog(parent, cast(Any, object()), "u")
+    catalog = _catalog_of(parent, cast(Any, object()), "u")
 
     assert set(catalog.efforts) == {
         "openrouter::openrouter/a/parent",
@@ -401,11 +422,51 @@ def test_mac_subagents_with_no_link_and_no_key_offer_only_the_parent(monkeypatch
     monkeypatch.setattr(settings, "local_mode", True)
     _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False)
 
-    catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), cast(Any, object()), "u")
+    catalog = _catalog_of(ModelConfig(name="openrouter/a/parent"), cast(Any, object()), "u")
 
     assert set(catalog.efforts) == {"openrouter/a/parent"}
     with pytest.raises(SubagentPickError):
         resolve_pick(catalog, "openrouter/b/wide", None)
+
+
+def test_a_cli_turns_subagent_catalogue_leaves_out_the_cli_and_defaults_to_the_first_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A host CLI chat lists only the menu's Skynet models; a pick with no model runs on the first one.
+
+    Before, the CLI parent was in the catalogue and was the default, which
+    ``_subagent_config`` always refuses.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=True)
+    parent = ModelConfig(name="claude-code/sonnet", extra={"reasoning_effort": "high"})
+
+    catalog = _catalog_of(parent, cast(Any, object()), "u")
+
+    assert set(catalog.efforts) == {entry.value for entry in _ENTRIES}
+    assert resolve_pick(catalog, None, None) == ("openrouter/a/parent", None)
+    params = tool_parameters(catalog)
+    assert "your own" not in params["model"]["description"]
+    assert "your own" not in params["effort"]["description"]
+
+
+def test_a_cli_turn_with_no_key_and_no_link_offers_no_subagent_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A host CLI chat with no saved key and no linked account has no model for a subagent, so no tool.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False)
+
+    catalog = router_module._turn_subagent_catalog(
+        ModelConfig(name="claude-code/sonnet"), cast(Any, object()), "u", True
+    )
+
+    assert catalog is None
 
 
 def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1457,7 +1518,7 @@ def test_local_pi_and_remote_allow_and_refuse_the_same_picks(
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_REMOTE_ROWS))
     extra = {"reasoning_effort": parent_effort} if parent_effort else {}
-    remote = router_module._subagent_catalog(ModelConfig(name=parent, extra=extra), None, "u")
+    remote = _catalog_of(ModelConfig(name=parent, extra=extra), None, "u")
 
     assert tool_parameters(local) == tool_parameters(remote)
     models = [None, "nope/unknown", *(entry.value for entry in _REMOTE_ROWS)]
