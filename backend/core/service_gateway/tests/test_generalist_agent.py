@@ -104,7 +104,7 @@ from core.service_gateway.agents.secret_manage import checked_secret_hosts
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
-from core.storage.artifacts import ArtifactJobStore, ArtifactStore
+from core.storage.artifacts import MAX_CONTENT_BYTES, ArtifactJobStore, ArtifactStore
 from core.storage.models import (
     AgentConversationModel,
     AgentFeedbackReportModel,
@@ -1081,16 +1081,106 @@ async def test_wrap_refuses_a_write_after_the_screen_moved() -> None:
     assert "'artifact'" in result
 
 
-def test_system_prompt_names_the_screen_rule() -> None:
-    """The instructions tell the agent to edit only the screen on view."""
+def test_system_prompt_carries_no_rule_for_a_wizard_screen() -> None:
+    """The chat prompt serves turns with no wizard screen, so it holds no rule for one (SKY-1366)."""
     prompt = GENERALIST_SYSTEM_PROMPT or ""
-    assert "``wizard_state.wizard_screen`` names the wizard screen" in prompt
+    assert "``wizard_screen``" not in prompt
+    assert "wizard_state.wizard_screen" not in prompt
+    assert "No wizard screen is on view in this chat" in prompt
+
+
+def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
+    """The chat launches a run with its tool, and fixes an error it can fix (SKY-1366)."""
+    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
+    assert "only when the user asks to run it, call launch_optimization" in prompt
+    # The page saves the draft on a timer, and the launch check reads the saved draft.
+    assert "a field you filled in this turn can still be in ``missing``: don't ask for it again" in prompt
+    # Once the draft is stored, the next turn belongs to its setup screen, which has no launch tool.
+    assert (
+        "the setup is still saving and that the user can start the run with the start slider on the Setup tab's last screen"
+        in prompt
+    )
+    assert "ask you to start the run" not in prompt
+    # Full access mode shows no approval card, so the prompt must not promise one.
+    assert "asks the user first" not in prompt
+    assert "except in Full access mode, where it runs at once" in prompt
+    assert 'The one exception is the repair of an "Out of order" error, which needs more calls' in prompt
+    assert (
+        "When nothing is missing, call launch_optimization, or point the user to the start slider on the wizard's last screen"
+        in prompt
+    )
+    assert "you never submit the run" not in prompt
+    assert "Run button" not in prompt
+    assert "one coherent action per turn" not in prompt
+    assert "do not retry blindly" not in prompt
+    assert "fix the cause it names and try again" in prompt
+
+
+def test_system_prompt_keeps_the_workspace_code_out_of_the_chat() -> None:
+    """The update tool accepts both code fields here, so only the prompt keeps the chat off them (SKY-1366)."""
+    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
+    assert "Do NOT patch ``run_code`` or ``metric_code`` here: a repository run has no ``run_code``" in prompt
+    assert "NEVER hand-write ``metric_code``, the scorer, here" in prompt
+
+
+def test_system_prompt_does_not_launch_on_a_general_yes() -> None:
+    """A loose "approved" must not start a paid run: Full access mode shows no card (SKY-1366)."""
+    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
+    assert (
+        'a general yes such as "approved" or "send it" counts only when it answers your question about '
+        "starting this run"
+    ) in prompt
+
+
+def test_system_prompt_names_only_real_tools() -> None:
+    """Each tool-like name in the prompt is a listed tool, or the start of its listed name (SKY-1366)."""
+    known = (
+        generalist_module._ALWAYS_TOOLS
+        | generalist_module._POST_SUBMIT_TOOLS
+        | generalist_module._DATASET_READY_TOOLS
+        | generalist_module._ARTIFACT_TOOLS
+        | {"request_secret", "search_docs", "ask_user", "delete_artifacts"}
+    )
+    # Names in the prompt that are arguments, result keys, engines or product words, not tools.
+    words = set(WizardState.__annotations__) | {
+        "assistant_message",
+        "best_of_n",
+        "clone_from",
+        "columns_do_not_fit",
+        "model_name",
+        "optimizer_catalog",
+        "page_only",
+        "reply_language",
+        "row_count",
+        "setup_in_progress",
+        "setup_incomplete",
+        "share_plan",
+        "shinka_evolve",
+        "user_message",
+        "wizard_code_assist",
+        "wizard_split_mode",
+        "wizard_state",
+    }
+    named = set(re.findall(r"``([a-z]+(?:_[a-z0-9]+)+)(?:\(|``)", GENERALIST_SYSTEM_PROMPT or ""))
+    assert {"open_tab", "clone_job"} <= named
+    assert {name for name in named - words if not any(f"{tool}_".startswith(f"{name}_") for tool in known)} == set()
+
+
+def test_a_chat_without_the_tab_tools_keeps_the_setup_and_job_rules() -> None:
+    """A guest's turn has no launch tool, but keeps the setup order and the job safety rules (SKY-1366)."""
+    tools = tools_for({}) - generalist_module._ARTIFACT_TOOLS | {"ask_user", "search_docs", "submit"}
+    prompt = " ".join(chat_instructions(tools).split())
+    assert "Wizard order mirrors the manual wizard" in prompt
+    assert "Get the repository and the objective from the user; never invent them" in prompt
+    assert "When it is not listed, the user starts the run with the start slider on the wizard's last screen" in prompt
+    assert "When the user asks to submit the setup in any language" in prompt
+    assert "discarded — confirm the user wants that" in prompt
 
 
 def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
     """A setup request outside the wizard fills the chat's Setup tab (SKY-631, SKY-1149)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "``wizard_screen`` is absent, call ``start_optimization``" in prompt
+    assert "start a new optimization run, call ``start_optimization``" in prompt
     assert "call ``launch_optimization``" in prompt
     assert "``open_tab`` shows a tab beside this chat" in prompt
     assert "/submit" not in prompt
@@ -2197,10 +2287,11 @@ def test_snapshot_drops_the_next_screen() -> None:
 
 
 def test_prompts_forbid_a_saved_claim_after_a_move() -> None:
-    """Both prompts say ``screen_nav`` names the new screen and no field is saved after a move (SKY-744)."""
+    """The screen prompt claims no saved field after a move; the chat prompt claims no move (SKY-744, SKY-1366)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "After a move, write no field this turn, never say a field is saved" in prompt
-    assert "You are one assistant on every screen" in prompt
+    assert "never tell the user a field is set otherwise" in prompt
+    assert "No tool here moves the user between wizard screens, so never say that you moved them" in prompt
+    assert "You are one assistant in this chat and on every wizard screen" in prompt
     instructions = " ".join(screen_signature("brief").instructions.split())
     assert "Never claim a field is saved or that the move is done" in instructions
     assert "You are one assistant on every screen" in instructions
@@ -3550,7 +3641,7 @@ async def test_sample_staging_keeps_an_existing_job_name() -> None:
 def test_system_prompt_covers_new_capabilities() -> None:
     """The prompt names the unified setup fields and tools the agent now supports."""
     prompt = GENERALIST_SYSTEM_PROMPT or ""
-    for needle in ("optimizer_catalog", "repository", "data_mode", "run_code", "validate_datasets", "restart"):
+    for needle in ("optimizer_catalog", "repository", "data_mode", "metric.py", "validate_datasets", "restart"):
         assert needle in prompt
 
 
@@ -3977,9 +4068,9 @@ async def test_a_mac_chat_on_a_picked_folder_asks_then_runs_a_host_command(
     assert "marker.txt" in streamed
 
 
-@pytest.mark.parametrize("scratch_shell", [False, True])
+@pytest.mark.parametrize(("scratch_shell", "attached"), [(False, False), (True, False), (False, True)])
 async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_when_the_switch_is_on(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scratch_shell: bool, attached: bool
 ) -> None:
     """A Mac plain chat with no folder asks for one with no approval, and has a scratch shell only when it is on.
 
@@ -3987,6 +4078,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
         monkeypatch: Pytest's patcher.
         tmp_path: Pytest's temporary directory.
         scratch_shell: The value of ``SCRATCH_SHELL_ENABLED``.
+        attached: Whether the chat has the command tool for its attached files.
     """
     monkeypatch.setattr(generalist_module, "SCRATCH_SHELL_ENABLED", scratch_shell)
     monkeypatch.setattr(settings, "local_mode", True)
@@ -4000,13 +4092,13 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
-        """Yield an empty fake session in place of a Streamable-HTTP client.
+        """Yield a fake session with the terminal tools in place of a Streamable-HTTP client.
 
         Args:
             mcp_url: Ignored.
             auth_header: Ignored.
         """
-        yield _FakeSession([])
+        yield _FakeSession(["terminal_run", "terminal_write", "terminal_read", "terminal_stop"])
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     lm = _ScriptedLM(
@@ -4024,6 +4116,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
         lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+        file_tools=[_make_fake_tool("exec_command")] if attached else None,
     )
 
     assert reply == "Pick a folder."
@@ -4031,7 +4124,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     shell_tools = {"exec_command", "write_stdin", "save_secret_from_command"}
     assert "request_folder" in allowed
     assert (shell_tools <= allowed) is scratch_shell
-    assert scratch_shell or not shell_tools & allowed
+    assert scratch_shell or shell_tools & allowed == ({"exec_command"} if attached else set())
     assert "use_folder" not in allowed
     assert not [e for e in events if e["event"] == "pending_approval"]
     [end] = [e["data"] for e in events if e["event"] == "tool_end" and e["data"]["tool"] == "request_folder"]
@@ -4039,7 +4132,11 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     prompt = str(lm.requests[0]["messages"])
     assert "call request_folder" in prompt
     assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
-    assert ("Commands: this chat has no shell" in prompt) is not scratch_shell
+    assert ("Commands: this chat has no folder of the user" in prompt) is not scratch_shell
+    assert "exec_command is not listed" not in prompt
+    assert "* The user's terminal: a real login shell" in prompt.replace("\\'", "'")
+    assert "no shell" not in prompt
+    assert "no files" not in prompt
     assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
 
 
@@ -4067,6 +4164,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         yield _FakeSession([])
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("submit", {"assistant_message": "Hi."})])
     events: list[dict] = []
     await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
@@ -4076,7 +4174,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
-        lm=_ScriptedLM([("submit", {"assistant_message": "Hi."})]),
+        lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         change_environment=lambda raw: {"workspace": raw},
@@ -4085,6 +4183,10 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
     allowed = set(events[0]["data"]["allowed_tools"])
     assert {"use_folder", "set_environment"} <= allowed
     assert "request_folder" not in allowed
+    prompt = str(lm.requests[0]["messages"])
+    assert "Shell: exec_command runs a command on" in prompt
+    assert "no shell" not in prompt
+    assert "no files" not in prompt
 
 
 async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(
@@ -5248,7 +5350,7 @@ def test_artifact_rule_says_what_the_issue_asks() -> None:
     assert "connector is the provider slug, for example google_drive" in text
     assert "the next call asks again" in text
     # The client gives a connector call 10 minutes, not 30 seconds, for the grant question.
-    assert "except connectors.call, which waits up to 10 minutes for the user's answer" in text
+    assert "except connectors.call and jobs.start, which wait up to 10 minutes for the user's answer" in text
     # Blocks, not a fixed flow: the section never walks the user through labeling steps.
     assert "tagger" not in text
 
@@ -5455,7 +5557,9 @@ def test_artifact_rule_states_every_app_manifest_check() -> None:
     )
     assert 'the build runs with no network unless the manifest sets "network": true.' in text
 
-    assert f"at most {artifact_runtime.MAX_TREE_BYTES // 2**20} MB in total" in text
+    # The stored content is the whole JSON, so its limit is reached before the tree limit.
+    assert MAX_CONTENT_BYTES < artifact_runtime.MAX_TREE_BYTES
+    assert f"The whole content is at most {MAX_CONTENT_BYTES // 2**20} MB." in text
     assert f"for at most {artifact_runtime.BUILD_TIMEOUT_SECONDS // 60} minutes" in text
     assert f"at most {artifact_runtime.MAX_OUTPUT_BYTES // 2**20} MB, which needs an index.html" in text
 
@@ -5468,7 +5572,7 @@ def test_artifact_rule_states_every_app_manifest_check() -> None:
         "the manifest has unknown keys: {', '.join(unknown)}": "any other key is rejected.",
         "files must be an object of paths to text": "files holds at least one path to text",
         "the file {path} must be text": "files holds at least one path to text",
-        "the file tree is larger than 50 MB": "at most 50 MB in total",
+        "the file tree is larger than 50 MB": "The whole content is at most 1 MB.",
         "the file {both[0]} is also a folder in the tree": "no path is both a file and a folder.",
         "an app is a static bundle; mode must be bundle": "mode is bundle (the default).",
         "network must be true or false": "network is true or false (default false)",
@@ -6301,3 +6405,19 @@ def test_repository_screen_sends_only_mac_users_to_their_git_sign_in(
     instructions = screen_signature("artifact").instructions
     assert ("gh auth login" in instructions) is local
     assert "gh auth login" not in screen_signature("brief").instructions
+
+
+def test_mac_prompt_names_only_settings_the_mac_app_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send Mac users to the Providers tab, not to the removed git card or a Keys tab.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    chat = " ".join(chat_instructions(set()).split())
+    assert "Settings, Providers" in chat
+    artifact = " ".join(screen_signature("artifact").instructions.split())
+    for prompt in (chat, artifact):
+        assert "gh auth login" in prompt
+        assert "Git on this Mac" not in prompt
+        assert "Settings, Keys" not in prompt
