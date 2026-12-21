@@ -31,6 +31,11 @@ from sqlalchemy.orm import Session
 
 from ...constants import PAYLOAD_OVERVIEW_NAME
 from ...models.blackbox import BlackboxProposer
+from ...service_gateway.optimization.blackbox.repo_constraints import (
+    CONSTRAINTS_FILE,
+    ConstraintsError,
+    parse_constraints,
+)
 from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storable, owns_chat
 from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -500,12 +505,33 @@ def draft_wizard_state(draft: dict[str, Any] | None) -> dict[str, Any] | None:
     return _record(session_value.get("state")) if session_value is not None else None
 
 
+def _names_metric_command(contract: str | None) -> bool:
+    """Tell whether an ``ascent.toml`` text scores with a command, which needs no ``metric.py`` (SKY-770).
+
+    Args:
+        contract: The file text from the draft, if it has one.
+
+    Returns:
+        True when the text is valid and its ``[metric] entry`` is a command.
+    """
+    if contract is None:
+        return False
+    try:
+        # A lone surrogate from JSON cannot encode as UTF-8; let the parser refuse it instead of a 500.
+        constraints = parse_constraints(contract.encode("utf-8", "surrogatepass"))
+    except ConstraintsError:
+        return False
+    return isinstance(constraints.metric.entry, tuple)
+
+
 def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
-    Mirrors the generalist's screen checks: a name, an objective, a repository
-    (or a local folder), a reflection model and a metric, plus a dataset for a
-    run on input and output pairs.
+    Mirrors the start slider's checks: an objective, a repository (or a local
+    folder), a reflection model and a metric, plus a dataset for a run on input
+    and output pairs. The name is optional there, so it is not listed. The
+    draft holds only the ``ascent.toml`` it changes: a metric command in the
+    repository's own file is not seen here, and ``metric_code`` is listed.
 
     Args:
         state: The wizard state of the chat's draft.
@@ -518,10 +544,8 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     inputs = _record(state.get("inputs")) or {}
     optimizer = _record(state.get("optimizer")) or {}
     workspace = _record(state.get("workspace")) or {}
-    meta = _record(state.get("meta")) or {}
+    files = _record(workspace.get("files")) or {}
     missing: list[str] = []
-    if not _text(meta.get("name")):
-        missing.append("job_name")
     if not _text(task.get("objective")):
         missing.append("task_objective")
     if "localPath" in repo:
@@ -535,7 +559,7 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
         missing.append("dataset")
     if not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
         missing.append("reflection_model_config")
-    if not _text(workspace.get("metricCode")):
+    if not _text(workspace.get("metricCode")) and not _names_metric_command(_text(files.get(CONSTRAINTS_FILE))):
         missing.append("metric_code")
     return missing
 

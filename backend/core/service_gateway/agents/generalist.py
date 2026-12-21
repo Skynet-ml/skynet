@@ -3781,7 +3781,10 @@ The setup and the tabs:
   spends the user's balance. The app asks the user to approve it, except
   in Full access mode, where it runs at once. When it returns
   ``setup_incomplete``, name its ``missing`` fields and ask one targeted
-  question (in ``reply_language``) for the biggest gap. The setup saves a
+  question (in ``reply_language``) for the biggest gap. When only
+  ``metric_code`` is missing and the repository's own ``ascent.toml``
+  names a metric command, nothing is missing: say that the user can start
+  the run with the start slider. The setup saves a
   moment after you update it, so a field you filled in this turn can still
   be in ``missing``: don't ask for it again; say that the setup is still
   saving and that the user can start the run with the start slider on the
@@ -4596,7 +4599,9 @@ SCREEN_FOCUS: dict[str, str] = {
         "answers your question about starting this run. The app asks the user to approve the launch, except in "
         "Full access mode, where it runs at once, so do not ask for a second yes yourself. When it returns "
         "``setup_incomplete``, no run started: name its ``missing`` fields and offer to go back to the screen "
-        'that sets them. Never say a run started: a "queued" result means the Setup tab starts it.'
+        "that sets them. When only ``metric_code`` is missing and the repository's own ``ascent.toml`` names a "
+        "metric command, nothing is missing: say that the user can start this run with the start slider. "
+        'Never say a run started: a "queued" result means the Setup tab starts it.'
     ),
 }
 

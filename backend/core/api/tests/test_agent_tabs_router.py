@@ -356,7 +356,7 @@ def test_launch_names_the_missing_fields_then_queues(client: TestClient, stores:
     assert client.post("/agent/optimization/launch", json=launch).json() == {
         "status": "error",
         "code": "setup_incomplete",
-        "missing": ["job_name", "task_objective", "repository", "reflection_model_config", "metric_code"],
+        "missing": ["task_objective", "repository", "reflection_model_config", "metric_code"],
     }
     stores.drafts[_CHAT] = setup_draft_payload("alice", cloned_wizard_state(_STORED_RUN, "Run"), None)
     assert client.post("/agent/optimization/launch", json=launch).json() == {"status": "queued", "action": "launch"}
@@ -462,6 +462,34 @@ def test_missing_launch_fields_checks_local_folder_and_pairs_dataset() -> None:
     state["task"]["repo"] = {"localPath": "/work/bot"}
     state["inputs"]["sourceDatasetId"] = "ds-1"
     assert missing_launch_fields(state) == []
+
+
+def test_missing_launch_fields_needs_no_name() -> None:
+    """The start slider starts a setup with no name, so the launch does too (SKY-1367)."""
+    state = cloned_wizard_state(_STORED_RUN, "Run")
+    state["meta"]["name"] = " "
+    assert missing_launch_fields(state) == []
+
+
+_CONTRACT = 'version = 1\n[paths]\neditable = ["src"]\n[run]\nentry = "src/run.py:main"\n'
+
+
+@pytest.mark.parametrize(
+    ("contract", "missing"),
+    [
+        (_CONTRACT + '[metric]\nfiles = ["eval"]\nentry = ["python", "eval/score.py"]\n', []),
+        (_CONTRACT + '[metric]\nentry = "eval/score.py:grade"\n', ["metric_code"]),
+        ("", ["metric_code"]),
+        ("[metric\n", ["metric_code"]),
+        ("\ud800", ["metric_code"]),
+    ],
+)
+def test_missing_launch_fields_accepts_a_metric_command(contract: str, missing: list[str]) -> None:
+    """A valid ``ascent.toml`` whose metric entry is a command needs no ``metric.py`` (SKY-1367)."""
+    state = cloned_wizard_state(_STORED_RUN, "Run")
+    state["workspace"]["metricCode"] = ""
+    state["workspace"]["files"] = {"ascent.toml": contract}
+    assert missing_launch_fields(state) == missing
 
 
 def test_draft_wizard_state_reads_only_a_valid_session_value() -> None:
