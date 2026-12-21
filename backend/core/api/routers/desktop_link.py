@@ -946,11 +946,17 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
         Returns:
             The account id, so the Mac can tell one linked account from
-            another, and the keys in key order.
+            another, and the keys in key order. The id holds the user row's
+            creation time: an account deleted and made again with the same
+            email is another account, so the Mac reads none of its old pairs
+            as deletes.
         """
         response.headers["Cache-Control"] = "no-store"
+        with Session(job_store.engine) as session:
+            user = session.get(UserModel, principal.username)
+            account = principal.username if user is None else f"{principal.username}|{user.created_at.isoformat()}"
         return DesktopProviderKeys(
-            account=principal.username,
+            account=account,
             keys=[
                 DesktopProviderKey(
                     id=key.id,

@@ -1696,11 +1696,31 @@ def test_byok_export_gives_secrets_to_a_desktop_token(harness: Any, connector_va
 
     assert response.status_code == 200, response.text
     assert response.headers["cache-control"] == "no-store"
-    assert response.json()["account"] == "alice@example.test"
+    assert response.json()["account"].startswith("alice@example.test|")
     [key] = response.json()["keys"]
     assert key["id"] == key_id
     assert key["secret"] == _SECRET
     assert (key["provider"], key["label"], key["status"], key["disabled"]) == ("openai", "Work", "verified", False)
+
+
+def test_byok_export_names_a_recreated_account_as_another_account(
+    harness: Any, connector_vault: ConnectorVault
+) -> None:
+    """The same email after an account delete and a new sign-up gives a new account id, so the Mac deletes nothing."""
+    client, engine, _ = harness
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    first = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+    with Session(engine) as session:
+        user = session.get(UserModel, "alice@example.test")
+        assert user is not None
+        user.created_at = user.created_at + timedelta(days=1)
+        session.commit()
+
+    again = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+
+    assert again.startswith("alice@example.test|")
+    assert again != first
 
 
 def test_byok_export_refuses_web_sessions_and_api_tokens(harness: Any, connector_vault: ConnectorVault) -> None:
