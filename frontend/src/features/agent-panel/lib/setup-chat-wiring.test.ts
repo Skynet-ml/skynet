@@ -1424,6 +1424,17 @@ test("the kickoff for a screen of a chat's Setup tab goes out, though no /submit
   assert.deepEqual(sent, [[SCREEN_KICKOFF, { hidden: true }]]);
 });
 
+test("only a chat's Setup tab marks the turn as setup_tab, so /submit gets no launch tool (SKY-1367)", () => {
+  const body = /const effectiveWizard: WizardState = (\(\(\) => \{[\s\S]*?\n {2}\}\)\(\));/.exec(source(panel));
+  assert.ok(body, "effectiveWizard");
+  const code = ts.transpileModule(body[1], { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const turn = (wizardCtx: unknown) => new Function("wizardCtx", "wizardState", `return ${code}`)(wizardCtx, undefined);
+  const ctx = { state: { job_name: "Run" }, wizardScreen: "overview", screenIssue: null, returnScreen: null, nextScreen: null };
+  assert.equal(turn({ ...ctx, wizardInPane: true }).setup_tab, true);
+  assert.equal("setup_tab" in turn({ ...ctx, wizardInPane: false }), false);
+  assert.equal("setup_tab" in turn({ ...ctx, wizardScreen: null, wizardInPane: true }), false);
+});
+
 test("a closed Setup tab's screen scopes the agent but gets no kickoff or move turn", () => {
   const framed = (wizardCtx: unknown) => expression(panel, "framedScreen", { wizardCtx });
   const pane = (wizardCtx: { wizardInPane: boolean }) =>

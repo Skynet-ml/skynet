@@ -213,7 +213,12 @@ def test_open_tab_refuses_unknown_kind_unread_data_and_foreign_artifact(client: 
 
 @pytest.mark.parametrize("kind", ["setup", "tasks", "optimizations", "changes", "library"])
 def test_open_tab_refuses_a_ref_on_a_kind_that_takes_none(client: TestClient, kind: str) -> None:
-    """A kind with no ref cannot carry an id the tool never checked, such as another user's run."""
+    """A kind with no ref cannot carry an id the tool never checked, such as another user's run.
+
+    Args:
+        client: The router's test client.
+        kind: A tab kind that takes no ref.
+    """
     assert _open(client, kind=kind, ref="run-of-bob") == {"status": "error", "code": "unexpected_ref"}
 
 
@@ -335,7 +340,16 @@ def test_start_refuses_a_clone_id_with_a_nul(client: TestClient, stores: _Stores
 def test_start_answers_a_write_refusal_as_a_result(
     client: TestClient, stores: _Stores, monkeypatch: pytest.MonkeyPatch, domain_code: str, status: int, code: str
 ) -> None:
-    """A full storage budget or a setup too large to store is a refusal the agent reads, not an HTTP error."""
+    """A full storage budget or a setup too large to store is a refusal the agent reads, not an HTTP error.
+
+    Args:
+        client: The router's test client.
+        stores: The fake stores behind the router.
+        monkeypatch: Replaces the draft writer.
+        domain_code: The error the writer raises.
+        status: The HTTP status of that error.
+        code: The refusal code the agent gets.
+    """
 
     def refused(*_args: Any, **_kwargs: Any) -> int:
         """Fail as the real writer does."""
@@ -467,7 +481,11 @@ def test_missing_launch_fields_checks_local_folder_and_pairs_dataset() -> None:
 
 @pytest.mark.parametrize("needs_data", [None, False])
 def test_missing_launch_fields_ignores_inputs_the_task_does_not_need(needs_data: bool | None) -> None:
-    """The start slider ignores the inputs of a task that needs no data, so the launch does too (SKY-1367)."""
+    """The start slider ignores the inputs of a task that needs no data, so the launch does too (SKY-1367).
+
+    Args:
+        needs_data: The task's ``needsData``; ``None`` leaves it out.
+    """
     state = cloned_wizard_state(_STORED_RUN, "Run")
     state["task"].pop("needsData", None)
     if needs_data is not None:
@@ -497,7 +515,12 @@ _CONTRACT = 'version = 1\n[paths]\neditable = ["src"]\n[run]\nentry = "src/run.p
     ],
 )
 def test_missing_launch_fields_accepts_a_metric_command(contract: str, missing: list[str]) -> None:
-    """A valid ``ascent.toml`` whose metric entry is a command needs no ``metric.py`` (SKY-1367)."""
+    """A valid ``ascent.toml`` whose metric entry is a command needs no ``metric.py`` (SKY-1367).
+
+    Args:
+        contract: The draft's ``ascent.toml`` text.
+        missing: The fields the launch still lacks.
+    """
     state = cloned_wizard_state(_STORED_RUN, "Run")
     state["workspace"]["metricCode"] = ""
     state["workspace"]["files"] = {"ascent.toml": contract}
@@ -610,7 +633,11 @@ def test_lock_takes_the_chat_lock_before_the_draft_row() -> None:
 
 @pytest.mark.parametrize("chat", ["chat-gone", "chat-bob"])
 def test_lock_refuses_a_chat_that_is_gone_or_not_the_callers(chat: str) -> None:
-    """A deleted chat or another account's chat gets no draft row."""
+    """A deleted chat or another account's chat gets no draft row.
+
+    Args:
+        chat: A chat that is deleted or that another account owns.
+    """
     store = _sqlite_store()
     with Session(store.engine) as session, pytest.raises(DomainError) as raised:
         lock_setup_draft_row(session, "alice", chat)

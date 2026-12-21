@@ -1908,6 +1908,9 @@ class WizardState(TypedDict, total=False):
     # The setup is a copy of an earlier run and arrived filled in: its agent
     # waits for the user and sees the whole setup, not one screen's slice.
     cloned_run: bool
+    # The wizard is a chat's Setup tab, open or closed, not the /submit page.
+    # Only that chat holds the server draft ``launch_optimization`` starts (SKY-1367).
+    setup_tab: bool
 
 
 # The repository picker's own listing; it answers 409 when GitHub is not linked.
@@ -2512,8 +2515,12 @@ _SCREEN_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
     "check": frozenset({"update_wizard_state", "validate_code_validate_code_post"}),
     # A stored setup always puts a screen on the turn, so without the launch
     # here the chat could never start the run (SKY-1367). It still asks first.
+    # Only a chat's Setup tab keeps it: see ``_SETUP_TAB_TOOLS``.
     "overview": frozenset({"get_wallet_for_agent", "launch_optimization"}),
 }
+# The /submit wizard saves no server draft and has no Setup tab to start the
+# run, so there the launch could only fail after its approval card (SKY-1367).
+_SETUP_TAB_TOOLS = frozenset({"launch_optimization"})
 REMEMBER_TOOL = "remember_for_later"
 CONTINUE_TOOL = "continue_to_next_screen"
 SETUP_CHECK_TOOL = "check_setup"
@@ -2653,13 +2660,16 @@ def screen_tools(allowed: set[str], state: WizardState) -> set[str]:
 
     Returns:
         ``allowed`` cut to the screen's own tools; unchanged when the wizard
-        is not on screen. The screen agent's local tools come from
+        is not on screen. Outside a chat's Setup tab the screen keeps none of
+        :data:`_SETUP_TAB_TOOLS`. The screen agent's local tools come from
         :func:`screen_nav_tools`, not from here.
     """
     if "wizard_screen" not in state:
         return allowed
     screen = state.get("wizard_screen") or ""
     own = _SCREEN_ALLOWED_TOOLS.get(screen, frozenset())
+    if state.get("setup_tab") is not True:
+        own -= _SETUP_TAB_TOOLS
     return {name for name in allowed if name in own}
 
 

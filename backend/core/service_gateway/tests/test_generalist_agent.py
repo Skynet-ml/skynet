@@ -1201,15 +1201,43 @@ def test_chat_tab_tools_have_their_approval_tiers() -> None:
     assert generalist_module.chat_rule_allowed("launch_optimization") is False
 
 
-def test_chat_tab_tools_bind_the_chat_and_only_the_overview_launches() -> None:
-    """The tab tools get the turn's chat id; of the screens, only the Overview gets one, the launch (SKY-1367)."""
+def test_chat_tab_tools_bind_the_chat_and_only_the_setup_tab_overview_launches() -> None:
+    """The tab tools get the turn's chat id; only a Setup tab's Overview gets one, the launch (SKY-1367)."""
     names = {"open_tab", "start_optimization", "launch_optimization"}
     assert names <= generalist_module._CHAT_ARTIFACT_TOOLS
     assert names <= generalist_module._ARTIFACT_TOOLS
     for screen in _SCREEN_ORDER:
-        state = WizardState(wizard_screen=screen)
+        state = WizardState(wizard_screen=screen, setup_tab=True)
         expected = {"launch_optimization"} if screen == "overview" else set()
         assert names & screen_tools(tools_for(state), state) == expected, screen
+
+
+@pytest.mark.parametrize("setup_tab", [None, False, True])
+def test_only_the_setup_tab_overview_gets_the_launch_tool(setup_tab: bool | None) -> None:
+    """The /submit Overview has no server draft to launch, so only a chat's Setup tab gets the tool (SKY-1367).
+
+    Args:
+        setup_tab: The turn's ``setup_tab`` flag; ``None`` leaves it out, as /submit does.
+    """
+    state = WizardState(wizard_screen="overview")
+    if setup_tab is not None:
+        state["setup_tab"] = setup_tab
+    names = screen_tools(tools_for(state), state)
+    assert ("launch_optimization" in names) is (setup_tab is True)
+    assert "get_wallet_for_agent" in names
+
+
+@pytest.mark.parametrize("screen", _SCREEN_ORDER)
+def test_the_setup_tab_flag_changes_no_other_screens_tools(screen: str) -> None:
+    """The flag adds the launch on the Overview and changes nothing on any other screen (SKY-1367).
+
+    Args:
+        screen: The wizard screen on view.
+    """
+    plain = WizardState(wizard_screen=screen)
+    tab = WizardState(wizard_screen=screen, setup_tab=True)
+    added = screen_tools(tools_for(tab), tab) - screen_tools(tools_for(plain), plain)
+    assert added == ({"launch_optimization"} if screen == "overview" else set())
 
 
 def test_overview_prompt_launches_only_on_request_and_only_with_the_tool() -> None:
@@ -1790,7 +1818,12 @@ def test_screen_snapshot_of_a_clone_names_notes_and_what_blocks_continue() -> No
     ],
 )
 def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str]) -> None:
-    """A screen agent gets that screen's tools only; other screens' tools are gone."""
+    """A Setup tab's screen agent gets that screen's tools only; other screens' tools are gone.
+
+    Args:
+        screen: The wizard screen on view.
+        kept: The tools that screen keeps.
+    """
     allowed = {
         "update_wizard_state",
         "validate_code_validate_code_post",
@@ -1799,7 +1832,7 @@ def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str
         "list_jobs",
         _SUBMIT,
     }
-    assert screen_tools(allowed, WizardState(wizard_screen=screen)) == kept
+    assert screen_tools(allowed, WizardState(wizard_screen=screen, setup_tab=True)) == kept
 
 
 @pytest.mark.parametrize("screen", _SCREEN_ORDER)
