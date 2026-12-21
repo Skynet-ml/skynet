@@ -12,6 +12,8 @@ Pi owns the loop; this module keeps the program's contract:
   unchanged. Its stream chunks are relayed to Pi as they arrive.
 * **Tools.** Each call runs the program's own tool object, so approvals,
   ``tool_start`` / ``tool_end`` events and wizard writes are unchanged.
+  Calls run one at a time, except the calls of :data:`CONCURRENT_TOOLS`:
+  Pi runs a reply's calls of those at the same time (SKY-1348).
 * **Reply.** A ``submit`` the guard accepts ends the turn. A refusal is the
   tool result, as before. A ``submit`` beside another tool call is refused.
   At the loop budget the next call asks for ``submit`` in a message and
@@ -40,6 +42,9 @@ The setup agent and the workspace coding agent run here.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+import contextvars
+import functools
 import json
 import logging
 import re
@@ -70,6 +75,9 @@ logger = logging.getLogger(__name__)
 
 # How long a stopped turn holds its lock for a tool thread to see the stop.
 _TOOL_STOP_WAIT_SECONDS = 10.0
+# Tools whose calls in one reply run at the same time. Pi runs a reply's calls one at a time when
+# any of them is another tool. The name is subagents.SUBAGENT_TOOL; that module imports this one.
+CONCURRENT_TOOLS = frozenset({"subagent"})
 _DELIVERED = "Delivered to the user."
 _SUBMIT_NOT_ALONE = (
     "Not delivered: `submit` was called beside other tools, before their results existed. "
@@ -251,21 +259,30 @@ def _join_user_runs(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-async def _in_thread(func: Callable[..., Any], args: dict[str, Any]) -> Any:
+async def _in_thread(func: Callable[..., Any], args: dict[str, Any], *, own_thread: bool = False) -> Any:
     """Run a blocking tool off the event loop, and wait for the thread when cancelled.
 
-    A cancel does not stop the thread. The caller holds the turn's lock, so
-    it waits, bounded, until the thread sees the stop through
-    :func:`~.pi_bridge.turn_stopped` and ends.
+    A cancel does not stop the thread, so this waits, bounded, until the
+    thread sees the stop through :func:`~.pi_bridge.turn_stopped` and ends.
+    A caller that holds the turn's lock keeps it until then.
 
     Args:
         func: The tool.
         args: Its arguments.
+        own_thread: Run in a new thread, not in the loop's shared pool.
 
     Returns:
         The tool's value.
     """
-    work = asyncio.ensure_future(asyncio.to_thread(func, **args))
+    if own_thread:
+        # A concurrent tool blocks its thread until a nested turn ends, and that turn's tools need
+        # threads from the shared pool. Many such tools in the pool would leave none for them.
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_prefix="concurrent-tool")
+        call = functools.partial(contextvars.copy_context().run, functools.partial(func, **args))
+        work = asyncio.ensure_future(asyncio.get_running_loop().run_in_executor(pool, call))
+        pool.shutdown(wait=False)
+    else:
+        work = asyncio.ensure_future(asyncio.to_thread(func, **args))
     work.add_done_callback(lambda done: done.cancelled() or done.exception())
     try:
         return await asyncio.shield(work)
@@ -771,7 +788,10 @@ class ReactOnPi:
         self._output_field = output_field
         self._inbox = steer_inbox
         self._adapter = AppendOnlyChatAdapter()
-        self._lm_kwargs: dict[str, Any] = _single_call_kwargs(getattr(lm, "model", ""))
+        # A program with a concurrent tool lets the model call it several times in one reply.
+        self._lm_kwargs: dict[str, Any] = (
+            {} if CONCURRENT_TOOLS & set(react.tools) else _single_call_kwargs(getattr(lm, "model", ""))
+        )
         signature = _without_text_reasoning(react.react.signature)
         call_inputs = {**inputs, "tools": list(react.tools.values())}
         self._signature = self._adapter._call_preprocess(
@@ -800,13 +820,15 @@ class ReactOnPi:
         """Return the program's tools as the model sees them.
 
         Returns:
-            One ``{name, description, parameters}`` dict per tool.
+            One ``{name, description, parameters, concurrent}`` dict per tool.
+            ``concurrent`` tells Pi that the tool's calls may run at the same time.
         """
         return [
             {
                 "name": spec["function"]["name"],
                 "description": spec["function"].get("description") or "",
                 "parameters": spec["function"].get("parameters") or {"type": "object", "properties": {}},
+                "concurrent": spec["function"]["name"] in CONCURRENT_TOOLS,
             }
             for spec in self._lm_kwargs.get("tools")
             or [tool.format_as_litellm_function_call() for tool in self._react.tools.values()]
@@ -822,22 +844,39 @@ class ReactOnPi:
         Returns:
             The result text for Pi.
         """
+        tool = self._react.tools.get(name)
+        if name in CONCURRENT_TOOLS and tool is not None:
+            # Not under the lock: the calls of one reply run at the same time, each on its own.
+            return await self._run(name, tool, args, own_thread=True)
         async with self._lock:
             if name == SUBMIT_TOOL:
                 return await self._submit(args)
-            tool = self._react.tools.get(name)
             if tool is None:
                 # A bare "Unknown tool" left the agent claiming the action happened anyway (SKY-745).
                 callable_tools = ", ".join(self._react.tools)
                 return ToolOutcome(f"Unknown tool: {name}. You can call: {callable_tools}.", is_error=True)
-            try:
-                # Gated tools block on the event loop for approvals, so they run off it.
-                value = await _in_thread(tool, args)
-            except Exception as error:
-                return ToolOutcome(
-                    f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
-                )
-            return ToolOutcome(_tool_result_content(value))
+            return await self._run(name, tool, args)
+
+    async def _run(self, name: str, tool: Any, args: dict[str, Any], *, own_thread: bool = False) -> ToolOutcome:
+        """Run one tool off the event loop and turn its value or failure into the result for Pi.
+
+        Args:
+            name: The tool name.
+            tool: The program's tool object.
+            args: The call's arguments.
+            own_thread: Run in a new thread, not in the loop's shared pool.
+
+        Returns:
+            The result text, or the error for this call only.
+        """
+        try:
+            # Gated tools block on the event loop for approvals, so they run off it.
+            value = await _in_thread(tool, args, own_thread=own_thread)
+        except Exception as error:
+            return ToolOutcome(
+                f"Execution error in {name}: {format_error_for_lm(error, traceback_frames=5)}", is_error=True
+            )
+        return ToolOutcome(_tool_result_content(value))
 
     async def _submit(self, args: dict[str, Any]) -> ToolOutcome:
         """Run the guarded ``submit`` and end the turn when it is accepted.
