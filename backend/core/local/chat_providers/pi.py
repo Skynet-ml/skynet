@@ -127,8 +127,9 @@ _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
 # Pi's package.json needs Node >= 22.19. A GUI app's PATH can find an older node first (for example
 # /usr/local/bin before nvm), and Pi's `#!/usr/bin/env node` then dies on a missing `node:module` export.
 _PI_MIN_NODE = (22, 19)
-# No Volta folder: its `node` is a shim whose version follows the project's `volta.node` pin, so a
-# probe from the backend's folder can read a different Node than Pi then runs in the project.
+# No Volta folder, and no shim (Volta's `volta-shim`, or a `shims` folder of asdf, nodenv or mise): a
+# shim's version follows the project's pin, so a probe from the backend's folder can read a different
+# Node than Pi then runs in the project.
 _NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
@@ -573,6 +574,18 @@ def _node_version(node: str) -> tuple[int, ...] | None:
 _found_node: dict[str, str] = {}
 
 
+def _is_shim(node: str) -> bool:
+    """Tell whether ``node`` is a version manager's shim, which picks its Node from the working folder.
+
+    Args:
+        node: A ``node`` path.
+
+    Returns:
+        ``True`` for Volta's ``volta-shim`` and for a ``node`` in a ``shims`` folder (asdf, nodenv, mise).
+    """
+    return Path(node).parent.name == "shims" or Path(node).resolve().name == "volta-shim"
+
+
 def _pi_node() -> str | None:
     """Find the newest ``node`` on this host that Pi supports.
 
@@ -591,7 +604,7 @@ def _pi_node() -> str | None:
         candidates += [str(folder / "node") for folder in home.glob(pattern.removeprefix("~/"))]
     best: tuple[tuple[int, ...], str] | None = None
     for node in dict.fromkeys(candidates):
-        if not os.access(node, os.X_OK) or Path(node).resolve().name == "volta-shim":
+        if not os.access(node, os.X_OK) or _is_shim(node):
             continue
         version = _node_version(node)
         if version and version[:2] >= _PI_MIN_NODE and (best is None or version > best[0]):

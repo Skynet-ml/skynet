@@ -2323,3 +2323,23 @@ def test_pi_node_skips_a_volta_shim(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     monkeypatch.setattr(pi, "_node_version", versions.get)
     monkeypatch.setattr(pi, "_found_node", {})
     assert pi._pi_node() is None
+
+
+def test_pi_node_skips_a_shims_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """An asdf, nodenv or mise shim reads the project's pin, so a real ``node`` wins even when older.
+
+    Args:
+        monkeypatch: Replaces the PATH, the version probe and the cache.
+        tmp_path: Holds the fake ``shims`` and ``bin`` folders.
+    """
+    for folder in ("shims", "bin"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "node").write_text("")
+    real = str(tmp_path / "bin" / "node")
+    versions = {str(tmp_path / "shims" / "node"): (24, 0, 0), real: (22, 20, 0)}
+    monkeypatch.setattr(pi, "search_path", lambda: os.pathsep.join([str(tmp_path / "shims"), str(tmp_path / "bin")]))
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: True)
+    monkeypatch.setattr(pi, "_node_version", versions.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() == real
