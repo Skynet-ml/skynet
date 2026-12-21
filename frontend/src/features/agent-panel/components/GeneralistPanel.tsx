@@ -51,7 +51,11 @@ import {
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
 import { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } from "@/shared/ui/agent/subagent-model";
-import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
+import {
+  ComposerModelMenu,
+  menuDefaultModel,
+  type ModelMenuHandle,
+} from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
   resolveSlashOption,
@@ -66,7 +70,6 @@ import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
 import {
-  catalogFallbackModel,
   modelDisplayName,
   modelProviderSlug,
 } from "@/shared/lib/model-provider";
@@ -1641,6 +1644,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [localMenu.models],
   );
   const slashModels = localModels ?? catalogModels;
+  // The model menu's `available`: the full side list, so an empty shortlist
+  // still names the first side row, as the chip does.
+  const localAvailable = React.useMemo(
+    () =>
+      (localMenu.allModels ?? localMenu.models)?.filter(
+        (m) => m.available !== false && menuListable(m),
+      ) ?? [],
+    [localMenu.allModels, localMenu.models],
+  );
   // The model menu's pick rule: a retired "auto" pick, one the list does not
   // show, or one without the effort slider counts as no pick.
   const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
@@ -1672,7 +1684,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
-      (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
+      menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
       null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
@@ -1776,7 +1788,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agent.conversationId,
     agent.messages,
     canFork,
+    localMenu.models,
     localModels,
+    localAvailable,
     slashModels,
     slashMenuModels,
     setupChat,
