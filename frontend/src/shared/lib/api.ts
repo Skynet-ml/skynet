@@ -1895,9 +1895,7 @@ export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges)
 
 /** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
 export function verifyProviderKey(id: string) {
-  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, {
-    method: "POST",
-  });
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
 }
 
 /**
@@ -1913,9 +1911,7 @@ export function startOpenRouterOAuth() {
 
 /** Forget one stored BYOK key (by id); returns the remaining masked keys. */
 export function removeProviderKey(id: string) {
-  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  });
+  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** One outside-service account link (a "connector") for the caller, never carrying the secret. */
@@ -2017,13 +2013,7 @@ export async function deleteSavedSecret(id: string): Promise<void> {
 }
 
 /** How reading a local folder's root `.env` file went; only `found` carries names. */
-export type LocalEnvStatus =
-  | "found"
-  | "missing"
-  | "unsafe"
-  | "too_large"
-  | "unreadable"
-  | "not_picked";
+export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked";
 
 /** A `.env` line the import does not use; `name` is null when it could be part of a value. */
 export interface LocalEnvSkipped {
@@ -2051,9 +2041,7 @@ export interface LocalEnvImport {
 
 /** List the names in a local folder's root `.env` file (desktop app only, SKY-994). */
 export function previewLocalEnvSecrets(path: string, signal?: AbortSignal) {
-  return request<LocalEnvPreview>(`/secrets/local-env?path=${encodeURIComponent(path)}`, {
-    signal,
-  });
+  return request<LocalEnvPreview>(`/secrets/local-env?path=${encodeURIComponent(path)}`, { signal });
 }
 
 /**
@@ -2126,7 +2114,12 @@ export function importHuggingFaceDataset(body: {
 }
 
 /** Every connector the backend knows, in the order ``GET /connectors`` lists them. */
-export type ConnectorProvider = "huggingface" | "github" | "gitlab" | "langfuse" | "notion";
+export type ConnectorProvider =
+  | "huggingface"
+  | "github"
+  | "gitlab"
+  | "langfuse"
+  | "notion";
 
 /** A host that Skynet can read, clone and publish a repository on. */
 export type RepoHost = "github" | "gitlab";
@@ -2203,7 +2196,9 @@ export interface GithubRepository {
  */
 export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
-  return request<{ repositories: GithubRepository[] }>(`${pickerPath("repos", host)}?${params}`);
+  return request<{ repositories: GithubRepository[] }>(
+    `${pickerPath("repos", host)}?${params}`,
+  );
 }
 
 /** What a new repository is seeded with: the task as README.md, plus the scorer and cases when given. */
@@ -2458,7 +2453,12 @@ export function getDashboardAnalytics(params?: {
   if (params?.access) q.set("access", params.access);
   if (params?.job_type) q.set("job_type", params.job_type);
   if (params?.module) q.set("module", params.module);
-  for (const key of ["improvement_min", "improvement_max", "runtime_min", "runtime_max"] as const) {
+  for (const key of [
+    "improvement_min",
+    "improvement_max",
+    "runtime_min",
+    "runtime_max",
+  ] as const) {
     const value = params?.[key];
     if (value != null) q.set(key, String(value));
   }
@@ -3119,9 +3119,7 @@ export function deleteDataset(datasetId: string) {
 
 /** List the runs the caller can see that were submitted from a dataset. */
 export function listDatasetOptimizations(datasetId: string) {
-  return request<DatasetOptimizationsResponse>(
-    `/datasets/library/${encodeURIComponent(datasetId)}/optimizations`,
-  );
+  return request<DatasetOptimizationsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/optimizations`);
 }
 
 /** Fetch the current sharing config (general access + members) for a dataset. */
@@ -3134,13 +3132,10 @@ export function putDatasetSharing(
   datasetId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
 ) {
-  return request<DatasetSharingState>(
-    `/datasets/library/${encodeURIComponent(datasetId)}/sharing`,
-    {
-      method: "PUT",
-      body: JSON.stringify(body),
-    },
-  );
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`, {
+    method: "PUT",
+    body: JSON.stringify(body),
+  });
 }
 
 /** Invite a user to a dataset (add or replace a member grant). */
@@ -3148,13 +3143,10 @@ export function addDatasetShareMember(
   datasetId: string,
   body: { username: string; role: MemberRole },
 ) {
-  return request<DatasetSharingState>(
-    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`,
-    {
-      method: "POST",
-      body: JSON.stringify(body),
-    },
-  );
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
 }
 
 /** Change an existing dataset member's tier role. */
@@ -3179,13 +3171,10 @@ export function removeDatasetShareMember(datasetId: string, username: string) {
 
 /** Transfer dataset ownership to an existing member (owner-only). */
 export function transferDatasetOwnership(datasetId: string, username: string) {
-  return request<DatasetSharingState>(
-    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`,
-    {
-      method: "POST",
-      body: JSON.stringify({ username }),
-    },
-  );
+  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`, {
+    method: "POST",
+    body: JSON.stringify({ username }),
+  });
 }
 
 /** The owner's view of an agent chat's sharing, from ``/agent/conversations/{id}/sharing``. */
@@ -3209,21 +3198,14 @@ export function putChatSharing(
   });
 }
 
-export function addChatShareMember(
-  conversationId: string,
-  body: { username: string; role: MemberRole },
-) {
+export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
   return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
     method: "POST",
     body: JSON.stringify(body),
   });
 }
 
-export function updateChatShareMember(
-  conversationId: string,
-  username: string,
-  body: { role: MemberRole },
-) {
+export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "PATCH", body: JSON.stringify(body) },
