@@ -201,6 +201,7 @@ def test_registry_agent_gets_its_own_registry_icon_as_a_mono_mark(monkeypatch: p
     seen: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        """Record the fetched URL and serve a one-color logo."""
         seen.append(str(request.url))
         return _svg(MONO_SVG)
 
@@ -220,6 +221,7 @@ def test_registry_icon_outside_the_registry_cdn_or_unknown_agent_is_404_without_
     monkeypatch.setattr(models_router.acp_registry, "default_catalog", _Registry)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        """Fail the test: this logo must not be fetched."""
         raise AssertionError(f"unexpected fetch {request.url}")
 
     assert _app(LabLogoCache(_client_factory(handler))).get(f"/models/logos/{slug}").status_code == 404
@@ -230,6 +232,7 @@ def test_registry_icon_is_404_outside_the_mac_app(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(models_router.acp_registry, "default_catalog", lambda: None)
 
     def handler(request: httpx.Request) -> httpx.Response:
+        """Fail the test: this logo must not be fetched."""
         raise AssertionError(f"unexpected fetch {request.url}")
 
     assert _app(LabLogoCache(_client_factory(handler))).get("/models/logos/acp%3Agoose").status_code == 404

@@ -665,6 +665,7 @@ def test_background_refresh_clears_flag_on_failure(monkeypatch: pytest.MonkeyPat
     """
 
     def boom() -> mc.ModelCatalogResponse:
+        """Fail as an unreachable catalog source does."""
         raise RuntimeError("catalog source unreachable")
 
     monkeypatch.setattr(mc, "get_catalog", boom)

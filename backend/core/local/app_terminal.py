@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import re
 import subprocess
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -138,6 +139,9 @@ class AppTerminal(TerminalSession):
 
 
 _TERMINALS: dict[str, AppTerminal] = {}
+# ``open_terminal`` runs in the threadpool while the agent routes run on the event loop: without
+# the lock, two callers can each start a shell and the second hides the first, which then runs on.
+_LOCK = threading.Lock()
 
 
 def get(chat_id: str) -> AppTerminal | None:
@@ -165,16 +169,17 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user") -> AppTer
     Raises:
         OSError: When the shell cannot start.
     """
-    found = _TERMINALS.get(chat_id)
-    if found is not None and found.status == "running":
-        return found
-    terminal = AppTerminal(opened_by)
-    argv, env, nonce = launch(default_shell(), shell_env())
-    if nonce is not None:
-        terminal.marks = MarkReader(nonce)
-    terminal.start(env, argv=argv)
-    _TERMINALS[chat_id] = terminal
-    return terminal
+    with _LOCK:
+        found = _TERMINALS.get(chat_id)
+        if found is not None and found.status == "running":
+            return found
+        terminal = AppTerminal(opened_by)
+        argv, env, nonce = launch(default_shell(), shell_env())
+        if nonce is not None:
+            terminal.marks = MarkReader(nonce)
+        terminal.start(env, argv=argv)
+        _TERMINALS[chat_id] = terminal
+        return terminal
 
 
 def close(chat_id: str) -> None:
@@ -183,7 +188,8 @@ def close(chat_id: str) -> None:
     Args:
         chat_id: The chat.
     """
-    found = _TERMINALS.pop(chat_id, None)
+    with _LOCK:
+        found = _TERMINALS.pop(chat_id, None)
     if found is not None:
         found.kill()
 

@@ -355,6 +355,9 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # Deleting or re-hosting a saved secret asks in Supervised and Auto-accept edits, and goes to the
 # auto-review in Auto.
 SET_ENVIRONMENT_TOOL = "set_environment"
+# The Mac app's terminal tools type into the user's login shell, so they ask as ``exec_command`` does.
+TERMINAL_RUN_TOOL = "terminal_run"
+TERMINAL_WRITE_TOOL = "terminal_write"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
         WRITE_FILE_TOOL,
@@ -367,6 +370,8 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         SAVE_SECRET_FROM_COMMAND_TOOL,
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # Auto-accept edits still asks for these: each runs a command on the Mac or changes a saved secret.
@@ -377,13 +382,21 @@ _COMMAND_TOOLS: frozenset[str] = frozenset(
         SAVE_SECRET_FROM_COMMAND_TOOL,
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # Auto runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
 # Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
 # own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
 _ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
-    {SAVE_SECRET_FROM_COMMAND_TOOL, DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL}
+    {
+        SAVE_SECRET_FROM_COMMAND_TOOL,
+        DELETE_SAVED_SECRET_TOOL,
+        SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
+    }
 )
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
@@ -404,6 +417,9 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         # Each delete or host change names a different secret, so each one asks on its own.
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        # One "allow for this chat" must not run every later line in the user's shell with no prompt.
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # The client sends its chat rules with each turn; a bound keeps the list small.
@@ -1996,7 +2012,7 @@ _POST_SUBMIT_TOOLS = frozenset(
 # draft it acts on, so they bind the chat the way the artifact tools do.
 _CHAT_TAB_TOOLS = frozenset({"open_tab", "start_optimization", "launch_optimization"})
 # The Mac app's shared terminal: the agent types into the chat's own shell, so they bind the chat too.
-_TERMINAL_TOOLS = frozenset({"terminal_run", "terminal_write", "terminal_read", "terminal_stop"})
+_TERMINAL_TOOLS = frozenset({TERMINAL_RUN_TOOL, TERMINAL_WRITE_TOOL, "terminal_read", "terminal_stop"})
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
 # them (SKY-1047).
 _ARTIFACT_TOOLS = (

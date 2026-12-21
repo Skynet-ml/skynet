@@ -307,7 +307,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
 
         The shell is the user's login shell in their home folder. It keeps its state between
         calls (folder, variables, running programs), and the user can type in it too. Send
-        Ctrl+C (\\u0003) to stop a command that hangs.
+        Ctrl+C (\\u0003) to stop a command that hangs in a shell you opened.
 
         Args:
             req: The chat, the keys and how long to wait for output.
@@ -316,7 +316,8 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``{status: "queued", tab, terminal: {status, phase, last_exit, exit_code, screen}}``:
             ``screen`` is the end of the output as plain text. ``{status: "error", code}`` for an
-            unknown chat or a shell that did not start.
+            unknown chat, a shell that did not start, ``in_use`` while the user types a line, or
+            ``not_yours`` for Ctrl+C, Ctrl+D or Ctrl+Z in a shell the user opened or typed in.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return {"status": "error", "code": "chat_not_found"}
@@ -324,6 +325,11 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
             terminal = app_terminal.ensure(req.conversation_id, "agent")
         except OSError:
             return {"status": "error", "code": "shell_not_started"}
+        if terminal.marks is not None and terminal.typed_since_prompt:
+            return {"status": "error", "code": "in_use"}
+        # Ctrl+C, Ctrl+D and Ctrl+Z stop or end the user's own work, as ``terminal_stop`` would.
+        if any(key in req.data for key in "\x03\x04\x1a") and (terminal.opened_by != "agent" or terminal.user_typed):
+            return {"status": "error", "code": "not_yours"}
         terminal.write(req.data)
         await app_terminal.settle(terminal, req.wait_seconds)
         return _agent_reply(terminal)

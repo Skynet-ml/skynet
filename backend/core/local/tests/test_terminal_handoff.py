@@ -6,6 +6,7 @@ Each test that starts a shell sets ``HOME`` to a temp folder, so no dotfile of t
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,7 @@ from core.api.routers import local_terminal
 from core.api.routers.local_runtime import require_local_mode
 from core.local import app_terminal
 from core.local.shell_integration import MarkReader
+from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
 
@@ -176,3 +178,56 @@ def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
     reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
     assert reply["terminal"]["phase"] == "idle"
     assert reply["terminal"]["last_exit"] == 130
+
+
+def test_agent_write_refuses_ctrl_c_in_the_users_shell(client: TestClient) -> None:
+    """``terminal_write`` cannot stop a command in a shell the user opened, as ``terminal_stop`` cannot."""
+    client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"})
+    body = {"conversation_id": "chat-route", "data": "\u0003", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body).json()
+    assert (reply["status"], reply["code"]) == ("error", "not_yours")
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    assert terminal.phase() == "running"
+
+
+def test_agent_write_never_types_over_the_users_half_line(client: TestClient) -> None:
+    """A line the user started at the prompt makes the agent's write ``in_use``."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "true", "wait_seconds": 5})
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    terminal.user_input("ech")
+    body = {"conversation_id": "chat-route", "data": "rm -rf ~\r", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body).json()
+    assert (reply["status"], reply["code"]) == ("error", "in_use")
+
+
+@pytest.mark.parametrize("tool", ["terminal_run", "terminal_write"])
+def test_terminal_typing_asks_as_a_command_does(tool: str) -> None:
+    """Typing into the user's shell asks in Supervised and Auto-accept edits, and no chat rule covers it."""
+    assert _needs_approval(tool, "supervised")
+    assert _needs_approval(tool, "auto_accept_edits")
+    assert not chat_rule_allowed(tool)
+
+
+def test_ensure_starts_one_shell_for_racing_callers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two callers that open the same chat's shell at once get the same shell, and no shell is left behind."""
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    gate = threading.Barrier(4)
+    found: list[app_terminal.AppTerminal] = []
+
+    def open_shell() -> None:
+        """Wait for the other callers, then open the chat's shell."""
+        gate.wait()
+        found.append(app_terminal.ensure("chat-race", "user"))
+
+    callers = [threading.Thread(target=open_shell) for _ in range(4)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join()
+    try:
+        assert len({id(terminal) for terminal in found}) == 1
+    finally:
+        app_terminal.close("chat-race")

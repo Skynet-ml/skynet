@@ -57,6 +57,7 @@ def test_route_survives_catalog_failure(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(model_catalog, "_cached_response", None)
 
     def _boom() -> ModelCatalogResponse:
+        """Fail as a gateway outage does."""
         raise RuntimeError("gateway down")
 
     monkeypatch.setattr(mr, "get_catalog_cached", _boom)

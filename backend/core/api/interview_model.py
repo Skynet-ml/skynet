@@ -165,6 +165,14 @@ def choose(candidates: list[CatalogModel], times: dict[str, float]) -> str | Non
     measured = [(m, featured_score(m.value) or 0.0, _price(m), times[m.value]) for m in candidates if m.value in times]
 
     def beaten(entry: tuple[CatalogModel, float, float, float]) -> bool:
+        """Tell whether another measured model is as good or better on score, price and time.
+
+        Args:
+            entry: The model, its score, its price and its measured time.
+
+        Returns:
+            True when another model dominates this one.
+        """
         _, score, price, ms = entry
         return any(
             o_score >= score and o_price <= price and o_ms <= ms and (o_score, o_price, o_ms) != (score, price, ms)
