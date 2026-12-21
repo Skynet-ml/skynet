@@ -26,11 +26,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import json
 import os
 import re
 import shutil
 import signal
+import subprocess
 import tempfile
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
@@ -122,6 +124,13 @@ _SUBAGENT_DESCRIPTION = (
 )
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
+# Pi's package.json needs Node >= 22.19. A GUI app's PATH can find an older node first (for example
+# /usr/local/bin before nvm), and Pi's `#!/usr/bin/env node` then dies on a missing `node:module` export.
+_PI_MIN_NODE = (22, 19)
+# No Volta folder, and no shim (Volta's `volta-shim`, or a `shims` folder of asdf, nodenv or mise): a
+# shim's version follows the project's pin, so a probe from the backend's folder can read a different
+# Node than Pi then runs in the project.
+_NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
 
@@ -541,6 +550,105 @@ def _env() -> dict[str, str]:
         The environment, with the usual CLI install folders on PATH.
     """
     return {**cli_env(), "PATH": search_path()}
+
+
+def _node_version(node: str) -> tuple[int, ...] | None:
+    """Return a ``node`` binary's version.
+
+    Args:
+        node: The binary's path.
+
+    Returns:
+        The version numbers, or ``None`` when the binary does not answer.
+    """
+    try:
+        result = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", result.stdout.strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+_found_node: dict[str, str] = {}
+
+
+def _is_shim(node: str) -> bool:
+    """Tell whether ``node`` is a version manager's shim, which picks its Node from the working folder.
+
+    Args:
+        node: A ``node`` path.
+
+    Returns:
+        ``True`` for Volta's ``volta-shim`` and for a ``node`` in a ``shims`` folder (asdf, nodenv, mise).
+    """
+    return Path(node).parent.name == "shims" or Path(node).resolve().name == "volta-shim"
+
+
+def _pi_node() -> str | None:
+    """Find the newest ``node`` on this host that Pi supports.
+
+    Only a found binary is cached, so a ``node`` that the user installs after a failed start counts
+    on the next start. A cached binary that is gone (the user uninstalled that version) is found again.
+
+    Returns:
+        The binary's path, or ``None`` when no supported ``node`` is installed.
+    """
+    if (found := _found_node.get("node")) and os.access(found, os.X_OK):
+        return found
+    _found_node.pop("node", None)
+    candidates = [str(Path(folder) / "node") for folder in search_path().split(os.pathsep) if folder]
+    for pattern in _NODE_FOLDERS:
+        home = Path.home()
+        candidates += [str(folder / "node") for folder in home.glob(pattern.removeprefix("~/"))]
+    best: tuple[tuple[int, ...], str] | None = None
+    for node in dict.fromkeys(candidates):
+        if not os.access(node, os.X_OK) or _is_shim(node):
+            continue
+        version = _node_version(node)
+        if version and version[:2] >= _PI_MIN_NODE and (best is None or version > best[0]):
+            best = (version, node)
+    if best is None:
+        return None
+    _found_node["node"] = best[1]
+    return best[1]
+
+
+def _runs_node(first_line: bytes) -> bool:
+    """Tell whether a script's first line is a shebang that runs ``node``.
+
+    Args:
+        first_line: The script's first line.
+
+    Returns:
+        ``True`` for ``#!/path/node`` and ``#!/usr/bin/env [-S] node``, else ``False``. A shebang that
+        gives ``node`` flags counts as ``False``, so ``pi`` keeps its own launch and the flags.
+    """
+    if not first_line.startswith(b"#!"):
+        return False
+    words = first_line[2:].split()
+    if words and Path(words[0].decode(errors="replace")).name == "env":
+        words = list(itertools.dropwhile(lambda word: word.startswith(b"-"), words[1:]))
+    return len(words) == 1 and Path(words[0].decode(errors="replace")).name == "node"
+
+
+def _pi_command(binary: str) -> list[str]:
+    """Return the command that starts ``pi`` with a supported ``node``.
+
+    Args:
+        binary: The ``pi`` binary.
+
+    Returns:
+        ``[node, binary]`` when ``pi`` is a Node script and a supported ``node`` exists, else ``[binary]``.
+    """
+    try:
+        with Path(binary).open("rb") as file:
+            first_line = file.readline(200)
+    except OSError:
+        return [binary]
+    node = _pi_node() if _runs_node(first_line) else None
+    return [node, binary] if node else [binary]
 
 
 def launch_args(config: SessionConfig, folder: Path, session_file: str | None, *, child: bool = False) -> list[str]:
@@ -1191,7 +1299,7 @@ class PiChatSession:
         if binary is None:
             raise PiRpcError("the pi CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *await asyncio.to_thread(_pi_command, binary),
             *args,
             cwd=str(cwd),
             env=env,

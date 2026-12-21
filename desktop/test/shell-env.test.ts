@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ALLOWED_ENV_KEYS, ALLOWED_ENV_PREFIXES, buildChildEnv, fallbackPath, isLoadedEnvFile, loginShellPath, parseEnvNul } from "../src/main/shell-env";
 
 describe("parseEnvNul", () => {
@@ -33,6 +33,25 @@ describe("loginShellPath", () => {
       },
     });
     expect(result).toEqual({ path: "/Users/x/.nvm/bin:/opt/homebrew/bin:/usr/bin", fromShell: true });
+  });
+
+  it("hides npm's variables from the shell, because nvm does not load with npm_config_prefix", async () => {
+    vi.stubEnv("npm_config_prefix", "/Users/x/app");
+    let env: Record<string, string | undefined> = {};
+    try {
+      await loginShellPath({
+        shell: "/bin/zsh",
+        home: "/Users/x",
+        exec: async (_file, _args, options) => {
+          env = options.env ?? {};
+          return { stdout: "PATH=/usr/bin\0" };
+        },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(Object.keys(env).filter((key) => key.toLowerCase().startsWith("npm_"))).toEqual([]);
+    expect(env.HOME).toBe("/Users/x");
   });
 
   it("falls back when the shell fails or times out", async () => {
