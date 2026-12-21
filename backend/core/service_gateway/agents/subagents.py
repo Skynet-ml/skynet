@@ -28,7 +28,6 @@ from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import partial
 from typing import Any, Literal, cast
 from urllib.parse import quote
 
@@ -49,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
 SUBAGENT_MAX_ITERS = 12
+BALANCE_RAN_OUT = "The balance ran out while this subagent ran. Stop and tell the user to add credit."
 _STOP_POLL_SECONDS = 0.5
 # How often a running subagent reads a stop that another API task stored, and how long that
 # task waits for the subagent to take it before it says no subagent runs under the id.
@@ -378,10 +378,24 @@ class SubagentHeadroom:
             self._check(self._held)
             self._held += self._cents_each
         try:
-            yield partial(self._check, 0)
+            yield self._check_running
         finally:
             with self._lock:
                 self._held -= self._cents_each
+
+    def _check_running(self) -> None:
+        """Check the wallet before a model call of a running subagent.
+
+        Raises:
+            SubagentPickError: When the wallet, less the turn's spend, is below
+                the minimum. Its text tells the model that the balance ran out,
+                not that a new subagent cannot start.
+        """
+        try:
+            self._check(0)
+        except SubagentPickError as error:
+            # The start check's text tells the parent to do the task itself; with the wallet spent, it must stop.
+            raise SubagentPickError(BALANCE_RAN_OUT) from error
 
 
 def _check_before_each_call(lm: Any, check: Callable[[], None]) -> None:
@@ -914,6 +928,7 @@ def subagent_tool(
 
 
 __all__ = [
+    "BALANCE_RAN_OUT",
     "STOPPED_REPORT",
     "SUBAGENT_TOOL",
     "SubagentCatalog",

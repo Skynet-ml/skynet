@@ -42,6 +42,7 @@ from core.service_gateway.agents.agent_program import AgentProgram
 from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request_folder_tool, use_folder_tool
 from core.service_gateway.agents.secret_request import secret_request_tool
 from core.service_gateway.agents.subagents import (
+    BALANCE_RAN_OUT,
     STOPPED_REPORT,
     SUBAGENT_MAX_ITERS,
     SUBAGENT_TOOL,
@@ -1857,7 +1858,7 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     assert len(held) == (spend - 1) // floor + 1
     assert picks[1] == "passed"
     assert "balance is too low" in picks[2], picks
-    assert picks[3].startswith("call: The balance is too low"), picks
+    assert picks[3] == "call: " + BALANCE_RAN_OUT, picks
 
 
 async def test_subagent_config_refuses_a_host_cli_model() -> None:
@@ -2330,6 +2331,10 @@ async def test_parallel_subagents_stop_with_no_credit_once_their_model_calls_spe
     finally:
         await fanout.close()
     # With no check per call, each subagent makes all its calls: 5 x 12 x 10 = 600 cents.
-    assert all(reply["ok"] is False and "balance is too low" in reply["error"] for reply in replies), replies
+    # A subagent that starts after the balance is spent gets the start text; a running one gets its own.
+    assert all(reply["ok"] is False for reply in replies), replies
+    errors = [reply["error"] for reply in replies]
+    assert any(BALANCE_RAN_OUT in error for error in errors), errors
+    assert all(BALANCE_RAN_OUT in error or "balance is too low to start" in error for error in errors), errors
     # Each running subagent makes at most one call after the balance falls below the minimum.
     assert spent[0] <= 100 - 20 + 5 * 10, spent
