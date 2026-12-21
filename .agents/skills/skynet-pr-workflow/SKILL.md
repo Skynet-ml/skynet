@@ -347,6 +347,19 @@ A manual hold on a change or on a promotion still stops it.
     check.
   - The shard-coverage step (each collected test runs in exactly one core
     shard) has no local command. Record it as not run in the batch PR body.
+- The `desktop` gate (`desktop.yml`) is not a Dagger check, because it
+  builds the macOS app. Run it by hand on a Mac when the batch head or the
+  promotion head changes `desktop/**`,
+  `frontend/src/shared/ui/wordmark-alphabet.ts` or `desktop.yml`:
+  1. Build the sandbox image: `node desktop/scripts/build-sandbox-image.mjs
+     <dir>`.
+  2. In `desktop/`, run `npm ci --no-audit --no-fund`, `npm run typecheck`
+     and `npm test`.
+  3. Run `npm run build:mac` with `CSC_IDENTITY_AUTO_DISCOVERY=false` and
+     `SKYNET_SANDBOX_IMAGE_DIR=<dir>`.
+  4. Run the bundled Pi and signature steps of the `desktop.yml` job.
+  Put each result in the batch PR body. A step you cannot run is "not run",
+  with the reason.
 - The orchestrator runs the policy checks locally on the batch head: `gitleaks
   git --log-opts=origin/staging..HEAD` (no leaks), and the Files-list
   check (each PR's changed files are in its issue's `## Files`).

@@ -129,7 +129,8 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
 - **CI runs only per batch and on the promotion PR** (`staging` → `main`).
   GitHub Actions is off on purpose (Gilad, 2026-12-21: its budget costs too
   much). The orchestrator runs every `skynet-ci/*` Dagger check locally on
-  the batch head or the promotion head. Never dispatch `ci.yml`.
+  the batch head or the promotion head, plus the gates that are not Dagger
+  checks yet (`skynet-pr-workflow`). Never dispatch a workflow.
   A red batch run or a red promotion run blocks the promotion. A red batch
   run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
