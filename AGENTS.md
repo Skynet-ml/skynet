@@ -34,7 +34,7 @@ cd frontend && npm run build                                   # production buil
 # i18n: catalog drift.
 just check-i18n
 
-# The same CI checks in Docker, as GitHub Actions runs them (Dagger v1.0.0-beta.25).
+# The CI checks in Docker (Dagger v1.0.0-beta.25). Batch and promotion CI run them locally.
 dagger generate -y                          # after a module change; commit sdk/, clients/, uv.lock
 dagger check -l                             # list the checks
 dagger check skynet-ci/backend-gates        # one check; `dagger check 'skynet-ci/*'` runs all
@@ -43,7 +43,7 @@ dagger check skynet-ci/backend-gates        # one check; `dagger check 'skynet-c
 - PRs to `staging` run no CI (SKY-570). This local gate is the PR check.
   Run all of it that the change touches before every push, and put the
   commands and results in the PR body.
-- CI jobs call `dagger check skynet-ci/<name>`. The module is in
+- Each CI gate is a `dagger check skynet-ci/<name>`. The module is in
   `.dagger/modules/skynet-ci/`. Add a new CI gate there, not only in `ci.yml`.
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
@@ -96,8 +96,8 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
 - **Never push to `main` or `staging` directly.** Create one branch and one
   worktree per issue from current `origin/staging`. Use a conventional
   commit message. Push the branch and open a **draft** PR against `staging`.
-- The PR may touch only the files in its Linear issue's `## Files` list
-  (`.github/workflows/pr-files-scope.yml` checks this).
+- The PR may touch only the files in its Linear issue's `## Files` list.
+  The orchestrator checks this locally on the batch (`skynet-pr-workflow`).
 - Never bypass branch protection or hooks. Never force-push.
 - The repository is **public**. Never commit secrets, passwords, tokens,
   emails, account data, or screenshots or screen recordings. Secret names
@@ -127,6 +127,10 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   `staging` → `main` when the staging checks pass. A manual hold stops it.
   Steps, gates and Linear flow: the `skynet-pr-workflow` skill.
 - **CI runs only per batch and on the promotion PR** (`staging` → `main`).
+  GitHub Actions is off on purpose (Gilad, 2026-12-21: its budget costs too
+  much). The orchestrator runs every `skynet-ci/*` Dagger check locally on
+  the batch head or the promotion head, plus the gates that are not Dagger
+  checks yet (`skynet-pr-workflow`). Never dispatch a workflow.
   A red batch run or a red promotion run blocks the promotion. A red batch
   run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
