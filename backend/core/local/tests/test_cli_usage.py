@@ -337,6 +337,19 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
         "antigravity": {"status": "unavailable", "windows": []},
     }
     monkeypatch.setattr(local_cli_usage_router, "read_cli_quotas", lambda _settings: quotas)
+
+    async def _providers() -> list[dict[str, Any]]:
+        """Return one added provider, so the test reads no real install or vendor.
+
+        Returns:
+            The provider rows.
+        """
+        return [{"id": "acp:cursor", "name": "Cursor", "usage_key": None, "needs_access": False}]
+
+    monkeypatch.setattr(local_cli_usage_router.provider_usage, "providers", _providers)
+    monkeypatch.setattr(
+        local_cli_usage_router.provider_usage, "read_quotas", lambda ids: {i: {"status": "none"} for i in ids}
+    )
     with Session(engine) as session:
         # The route reads the real clock, so this call settles five minutes before now.
         age = _NOW - datetime.now(UTC) + timedelta(minutes=5)
@@ -348,6 +361,18 @@ def test_route_answers_in_local_mode(engine, state_dir, monkeypatch: pytest.Monk
     assert codex["windows"]["5h"]["input_tokens"] == 4
     assert codex["quota"] == quotas["codex"]
     assert _by_cli(response.json())["claude"]["quota"]["status"] == "reconnect"
+    assert response.json()["providers"] == [
+        {"id": "acp:cursor", "name": "Cursor", "usage_key": None, "needs_access": False, "quota": {"status": "none"}}
+    ]
+
+
+def test_allow_route_stores_access_only_for_gated_providers(engine, state_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The allow route records OpenCode's access and refuses a provider that needs none."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    client = _client(engine)
+    assert client.post("/local/cli-usage/providers/opencode/allow").json() == {"allowed": True}
+    assert client.post("/local/cli-usage/providers/acp:goose/allow").status_code == 404
+    assert local_cli_usage_router.provider_usage.allowed() == {"opencode"}
 
 
 def test_login_route_is_404_outside_local_mode(engine, monkeypatch: pytest.MonkeyPatch) -> None:

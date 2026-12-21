@@ -820,6 +820,8 @@ export interface CatalogProvider {
 export interface ModelCatalogResponse {
   providers: CatalogProvider[];
   models: CatalogModel[];
+  /** OpenRouter's free models; they run only on the user's own OpenRouter key. */
+  free?: CatalogModel[];
 }
 
 export interface SplitPlan {

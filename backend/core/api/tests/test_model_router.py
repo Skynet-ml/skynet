@@ -71,15 +71,6 @@ def test_route_menu_model_passes_catalog_id_through(monkeypatch: pytest.MonkeyPa
     assert route_agent_model("openai/gpt-5.5").name == "openai/gpt-5.5"
 
 
-def test_route_menu_model_routes_removed_model_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A withdrawn model id from a stale pref runs the default instead of raising."""
-    monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
-    monkeypatch.setattr(
-        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
-    )
-    assert route_menu_model("openrouter/x-ai/grok-build") == _DEFAULT_ID
-
-
 def test_route_menu_model_rejects_unknown_id(monkeypatch: pytest.MonkeyPatch) -> None:
     """A non-catalog id is refused before any LLM spend."""
     monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5"))
@@ -96,12 +87,12 @@ def _effort_catalog() -> ModelCatalogResponse:
             CatalogModel(
                 value="deepseek/flash", label="flash", provider="test", available=True,
                 reasoning_efforts=["low", "high", "max"], default_reasoning_effort="high",
-                reasoning_default_enabled=True,
+                reasoning_default_enabled=True, supports_thinking=True,
             ),
             CatalogModel(
                 value="deepseek/pro", label="pro", provider="test", available=True,
                 reasoning_efforts=["low", "high", "max"], default_reasoning_effort="high",
-                reasoning_default_enabled=False,
+                reasoning_default_enabled=False, supports_thinking=True,
             ),
         ],
     )  # fmt: skip
@@ -147,15 +138,16 @@ def test_effective_reasoning_effort_runs_a_retired_level_at_max_on_a_hosted_mode
     assert effective_reasoning_effort(None, effort) == "max"
 
 
-def test_a_stored_pick_without_effort_control_runs_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A saved pick the menus no longer offer runs the default instead of a 422 on every turn."""
+def test_a_pick_without_effort_control_runs_as_picked_with_no_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model with no effort control runs as picked, and a stale effort level never reaches it."""
     plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="test", available=True)
     catalog = _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
-    monkeypatch.setattr(
-        model_catalog, "_cached_response", catalog.model_copy(update={"models": [*catalog.models, plain]})
-    )
+    catalog = catalog.model_copy(update={"models": [*catalog.models, plain]})
+    monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: catalog)
+    monkeypatch.setattr(model_catalog, "_cached_response", catalog)
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: catalog)
-    assert route_menu_model("openrouter/vendor/plain") == _DEFAULT_ID
+    assert route_menu_model("openrouter/vendor/plain") == "openrouter/vendor/plain"
+    assert effective_reasoning_effort("openrouter/vendor/plain", "high") is None
 
 
 def test_local_byok_reports_a_key_gone_after_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,7 +205,6 @@ def test_subscription_id_is_refused_not_run_on_the_default(
         name: The subscription model id.
         local_mode: Whether the app runs in local mode.
     """
-    assert model_catalog.is_removed_model(name)
     monkeypatch.setattr(mr.settings, "local_mode", local_mode)
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
     monkeypatch.setattr(

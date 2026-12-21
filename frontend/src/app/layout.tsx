@@ -37,6 +37,8 @@ import "@fontsource-variable/heebo/index.css";
 import "@fontsource-variable/onest/index.css";
 import "@fontsource-variable/geist/index.css";
 import "@fontsource-variable/geist-mono/index.css";
+// The local sign-in terminal (xterm.js); node tests cannot import CSS inside a component.
+import "@xterm/xterm/css/xterm.css";
 // Script-matched faces for locales Onest/Heebo don't cover. Each ships
 // unicode-range subsets, so a font's glyphs download only when that script is
 // actually on screen — an English visitor never fetches the CJK/Arabic bytes.

@@ -142,7 +142,7 @@ function DownloadsContent({ headingId }: { headingId: string }) {
                   />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="bui-menu-unfold w-(--radix-dropdown-menu-trigger-width)">
+              <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
                 {MAC_BUILDS.map(({ arch, icon: Icon, label }) => (
                   <DropdownMenuItem key={arch} asChild>
                     <a href={macDownloadUrl(arch)}>

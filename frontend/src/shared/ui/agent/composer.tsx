@@ -17,6 +17,7 @@ import { msg } from "@/shared/lib/messages";
 
 import { useLocale } from "@/shared/providers";
 import { Button } from "@/shared/ui/primitives/button";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { cn } from "@/shared/lib/utils";
 import { FileTypeIcon } from "@/shared/ui/file-tree";
@@ -189,8 +190,7 @@ function SlashRow({
       onMouseMove={active ? undefined : onHover}
       className={cn(
         // Slim rows on a fine pointer; a touch screen keeps a 44px target.
-        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-1 text-start text-[0.8125rem] transition-colors duration-[var(--duration-fast)] any-pointer-coarse:min-h-11",
-        active && "bg-accent",
+        "flex min-h-8 w-full min-w-0 cursor-pointer select-none items-center gap-2.5 px-2.5 py-1 text-start text-[0.8125rem] any-pointer-coarse:min-h-11",
       )}
     >
       {icon !== undefined && (
@@ -776,7 +776,11 @@ export function Composer({
             inline && "flex min-h-[44px] items-end gap-1 p-1",
             dropping && "border-[var(--composer-accent,var(--primary-fill))]",
           )}
-          style={streamingHue ? ({ "--composer-accent": streamingHue } as React.CSSProperties) : undefined}
+          style={
+            streamingHue
+              ? ({ "--composer-accent": streamingHue } as React.CSSProperties)
+              : undefined
+          }
           onDragEnter={(e) => {
             if (!canDrop || !dragsFiles(e)) return;
             e.preventDefault();
@@ -816,176 +820,194 @@ export function Composer({
             </div>
           )}
           {menu && (
+            // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
-              id={slashListId}
-              role="listbox"
-              aria-label={
-                menu.kind === "commands" ? msg("agent.slash.menu") : `/${menu.command.name}`
-              }
               data-state="open"
               // A click on the header, padding or scrollbar must not blur the textarea and close the menu.
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
                 "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
-                "flex max-h-72 flex-col overflow-y-auto overscroll-contain rounded-xl border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
+                "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
-              {/* The command list has no visible header; the listbox label names it for screen readers.
+              <SlidingHighlight />
+              <div
+                id={slashListId}
+                role="listbox"
+                aria-label={
+                  menu.kind === "commands" ? msg("agent.slash.menu") : `/${menu.command.name}`
+                }
+                className="flex flex-col"
+              >
+                {/* The command list has no visible header; the listbox label names it for screen readers.
                 The listbox label already names the argument header, so screen readers skip it. */}
-              {menu.kind !== "commands" && (
-                <div
-                  aria-hidden
-                  className="flex items-baseline gap-2 px-2.5 pb-1 pt-1 text-xs text-muted-foreground"
-                >
-                  <span className="font-mono text-foreground">
-                    <bdi dir="ltr">/{menu.command.name}</bdi>
-                  </span>
-                  <span className="min-w-0 truncate">{menu.command.description}</span>
-                </div>
-              )}
-              {menu.kind === "commands"
-                ? menu.items.map((c, i) => {
-                    const Icon = c.icon;
-                    return (
-                      <SlashRow
-                        key={c.name}
-                        id={`${slashListId}-${i}`}
-                        active={i === slashRow}
-                        onPick={() => pickSlash(i, true)}
-                        onHover={() => setSlashIndex(i)}
-                        icon={Icon ? <Icon className="size-4" /> : null}
-                      >
-                        {/* The name reads left to right inside a row that follows the page direction. */}
-                        <span className="shrink-0 text-start font-mono text-xs text-foreground">
-                          <bdi dir="ltr">/{c.name}</bdi>
-                        </span>
-                        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                          {c.description}
-                        </span>
-                        {c.options?.length && !c.picker ? (
-                          <CaretRight
-                            aria-hidden
-                            className="size-3 shrink-0 text-muted-foreground rtl:-scale-x-100"
-                          />
-                        ) : null}
-                      </SlashRow>
-                    );
-                  })
-                : menu.items.map((o, i) => {
-                    const current = menu.command.current === o.value;
-                    return (
-                      <SlashRow
-                        key={o.value}
-                        id={`${slashListId}-${i}`}
-                        active={i === slashRow}
-                        // A command with no current value (/fork) is not a choice list, so its rows are not "not checked".
-                        checked={menu.command.current === undefined ? undefined : current}
-                        onPick={() => pickSlash(i, true)}
-                        onHover={() => setSlashIndex(i)}
-                        icon={o.icon}
-                      >
-                        {/* One line keeps the rows slim; a typed filter also matches the value, unless the command is labels-only. */}
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 truncate text-start text-foreground",
-                            current && "font-medium",
-                          )}
+                {menu.kind !== "commands" && (
+                  <div
+                    aria-hidden
+                    className="flex items-baseline gap-2 px-2.5 pb-1 pt-1 text-xs text-muted-foreground"
+                  >
+                    <span className="font-mono text-foreground">
+                      <bdi dir="ltr">/{menu.command.name}</bdi>
+                    </span>
+                    <span className="min-w-0 truncate">{menu.command.description}</span>
+                  </div>
+                )}
+                {menu.kind === "commands"
+                  ? menu.items.map((c, i) => {
+                      const Icon = c.icon;
+                      return (
+                        <SlashRow
+                          key={c.name}
+                          id={`${slashListId}-${i}`}
+                          active={i === slashRow}
+                          onPick={() => pickSlash(i, true)}
+                          onHover={() => setSlashIndex(i)}
+                          icon={Icon ? <Icon className="size-4" /> : null}
                         >
-                          <bdi dir="auto">{o.label}</bdi>
-                        </span>
-                        <Check
-                          aria-hidden
-                          className={cn("size-3.5 shrink-0 text-primary", !current && "invisible")}
-                        />
-                      </SlashRow>
-                    );
-                  })}
-              {!menu.items.length && (
-                <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
-                  {msg("agent.slash.no_option_match")}
-                </p>
-              )}
+                          {/* The name reads left to right inside a row that follows the page direction. */}
+                          <span className="shrink-0 text-start font-mono text-xs text-foreground">
+                            <bdi dir="ltr">/{c.name}</bdi>
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+                            {c.description}
+                          </span>
+                          {c.options?.length && !c.picker ? (
+                            <CaretRight
+                              aria-hidden
+                              className="size-3 shrink-0 text-muted-foreground rtl:-scale-x-100"
+                            />
+                          ) : null}
+                        </SlashRow>
+                      );
+                    })
+                  : menu.items.map((o, i) => {
+                      const current = menu.command.current === o.value;
+                      return (
+                        <SlashRow
+                          key={o.value}
+                          id={`${slashListId}-${i}`}
+                          active={i === slashRow}
+                          // A command with no current value (/fork) is not a choice list, so its rows are not "not checked".
+                          checked={menu.command.current === undefined ? undefined : current}
+                          onPick={() => pickSlash(i, true)}
+                          onHover={() => setSlashIndex(i)}
+                          icon={o.icon}
+                        >
+                          {/* One line keeps the rows slim; a typed filter also matches the value, unless the command is labels-only. */}
+                          <span
+                            className={cn(
+                              "min-w-0 flex-1 truncate text-start text-foreground",
+                              current && "font-medium",
+                            )}
+                          >
+                            <bdi dir="auto">{o.label}</bdi>
+                          </span>
+                          <Check
+                            aria-hidden
+                            className={cn(
+                              "size-3.5 shrink-0 text-primary",
+                              !current && "invisible",
+                            )}
+                          />
+                        </SlashRow>
+                      );
+                    })}
+                {!menu.items.length && (
+                  <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                    {msg("agent.slash.no_option_match")}
+                  </p>
+                )}
+              </div>
             </div>
           )}
           {mention && (
+            // The highlight block sits beside the listbox, so the listbox owns only its rows.
             <div
-              id={mentionListId}
-              role="listbox"
-              aria-label={msg(skills?.length ? "agent.mention.menu_all" : "agent.mention.menu")}
               data-state="open"
               onMouseDown={(e) => e.preventDefault()}
               className={cn(
                 "bui-menu origin-bottom absolute inset-x-0 bottom-full z-20 mb-2",
-                "flex max-h-72 flex-col overflow-y-auto overscroll-contain rounded-xl border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
+                "isolate max-h-72 overflow-y-auto overscroll-contain border border-border/70 bg-popover p-1 shadow-[var(--shadow-float)]",
               )}
             >
-              {mentionItems.map((item, i) => {
-                const heading =
-                  i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
-                    <p
-                      aria-hidden
-                      className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground"
-                    >
-                      {msg(item.kind === "skill" ? "agent.mention.skills" : "agent.mention.menu")}
-                    </p>
-                  ) : null;
-                if (item.kind === "skill") {
+              <SlidingHighlight />
+              <div
+                id={mentionListId}
+                role="listbox"
+                aria-label={msg(skills?.length ? "agent.mention.menu_all" : "agent.mention.menu")}
+                className="flex flex-col"
+              >
+                {mentionItems.map((item, i) => {
+                  const heading =
+                    i === 0 || item.kind !== mentionItems[i - 1]!.kind ? (
+                      <p
+                        aria-hidden
+                        className="px-2.5 pb-0.5 pt-1.5 text-xs font-medium text-muted-foreground"
+                      >
+                        {msg(item.kind === "skill" ? "agent.mention.skills" : "agent.mention.menu")}
+                      </p>
+                    ) : null;
+                  if (item.kind === "skill") {
+                    return (
+                      <React.Fragment key={`skill:${item.skill.name}`}>
+                        {heading}
+                        <SlashRow
+                          id={`${mentionListId}-${i}`}
+                          active={i === mentionRow}
+                          onPick={() => pickMention(i)}
+                          onHover={() => setMentionIndex(i)}
+                          icon={<BookOpenText className="size-4" />}
+                        >
+                          <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                            <bdi dir="ltr" className="shrink-0 text-foreground">
+                              {item.skill.name}
+                            </bdi>
+                            {item.skill.description && (
+                              <span className="min-w-0 truncate text-xs text-muted-foreground">
+                                {item.skill.description}
+                              </span>
+                            )}
+                          </span>
+                        </SlashRow>
+                      </React.Fragment>
+                    );
+                  }
+                  const path = item.path;
+                  const cut = path.lastIndexOf("/") + 1;
                   return (
-                    <React.Fragment key={`skill:${item.skill.name}`}>
+                    <React.Fragment key={`file:${path}`}>
                       {heading}
                       <SlashRow
                         id={`${mentionListId}-${i}`}
                         active={i === mentionRow}
                         onPick={() => pickMention(i)}
                         onHover={() => setMentionIndex(i)}
-                        icon={<BookOpenText className="size-4" />}
+                        icon={<FileTypeIcon name={path} className="size-4" />}
                       >
+                        {/* A path reads left to right inside a row that follows the page direction. */}
                         <span className="flex min-w-0 flex-1 items-baseline gap-2">
                           <bdi dir="ltr" className="shrink-0 text-foreground">
-                            {item.skill.name}
+                            {path.slice(cut)}
                           </bdi>
-                          {item.skill.description && (
-                            <span className="min-w-0 truncate text-xs text-muted-foreground">
-                              {item.skill.description}
-                            </span>
+                          {cut > 0 && (
+                            <bdi
+                              dir="ltr"
+                              className="min-w-0 truncate text-xs text-muted-foreground"
+                            >
+                              {path.slice(0, cut - 1)}
+                            </bdi>
                           )}
                         </span>
                       </SlashRow>
                     </React.Fragment>
                   );
-                }
-                const path = item.path;
-                const cut = path.lastIndexOf("/") + 1;
-                return (
-                  <React.Fragment key={`file:${path}`}>
-                    {heading}
-                    <SlashRow
-                      id={`${mentionListId}-${i}`}
-                      active={i === mentionRow}
-                      onPick={() => pickMention(i)}
-                      onHover={() => setMentionIndex(i)}
-                      icon={<FileTypeIcon name={path} className="size-4" />}
-                    >
-                      {/* A path reads left to right inside a row that follows the page direction. */}
-                      <span className="flex min-w-0 flex-1 items-baseline gap-2">
-                        <bdi dir="ltr" className="shrink-0 text-foreground">
-                          {path.slice(cut)}
-                        </bdi>
-                        {cut > 0 && (
-                          <bdi dir="ltr" className="min-w-0 truncate text-xs text-muted-foreground">
-                            {path.slice(0, cut - 1)}
-                          </bdi>
-                        )}
-                      </span>
-                    </SlashRow>
-                  </React.Fragment>
-                );
-              })}
-              {!mentionItems.length && (
-                <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
-                  {msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")}
-                </p>
-              )}
+                })}
+                {!mentionItems.length && (
+                  <p aria-hidden className="px-2.5 py-1.5 text-xs text-muted-foreground">
+                    {msg(skills?.length ? "agent.mention.no_match_all" : "agent.mention.no_match")}
+                  </p>
+                )}
+              </div>
             </div>
           )}
           {/* A listbox owns only options, and a region that mounts with its text

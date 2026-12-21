@@ -10,7 +10,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from ..lab_logos import ICON_CDN, LabLogoCache, lab_slug
+from ..lab_logos import ICON_CDN, REGISTRY_ICON_CDN, LabLogoCache, lab_slug
 from ..routers import models as models_router
 from ..routers.models import create_models_router
 
@@ -177,3 +177,59 @@ def test_bad_icon_responses_are_404_and_cached(response: httpx.Response) -> None
 def test_lab_slug_matches_the_frontend_rule(model_id: str, slug: str) -> None:
     """Derive the same lab slug as the frontend's ``modelProviderSlug``."""
     assert lab_slug(model_id) == slug
+
+
+class _Registry:
+    """A registry index with two agents: one with an icon on the registry CDN, one pointing elsewhere."""
+
+    def agent(self, agent_id: str) -> dict[str, str] | None:
+        """Find one agent.
+
+        Args:
+            agent_id: The registry id.
+
+        Returns:
+            The agent, or None.
+        """
+        icons = {"goose": f"{REGISTRY_ICON_CDN}goose.svg", "rogue": "https://example.com/rogue.svg"}
+        return {"id": agent_id, "icon": icons[agent_id]} if agent_id in icons else None
+
+
+def test_registry_agent_gets_its_own_registry_icon_as_a_mono_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An ACP agent's logo is the icon its registry entry names, fetched once and tagged mono."""
+    monkeypatch.setattr(models_router.acp_registry, "default_catalog", _Registry)
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return _svg(MONO_SVG)
+
+    client = _app(LabLogoCache(_client_factory(handler)))
+    for _ in range(2):
+        response = client.get("/models/logos/acp%3Agoose")
+        assert response.status_code == 200
+        assert response.content.startswith(b'<svg data-tone="mono"')
+    assert seen == [f"{REGISTRY_ICON_CDN}goose.svg"]
+
+
+@pytest.mark.parametrize("slug", ["acp%3Arogue", "acp%3Amissing", "acp%3A"])
+def test_registry_icon_outside_the_registry_cdn_or_unknown_agent_is_404_without_a_fetch(
+    monkeypatch: pytest.MonkeyPatch, slug: str
+) -> None:
+    """Only agents in the index, with an icon in the registry's own folder, cause a fetch."""
+    monkeypatch.setattr(models_router.acp_registry, "default_catalog", _Registry)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected fetch {request.url}")
+
+    assert _app(LabLogoCache(_client_factory(handler))).get(f"/models/logos/{slug}").status_code == 404
+
+
+def test_registry_icon_is_404_outside_the_mac_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no local registry (the hosted app), an ACP slug has no logo."""
+    monkeypatch.setattr(models_router.acp_registry, "default_catalog", lambda: None)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"unexpected fetch {request.url}")
+
+    assert _app(LabLogoCache(_client_factory(handler))).get("/models/logos/acp%3Agoose").status_code == 404

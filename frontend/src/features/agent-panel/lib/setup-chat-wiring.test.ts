@@ -1547,10 +1547,14 @@ function uiButton(options: { uiBusy?: boolean; asked?: boolean; refused?: boolea
     agentSend: (text: string) => (calls.push(["send", text]), !options.refused),
     clearLineComments: () => calls.push(["clear comments"]),
     shownChatId: "conv-1",
+    isLocalMode: () => false,
+    webChat: null,
   });
   const actions = make();
   // Charts in the answer use the shown chat's own sandbox domain (SKY-1337).
   assert.equal(actions.conversationId, "conv-1");
+  // Only the Mac app types a code block into a terminal.
+  assert.equal(actions.runCommand, undefined);
   actions.send("Compare them");
   return { busy: actions.busy, calls };
 }

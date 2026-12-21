@@ -4,39 +4,55 @@
  * The Mac app's provider setup, shared by the composer's "Add provider" item
  * and the setup tour's agents stop. The wizard and the list are ported from
  * T3 Code (MIT, T3 Tools Inc.): AddProviderInstanceDialog and
- * WelcomeAgentSetup, in Skynet's components. Nothing here installs a CLI or
- * reads a credential: the user installs and signs in from links and commands.
+ * WelcomeAgentSetup, in Skynet's components. Sign-in uses the Usage tab's
+ * terminal for the CLIs it can connect; the others show their command there.
  */
 
 import * as React from "react";
 import { toast } from "react-toastify";
+import type { CliProvider } from "@/features/billing";
+import { CliTerminal, readSetups, subscribeSetups } from "@/features/local-usage";
 import { msg } from "@/shared/lib/messages";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { radioNavigationIndex } from "@/shared/lib/radio-navigation";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import { CopyButton } from "@/shared/ui/copy-button";
-import { ArrowLeft, ArrowRight, ArrowSquareOut, Check, Plus, X } from "@/shared/ui/icons";
+import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowSquareOut,
+  Check,
+  DownloadSimple,
+  Plus,
+  X,
+} from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
 import { Input } from "@/shared/ui/primitives/input";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
-import { searchRegistryAgents, useHostCliProviders } from "../hooks/use-host-cli-providers";
+import {
+  cachedRegistryAgents,
+  preloadRegistryAgents,
+  searchRegistryAgents,
+  useHostCliProviders,
+} from "../hooks/use-host-cli-providers";
+import { HostLoginTerminal } from "./HostLoginTerminal";
 import {
   PROVIDERS_CHANGED_EVENT,
-  IDENTITY_STEP,
   PROVIDER_STATE_LABELS,
   REGISTRY_SEARCH_DEBOUNCE_MS,
+  SIGN_IN_STEP,
   WIZARD_STEP_LABELS,
   agentProvider,
   groupProviders,
-  labelError,
   providerName,
   providerOptions,
   providerState,
   resolveWizardNavigation,
+  searchOnlyProviders,
   wizardSteps,
   type HostCliProvider,
   type RegistryAgent,
@@ -44,6 +60,13 @@ import {
 } from "../lib/add-provider";
 
 type SaveChoice = (id: string, choice: { enabled: boolean; label: string | null }) => Promise<void>;
+
+/** The providers whose sign-in the Usage tab's terminal runs, by their CLI there. */
+const TERMINAL_CLIS: Readonly<Record<string, CliProvider>> = {
+  "claude-code": "claude",
+  "codex-cli": "codex",
+  antigravity: "antigravity",
+};
 
 function announceChange() {
   window.dispatchEvent(new Event(PROVIDERS_CHANGED_EVENT));
@@ -67,10 +90,27 @@ function ExternalLink({ href, children }: { href: string; children: React.ReactN
   );
 }
 
+/** The app's docs link: an icon with a tooltip whose arrow moves out on hover, as in Settings. */
+function DocsLink({ href, name }: { href: string; name: string }) {
+  const label = msg("local_providers.wizard.docs_named", { name });
+  return (
+    <TooltipButton tooltip={label} side="bottom">
+      <Button variant="plain" size="icon-sm" asChild aria-label={label}>
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          <ArrowSquareOut
+            aria-hidden
+            className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
+          />
+        </a>
+      </Button>
+    </TooltipButton>
+  );
+}
+
 /**
- * The "Add provider" wizard body: Provider, Identity, then Config (a CLI) or
- * Sign in (a registry agent). With `initial` it edits that provider and
- * starts on Identity. The caller frames it: a dialog, or the tour's card.
+ * The "Add provider" wizard body: Provider, then Sign in. With `initial` it
+ * opens that provider on Sign in. The caller frames it: a dialog, or the
+ * tour's card.
  */
 export function AddProviderWizard({
   providers,
@@ -86,7 +126,7 @@ export function AddProviderWizard({
   onCancel: () => void;
 }) {
   const [selected, setSelected] = React.useState<HostCliProvider | null>(initial ?? null);
-  const [step, setStep] = React.useState(initial ? IDENTITY_STEP : 0);
+  const [step, setStep] = React.useState(initial ? SIGN_IN_STEP : 0);
   // The stepper opens only the steps already visited; Next moves forward.
   const [furthest, setFurthest] = React.useState(step);
   const goTo = (next: number) => {
@@ -96,24 +136,35 @@ export function AddProviderWizard({
   const rtl = getActiveDir() === "rtl";
   const BackArrow = rtl ? ArrowRight : ArrowLeft;
   const NextArrow = rtl ? ArrowLeft : ArrowRight;
-  const [label, setLabel] = React.useState(initial?.label ?? "");
   const [attempted, setAttempted] = React.useState(false);
   const [error, setError] = React.useState<WizardNavigation | null>(null);
   const [saving, setSaving] = React.useState(false);
-  const [added, setAdded] = React.useState(false);
+  // A provider that offers a sign-in is added only once it is signed in; one with none is ready at once.
+  const [hostReady, setHostReady] = React.useState<string | null>(null);
+  // Installs this wizard ran; the provider list loads again only after the wizard closes.
+  const [installed, setInstalled] = React.useState<ReadonlySet<string>>(() => new Set());
+  // The provider whose install terminal stays open, so its done line shows before Sign in.
+  const [installView, setInstallView] = React.useState<string | null>(null);
+  const needsInstall = (provider: HostCliProvider) =>
+    !provider.installed &&
+    !installed.has(provider.id) &&
+    (provider.install_command !== null || provider.kind === "acp");
+  const setups = React.useSyncExternalStore(subscribeSetups, readSetups, readSetups);
+  const terminalCli = selected ? TERMINAL_CLIS[selected.id] : undefined;
+  const signedIn = selected
+    ? terminalCli
+      ? setups[terminalCli].folder === "signed_in"
+      : hostReady === selected.id
+    : false;
   const editing = initial !== undefined;
-  const steps = wizardSteps(selected?.kind ?? "cli");
+  const steps = wizardSteps();
   const options = providerOptions(providers);
-  const currentLabelError = labelError(label);
-  const isAcp = selected?.kind === "acp";
   const lastStep = steps.length - 1;
-  // A registry agent saves at Identity and then shows how it signs in, as in T3.
-  const saveStep = isAcp ? IDENTITY_STEP : lastStep;
 
   const navigate = (requested: number) => {
     const result = resolveWizardNavigation(step, requested, steps.length, {
-      labelError: currentLabelError,
-      prerequisite: { step: 0, error: selected ? null : "local_providers.wizard.pick_provider" },
+      step: 0,
+      error: selected ? null : "local_providers.wizard.pick_provider",
     });
     if (result.kind === "blocked") {
       setAttempted(true);
@@ -126,19 +177,19 @@ export function AddProviderWizard({
 
   const choose = (provider: HostCliProvider) => {
     setSelected(provider);
-    setLabel(provider.label ?? "");
     setAttempted(false);
     setError(null);
   };
 
   const submit = async () => {
     setAttempted(true);
-    if (!selected || currentLabelError || saving) return;
+    if (!selected || saving) return;
     setSaving(true);
     try {
+      // The wizard asks for no label; a label saved before stays.
       await save(selected.id, {
         enabled: editing ? selected.enabled : true,
-        label: label.trim() || null,
+        label: selected.label,
       });
       announceChange();
     } catch {
@@ -147,25 +198,12 @@ export function AddProviderWizard({
       return;
     }
     setSaving(false);
-    if (isAcp && !editing) {
-      setAdded(true);
-      goTo(lastStep);
-      return;
-    }
     toast.success(
       msg(editing ? "local_providers.wizard.saved" : "local_providers.wizard.added", {
-        name: label.trim() || selected.name,
+        name: providerName(selected),
       }),
     );
     onDone();
-  };
-
-  const onLabelKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter" || event.repeat || event.nativeEvent.isComposing) return;
-    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    event.preventDefault();
-    if (step >= saveStep) void submit();
-    else navigate(step + 1);
   };
 
   // One radio takes Tab (the chosen one, else the first); the arrows move
@@ -180,38 +218,56 @@ export function AddProviderWizard({
     if (next === null || !provider) return;
     event.preventDefault();
     choose(provider);
-    event.currentTarget.parentElement
+    event.currentTarget
+      .closest('[role="radiogroup"]')
       ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')
       [next]?.focus();
   };
 
   const radio = (provider: HostCliProvider, index: number) => {
     const on = selected?.id === provider.id;
+    const install = needsInstall(provider);
+    const installLabel = msg("local_providers.install.button", { name: provider.name });
     return (
-      <button
-        key={provider.id}
-        type="button"
-        role="radio"
-        aria-checked={on}
-        tabIndex={index === focusIndex ? 0 : -1}
-        onKeyDown={(event) => onRadioKey(index, event)}
-        onClick={() => choose(provider)}
-        className={cn(
-          "flex min-h-11 items-center gap-2.5 rounded-lg border px-3 py-2 text-start text-sm transition-colors",
-          "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-          on ? "border-primary bg-primary-fill/10" : "border-border hover:bg-accent/60",
-        )}
-      >
-        <Mark provider={provider} />
-        <span className="min-w-0 flex-1 truncate font-medium" dir="ltr">
-          {provider.name}
-        </span>
-        {!provider.installed && (
-          <span className="shrink-0 text-xs text-muted-foreground">
-            {msg("local_providers.state.install")}
+      <div key={provider.id} className="relative flex">
+        <button
+          type="button"
+          role="radio"
+          aria-checked={on}
+          tabIndex={index === focusIndex ? 0 : -1}
+          onKeyDown={(event) => onRadioKey(index, event)}
+          onClick={() => choose(provider)}
+          className={cn(
+            "flex min-h-11 flex-1 items-center gap-2.5 rounded-lg border px-3 py-2 text-start text-sm transition-colors",
+            install && "pe-10",
+            "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            on ? "border-primary bg-primary-fill/10" : "border-border hover:bg-accent/60",
+          )}
+        >
+          <Mark provider={provider} />
+          <span className="min-w-0 flex-1 truncate font-medium" dir="ltr">
+            {provider.name}
+          </span>
+        </button>
+        {install && (
+          // A sibling of the radio, not inside it: a radio may not hold a button.
+          <span className="absolute inset-y-0 end-1.5 flex items-center">
+            <TooltipButton tooltip={installLabel} side="bottom">
+              <Button
+                variant="plain"
+                size="icon-sm"
+                aria-label={installLabel}
+                onClick={() => {
+                  choose(provider);
+                  goTo(SIGN_IN_STEP);
+                }}
+              >
+                <DownloadSimple aria-hidden className="size-3.5 group-hover/btn:translate-y-0.5" />
+              </Button>
+            </TooltipButton>
           </span>
         )}
-      </button>
+      </div>
     );
   };
 
@@ -223,13 +279,11 @@ export function AddProviderWizard({
       <WizardStepper
         steps={steps.map((id) => ({ id, label: msg(WIZARD_STEP_LABELS[id]) }))}
         step={step}
-        maxReachableStep={added ? step : furthest}
-        validateStep={(i) =>
-          i === 0 ? selected !== null : i === IDENTITY_STEP ? !currentLabelError : true
-        }
+        maxReachableStep={furthest}
+        validateStep={(i) => (i === 0 ? selected !== null : true)}
         // An edit keeps its provider, so its Provider step stays closed.
         onSelect={(i) => (editing && i === 0 ? undefined : navigate(i))}
-        locked={saving || added}
+        locked={saving}
       />
 
       {step === 0 && (
@@ -250,11 +304,11 @@ export function AddProviderWizard({
             <div aria-hidden className="flex-1 border-t border-border/70" />
           </div>
           <RegistrySearch
+            providers={providers}
             selectedId={selected?.id ?? null}
-            onAdd={(agent) => {
-              // A listed agent's own row keeps the label the user saved.
-              choose(providers.find((p) => p.id === agent.id) ?? agentProvider(agent));
-              goTo(IDENTITY_STEP);
+            onAdd={(provider) => {
+              choose(provider);
+              goTo(SIGN_IN_STEP);
             }}
           />
           {stepError && (
@@ -265,197 +319,173 @@ export function AddProviderWizard({
         </div>
       )}
 
-      {step === IDENTITY_STEP && selected && (
+      {step === SIGN_IN_STEP && selected && (
         <div className="flex flex-col gap-3">
           <div className="flex items-center gap-2.5">
             <Mark provider={selected} />
             <span className="min-w-0 truncate text-sm font-medium" dir="ltr">
-              {selected.name}
+              {providerName(selected)}
             </span>
             {selected.install_url && (
               <span className="ms-auto shrink-0">
-                <ExternalLink href={selected.install_url}>
-                  {msg("local_providers.wizard.docs")}
-                </ExternalLink>
+                <DocsLink href={selected.install_url} name={selected.name} />
               </span>
             )}
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="add-provider-label" className="text-sm font-medium">
-              {msg("local_providers.wizard.label")}
-            </label>
-            <Input
-              id="add-provider-label"
-              dir="auto"
-              autoFocus
-              aria-describedby="add-provider-label-hint"
-              aria-invalid={attempted && currentLabelError !== null}
-              placeholder={msg("local_providers.wizard.label_placeholder")}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-              onKeyDown={onLabelKey}
-            />
-            <p id="add-provider-label-hint" className="text-xs text-muted-foreground">
-              {msg("local_providers.wizard.label_hint")}
-            </p>
-            {attempted && currentLabelError && (
-              <p role="alert" className="text-xs text-destructive">
-                {msg(currentLabelError)}
-              </p>
-            )}
-          </div>
+          {needsInstall(selected) || installView === selected.id ? (
+            <>
+              <HostLoginTerminal
+                key={`install-${selected.id}`}
+                provider={selected}
+                kind="install"
+                onReady={() => {
+                  setInstalled((ids) => new Set(ids).add(selected.id));
+                  setInstallView(selected.id);
+                  announceChange();
+                }}
+              />
+              {installed.has(selected.id) && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="self-end"
+                  onClick={() => setInstallView(null)}
+                >
+                  {msg("local_providers.install.next")}
+                  <NextArrow className="size-3.5" aria-hidden />
+                </Button>
+              )}
+            </>
+          ) : (
+            <SignInStep provider={selected} onReady={() => setHostReady(selected.id)} />
+          )}
         </div>
       )}
 
-      {step === 2 && selected && !isAcp && <ConfigStep provider={selected} />}
-
-      {step === 2 && selected && isAcp && (
-        <p className="text-sm leading-relaxed text-muted-foreground">
-          {selected.installed
-            ? msg("local_providers.wizard.found", { name: label.trim() || selected.name })
-            : msg("local_providers.wizard.acp_sign_in", { name: label.trim() || selected.name })}
-        </p>
-      )}
-
-      <div className="flex items-center gap-2 border-t border-border/60 pt-3">
-        {added ? (
-          <Button size="sm" className="ms-auto" onClick={onDone}>
-            {msg("local_providers.wizard.done")}
+      <div className="flex items-center gap-2">
+        {step === 0 || (editing && step === SIGN_IN_STEP) ? (
+          <Button
+            variant="plain"
+            size="icon"
+            className="-ms-2"
+            aria-label={msg("local_providers.wizard.cancel")}
+            disabled={saving}
+            onClick={onCancel}
+          >
+            <X className="size-4 group-hover/btn:rotate-90" aria-hidden />
           </Button>
         ) : (
-          <>
-            {step === 0 || (editing && step === IDENTITY_STEP) ? (
-              <Button
-                variant="plain"
-                size="icon"
-                className="-ms-2"
-                aria-label={msg("local_providers.wizard.cancel")}
-                disabled={saving}
-                onClick={onCancel}
-              >
-                <X className="size-4 group-hover/btn:rotate-90" aria-hidden />
-              </Button>
-            ) : (
-              <Button
-                variant="plain"
-                size="icon"
-                aria-label={msg("local_providers.wizard.back")}
-                disabled={saving}
-                onClick={() => navigate(step - 1)}
-              >
-                <BackArrow
-                  className="size-4 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"
-                  aria-hidden
-                />
-              </Button>
+          <Button
+            variant="plain"
+            size="icon"
+            aria-label={msg("local_providers.wizard.back")}
+            disabled={saving}
+            onClick={() => navigate(step - 1)}
+          >
+            <BackArrow
+              className="size-4 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5"
+              aria-hidden
+            />
+          </Button>
+        )}
+        {step >= lastStep ? (
+          <Button
+            size="icon"
+            className="ms-auto"
+            aria-label={msg(
+              saving
+                ? "local_providers.wizard.adding"
+                : editing
+                  ? "local_providers.wizard.save"
+                  : "local_providers.wizard.add",
             )}
-            {step >= saveStep ? (
-              <Button
-                size="icon"
-                className="ms-auto"
-                aria-label={msg(
-                  saving
-                    ? "local_providers.wizard.adding"
-                    : editing
-                      ? "local_providers.wizard.save"
-                      : "local_providers.wizard.add",
-                )}
-                disabled={saving}
-                onClick={() => void submit()}
-              >
-                {editing ? (
-                  <Check className="size-4" aria-hidden />
-                ) : (
-                  <Plus className="size-4" aria-hidden />
-                )}
-              </Button>
+            disabled={saving || (!editing && !signedIn)}
+            onClick={() => void submit()}
+          >
+            {editing ? (
+              <Check className="size-4" aria-hidden />
             ) : (
-              <Button
-                size="icon"
-                className="ms-auto"
-                aria-label={msg("local_providers.wizard.next")}
-                onClick={() => navigate(step + 1)}
-              >
-                <NextArrow className="size-4" aria-hidden />
-              </Button>
+              <Plus className="size-4" aria-hidden />
             )}
-          </>
+          </Button>
+        ) : (
+          <Button
+            size="icon"
+            className="ms-auto"
+            aria-label={msg("local_providers.wizard.next")}
+            onClick={() => navigate(step + 1)}
+          >
+            <NextArrow className="size-4" aria-hidden />
+          </Button>
         )}
       </div>
     </div>
   );
 }
 
-/** The Config step of a CLI: where it stands on this Mac, and how to install or sign in. */
-function ConfigStep({ provider }: { provider: HostCliProvider }) {
-  return (
-    <div className="flex flex-col gap-3 text-sm">
-      {provider.installed ? (
-        <p className="text-muted-foreground">
-          {msg("local_providers.wizard.found", { name: provider.binary ?? provider.name })}
-        </p>
-      ) : (
-        <div className="flex flex-col gap-1.5">
-          <p className="text-muted-foreground">
-            {msg("local_providers.wizard.not_found", { name: provider.binary ?? provider.name })}
-          </p>
-          {provider.install_url && (
-            <ExternalLink href={provider.install_url}>
-              {msg("local_providers.wizard.install")}
-            </ExternalLink>
-          )}
-        </div>
-      )}
-      {provider.login_command ? (
-        <div className="flex flex-col gap-1.5">
-          <p className="text-muted-foreground">{msg("local_providers.wizard.sign_in_command")}</p>
-          <div className="flex items-center gap-2 rounded-lg bg-muted px-3 py-2">
-            <code dir="ltr" className="min-w-0 flex-1 truncate font-mono text-xs">
-              {provider.login_command}
-            </code>
-            <CopyButton
-              text={provider.login_command}
-              ariaLabel={msg("local_providers.wizard.copy_command")}
-            />
-          </div>
-        </div>
-      ) : (
-        <p className="text-muted-foreground">{msg("local_providers.wizard.no_config")}</p>
-      )}
-    </div>
-  );
+/**
+ * The Sign in step. A CLI the Usage tab's terminal connects signs in there.
+ * Any other provider, also an ACP registry agent, runs its own sign-in in
+ * the same terminal frame.
+ */
+function SignInStep({ provider, onReady }: { provider: HostCliProvider; onReady: () => void }) {
+  const cli = TERMINAL_CLIS[provider.id];
+  if (cli) return <CliTerminal clis={[cli]} />;
+  return <HostLoginTerminal key={provider.id} provider={provider} onReady={onReady} />;
 }
 
-/** T3's registry search: debounced, with its loading, empty and error states. */
+/**
+ * T3's registry search: debounced, with its loading, empty and error states.
+ * The CLIs outside the top list come first, matched by name on this side:
+ * the backend registry hides the agents Skynet runs with its own adapters.
+ */
 function RegistrySearch({
+  providers,
   selectedId,
   onAdd,
 }: {
+  providers: readonly HostCliProvider[];
   selectedId: string | null;
-  onAdd: (agent: RegistryAgent) => void;
+  onAdd: (provider: HostCliProvider) => void;
 }) {
   const [query, setQuery] = React.useState("");
-  const [agents, setAgents] = React.useState<RegistryAgent[] | null>(null);
+  const [agents, setAgents] = React.useState<RegistryAgent[] | null>(() =>
+    cachedRegistryAgents(""),
+  );
   const [failed, setFailed] = React.useState(false);
   const [tries, setTries] = React.useState(0);
   React.useEffect(() => {
     let active = true;
-    setAgents(null);
+    const q = query.trim();
+    setAgents(cachedRegistryAgents(q));
     setFailed(false);
-    const timer = setTimeout(() => {
-      searchRegistryAgents(query.trim())
-        .then((rows) => {
-          if (active) setAgents(rows);
-        })
-        .catch(() => {
-          if (active) setFailed(true);
-        });
-    }, REGISTRY_SEARCH_DEBOUNCE_MS);
+    // Only typed searches wait for the debounce; the first page loads at once.
+    const timer = setTimeout(
+      () => {
+        searchRegistryAgents(q)
+          .then((rows) => {
+            if (active) setAgents(rows);
+          })
+          .catch(() => {
+            if (active) setFailed(true);
+          });
+      },
+      q ? REGISTRY_SEARCH_DEBOUNCE_MS : 0,
+    );
     return () => {
       active = false;
       clearTimeout(timer);
     };
   }, [query, tries]);
+  const clis = searchOnlyProviders(providers, query);
+  // A listed agent's own row keeps the label the user saved.
+  const rows: HostCliProvider[] = [
+    ...clis,
+    ...(agents ?? [])
+      .filter((agent) => !clis.some((p) => p.id === agent.id))
+      .map((agent) => providers.find((p) => p.id === agent.id) ?? agentProvider(agent)),
+  ];
+  const added = (row: HostCliProvider) => row.kind === "acp" && row.added;
   return (
     <div className="flex flex-col gap-2">
       <Input
@@ -468,7 +498,48 @@ function RegistrySearch({
       />
       {/* A fixed height: the box keeps its size while it searches, so the dialog does not jump. */}
       <div className="flex h-56 flex-col">
-        {failed ? (
+        {rows.length > 0 ? (
+          <ul className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto">
+            {rows.map((row) => (
+              <li key={row.id} className="flex items-center gap-2.5 py-2">
+                <Mark provider={row} />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium" dir="ltr">
+                    {row.name}
+                  </p>
+                  {row.description && (
+                    <p className="truncate text-xs text-muted-foreground" dir="auto">
+                      {row.description}
+                    </p>
+                  )}
+                </div>
+                <Button
+                  variant="plain"
+                  size="icon-sm"
+                  className="shrink-0"
+                  disabled={added(row) || selectedId === row.id}
+                  aria-label={
+                    added(row)
+                      ? msg("local_providers.registry.added")
+                      : msg("local_providers.registry.add_named", { name: row.name })
+                  }
+                  onClick={() => onAdd(row)}
+                >
+                  {added(row) ? (
+                    <Check className="size-4" aria-hidden />
+                  ) : (
+                    <Plus className="size-4 group-hover/btn:rotate-90" aria-hidden />
+                  )}
+                </Button>
+              </li>
+            ))}
+            {agents === null && !failed && (
+              <li role="status" className="py-2 text-xs text-muted-foreground">
+                {msg("local_providers.registry.searching")}
+              </li>
+            )}
+          </ul>
+        ) : failed ? (
           <div role="alert" className="m-auto flex items-center gap-2 text-xs text-destructive">
             {msg("local_providers.registry.failed")}
             <Button variant="ghost" size="xs" onClick={() => setTries((n) => n + 1)}>
@@ -479,49 +550,13 @@ function RegistrySearch({
           <p role="status" className="m-auto text-xs text-muted-foreground">
             {msg("local_providers.registry.searching")}
           </p>
-        ) : agents.length === 0 ? (
+        ) : (
           <div role="status" className="m-auto text-center text-sm">
             <p>{msg("local_providers.registry.empty")}</p>
             <p className="mt-1 text-xs text-muted-foreground">
               {msg("local_providers.registry.empty_hint")}
             </p>
           </div>
-        ) : (
-          <ul className="flex min-h-0 flex-1 flex-col divide-y divide-border/60 overflow-y-auto">
-            {agents.map((agent) => (
-              <li key={agent.id} className="flex items-center gap-2.5 py-2">
-                <Mark provider={agentProvider(agent)} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium" dir="ltr">
-                    {agent.name}
-                  </p>
-                  {agent.description && (
-                    <p className="truncate text-xs text-muted-foreground" dir="auto">
-                      {agent.description}
-                    </p>
-                  )}
-                </div>
-                <Button
-                  variant="plain"
-                  size="icon-sm"
-                  className="shrink-0"
-                  disabled={agent.added || selectedId === agent.id}
-                  aria-label={
-                    agent.added
-                      ? msg("local_providers.registry.added")
-                      : msg("local_providers.registry.add_named", { name: agent.name })
-                  }
-                  onClick={() => onAdd(agent)}
-                >
-                  {agent.added ? (
-                    <Check className="size-4" aria-hidden />
-                  ) : (
-                    <Plus className="size-4 group-hover/btn:rotate-90" aria-hidden />
-                  )}
-                </Button>
-              </li>
-            ))}
-          </ul>
         )}
       </div>
     </div>
@@ -529,9 +564,11 @@ function RegistrySearch({
 }
 
 /**
- * The composer's "Add provider" dialog (Mac app only). It opens at once and
- * shows the loading line while the list loads. The content mounts on each
- * open, so each open loads the list once and the wizard starts fresh.
+ * The composer's "Add provider" dialog (Mac app only). It loads the provider
+ * list and the registry's first page when the composer mounts, and opens only
+ * once the list is there, so it opens complete, with no loading state. Each
+ * open loads a fresh list behind the one it shows. The content mounts on each
+ * open, so the wizard starts fresh.
  */
 export function AddProviderDialog({
   open,
@@ -540,27 +577,29 @@ export function AddProviderDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const { providers, error, reload, save } = useHostCliProviders();
+  React.useEffect(preloadRegistryAgents, []);
+  React.useEffect(() => {
+    if (open) reload();
+  }, [open, reload]);
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open && (providers !== null || error)} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[min(36rem,92vw)]" aria-describedby={undefined}>
         <DialogHeader>
           <DialogTitle className="sr-only">{msg("local_providers.wizard.title")}</DialogTitle>
         </DialogHeader>
-        <AddProviderContent onClose={() => onOpenChange(false)} />
+        <ProviderBody providers={providers} error={error} reload={reload}>
+          {(rows) => (
+            <AddProviderWizard
+              providers={rows}
+              save={save}
+              onDone={() => onOpenChange(false)}
+              onCancel={() => onOpenChange(false)}
+            />
+          )}
+        </ProviderBody>
       </DialogContent>
     </Dialog>
-  );
-}
-
-/** The dialog's body; it loads the list when it mounts, not with the composer. */
-function AddProviderContent({ onClose }: { onClose: () => void }) {
-  const { providers, error, reload, save } = useHostCliProviders();
-  return (
-    <ProviderBody providers={providers} error={error} reload={reload}>
-      {(rows) => (
-        <AddProviderWizard providers={rows} save={save} onDone={onClose} onCancel={onClose} />
-      )}
-    </ProviderBody>
   );
 }
 

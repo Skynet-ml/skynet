@@ -38,6 +38,7 @@ test("the registry lists every tab kind", () => {
     "setup",
     "subagents",
     "tasks",
+    "terminal",
   ]);
 });
 

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ArrowCounterClockwise, ArrowSquareOut, Square, type Icon } from "@/shared/ui/icons";
+import { ArrowSquareOut, Square, type Icon } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
@@ -37,7 +37,6 @@ const MessageMarkdown = dynamic(
 
 interface ToolCallRowProps {
   call: AgentToolCall;
-  isRetry?: boolean;
   /** One-liner (verb and target) that replaces ``call.reason`` in the collapsed line. */
   summary?: string | null;
   /** Override for the line's title. Defaults to the tool's verb, else ``TOOL_META.title``. */
@@ -69,7 +68,6 @@ interface ToolCallRowProps {
  */
 export function ToolCallRow({
   call,
-  isRetry = false,
   summary,
   title,
   icon,
@@ -167,12 +165,6 @@ export function ToolCallRow({
           {stat && <DiffStat {...stat} />}
           {elapsed !== null && (
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
-          )}
-          {isRetry && (
-            <ArrowCounterClockwise
-              className="size-3 shrink-0 opacity-60"
-              aria-label={msg("auto.features.agent.panel.components.toolcallrow.literal.2")}
-            />
           )}
         </>
       }

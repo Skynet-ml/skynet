@@ -3,8 +3,8 @@
  * list the setup tour shows. Ported from T3 Code (MIT, T3 Tools Inc.):
  * AddProviderInstanceDialog.logic.ts (steps and navigation) and
  * welcomePage.logic.ts (groups and their order). Skynet has one provider per
- * CLI, so the Identity step keeps only the label: no instance id or accent
- * color. Pure data, so node tests can check it without a browser.
+ * CLI and asks for no label, so there is no Identity step. Pure data, so
+ * node tests can check it without a browser.
  */
 
 import type { MessageKey } from "@/shared/lib/messages";
@@ -27,6 +27,8 @@ export interface HostCliProvider {
   added: boolean;
   /** The terminal command that signs the CLI in, where it has one. */
   login_command: string | null;
+  /** The vendor's own install command, where it has one; a registry agent installs through Skynet. */
+  install_command: string | null;
   install_url: string | null;
   description: string | null;
 }
@@ -41,30 +43,20 @@ export interface RegistryAgent {
   added: boolean;
 }
 
-export type WizardStepId = "provider" | "identity" | "config" | "signIn";
+export type WizardStepId = "provider" | "signIn";
 
-/** The wizard's steps: a CLI ends on Config, a registry agent on Sign in (T3's ACP steps). */
-export function wizardSteps(kind: HostCliProvider["kind"]): readonly WizardStepId[] {
-  return kind === "acp" ? ["provider", "identity", "signIn"] : ["provider", "identity", "config"];
+/** The wizard's steps: pick a provider, then sign in to it. Skynet asks for no label. */
+export function wizardSteps(): readonly WizardStepId[] {
+  return ["provider", "signIn"];
 }
 
 export const WIZARD_STEP_LABELS: Record<WizardStepId, MessageKey> = {
   provider: "local_providers.wizard.step.provider",
-  identity: "local_providers.wizard.step.identity",
-  config: "local_providers.wizard.step.config",
   signIn: "local_providers.wizard.step.sign_in",
 };
 
-/** The Identity step's index, as in T3. */
-export const IDENTITY_STEP = 1;
-
-/** The backend refuses a longer label (provider_choices.LABEL_MAX_LENGTH). */
-export const LABEL_MAX_LENGTH = 64;
-
-/** The label's error, or null; a blank label is fine and shows the provider's name. */
-export function labelError(label: string): MessageKey | null {
-  return label.trim().length > LABEL_MAX_LENGTH ? "local_providers.wizard.label_too_long" : null;
-}
+/** The Sign in step's index. */
+export const SIGN_IN_STEP = 1;
 
 export type WizardNavigation =
   | { readonly kind: "navigate"; readonly step: number }
@@ -72,35 +64,22 @@ export type WizardNavigation =
 
 /**
  * Where a step request lands: a missing provider holds the user on the
- * Provider step, and a bad label holds them on Identity. Going back is never
- * blocked. T3's resolveWizardNavigation, with the label in place of the id.
+ * Provider step. Going back is never blocked. T3's resolveWizardNavigation,
+ * without its identity check.
  */
 export function resolveWizardNavigation(
   currentStep: number,
   requestedStep: number,
   stepCount: number,
-  validation: {
-    readonly labelError: MessageKey | null;
-    readonly identityStep?: number;
-    readonly prerequisite?: { readonly step: number; readonly error: MessageKey | null };
-  },
+  prerequisite?: { readonly step: number; readonly error: MessageKey | null },
 ): WizardNavigation {
   const lastStep = Math.max(0, stepCount - 1);
   const targetStep = Math.max(0, Math.min(lastStep, requestedStep));
-  const identityStep = validation.identityStep ?? IDENTITY_STEP;
-  const prerequisite = validation.prerequisite;
   if (prerequisite?.error && currentStep <= prerequisite.step && targetStep > prerequisite.step) {
     return {
       kind: "blocked",
       step: Math.min(prerequisite.step, lastStep),
       error: prerequisite.error,
-    };
-  }
-  if (currentStep <= identityStep && targetStep > identityStep && validation.labelError !== null) {
-    return {
-      kind: "blocked",
-      step: Math.min(identityStep, lastStep),
-      error: validation.labelError,
     };
   }
   return { kind: "navigate", step: targetStep };
@@ -162,18 +141,31 @@ export function groupProviders(providers: readonly HostCliProvider[]): {
   return { firstClass, found, available: rest.filter((p) => !isFound(p)) };
 }
 
-/**
- * The CLIs the Provider step offers: the first-class ones, then the ones on
- * this Mac, then the rest, each by name. Registry agents come from the search.
- */
+/** The CLIs the Provider step lists, in this order. Every other provider is found by search. */
+export const TOP_PROVIDERS = ["claude-code", "codex-cli", "antigravity", "muse", "pi", "opencode"] as const;
+
+/** The CLIs the Provider step offers: the top CLIs that the backend lists, in their order. */
 export function providerOptions(providers: readonly HostCliProvider[]): HostCliProvider[] {
-  const rank = (p: HostCliProvider) => {
-    const first = (FIRST_CLASS_PROVIDERS as readonly string[]).indexOf(p.id);
-    return first >= 0 ? first : p.installed ? 10 : 20;
-  };
+  return TOP_PROVIDERS.flatMap((id) => providers.filter((p) => p.id === id && p.kind === "cli"));
+}
+
+/**
+ * The CLIs the registry search adds before its own agents: every CLI that is
+ * not a top CLI and whose name or id holds the query, by name.
+ */
+export function searchOnlyProviders(
+  providers: readonly HostCliProvider[],
+  query: string,
+): HostCliProvider[] {
+  const needle = query.trim().toLowerCase();
   return providers
-    .filter((p) => p.kind === "cli")
-    .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+    .filter(
+      (p) =>
+        p.kind === "cli" &&
+        !(TOP_PROVIDERS as readonly string[]).includes(p.id) &&
+        (!needle || p.name.toLowerCase().includes(needle) || p.id.includes(needle)),
+    )
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 /** Tells the composer's model list to load again after a provider change. */
@@ -194,6 +186,7 @@ export function agentProvider(agent: RegistryAgent): HostCliProvider {
     enabled: true,
     added: agent.added,
     login_command: null,
+    install_command: null,
     install_url: agent.install_url,
     description: agent.description,
   };

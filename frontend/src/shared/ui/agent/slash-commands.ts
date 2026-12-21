@@ -7,7 +7,7 @@
 // already has (SKY-604).
 
 import type { ComponentType, ReactNode } from "react";
-import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { effortsFor } from "@/shared/lib/model-efforts";
 import type { CatalogModel } from "@/shared/types/api";
 
 /** One value a command's argument may take. */
@@ -210,12 +210,9 @@ export function completeSlash(menu: SlashMenu, index: number): string {
   return command.argHint ? `/${command.name} ` : `/${command.name}`;
 }
 
-/**
- * The models /model and /thinking read, by the model menu's rule: an
- * available model that takes the effort slider.
- */
+/** The models /model and /thinking read, by the model menu's rule: every available model. */
 export function slashModels(models: readonly CatalogModel[]): CatalogModel[] {
-  return models.filter((m) => m.available !== false && supportsEffortSlider(m));
+  return models.filter((m) => m.available !== false);
 }
 
 /** The levels /thinking offers for a model: the model menu's slider levels, without "none". */

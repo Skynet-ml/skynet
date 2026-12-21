@@ -23,13 +23,13 @@ import {
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
-function renderToolCall(call: AgentToolCall, ctx: { isRetry: boolean }): React.ReactNode {
+function renderToolCall(call: AgentToolCall): React.ReactNode {
   const score = call.tool === "run_metric" && call.status === "done" ? call.payload?.score : undefined;
   const summary =
     typeof score === "number"
       ? new Intl.NumberFormat(getActiveIntlLocale(), { maximumFractionDigits: 3 }).format(score)
       : null;
-  return <ToolCallRow call={call} isRetry={ctx.isRetry} summary={summary} />;
+  return <ToolCallRow call={call} summary={summary} />;
 }
 
 const isStepCall = () => true;

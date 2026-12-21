@@ -42,6 +42,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...config import settings
+from ...local import provider_usage
 from ...local.chat_providers.claude import stop_kept_clis
 from ...local.cli_catalog import CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
@@ -70,25 +71,55 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
         ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``,
-        ``GET /local/cli-usage/{cli}/models`` and ``POST /local/cli-usage/prewarm``.
+        ``GET /local/cli-usage/{cli}/models``, ``POST /local/cli-usage/prewarm`` and
+        ``POST /local/cli-usage/providers/{provider_id}/allow``.
     """
     router = APIRouter()
 
     @router.get("/local/cli-usage", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_usage(user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def cli_usage(user: AuthenticatedUserDep) -> dict[str, Any]:
         """Report each CLI's subscription percent, and its calls and tokens from Skynet runs.
 
         Args:
             user: The signed-in local user.
 
         Returns:
-            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI.
+            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, and
+            ``providers``: every other added provider with its token log key and its limits.
         """
-        report = local_cli_usage(job_store.engine, user.username)
-        quotas = read_cli_quotas(settings)
+        report = await asyncio.to_thread(local_cli_usage, job_store.engine, user.username)
+        quotas = await asyncio.to_thread(read_cli_quotas, settings)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
+        providers = await provider_usage.providers()
+        limits = await asyncio.to_thread(provider_usage.read_quotas, [entry["id"] for entry in providers])
+        for entry in providers:
+            entry["quota"] = limits[entry["id"]]
+        report["providers"] = providers
         return report
+
+    @router.post(
+        "/local/cli-usage/providers/{provider_id}/allow",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    def allow_provider_usage(provider_id: str, user: AuthenticatedUserDep) -> dict[str, bool]:
+        """Let Skynet read a provider's own stored key to show its plan limits.
+
+        Args:
+            provider_id: The provider id, such as ``opencode``.
+            user: The signed-in local user.
+
+        Returns:
+            ``{"allowed": true}``.
+
+        Raises:
+            HTTPException: 404 when the provider needs no allow.
+        """
+        del user
+        if not provider_usage.allow(provider_id):
+            raise HTTPException(status_code=404, detail="this provider needs no usage access")
+        return {"allowed": True}
 
     @router.get("/local/cli-usage/tokens", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_token_usage(

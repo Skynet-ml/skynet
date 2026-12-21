@@ -6,10 +6,10 @@ import test from "node:test";
 import {
   agentProvider,
   groupProviders,
-  labelError,
   providerOptions,
   providerState,
   resolveWizardNavigation,
+  searchOnlyProviders,
   wizardSteps,
   PROVIDER_STATE_LABELS,
   WIZARD_STEP_LABELS,
@@ -27,47 +27,32 @@ function provider(id: string, over: Partial<HostCliProvider> = {}): HostCliProvi
     enabled: true,
     added: false,
     login_command: null,
+    install_command: null,
     install_url: null,
     description: null,
     ...over,
   };
 }
 
-test("a CLI ends on Config and a registry agent on Sign in, as in T3", () => {
-  assert.deepEqual(wizardSteps("cli"), ["provider", "identity", "config"]);
-  assert.deepEqual(wizardSteps("acp"), ["provider", "identity", "signIn"]);
+test("every provider goes from Provider to Sign in, with no label step", () => {
+  assert.deepEqual(wizardSteps(), ["provider", "signIn"]);
 });
 
-test("the label may be blank but not longer than 64 characters", () => {
-  assert.equal(labelError(""), null);
-  assert.equal(labelError("  Work  "), null);
-  assert.equal(labelError("x".repeat(64)), null);
-  assert.equal(labelError("x".repeat(65)), "local_providers.wizard.label_too_long");
-});
-
-test("navigation holds a missing provider and a bad label, and never blocks going back", () => {
-  const bad = "local_providers.wizard.label_too_long" as const;
+test("navigation holds a missing provider and never blocks going back", () => {
   const pick = "local_providers.wizard.pick_provider" as const;
-  assert.deepEqual(resolveWizardNavigation(0, 2, 3, { labelError: null }), {
-    kind: "navigate",
-    step: 2,
-  });
-  assert.deepEqual(resolveWizardNavigation(1, 2, 3, { labelError: bad }), {
+  assert.deepEqual(resolveWizardNavigation(0, 1, 2), { kind: "navigate", step: 1 });
+  assert.deepEqual(resolveWizardNavigation(0, 1, 2, { step: 0, error: pick }), {
     kind: "blocked",
-    step: 1,
-    error: bad,
+    step: 0,
+    error: pick,
   });
-  assert.deepEqual(resolveWizardNavigation(2, 0, 3, { labelError: bad }), {
+  assert.deepEqual(resolveWizardNavigation(1, 0, 2, { step: 0, error: pick }), {
     kind: "navigate",
     step: 0,
   });
-  assert.deepEqual(
-    resolveWizardNavigation(0, 1, 3, { labelError: null, prerequisite: { step: 0, error: pick } }),
-    { kind: "blocked", step: 0, error: pick },
-  );
-  assert.deepEqual(resolveWizardNavigation(1, 9, 3, { labelError: null }), {
+  assert.deepEqual(resolveWizardNavigation(0, 9, 2, { step: 0, error: null }), {
     kind: "navigate",
-    step: 2,
+    step: 1,
   });
 });
 
@@ -112,15 +97,37 @@ test("a registry agent the backend lists stays found after a version bump clears
   assert.deepEqual(groups.available, []);
 });
 
-test("the Provider step lists CLIs only: first class, then installed, then the rest", () => {
+test("the Provider step lists the top six CLIs in their fixed order, installed or not", () => {
   const ids = providerOptions([
-    provider("kiro", { installed: false }),
+    provider("kiro"),
     provider("opencode"),
     provider("acp:goose", { kind: "acp" }),
+    provider("pi"),
     provider("codex-cli", { installed: false }),
+    provider("muse"),
+    provider("fx"),
+    provider("antigravity"),
+    provider("copilot"),
     provider("claude-code"),
   ]).map((p) => p.id);
-  assert.deepEqual(ids, ["claude-code", "codex-cli", "opencode", "kiro"]);
+  assert.deepEqual(ids, ["claude-code", "codex-cli", "antigravity", "muse", "pi", "opencode"]);
+});
+
+test("the other CLIs are search only, matched by name or id", () => {
+  const rows = [
+    provider("claude-code"),
+    provider("kiro", { name: "Kiro" }),
+    provider("copilot", { name: "GitHub Copilot" }),
+    provider("fx", { name: "fx" }),
+    provider("acp:goose", { kind: "acp", name: "Goose" }),
+  ];
+  assert.deepEqual(
+    searchOnlyProviders(rows, "").map((p) => p.id),
+    ["fx", "copilot", "kiro"],
+  );
+  assert.deepEqual(searchOnlyProviders(rows, " git ").map((p) => p.id), ["copilot"]);
+  assert.deepEqual(searchOnlyProviders(rows, "KIRO").map((p) => p.id), ["kiro"]);
+  assert.deepEqual(searchOnlyProviders(rows, "claude"), []);
 });
 
 test("a registry search row becomes an agent the wizard can add", () => {
@@ -133,7 +140,6 @@ test("a registry search row becomes an agent the wizard can add", () => {
     added: false,
   });
   assert.equal(agent.kind, "acp");
-  assert.equal(wizardSteps(agent.kind).at(-1), "signIn");
 });
 
 test("every step and state label is in the base and English catalogs", () => {
@@ -143,7 +149,7 @@ test("every step and state label is in the base and English catalogs", () => {
     for (const key of [
       ...Object.values(WIZARD_STEP_LABELS),
       ...Object.values(PROVIDER_STATE_LABELS),
-      "local_providers.wizard.label_too_long",
+      "local_providers.wizard.docs_named",
       "local_providers.wizard.pick_provider",
     ]) {
       assert.ok(catalog[key], `${locale}: missing ${key}`);

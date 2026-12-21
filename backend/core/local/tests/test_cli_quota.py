@@ -131,7 +131,9 @@ def _no_host_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_quota, "find_codex", lambda: None)
 
 
-def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]) -> None:
+def _host_codex(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]
+) -> None:
     """Put a fake host ``codex`` in place that answers the account and rate-limit reads.
 
     Args:
@@ -140,7 +142,11 @@ def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[s
         account: The ``result`` of request 3.
         limits: The answer to request 2, without its id.
     """
-    lines = [json.dumps({"id": 1, "result": {}}), json.dumps({"id": 2, **limits}), json.dumps({"id": 3, "result": account})]
+    lines = [
+        json.dumps({"id": 1, "result": {}}),
+        json.dumps({"id": 2, **limits}),
+        json.dumps({"id": 3, "result": account}),
+    ]
     binary = tmp_path / "codex"
     # Like the real app server, it keeps running after its answers.
     body = "".join(f"printf '%s\\n' '{line}'\n" for line in lines)

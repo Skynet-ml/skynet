@@ -97,6 +97,8 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
  * lab has one file for both themes: a full-color mark shows as is, and a
  * one-color mark is a mask painted in the text color. When the fetch fails,
  * the slug maps onto its bundled @lobehub/icons avatar or a local brand mark.
+ * An ACP registry agent (`acp:<id>`) shows its bundled mark when there is one,
+ * else the icon its registry entry names.
  * A black or white avatar tile follows the theme (``THEME_TILE``).
  * An unknown slug (a custom endpoint) falls back to a neutral plug tile, so
  * the row still reads as a connection. `dir="ltr"` keeps the mark upright
@@ -104,8 +106,13 @@ function loadLogo(slug: string): Promise<LoadedLogo> {
  */
 export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number }) {
   const [loaded, setLoaded] = React.useState<{ slug: string; logo: LoadedLogo } | null>(null);
+  // An ACP agent with a bundled color mark keeps it; the others get the
+  // one-color icon from their registry entry, which the backend serves.
+  const bundledAgent = slug.startsWith("acp:") ? renderAgent(slug, size) : null;
+  const hasBundledAgent = bundledAgent !== null;
 
   React.useEffect(() => {
+    if (hasBundledAgent) return;
     let cancelled = false;
     void loadLogo(slug).then((logo) => {
       if (!cancelled) setLoaded({ slug, logo });
@@ -113,8 +120,15 @@ export function ProviderLogo({ slug, size = 28 }: { slug: string; size?: number 
     return () => {
       cancelled = true;
     };
-  }, [slug]);
+  }, [slug, hasBundledAgent]);
 
+  if (bundledAgent) {
+    return (
+      <span dir="ltr" className="inline-flex shrink-0">
+        {bundledAgent}
+      </span>
+    );
+  }
   const logo = loaded?.slug === slug ? loaded.logo : undefined;
   // Until the fetch settles, hold the space so the row does not shift.
   if (logo === undefined) {

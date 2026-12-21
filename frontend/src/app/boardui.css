@@ -24,20 +24,82 @@
   }
 }
 
+/* Every menu unrolls from the edge next to its trigger, and its rows settle
+   in order. The panel and rows are square; the menu chosen in December 2026
+   pairs this with one sliding hover fill (.bui-menu-highlight). */
 .bui-menu[data-state="open"] {
-  animation: bui-menu-in 150ms ease-out;
+  animation: bui-menu-unroll-down 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bui-menu[data-state="closed"] {
-  animation: bui-menu-out 150ms ease-in forwards;
+  animation: bui-menu-out 120ms cubic-bezier(0.4, 0, 1, 1) forwards;
 }
-@keyframes bui-menu-in {
+.bui-menu[data-side="top"][data-state="open"],
+.bui-menu.origin-bottom[data-state="open"] {
+  animation-name: bui-menu-unroll-up;
+}
+.bui-menu[data-state="open"] > :not(.bui-menu-highlight) {
+  animation: bui-menu-row 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+}
+.bui-menu[data-state="open"] > :nth-child(3) {
+  animation-delay: 30ms;
+}
+.bui-menu[data-state="open"] > :nth-child(4) {
+  animation-delay: 60ms;
+}
+.bui-menu[data-state="open"] > :nth-child(n + 5) {
+  animation-delay: 90ms;
+}
+@keyframes bui-menu-unroll-down {
+  from {
+    opacity: 0;
+    translate: 0 -4px;
+    clip-path: inset(0 0 100% 0);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes bui-menu-unroll-up {
+  from {
+    opacity: 0;
+    translate: 0 4px;
+    clip-path: inset(100% 0 0 0);
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+    clip-path: inset(0 0 0 0);
+  }
+}
+@keyframes bui-menu-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes bui-menu-row {
+  from {
+    opacity: 0;
+    translate: 0 -3px;
+  }
+}
+
+/* The chat model picker keeps the earlier entrance: a short scale and blur. */
+.bui-menu-classic[data-state="open"] {
+  animation: bui-menu-classic-in 150ms ease-out;
+}
+.bui-menu-classic[data-state="closed"] {
+  animation: bui-menu-classic-out 150ms ease-in forwards;
+}
+@keyframes bui-menu-classic-in {
   from {
     opacity: 0;
     scale: 0.95;
     filter: blur(2px);
   }
 }
-@keyframes bui-menu-out {
+@keyframes bui-menu-classic-out {
   to {
     opacity: 0;
     scale: 0.95;
@@ -45,47 +107,29 @@
   }
 }
 
-/* Opt-in variant for a menu that drops from a full-width button: the panel
-   unrolls from its top edge, so it reads as part of the button, and its
-   rows settle in order. */
-.bui-menu.bui-menu-unfold[data-state="open"] {
-  animation: bui-menu-unfold-in 260ms cubic-bezier(0.16, 1, 0.3, 1);
+/* The hover fill of every menu: one block that glides between rows. It sits
+   under the rows because its menu is an isolated stacking context. */
+.bui-menu-highlight {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity 120ms ease-out;
 }
-.bui-menu.bui-menu-unfold[data-state="closed"] {
-  animation: bui-menu-unfold-out 140ms cubic-bezier(0.4, 0, 1, 1) forwards;
+.bui-menu-highlight[data-live] {
+  transition:
+    translate 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    width 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 180ms cubic-bezier(0.16, 1, 0.3, 1),
+    opacity 120ms ease-out;
 }
-.bui-menu-unfold[data-state="open"] > * {
-  animation: bui-menu-unfold-row 260ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
-}
-.bui-menu-unfold[data-state="open"] > :nth-child(2) {
-  animation-delay: 40ms;
-}
-.bui-menu-unfold[data-state="open"] > :nth-child(n + 3) {
-  animation-delay: 80ms;
-}
-@keyframes bui-menu-unfold-in {
-  from {
-    opacity: 0;
-    translate: 0 -6px;
-    clip-path: inset(0 0 100% 0 round 1rem);
-  }
-  to {
-    opacity: 1;
-    translate: 0 0;
-    clip-path: inset(0 0 0 0 round 1rem);
-  }
-}
-@keyframes bui-menu-unfold-out {
-  to {
-    opacity: 0;
-    translate: 0 -4px;
-    clip-path: inset(0 0 35% 0 round 1rem);
-  }
-}
-@keyframes bui-menu-unfold-row {
-  from {
-    opacity: 0;
-    translate: 0 -4px;
+@media (prefers-reduced-motion: reduce) {
+  .bui-menu-highlight,
+  .bui-menu-highlight[data-live] {
+    transition: none;
   }
 }
 @keyframes bui-menu-fade {
@@ -151,10 +195,10 @@ html[dir="rtl"] .react-loading-skeleton::after {
     animation: none !important;
   }
   /* Keep the open state readable without the unroll or the row movement. */
-  .bui-menu.bui-menu-unfold[data-state="open"] {
+  .bui-menu[data-state="open"] {
     animation: bui-menu-fade 120ms ease-out !important;
   }
-  .bui-menu-unfold[data-state="open"] > * {
+  .bui-menu[data-state="open"] > * {
     animation: none !important;
   }
   html .react-loading-skeleton::after {

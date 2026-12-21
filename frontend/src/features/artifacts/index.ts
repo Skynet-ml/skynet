@@ -5,6 +5,7 @@ export { ArtifactDialog } from "./tabs/artifact-tab";
 export { ChatSetupContext } from "./tabs/setup-tab";
 export { clickDatasetLink, datasetHref, openDatasetTab } from "./tabs/data-tab";
 export { libraryHref } from "./tabs/library-tab";
+export { runInTerminal } from "./tabs/terminal-tab";
 export {
   openPaneTab,
   PANE_TAB_OPEN_EVENT,

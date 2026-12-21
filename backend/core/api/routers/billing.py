@@ -51,7 +51,6 @@ from ..model_catalog import (
     get_byok_catalog_cached,
     narrow_models_to_served,
     probe_byok_provider_models,
-    with_effort_controls,
 )
 from ..model_router import custom_endpoint_model_value, keyed_custom_pick, serves_custom_endpoint
 from .models import discover_models_at_endpoint
@@ -220,10 +219,9 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
     the user's key. Providers without a verified key contribute nothing, so an
     OpenRouter-served model can never appear under a direct-provider key (or
     vice versa). When a provider exposes no listing (Anthropic, Gemini, Cohere)
-    or the probe fails, the static registry list stands in. Only models with
-    an effort control are listed, except a custom endpoint's models in the
-    Mac app, which runs them on the saved key. There, a custom endpoint that
-    gives no listing adds no models, and the next read asks it again.
+    or the probe fails, the static registry list stands in. In the Mac app, a
+    custom endpoint's models run on the saved key. There, a custom endpoint
+    that gives no listing adds no models, and the next read asks it again.
 
     Args:
         vault: Encrypted provider-connection vault.
@@ -275,9 +273,12 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
             listing_missing = True
             continue
         if view.api_base and listing is not None:
+            # Only the Mac app runs an endpoint's own models; elsewhere no run
+            # path can use them, so they stay out of the picker.
+            if not (settings.local_mode and serves_custom_endpoint(view)):
+                continue
             provider_models = _custom_endpoint_models(view, listing)
-            if serves_custom_endpoint(view):
-                custom_models.extend(provider_models)
+            custom_models.extend(provider_models)
         elif listing is not None:
             provider_models = narrow_models_to_served(prefix, static, listing, byok_provider=view.provider)
         else:
@@ -294,7 +295,7 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
                     has_env_key=True,
                 )
             )
-            if listing is not None and serves_custom_endpoint(view):
+            if listing is not None:
                 custom_providers.append(providers[-1])
         elif prefix in static_providers:
             providers.append(static_providers[prefix].model_copy(update={"has_env_key": True}))
@@ -302,10 +303,9 @@ def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalo
             providers.append(CatalogProvider(slug=prefix, label=view.label or view.provider, has_env_key=True))
         models.extend(provider_models)
 
-    response = with_effort_controls(ModelCatalogResponse(providers=providers, models=models))
+    response = ModelCatalogResponse(providers=providers, models=models)
     if settings.local_mode and custom_models:
-        # The Mac app runs a custom endpoint's models on its saved key. An
-        # endpoint lists no effort ladder, so the effort rule must not drop them.
+        # The Mac app runs a custom endpoint's models on its saved key.
         # Each row's id names its key, so two keys that list one model give two
         # rows, and each row runs on its own key.
         own_rows = {(model.byok_provider, model.value) for model in custom_models}

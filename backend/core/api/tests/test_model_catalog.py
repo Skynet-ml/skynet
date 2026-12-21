@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import threading
-import time
 from unittest.mock import patch
 
 import litellm
@@ -846,34 +844,6 @@ def test_byok_models_borrow_reasoning_from_their_openrouter_twin(monkeypatch: py
     assert untouched is unknown
 
 
-def test_get_catalog_hides_removed_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Withdrawn models and OpenRouter routers never reach the menu, even when OpenRouter lists them."""
-    entry = {
-        "mode": "chat",
-        "litellm_provider": "openrouter",
-        "supports_reasoning": True,
-        "max_input_tokens": 4096,
-        "input_cost_per_token": 0,
-        "output_cost_per_token": 0,
-    }
-    ids = [
-        "openrouter/openai/gpt-5.6-terra",
-        "openrouter/~openai/gpt-terra-latest",
-        "openrouter/x-ai/grok-build-0.1",
-        "openrouter/auto",
-        "openrouter/openrouter/free",
-        "openrouter/typesafe/jev-router",
-        "openrouter/fake/kept-model",
-    ]
-    monkeypatch.setattr(litellm, "model_cost", {mid: dict(entry) for mid in ids})
-    monkeypatch.setattr(litellm, "get_valid_models", lambda: list(ids))
-    monkeypatch.setattr(mc, "_probe_all_providers", dict)
-
-    values = [m.value for m in get_catalog().models]
-
-    assert values == ["openrouter/fake/kept-model"]
-
-
 def test_featured_drops_models_beaten_on_score_and_price() -> None:
     """A lab's model that another of its models beats on score and price is redundant."""
     listing = {
@@ -1027,8 +997,8 @@ def test_get_catalog_flags_one_strongest_and_carries_indexes(monkeypatch: pytest
     assert all(m.artificial_analysis_url is None for m in by_value.values())
 
 
-def test_practical_keeps_benchmarked_models_and_newest_of_each_line() -> None:
-    """Benchmarked models and a line's unbenchmarked newest release stay; the tail drops."""
+def test_practical_keeps_recent_usable_models_with_or_without_a_benchmark() -> None:
+    """Recent usable chat models stay, benchmarked or not; old, tool-less, media and free twins drop."""
     listing = {
         "acme/opus-5.5": _listed(_NOW, score=60),
         "acme/opus-5.6": _listed(_NOW),
@@ -1039,22 +1009,23 @@ def test_practical_keeps_benchmarked_models_and_newest_of_each_line() -> None:
         "acme/ancient-1": _listed(_NOW - 800 * _DAY, score=40),
         "acme/opus-5.5:free": _listed(_NOW, score=60),
     }
-    assert mc._practical_probe_ids(listing) == {"acme/opus-5.5", "acme/opus-5.6"}
+    assert mc._practical_probe_ids(listing) == {"acme/opus-5.5", "acme/opus-5.6", "acme/opus-5", "hobby/finetune-7"}
 
 
-def test_practical_keeps_everything_without_benchmarks() -> None:
-    """A gateway listing that carries no benchmarks is not filtered at all."""
-    assert mc._practical_probe_ids({"gw/model": _listed(_NOW)}) is None
+def test_practical_keeps_everything_without_release_dates() -> None:
+    """A gateway listing that carries no release dates is not filtered at all."""
+    undated = {key: value for key, value in _listed(_NOW).items() if key != "created"}
+    assert mc._practical_probe_ids({"gw/model": undated}) is None
 
 
-def test_get_catalog_treats_impractical_models_without_effort_as_withdrawn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep an old hidden pick without effort controls valid, but route it as withdrawn."""
+def test_get_catalog_hides_impractical_models_but_keeps_listed_ones_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide an old listed model from the menus, but keep a stored pick of it valid."""
     monkeypatch.setattr(litellm, "model_cost", {})
     monkeypatch.setattr(litellm, "get_valid_models", list)
     probe = {
         ("openrouter", None): {
             "acme/opus-5.5": _listed(_NOW, score=60),
-            "hobby/finetune-7": _listed(_NOW),
+            "hobby/finetune-7": _listed(_NOW - 800 * _DAY),
         }
     }
     monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
@@ -1063,16 +1034,13 @@ def test_get_catalog_treats_impractical_models_without_effort_as_withdrawn(monke
     monkeypatch.setattr(mc, "get_catalog_cached", lambda: catalog)
 
     assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
-    assert not mc.is_hidden_model("openrouter/hobby/finetune-7")
-    assert mc.is_effortless_model("openrouter/hobby/finetune-7")
-    assert mc.is_removed_model("openrouter/hobby/finetune-7")
     mc.require_known_model("openrouter/hobby/finetune-7")
     with pytest.raises(DomainError):
         mc.require_known_model("openrouter/hobby/never-listed")
 
 
-def test_a_stored_pick_without_effort_control_still_validates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A listed model without an effort control leaves the menus but passes validation."""
+def test_a_model_without_effort_control_stays_in_the_menus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A listed model without an effort control stays in the menus and passes validation."""
     plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
     thinker = CatalogModel(
         value="openrouter/vendor/thinker",
@@ -1084,121 +1052,9 @@ def test_a_stored_pick_without_effort_control_still_validates(monkeypatch: pytes
     monkeypatch.setattr(mc, "_cached_response", ModelCatalogResponse(providers=[], models=[plain, thinker]))
     monkeypatch.setattr(mc, "_cached_at_monotonic", float("inf"))
 
-    assert [m.value for m in mc.get_catalog_cached().models] == ["openrouter/vendor/thinker"]
-    assert mc.is_effortless_model("openrouter/vendor/plain")
-    assert not mc.is_effortless_model("openrouter/vendor/thinker")
+    assert [m.value for m in mc.get_catalog_cached().models] == ["openrouter/vendor/plain", "openrouter/vendor/thinker"]
     mc.require_known_model("openrouter/vendor/plain")
     mc.require_known_model("openrouter/vendor/plain", role="judge")
-
-
-def test_a_stored_effortless_pick_validates_before_the_first_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a cold start the effort check builds the catalog, so the pick gets no 422."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "get_catalog", lambda: ModelCatalogResponse(providers=[], models=[plain]))
-
-    assert mc.is_effortless_model("openrouter/vendor/plain")
-    mc.require_known_model("openrouter/vendor/plain")
-
-
-def test_a_cold_effort_check_during_the_prewarm_waits_for_its_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check while the boot prewarm builds joins that build instead of starting a second one."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    started = threading.Event()
-    release = threading.Event()
-    builds: list[int] = []
-
-    def slow_build() -> ModelCatalogResponse:
-        """Count the build and hold it until the test releases it.
-
-        Returns:
-            A catalog with one model without an effort control.
-        """
-        builds.append(1)
-        started.set()
-        release.wait(5)
-        return ModelCatalogResponse(providers=[], models=[plain])
-
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", slow_build)
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-
-    mc.prewarm_catalog()
-    assert started.wait(5)
-    answers: list[bool] = []
-    checker = threading.Thread(target=lambda: answers.append(mc.is_effortless_model("openrouter/vendor/plain")))
-    checker.start()
-    release.set()
-    checker.join(5)
-
-    assert answers == [True]
-    assert len(builds) == 1
-
-
-def test_two_cold_effort_checks_at_once_share_one_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A second cold check never joins the refresh thread before it starts."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    starting = threading.Event()
-    builds: list[int] = []
-
-    class SlowStartThread(threading.Thread):
-        """Widen the gap between storing the refresh thread and starting it."""
-
-        def start(self) -> None:
-            """Signal the test, wait, then start the thread."""
-            starting.set()
-            time.sleep(0.2)
-            super().start()
-
-    def build() -> ModelCatalogResponse:
-        """Count the build.
-
-        Returns:
-            A catalog with one model without an effort control.
-        """
-        builds.append(1)
-        return ModelCatalogResponse(providers=[], models=[plain])
-
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", build)
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-    monkeypatch.setattr(mc, "Thread", SlowStartThread)
-
-    answers: list[bool] = []
-    errors: list[BaseException] = []
-
-    def check() -> None:
-        """Run one cold effort check and record its answer or error."""
-        try:
-            answers.append(mc.is_effortless_model("openrouter/vendor/plain"))
-        except BaseException as exc:
-            errors.append(exc)
-
-    first = threading.Thread(target=check)
-    second = threading.Thread(target=check)
-    first.start()
-    assert starting.wait(5)
-    second.start()
-    first.join(5)
-    second.join(5)
-
-    assert errors == []
-    assert answers == [True, True]
-    assert len(builds) == 1
-
-
-def test_a_cold_kick_after_a_landed_refresh_starts_no_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check that read an empty cache just before a refresh landed starts no second build."""
-    monkeypatch.setattr(mc, "_cached_response", ModelCatalogResponse(providers=[], models=[]))
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-
-    assert mc._kick_background_refresh(only_when_cold=True) is None
-    assert mc._refresh_in_flight is False
 
 
 def test_the_lowest_effort_from_low_is_shared_by_the_unpicked_effort() -> None:
@@ -1239,8 +1095,6 @@ def test_jev_is_selectable_for_the_classifier_roles(monkeypatch: pytest.MonkeyPa
 
     mc.require_known_model(_JEV, role=role)
 
-    assert mc.is_removed_model(_JEV)
-
 
 @pytest.mark.parametrize("role", [None, "agent", "optimizer", "metric"])
 def test_jev_stays_hidden_for_every_other_role(monkeypatch: pytest.MonkeyPatch, role: str | None) -> None:
@@ -1277,29 +1131,51 @@ def test_classifier_roles_do_not_unlock_other_routers(monkeypatch: pytest.Monkey
         mc.require_known_model("openrouter/other/some-router", role="judge")
 
 
-def test_cold_effort_check_joins_the_thread_the_kick_returns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check joins the started thread from the kick, not a later global value."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    real_kick = mc._kick_background_refresh
+def test_unpriced_routers_never_reach_the_menu_or_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routers that list no price stay out of the menu and fail validation for normal roles."""
+    monkeypatch.setattr(litellm, "model_cost", {})
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    probe = {
+        ("openrouter", None): {
+            "acme/opus-5.5": _listed(_NOW, score=60),
+            "openrouter/auto": _listed(_NOW, pricing={"prompt": "-1", "completion": "-1"}),
+            "typesafe/jev-router": _listed(_NOW, pricing={"prompt": "0", "completion": "0"}),
+        }
+    }
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
 
-    def kick_then_replace(*, only_when_cold: bool = False) -> threading.Thread | None:
-        """Start the refresh, then store an unstarted thread, as a racing new refresh can.
+    catalog = get_catalog()
+    monkeypatch.setattr(mc, "get_catalog_cached", lambda: catalog)
 
-        Args:
-            only_when_cold: Passed on to the real kick.
+    assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
+    for router in ("openrouter/openrouter/auto", _JEV):
+        assert not mc.is_hidden_model(router)
+        with pytest.raises(DomainError):
+            mc.require_known_model(router)
+    mc.require_known_model(_JEV, role="judge")
 
-        Returns:
-            The thread the real kick returned.
-        """
-        thread = real_kick(only_when_cold=only_when_cold)
-        mc._refresh_thread = threading.Thread(target=lambda: None)
-        return thread
 
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", lambda: ModelCatalogResponse(providers=[], models=[plain]))
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-    monkeypatch.setattr(mc, "_kick_background_refresh", kick_then_replace)
+def test_free_list_holds_runnable_openrouter_free_models_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The free list names usable :free models, never runs them on the platform, and skips the rest."""
+    monkeypatch.setattr(litellm, "model_cost", {})
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    probe = {
+        ("openrouter", None): {
+            "acme/opus-5.5": _listed(_NOW, score=60),
+            "acme/opus-5.5:free": _listed(_NOW, score=60, name="Acme: Opus 5.5 (free)"),
+            "acme/chat-1:free": _listed(_NOW, supported_parameters=["tools"]),
+            "acme/notools:free": _listed(_NOW, supported_parameters=["reasoning"]),
+            "acme/painter:free": _listed(_NOW, architecture={"output_modalities": ["image", "text"]}),
+            "~acme/opus-latest:free": _listed(_NOW),
+        }
+    }
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
 
-    assert mc.is_effortless_model("openrouter/vendor/plain") is True
+    catalog = get_catalog()
+
+    # chat-1 has no effort control; it still lists, after the scored model.
+    assert [m.value for m in catalog.free] == ["openrouter/acme/opus-5.5:free", "openrouter/acme/chat-1:free"]
+    assert catalog.free[0].available is False
+    assert catalog.free[0].byok_provider == "openrouter"
+    assert catalog.free[0].intelligence_index == 60
+    assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]

@@ -1,0 +1,63 @@
+"""Tests for the Mac app's per-chat terminal, with ``/bin/sh`` as the shell."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterator
+
+import pytest
+
+from core.local import app_terminal
+
+
+@pytest.fixture
+def chat(monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Give a chat id whose shell is ``/bin/sh``, and stop the shell after the test.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Yields:
+        The chat id.
+    """
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    yield "chat-1"
+    app_terminal.close("chat-1")
+
+
+async def test_agent_and_user_share_one_shell(chat: str) -> None:
+    """A write reaches the same shell the view streams, and the screen text has no colors."""
+    terminal = app_terminal.ensure(chat)
+    assert app_terminal.ensure(chat) is terminal
+    terminal.write("printf '\\033[31mred\\033[0m %s\\n' $((6*7))\r")
+    await app_terminal.settle(terminal, 5.0)
+    assert "red 42" in app_terminal.screen_text(terminal)
+    data, offset = await terminal.wait_output(0, 0.0)
+    assert "\x1b[31m" in data
+    assert offset == len(data)
+    later, same = await terminal.wait_output(offset, 0.0)
+    assert (later, same) == ("", offset)
+
+
+async def test_ended_shell_starts_again_with_a_new_id(chat: str) -> None:
+    """After ``exit``, the next ensure starts a new shell, so a view resets its offset."""
+    terminal = app_terminal.ensure(chat)
+    terminal.write("exit 4\r")
+    for _ in range(100):
+        if terminal.status != "running":
+            break
+        await asyncio.sleep(0.05)
+    assert (terminal.status, terminal.exit_code) == ("failed", 4)
+    again = app_terminal.ensure(chat)
+    assert again.id != terminal.id
+    assert again.status == "running"
+
+
+def test_close_stops_the_shell(chat: str) -> None:
+    """Close kills the process group and forgets the chat."""
+    terminal = app_terminal.ensure(chat)
+    proc = terminal.proc
+    app_terminal.close(chat)
+    assert app_terminal.get(chat) is None
+    assert proc is not None
+    assert proc.wait(5) is not None

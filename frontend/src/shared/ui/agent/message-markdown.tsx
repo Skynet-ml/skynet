@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { ArrowsOut, BookOpenText, Code, Eye, TextAlignLeft } from "@/shared/ui/icons";
+import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -220,6 +220,17 @@ function CodeThemeStyle() {
 
 const WRAP_CLASS = { on: "whitespace-pre-wrap wrap-anywhere", off: "whitespace-pre" };
 
+// As in the Claude desktop app, only a one-line shell fence gets a Run button: a script or a
+// multi-line paste would need the user to read each line first.
+const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell"]);
+
+/** The one-line command a Run button types, or null for a fence that gets no button. */
+function runnableLine(language: string, code: string): string | null {
+  if (!SHELL_LANGS.has(language.toLowerCase())) return null;
+  const line = code.trim().replace(/^\$\s+/, "");
+  return line && !line.includes("\n") ? line : null;
+}
+
 /** The file name whose icon the code block's header shows; an unknown language shows the plain file icon. */
 function codeIconName(language: string): string {
   if (!language) return "code";
@@ -251,6 +262,8 @@ function CodeBlock({
   const plain = isPlainLanguage(language);
   const wrapLabel = msg(wrap ? "shared.agent.wrap_off" : "shared.agent.wrap_on");
   const viewLabel = msg(showSource ? "shared.agent.show_preview" : "shared.agent.show_source");
+  const runCommand = React.useContext(UiActionsContext)?.runCommand;
+  const runLine = runCommand && !open ? runnableLine(language, code) : null;
   return (
     <div ref={root} className="md-code">
       <CodeThemeStyle />
@@ -290,6 +303,17 @@ function CodeBlock({
               onClick={() => setWrap(!wrap)}
             >
               <TextAlignLeft className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          {runLine && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={msg("shared.agent.run_in_terminal")}
+              title={msg("shared.agent.run_in_terminal")}
+              onClick={() => runCommand?.(runLine)}
+            >
+              <Play className="size-3.5" aria-hidden="true" />
             </Button>
           )}
           {/* As in Codex, a fence that is still streaming has no copy yet. */}

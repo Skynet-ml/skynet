@@ -1202,10 +1202,13 @@ void it("lays a short live line at the start and clips a long one at its start",
     };
     await render({ thinking: [live("Short.")] });
     const short = parts();
-    assert.ok(short.p.classList.contains("text-start"), short.p.className);
-    assert.ok(!/(^|\s)(ps|pe)-/.test(short.p.className), "the line starts under the icon, with no indent");
+    // A physical side, not `start`: the clip box's own direction is reversed,
+    // and Chromium has no `text-align: match-parent`.
+    for (const c of ["ltr:text-left", "rtl:text-right", "ps-5.5"]) {
+      assert.ok(short.p.classList.contains(c), `${c}: ${short.p.className}`);
+    }
     assert.ok(!short.p.classList.contains("overflow-hidden"), "the clip box, not the line, clips");
-    for (const c of ["overflow-hidden", "text-ellipsis", "whitespace-nowrap", "[text-align:match-parent]"]) {
+    for (const c of ["overflow-hidden", "text-ellipsis", "whitespace-nowrap"]) {
       assert.ok(short.clip.classList.contains(c), `${c}: ${short.clip.className}`);
     }
     assert.equal(short.clip.getAttribute("dir"), "rtl", "an English line clips at its start, the left");

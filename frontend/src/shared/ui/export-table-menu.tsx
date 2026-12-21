@@ -14,6 +14,7 @@ import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import {
   COMPACT_POPOVER_ICON_CLASS,
@@ -125,6 +126,7 @@ export function ExportTableMenu({
           sideOffset={6}
           className={COMPACT_POPOVER_PANEL_CLASS}
         >
+          <SlidingHighlight />
           {TABLE_EXPORT_FORMATS.map((fmt) => {
             const { label, ext, Icon } = FORMAT_META[fmt];
             // A labelled divider introduces the columnar group so the analytics

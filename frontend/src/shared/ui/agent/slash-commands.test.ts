@@ -264,7 +264,7 @@ test("optionsMenu filters by the typed text and puts the exact match first", () 
 const row = (value: string, extra: Record<string, unknown> = {}) =>
   ({ value, provider: "openrouter", available: true, supports_thinking: true, ...extra }) as never;
 
-test("/model lists only available models that take the effort slider, as the model menu does", () => {
+test("/model lists every available model, with or without an effort slider, as the model menu does", () => {
   const catalog = [
     row("openai/gpt-5.5", { reasoning_efforts: ["none", "low", "high"] }),
     row("openai/gpt-4o", { supports_thinking: false }),
@@ -274,7 +274,7 @@ test("/model lists only available models that take the effort slider, as the mod
   ];
   assert.deepEqual(
     slashModels(catalog).map((m: { value: string }) => m.value),
-    ["openai/gpt-5.5"],
+    ["openai/gpt-5.5", "openai/gpt-4o", "openai/o-none"],
   );
 });
 

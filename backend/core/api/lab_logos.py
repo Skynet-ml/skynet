@@ -5,7 +5,8 @@ maintained SVG set of AI brands, so this module reads its latest release from
 a CDN and keeps the bytes in memory for a day. Each brand has one file for
 both themes. A one-color mark carries ``data-tone="mono"``, so the frontend
 paints it in the text color and it reads on light and dark backgrounds. The
-frontend falls back to its bundled mark when a fetch fails.
+frontend falls back to its bundled mark when a fetch fails. ACP registry
+agents get the icon their registry entry names, from the registry's own CDN.
 """
 
 from __future__ import annotations
@@ -42,11 +43,16 @@ _BRAND_SLUGS: dict[str, str] = {
     "meta-llama": "meta",
 }
 
+# The ACP registry's own icon folder. Each registry agent names its icon here,
+# so an agent with no LobeHub mark still gets its official one.
+REGISTRY_ICON_CDN = "https://cdn.agentclientprotocol.com/registry/v1/latest/"
+
 LOGO_TTL_SECONDS = 24 * 60 * 60
 # A failed fetch retries sooner, so a short outage does not hide a logo all day.
 _FAILURE_TTL_SECONDS = 60 * 60
 _MAX_ICON_BYTES = 256 * 1024
 _SLUG = re.compile(r"[a-z0-9-]{1,40}")
+_AGENT_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}")
 _SVG_OPEN = re.compile(rb"<svg\b")
 
 
@@ -159,14 +165,59 @@ class LabLogoCache:
         """
         if not _SLUG.fullmatch(slug):
             return None
+        return self._cached(slug, lambda client: fetch_lab_logo(client, ICON_NAMES.get(slug, slug)))
+
+    def agent_icon(self, agent_id: str, icon_url: object) -> LabLogo | None:
+        """Return an ACP registry agent's own icon, fetching it when the cache is cold.
+
+        Registry icons are one-color marks drawn in ``currentColor``.
+
+        Args:
+            agent_id: The registry agent id, for example ``goose``.
+            icon_url: The ``icon`` field of the agent's registry entry.
+
+        Returns:
+            The logo, or None for an invalid id, an icon outside the registry's
+            own folder, or a failed fetch.
+        """
+        if not (_AGENT_ID.fullmatch(agent_id) and isinstance(icon_url, str)):
+            return None
+        name = icon_url.removeprefix(REGISTRY_ICON_CDN)
+        if name == icon_url or not name.endswith(".svg") or not _AGENT_ID.fullmatch(name.removesuffix(".svg")):
+            return None
+
+        def fetch(client: httpx.Client) -> LabLogo | None:
+            """Fetch the one SVG the registry names.
+
+            Args:
+                client: The HTTP client.
+
+            Returns:
+                The logo, or None.
+            """
+            content = _fetch_svg(client, f"{REGISTRY_ICON_CDN}{name}")
+            return LabLogo(content=content, mono=True) if content is not None else None
+
+        return self._cached(f"acp:{agent_id}", fetch)
+
+    def _cached(self, key: str, fetch: Callable[[httpx.Client], LabLogo | None]) -> LabLogo | None:
+        """Return the cached logo for ``key``, or fetch and cache it.
+
+        Args:
+            key: The cache key.
+            fetch: Loads the logo with a fresh client.
+
+        Returns:
+            The logo, or None after a failed fetch.
+        """
         now = time.monotonic()
         with self._lock:
-            entry = self._entries.get(slug)
+            entry = self._entries.get(key)
         if entry is not None and entry[0] > now:
             return entry[1]
         with self._make_client() as client:
-            logo = fetch_lab_logo(client, ICON_NAMES.get(slug, slug))
+            logo = fetch(client)
         ttl = LOGO_TTL_SECONDS if logo is not None else _FAILURE_TTL_SECONDS
         with self._lock:
-            self._entries[slug] = (now + ttl, logo)
+            self._entries[key] = (now + ttl, logo)
         return logo

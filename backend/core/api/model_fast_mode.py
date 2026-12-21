@@ -46,6 +46,60 @@ def ultrafast_providers(model: str) -> tuple[str, ...]:
     return _fetch_tier_providers(model, int(time.monotonic() // 300), frozenset({"ultrafast"}))
 
 
+def tier_price_ranges(model: str) -> dict[str, tuple[float, float] | None]:
+    """Price the Fast and Ultrafast tiers against the model's cheapest standard endpoint.
+
+    Each working tier endpoint gets the ratio of its blended price (three input
+    tokens to one output token, as the picker ranks prices) to the cheapest
+    working standard endpoint. Providers price tiers differently, so a tier
+    reports the lowest and highest ratio.
+
+    Args:
+        model: The fully qualified model id.
+
+    Returns:
+        ``fast`` and ``ultrafast`` map to a ``(low, high)`` ratio, or ``None``
+        when the tier or a standard price is missing.
+    """
+    endpoints = [e for e in openrouter_endpoints(model) if e.get("status", 0) == 0]
+    standard = [
+        price
+        for e in endpoints
+        if e.get("service_tier") in {None, "default", "standard"}
+        and e["tag"].rsplit("/", 1)[-1] not in {"fast", "ultrafast"}
+        and (price := _blended_price(e)) is not None
+    ]
+    base = min(standard, default=None)
+    ranges: dict[str, tuple[float, float] | None] = {}
+    for name, tiers in (("fast", {"priority", "fast"}), ("ultrafast", {"ultrafast"})):
+        ratios = [
+            price / base
+            for e in endpoints
+            if base and e.get("service_tier") in tiers and (price := _blended_price(e)) is not None
+        ]
+        ranges[name] = (min(ratios), max(ratios)) if ratios else None
+    return ranges
+
+
+def _blended_price(endpoint: Mapping[str, Any]) -> float | None:
+    """Return an endpoint's blended per-token price.
+
+    Args:
+        endpoint: One OpenRouter endpoint entry.
+
+    Returns:
+        ``(3 * prompt + completion) / 4``, or ``None`` when a price is missing.
+    """
+    pricing = endpoint.get("pricing")
+    if not isinstance(pricing, Mapping):
+        return None
+    try:
+        prompt, completion = float(pricing["prompt"]), float(pricing["completion"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return (3 * prompt + completion) / 4
+
+
 def _fetch_fast_providers(model: str, window: int) -> tuple[str, ...]:
     """Pick the working priority endpoints from the model's cached endpoint list.
 

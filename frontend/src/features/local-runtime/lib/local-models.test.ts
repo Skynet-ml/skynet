@@ -25,7 +25,6 @@ const {
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
-  menuListable,
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
@@ -358,14 +357,12 @@ test("a Web request sends the pick the catalog lists, else the menu's first row,
   assert.equal(webAgentModel(SONNET, undefined), null);
 });
 
-test("a Web row with no effort slider is never listed or sent, since the composer drops it", () => {
+test("a Web row with no effort control is listed and sent like any other row", () => {
   const plain = keyRow("openrouter/lab/plain", { is_default: true, supports_thinking: false });
   const catalog = [plain, ...webCatalog().filter((row) => !row.is_default)];
-  const { models, allModels } = webMenuModels(catalog, null);
-  assert.ok(!allModels.some((row) => row.value === plain.value));
-  assert.deepEqual(values(models), [SONNET]);
-  assert.equal(webAgentModel(null, catalog), SONNET);
-  assert.equal(webAgentModel(plain.value, catalog), SONNET);
+  const { allModels } = webMenuModels(catalog, null);
+  assert.ok(allModels.some((row) => row.value === plain.value));
+  assert.equal(webAgentModel(plain.value, catalog), plain.value);
 });
 
 test("failed catalog loads retry with a growing, capped delay", () => {
@@ -644,10 +641,6 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
     models: [keyRow(silk, { ...declared, reasoning_efforts: [] })],
   });
   assert.equal(flagOnly[0].supports_thinking, false);
-
-  // Only the rows the custom catalog made skip the effort rule.
-  assert.equal(menuListable(custom[0]), true);
-  assert.equal(menuListable(keyRow(silk, plainSilk)), false);
 
   // The custom row names its key by the endpoint's own name.
   assert.equal(ownKeyName(custom[0]), "Silk");
