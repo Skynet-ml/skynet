@@ -1092,8 +1092,8 @@ def test_system_prompt_carries_no_rule_for_a_wizard_screen() -> None:
 def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     """The chat launches a run with its tool, and fixes an error it can fix (SKY-1366)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "when the user asks to run it, call ``launch_optimization``, which asks the user first" in prompt
-    assert "When nothing is missing, call ``launch_optimization``." in prompt
+    assert "when the user asks to run it, call launch_optimization, which asks the user first" in prompt
+    assert "When nothing is missing, call launch_optimization, or point the user to the wizard's Run button" in prompt
     assert "you never submit the run" not in prompt
     assert "press the wizard's Run button" not in prompt
     assert "one coherent action per turn" not in prompt
@@ -1110,15 +1110,40 @@ def test_system_prompt_names_only_real_tools() -> None:
         | generalist_module._ARTIFACT_TOOLS
         | {"request_secret", "search_docs", "ask_user", "delete_artifacts"}
     )
-    verbs = (
-        "ask|bulk|change|clone|create|delete|get|job|launch|list|open|pause|public|request|restart|resume|retry"
-        "|rewrite|save|search|set|stage|start|ui|update|validate"
-    )
-    named = set(re.findall(rf"``((?:{verbs})_[a-z0-9_]+)(?:\(|``)", GENERALIST_SYSTEM_PROMPT or ""))
-    fields = {"job_name", "job_description", "clone_from"}
-    assert "launch_optimization" in named
-    assert "clone_job" in named
-    assert {name for name in named - fields if not any(tool.startswith(name) for tool in known)} == set()
+    # Names in the prompt that are arguments, result keys, engines or product words, not tools.
+    words = set(WizardState.__annotations__) | {
+        "assistant_message",
+        "best_of_n",
+        "clone_from",
+        "columns_do_not_fit",
+        "model_name",
+        "optimizer_catalog",
+        "page_only",
+        "reply_language",
+        "row_count",
+        "setup_in_progress",
+        "setup_incomplete",
+        "share_plan",
+        "shinka_evolve",
+        "user_message",
+        "wizard_code_assist",
+        "wizard_split_mode",
+        "wizard_state",
+    }
+    named = set(re.findall(r"``([a-z]+(?:_[a-z0-9]+)+)(?:\(|``)", GENERALIST_SYSTEM_PROMPT or ""))
+    assert {"open_tab", "clone_job"} <= named
+    assert {name for name in named - words if not any(f"{tool}_".startswith(f"{name}_") for tool in known)} == set()
+
+
+def test_a_chat_without_the_tab_tools_keeps_the_setup_and_job_rules() -> None:
+    """A guest's turn has no launch tool, but keeps the setup order and the job safety rules (SKY-1366)."""
+    tools = tools_for({}) - generalist_module._ARTIFACT_TOOLS | {"ask_user", "search_docs", "submit"}
+    prompt = " ".join(chat_instructions(tools).split())
+    assert "Wizard order mirrors the manual wizard" in prompt
+    assert "Get the repository and the objective from the user; never invent them" in prompt
+    assert "When it is not listed, the user starts the run with the wizard's Run button" in prompt
+    assert "When the user asks to submit in any language" in prompt
+    assert "discarded — confirm the user wants that" in prompt
 
 
 def test_chat_outside_the_wizard_opens_the_setup_in_the_same_chat() -> None:
@@ -2231,10 +2256,11 @@ def test_snapshot_drops_the_next_screen() -> None:
 
 
 def test_prompts_forbid_a_saved_claim_after_a_move() -> None:
-    """Both prompts say ``screen_nav`` names the new screen and no field is saved after a move (SKY-744)."""
+    """The screen prompt claims no saved field after a move; the chat prompt claims no move (SKY-744, SKY-1366)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
-    assert "After a move, write no field this turn, never say a field is saved" in prompt
-    assert "You are one assistant on every screen" in prompt
+    assert "never tell the user a field is set otherwise" in prompt
+    assert "No tool here moves the user between wizard screens, so never say that you moved them" in prompt
+    assert "You are one assistant in this chat and on every wizard screen" in prompt
     instructions = " ".join(screen_signature("brief").instructions.split())
     assert "Never claim a field is saved or that the move is done" in instructions
     assert "You are one assistant on every screen" in instructions
@@ -4075,7 +4101,7 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     prompt = str(lm.requests[0]["messages"])
     assert "call request_folder" in prompt
     assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
-    assert ("Commands: no listed tool runs a command in the user" in prompt) is not scratch_shell
+    assert ("Commands: this chat has no folder of the user" in prompt) is not scratch_shell
     assert "exec_command is not listed" not in prompt
     assert "* The user's terminal: a real login shell" in prompt.replace("\\'", "'")
     assert "no shell" not in prompt
