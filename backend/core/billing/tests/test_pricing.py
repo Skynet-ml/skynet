@@ -21,6 +21,7 @@ from core.billing.pricing import (
     fallback_priced_usages,
     model_token_costs,
     raw_cost_usd,
+    usage_cost_parts_usd,
     usage_markup,
     usages_from_breakdown,
 )
@@ -237,3 +238,69 @@ def test_fallback_priced_usages_prices_every_token_at_frontier_rates() -> None:
     assert (row.reported_input_tokens, row.reported_output_tokens) == (1_000_000, 100_000)
     with patch("core.billing.pricing.model_token_costs", side_effect=AssertionError("no lookup")):
         assert cents_for_usage([row]) == cents_for_cost_usd(expected_usd * usage_markup())
+
+
+def test_usage_cost_parts_split_the_cost_by_token_type() -> None:
+    """The parts price each token type at its rate and sum to the model's cost (SKY-1360)."""
+    openrouter_prices.remember(
+        [
+            {
+                "id": "v/parts",
+                "pricing": {
+                    "prompt": "0.000001",
+                    "completion": "0.000004",
+                    "input_cache_read": "0.0000001",
+                    "input_cache_write": "0.00000125",
+                },
+            }
+        ]
+    )
+    usage = ModelUsage(
+        "openrouter/v/parts",
+        input_tokens=1000,
+        output_tokens=500,
+        cache_read_tokens=600,
+        cache_write_tokens=100,
+        reasoning_tokens=200,
+    )
+    parts = usage_cost_parts_usd(usage)
+    assert parts.input_usd == pytest.approx(300 * 1e-6)
+    assert parts.cache_read_usd == pytest.approx(600 * 1e-7)
+    assert parts.cache_write_usd == pytest.approx(100 * 1.25e-6)
+    assert parts.output_usd == pytest.approx(500 * 4e-6)
+    assert parts.cache_savings_usd == pytest.approx(600 * (1e-6 - 1e-7))
+    assert parts.other_usd == 0
+    total = parts.input_usd + parts.cache_read_usd + parts.cache_write_usd + parts.output_usd
+    assert total == pytest.approx(raw_cost_usd([usage]))
+
+
+def test_usage_cost_parts_split_a_reported_cost_by_list_price_weights() -> None:
+    """A reported cost is split by what its tokens cost at list prices; no tokens leaves it unsplit."""
+    with patch.dict(litellm.model_cost, _FAKE_COSTS, clear=False):
+        covered = ModelUsage(
+            "test/cheap",
+            input_tokens=1000,
+            output_tokens=250,
+            reported_cost_usd=0.02,
+            reported_input_tokens=1000,
+            reported_output_tokens=250,
+            reported_cache_read_tokens=500,
+        )
+        parts = usage_cost_parts_usd(covered)
+        # List weights: 500 plain input and 500 cache reads at 1e-7, 250 output at 4e-7.
+        assert parts.input_usd == pytest.approx(0.02 * 0.25)
+        assert parts.cache_read_usd == pytest.approx(0.02 * 0.25)
+        assert parts.output_usd == pytest.approx(0.02 * 0.5)
+        assert parts.other_usd == 0
+        bare = ModelUsage("test/cheap", input_tokens=0, output_tokens=0, reported_cost_usd=0.03)
+        assert usage_cost_parts_usd(bare).other_usd == 0.03
+        assert usage_cost_parts_usd(bare).input_usd == 0
+
+
+def test_fallback_priced_usages_keep_the_token_split() -> None:
+    """The fallback price keeps the cache and reasoning counts for the Usage tab split."""
+    (row,) = fallback_priced_usages(
+        [ModelUsage("x/y", input_tokens=100, output_tokens=50, cache_read_tokens=40, reasoning_tokens=10)]
+    )
+    assert (row.reported_cache_read_tokens, row.reported_reasoning_tokens) == (40, 10)
+    assert (row.cache_read_tokens, row.reasoning_tokens) == (0, 0)

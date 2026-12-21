@@ -22,7 +22,7 @@ import os
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
 import stripe
@@ -49,7 +49,7 @@ from ..storage.models import (
 from ..telemetry import record_server_event
 from .budget_amounts import wallet_reserved_cents
 from .openrouter_float import check_float
-from .pricing import ModelUsage, cents_for_usage
+from .pricing import CENT_USD_VALUE, ModelUsage, UsageCostParts, cents_for_usage, usage_cost_parts_usd
 
 logger = logging.getLogger("app.billing.service")
 
@@ -288,6 +288,23 @@ _BYOK_UNCAPPED_CEILING = 10**9
 # (and the per-run breakdown derived from it) is bounded, to cap payload size.
 USAGE_ENTRY_LIMIT = 200
 
+# The Usage tab shows hour buckets for a window of one day or less, the rule
+# the local Usage tab uses for its past-day period.
+USAGE_HOURLY_MAX_SPAN = timedelta(hours=24)
+_HOUR = timedelta(hours=1)
+
+# The ledger split columns that get_usage sums, in UsageDayRow/UsageModelRow field order.
+_SPLIT_FIELDS = (
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "input_cost_micro_usd",
+    "cache_read_cost_micro_usd",
+    "cache_write_cost_micro_usd",
+    "output_cost_micro_usd",
+    "cache_savings_micro_usd",
+)
+
 # Stripe-backed billing surfaces stay intentionally bounded. The UI only needs
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
@@ -338,13 +355,28 @@ class WalletSnapshot:
 
 @dataclass(frozen=True)
 class UsageDayRow:
-    """One calendar day's billed run spend, in cents, with its run count and tokens."""
+    """One calendar day's billed run spend, in cents, with its run count and tokens.
+
+    An hour bucket also sets ``hour_start``. The split fields sum the token types
+    and the cost by type of the day's run rows; rows written before the split
+    contribute zero.
+    """
 
     date: str
     billed_cents: int
     runs: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_cost_micro_usd: int = 0
+    cache_read_cost_micro_usd: int = 0
+    cache_write_cost_micro_usd: int = 0
+    output_cost_micro_usd: int = 0
+    cache_savings_micro_usd: int = 0
+    # Keyword-only, so the positional sums in get_usage never reach it.
+    hour_start: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -361,6 +393,14 @@ class UsageModelRow:
     runs: int
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_cost_micro_usd: int = 0
+    cache_read_cost_micro_usd: int = 0
+    cache_write_cost_micro_usd: int = 0
+    output_cost_micro_usd: int = 0
+    cache_savings_micro_usd: int = 0
 
 
 @dataclass(frozen=True)
@@ -373,7 +413,9 @@ class UsageSnapshot:
     absolute value of negative run rows). Top-ups and grants are excluded from
     the spend rollups but still surface in ``entries``. ``runs`` counts owned
     jobs created in the window. The per-day and per-model ``runs`` fields retain
-    their billed-call counts for the activity breakdowns.
+    their billed-call counts for the activity breakdowns. ``resolution`` is
+    ``"hour"`` for a window of one day or less: ``by_hour`` then holds one row
+    per hour from ``start``, and ``by_day`` stays daily for older clients.
     """
 
     start: str
@@ -383,6 +425,8 @@ class UsageSnapshot:
     by_day: list[UsageDayRow] = field(default_factory=list)
     by_model: list[UsageModelRow] = field(default_factory=list)
     entries: list[LedgerRow] = field(default_factory=list)
+    resolution: str = "day"
+    by_hour: list[UsageDayRow] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -519,6 +563,67 @@ def run_cost_cents(
     ]
     byok = [usage for usage in usage_rows if token_sources_by_model.get(usage.model, token_source) == TOKEN_SOURCE_BYOK]
     return cents_for_usage(managed) + platform_fee_cents_for_usage(byok)
+
+
+def _micro_usd(usd: float) -> int:
+    """Convert USD to whole micro-USD.
+
+    Args:
+        usd: An amount in US dollars.
+
+    Returns:
+        The amount in micro-USD, rounded to the nearest integer.
+    """
+    return round(usd * 1_000_000)
+
+
+def _ledger_split(managed: list[ModelUsage], parts: list[UsageCostParts], charged_cents: int) -> dict[str, int]:
+    """Compute a run row's token types and cost by type for the Usage tab.
+
+    The parts are priced at provider cost, then scaled so that all of them,
+    the unsplit part included, sum to the charged cents: the markup, the
+    rounding up to whole cents and a clamp to the balance then show in every
+    part alike. The savings take the same scale. The unsplit part has no
+    column: the Usage tab shows the rest of the charge as "other".
+
+    Args:
+        managed: The run's managed model usage; BYOK usage is not tracked.
+        parts: The provider cost parts of each ``managed`` row.
+        charged_cents: The cents the row charges.
+
+    Returns:
+        The ledger column values, keyed by column name.
+    """
+    raw = sum(
+        part.input_usd + part.cache_read_usd + part.cache_write_usd + part.output_usd + part.other_usd for part in parts
+    )
+    scale = charged_cents * CENT_USD_VALUE / raw if raw > 0 else 0.0
+    return {
+        "cache_read_tokens": sum(usage.cache_read_tokens + usage.reported_cache_read_tokens for usage in managed),
+        "cache_write_tokens": sum(usage.cache_write_tokens + usage.reported_cache_write_tokens for usage in managed),
+        "reasoning_tokens": sum(usage.reasoning_tokens + usage.reported_reasoning_tokens for usage in managed),
+        "input_cost_micro_usd": _micro_usd(sum(part.input_usd for part in parts) * scale),
+        "cache_read_cost_micro_usd": _micro_usd(sum(part.cache_read_usd for part in parts) * scale),
+        "cache_write_cost_micro_usd": _micro_usd(sum(part.cache_write_usd for part in parts) * scale),
+        "output_cost_micro_usd": _micro_usd(sum(part.output_usd for part in parts) * scale),
+        "cache_savings_micro_usd": _micro_usd(sum(part.cache_savings_usd for part in parts) * scale),
+    }
+
+
+def _js_iso(instant: datetime) -> str:
+    """Format an instant as JavaScript's ``Date.toISOString`` does.
+
+    The web Usage tab keys its hour slots by that string, so the backend's
+    hour keys must match it to the character.
+
+    Args:
+        instant: An aware datetime.
+
+    Returns:
+        ``YYYY-MM-DDTHH:MM:SS.mmmZ`` in UTC.
+    """
+    utc = instant.astimezone(UTC)
+    return f"{utc.strftime('%Y-%m-%dT%H:%M:%S')}.{utc.microsecond // 1000:03d}Z"
 
 
 def cost_ceiling_budget(spendable: int, token_source: str) -> int:
@@ -1282,7 +1387,7 @@ class StripeBillingService:
                 usage=usage,
             )
 
-    def get_usage(self, username: str, start: datetime, end: datetime) -> UsageSnapshot:
+    def get_usage(self, username: str, start: datetime, end: datetime, tz: tzinfo = UTC) -> UsageSnapshot:
         """Aggregate the account's wallet ledger over a date window for the dashboard.
 
         A pure DB read — no Stripe call. Counts owned optimizations created in
@@ -1292,12 +1397,15 @@ class StripeBillingService:
         and grants are excluded from those rollups. The most recent :data:`USAGE_ENTRY_LIMIT` raw ledger rows in the
         window ride along as ``entries`` for the activity list and the per-run
         breakdown, while the rollups span every row in range regardless of that
-        cap.
+        cap. A window of at most :data:`USAGE_HOURLY_MAX_SPAN` also gets one
+        bucket per hour from ``start``. Each bucket and model sums the token
+        types and the cost by type; a row without the split adds zero.
 
         Args:
             username: Account to summarize.
             start: Inclusive lower bound on ``created_at``.
             end: Inclusive upper bound on ``created_at``.
+            tz: The time zone whose calendar days the per-day series uses.
 
         Returns:
             A :class:`UsageSnapshot` of totals, per-day and per-model series, and
@@ -1329,6 +1437,7 @@ class StripeBillingService:
                     WalletLedgerModel.description,
                     WalletLedgerModel.input_tokens,
                     WalletLedgerModel.output_tokens,
+                    *(getattr(WalletLedgerModel, name) for name in _SPLIT_FIELDS),
                 )
                 .filter(
                     WalletLedgerModel.username == username,
@@ -1338,8 +1447,11 @@ class StripeBillingService:
                 .order_by(WalletLedgerModel.created_at.desc())
                 .all()
             )
+        hourly = end - start <= USAGE_HOURLY_MAX_SPAN
+        last_hour = max(0, -(-(end - start) // _HOUR) - 1)
         billed = 0
         per_day: dict[str, list[int]] = {}
+        per_hour: dict[int, list[int]] = {}
         per_model: dict[str | None, list[int]] = {}
         # Only debits count as spend; a positive ``run`` row (a legacy
         # correction) is ignored by the rollups but still rides in ``entries``.
@@ -1348,35 +1460,36 @@ class StripeBillingService:
                 continue
             spent = -row.delta_cents
             billed += spent
-            day = row.created_at.date().isoformat()
-            day_vals = per_day.setdefault(day, [0, 0, 0, 0])
-            day_vals[0] += spent
-            day_vals[1] += 1
-            day_vals[2] += row.input_tokens or 0
-            day_vals[3] += row.output_tokens or 0
-            model = per_model.setdefault(row.model, [0, 0, 0, 0])
-            model[0] += spent
-            model[1] += 1
-            model[2] += row.input_tokens or 0
-            model[3] += row.output_tokens or 0
-        by_day = [
+            # spent, calls, input, output, then the split fields in order.
+            values = [
+                spent,
+                1,
+                row.input_tokens or 0,
+                row.output_tokens or 0,
+                *(getattr(row, name) or 0 for name in _SPLIT_FIELDS),
+            ]
+            created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+            buckets = [
+                per_day.setdefault(created.astimezone(tz).date().isoformat(), [0] * len(values)),
+                per_model.setdefault(row.model, [0] * len(values)),
+            ]
+            if hourly:
+                hour = min(last_hour, max(0, (created - start) // _HOUR))
+                buckets.append(per_hour.setdefault(hour, [0] * len(values)))
+            for bucket in buckets:
+                for index, value in enumerate(values):
+                    bucket[index] += value
+        by_day = [UsageDayRow(date, *vals) for date, vals in sorted(per_day.items())]
+        by_hour = [
             UsageDayRow(
-                date=date,
-                billed_cents=vals[0],
-                runs=vals[1],
-                input_tokens=vals[2],
-                output_tokens=vals[3],
+                (start + index * _HOUR).astimezone(tz).date().isoformat(),
+                *vals,
+                hour_start=_js_iso(start + index * _HOUR),
             )
-            for date, vals in sorted(per_day.items())
+            for index, vals in sorted(per_hour.items())
         ]
         by_model = [
-            UsageModelRow(
-                model=model,
-                cents=vals[0],
-                runs=vals[1],
-                input_tokens=vals[2],
-                output_tokens=vals[3],
-            )
+            UsageModelRow(model, *vals)
             for model, vals in sorted(per_model.items(), key=lambda kv: kv[1][0], reverse=True)
         ]
         entries = [
@@ -1398,6 +1511,8 @@ class StripeBillingService:
             by_day=by_day,
             by_model=by_model,
             entries=entries,
+            resolution="hour" if hourly else "day",
+            by_hour=by_hour,
         )
 
     def spendable_cents(self, username: str) -> int:
@@ -1534,9 +1649,17 @@ class StripeBillingService:
             return 0
         # The ledger row records the measured tokens behind the charge — the
         # per-model Usage tab reads these back, so the invoice-side cents
-        # figure and the token figure come from the same measurement.
-        input_tokens = sum(usage.input_tokens for usage in usage_rows)
-        output_tokens = sum(usage.output_tokens for usage in usage_rows)
+        # figure and the token figure come from the same measurement. The app
+        # does not track BYOK model usage, so only managed rows count.
+        managed = [
+            usage
+            for usage in usage_rows
+            if (token_sources_by_model or {}).get(usage.model, token_source) != TOKEN_SOURCE_BYOK
+        ]
+        input_tokens = sum(usage.input_tokens for usage in managed)
+        output_tokens = sum(usage.output_tokens for usage in managed)
+        # Priced before the customer lock: a price lookup can make a network request.
+        parts = [usage_cost_parts_usd(usage) for usage in managed]
         now = datetime.now(UTC)
         with Session(self._engine) as session:
             customer = session.get(BillingCustomerModel, username, with_for_update=True)
@@ -1570,6 +1693,7 @@ class StripeBillingService:
                 max(0, grant + paid - account_committed_cents(session, username, exclude_job_id=optimization_id)),
             )
             uncollected = cost - charged
+            split = _ledger_split(managed, parts, charged)
             from_grant = min(grant, charged)
             customer.grant_remaining = grant - from_grant
             customer.balance_cents = paid - (charged - from_grant)
@@ -1587,6 +1711,7 @@ class StripeBillingService:
                     uncollected_cents=uncollected or None,
                     optimization_id=optimization_id,
                     from_grant_cents=from_grant,
+                    **split,
                 )
             )
             session.commit()

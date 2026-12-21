@@ -3,7 +3,7 @@
 An :class:`.agent_program.AgentProgram` run on the Pi harness on top of the MCP
 surface exposed by ``backend/core/api/mcp_mount.py``. The agent observes the
 current wizard state, chooses from a phased tool list, and streams reasoning
-+ sub-tool progress over the same SSE envelope used by :mod:`code_agent`.
++ sub-tool progress over the shared SSE envelope (``api.routers._helpers.sse_from_events``).
 Tools ride the provider's native tool-call channel and earlier turns are
 replayed as native history, so the prompt prefix stays cacheable across the
 whole conversation.
@@ -43,8 +43,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Collection
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Collection, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -103,6 +104,7 @@ from .attachment_sandbox import (
 from .auto_review import AutoReviewer
 from .cli_turn import CLI_SESSION_FILE, CliTurnSettings, TurnInterruptedError, run_host_cli_turn
 from .code import _agent_error_payload, _format_agent_error, _reply_language, _require_answer
+from .compaction import IMAGE_TOKENS, compact_threshold, context_rows, split_system_and_tools
 from .conduct import with_conduct
 from .connector_tools import DATASET_IMPORT_TOOLS
 from .docs_tools import build_docs_tools
@@ -114,6 +116,7 @@ from .host_shell import (
     FOLDER_REQUEST_PROMPT,
     HOST_SHELL_PROMPT,
     NO_FOLDER_SHELL_PROMPT,
+    REQUEST_FOLDER_TOOL,
     SCRATCH_SHELL_ENABLED,
     SCRATCH_SHELL_PROMPT,
     USE_FOLDER_TOOL,
@@ -124,7 +127,7 @@ from .host_shell import (
     use_folder_tool,
 )
 from .mcp_connector_tools import ConnectorToolset, account_connector_tools
-from .pi_bridge import turn_stopped
+from .pi_bridge import PI_CONTEXT_WINDOW, turn_stopped
 from .pi_react import run_react_turn_on_pi
 from .repo_browser import checkout_commit, checkout_fetcher
 from .scratch_tools import EDIT_SCRATCH_TOOL, SCRATCH_PROMPT, SCRATCH_TOOLS, WRITE_SCRATCH_TOOL, scratch_tools
@@ -154,6 +157,7 @@ from .skills import (
     skills_prompt,
 )
 from .steering import STEER_APPLIED_EVENT, SteerInbox, get_steer_store
+from .subagents import SubagentRouting, subagent_instructions, subagent_tool, tag_parent
 from .tool_output import ToolOutputStream, tool_stream
 from .workspace_tools import (
     DRAFT_BASE_FIELD,
@@ -3761,8 +3765,9 @@ The wizard screen on view:
   question (in ``reply_language``) for the biggest gap. Never say a run
   started: a ``queued`` result means the Setup tab starts it.
 * Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
-  (``ref``: a dataset id), ``tasks``, ``changes``, ``library`` or
-  ``artifact`` (``ref``: an artifact id). A ``queued`` result means the
+  (``ref``: a dataset id), ``tasks`` (background jobs),
+  ``optimizations`` (this chat's optimization runs), ``changes``,
+  ``library`` or ``artifact`` (``ref``: an artifact id). A ``queued`` result means the
   tab opens; an ``error`` result opened nothing.
 * Say only what a tool result confirms. An error result is a failure.
   A refused write changed nothing, and the screen moves only when a navigation tool returns
@@ -4765,6 +4770,30 @@ def _emit_to_queue_threadsafe(loop: asyncio.AbstractEventLoop, out_queue: asynci
 SHARE_PLAN_TOOL = "share_plan"
 # Tools that get no pending row: the reply's ``submit`` and the plan.
 _PENDING_SKIP = frozenset({"submit", "finish", SHARE_PLAN_TOOL})
+# Parent tools a subagent does not get. Nobody answers a subagent, and ``ask_user`` and
+# ``set_environment`` change the turn's shared flag: a subagent's question would block the
+# parent's, and a subagent must not move the parent's chat. The folder and secret tools
+# ask the user through a card, and ``use_folder`` would also move the parent's chat.
+SUBAGENT_EXCLUDED_TOOLS = frozenset(
+    {
+        SHARE_PLAN_TOOL,
+        ASK_USER_TOOL,
+        SET_ENVIRONMENT_TOOL,
+        USE_FOLDER_TOOL,
+        REQUEST_FOLDER_TOOL,
+        SECRET_REQUEST_TOOL,
+    }
+)
+# A subagent works in the folder its parent chose, so it reports a home folder instead of moving the chat.
+_SUBAGENT_SCRATCH_SHELL_PROMPT = SCRATCH_SHELL_PROMPT.replace(
+    f"call {USE_FOLDER_TOOL} for that folder first.", "say so in your report, so your parent can pick that folder."
+)
+# A subagent cannot ask the user for a secret, so its notes leave out request_secret.
+_SUBAGENT_SECRET_PROMPT = (
+    "Managing saved secrets: list_saved_secrets shows the names and hosts, never values. delete_saved_secret "
+    "removes one, and set_secret_hosts replaces the hosts a secret may go to. You cannot ask the user for a "
+    "secret: when the task needs one that is not saved, say so in your report."
+)
 # The input field that carries a message's images (SKY-707). DSPy sends each
 # ``dspy.Image`` in it as an image part of the user message.
 _IMAGES_FIELD = "attached_images"
@@ -4807,6 +4836,22 @@ _SENTENCE_END = re.compile(r"(?<=[.!?。！？])\s+")
 # Stored labels put the heading on its own first line, which the row shows bold.
 _HEADING_BREAK = "\n"
 _MAX_HEADING_WORDS = 8
+
+
+def _subagent_notes(files_prompt: str | None, *, manage_secrets: bool) -> list[str]:
+    """Build a subagent's first environment notes, which name none of SUBAGENT_EXCLUDED_TOOLS.
+
+    Args:
+        files_prompt: The parent's files prompt, before the folder request and secret notes.
+        manage_secrets: Whether the turn has the saved-secret tools.
+
+    Returns:
+        The notes.
+    """
+    notes = [files_prompt.replace(SCRATCH_SHELL_PROMPT, _SUBAGENT_SCRATCH_SHELL_PROMPT)] if files_prompt else []
+    if manage_secrets:
+        notes.append(_SUBAGENT_SECRET_PROMPT)
+    return notes
 
 
 def plan_tool(emit: Callable[[dict], None]) -> dspy.Tool:
@@ -5173,6 +5218,7 @@ class ThinkingTrail:
         self._tools = 0
         self._replying = False
         self._since: int | None = None
+        self._nested: set[Any] = set()
 
     def _now(self) -> int:
         """Return the clock in ms."""
@@ -5189,6 +5235,14 @@ class ThinkingTrail:
         """
         name = ev.get("event")
         data = ev.get("data") or {}
+        # A subagent's thinking belongs to its own transcript, not to the parent's rows.
+        if name == "reasoning_patch" and data.get("parent_id"):
+            return None
+        if name in ("tool_start", "tool_end") and (data.get("parent_id") or data.get("id") in self._nested):
+            # A subagent's tool shows inside the subagent's row: it is no step of the parent's reasoning.
+            if name == "tool_start":
+                self._nested.add(data.get("id"))
+            return None
         if name == "reasoning_patch":
             chunk = data.get("chunk")
             replace = data.get("replace")
@@ -5499,6 +5553,265 @@ def _thinking_summaries(
     return ThinkingSummaries(summarize, out_queue.put_nowait)
 
 
+def _record_model_calls(lm: Any) -> list[dict[str, Any]]:
+    """Record each model call of the turn's LM: its request, usage and cost (SKY-1334).
+
+    The metered LM folds each call into its totals and drops the entry, so the
+    turn reads the entries on their way in. The original method still runs.
+
+    Args:
+        lm: The turn's language model.
+
+    Returns:
+        The list that gets one ``{messages, tools, usage, cost}`` dict per
+        call; it stays empty for an LM with no history hook. Only the first
+        call with input tokens keeps its ``messages`` and ``tools``; the
+        others hold ``None`` there.
+    """
+    calls: list[dict[str, Any]] = []
+    original = getattr(lm, "update_history", None)
+    if not callable(original):
+        return calls
+
+    def record(entry: Any) -> None:
+        """Keep the call's usage, and the request of the first measured call, then let the LM handle the entry.
+
+        Args:
+            entry: The dspy history entry of one call.
+        """
+        # dspy passes a plain dict today; its typed history entry is a Mapping, not a dict.
+        if isinstance(entry, Mapping):
+            usage = entry.get("usage")
+            # Only the first measured call's request prices the split (turn_context_usage). Each
+            # later prompt is larger, and keeping them all holds megabytes until the turn ends.
+            first = _usage_field(usage, "prompt_tokens") > 0 and not any(
+                _usage_field(call["usage"], "prompt_tokens") > 0 for call in calls
+            )
+            kwargs = entry.get("kwargs")
+            calls.append(
+                {
+                    "messages": entry.get("messages") if first else None,
+                    "tools": kwargs.get("tools") if first and isinstance(kwargs, Mapping) else None,
+                    "usage": usage,
+                    "cost": entry.get("cost"),
+                }
+            )
+        original(entry)
+
+    lm.update_history = record
+    return calls
+
+
+def _usage_field(usage: Any, *path: str) -> int:
+    """Read a token count from a LiteLLM usage block, a dict or an object at each level.
+
+    Args:
+        usage: The usage block.
+        *path: The field names, outermost first.
+
+    Returns:
+        The count, or ``0`` when a field is missing or not an integer.
+    """
+    value = usage
+    for name in path:
+        value = value.get(name) if isinstance(value, dict) else getattr(value, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _content_chars(content: Any) -> int:
+    """Count the text characters of a chat message's content.
+
+    Args:
+        content: A string, or a list of content parts.
+
+    Returns:
+        The characters of the text; image parts count as none.
+    """
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        return sum(_content_chars(part.get("text")) for part in content if isinstance(part, dict))
+    return 0
+
+
+def _message_chars(message: Mapping[str, Any]) -> int:
+    """Count the text characters of one chat message as the model reads it.
+
+    A replayed submit sends its arguments as a tool call, and a reasoning
+    model's earlier steps send their reasoning; both fill the prompt as much
+    as the content does.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The characters of the content text, the reasoning (or the text of its
+        ``reasoning_details`` blocks), and each tool call's name and
+        arguments; image parts count as none.
+    """
+    chars = _content_chars(message.get("content"))
+    reasoning = message.get("reasoning_content")
+    if isinstance(reasoning, str):
+        chars += len(reasoning)
+    else:
+        # OpenRouter and MiniMax replay the thinking as ``reasoning_details`` blocks instead; Pi sends one
+        # form or the other, so only one counts. Encrypted blocks hold no readable text.
+        for block in message.get("reasoning_details") or []:
+            text = (block.get("text") or block.get("summary")) if isinstance(block, Mapping) else None
+            chars += len(text) if isinstance(text, str) else 0
+    for call in message.get("tool_calls") or []:
+        function = call.get("function") if isinstance(call, Mapping) else getattr(call, "function", None)
+        if function is None:
+            continue
+        name = function.get("name") if isinstance(function, Mapping) else getattr(function, "name", None)
+        arguments = function.get("arguments") if isinstance(function, Mapping) else getattr(function, "arguments", None)
+        chars += len(name) if isinstance(name, str) else 0
+        if arguments is not None:
+            chars += len(arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False))
+    return chars
+
+
+def _image_parts(message: Mapping[str, Any]) -> int:
+    """Count the image parts of one chat message.
+
+    Args:
+        message: One LiteLLM chat message.
+
+    Returns:
+        The number of ``image_url`` parts in its content.
+    """
+    content = message.get("content")
+    if not isinstance(content, list):
+        return 0
+    return sum(1 for part in content if isinstance(part, Mapping) and part.get("type") == "image_url")
+
+
+def _tool_name(spec: Any) -> str:
+    """Read the name of a tool schema as sent to the model.
+
+    Args:
+        spec: One LiteLLM ``tools`` item.
+
+    Returns:
+        The function name, or ``""``.
+    """
+    function = spec.get("function") if isinstance(spec, dict) else None
+    name = function.get("name") if isinstance(function, dict) else None
+    return name if isinstance(name, str) else ""
+
+
+def turn_context_usage(
+    calls: list[dict[str, Any]],
+    *,
+    previous: dict[str, Any] | None,
+    model: str,
+    connector_names: Collection[str],
+    skill_names: Collection[str],
+    named_skills: Collection[str] = (),
+    skill_chars: int,
+    window: int | None,
+    max_output: int | None,
+) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """Build a Skynet turn's ``context_usage`` event data and the state the chat stores (SKY-1334).
+
+    The total is the last call's input tokens: LiteLLM's ``prompt_tokens``
+    already holds the cache reads and writes. The system and tool tokens come
+    from ``previous`` while the system text, tools, skills and model stay the
+    same.
+    Otherwise this turn's first call measures them: its tokens for each
+    request character price the chat messages, and the rest of its input is
+    the system prompt and the tools.
+
+    Args:
+        calls: The turn's recorded model calls, from :func:`_record_model_calls`.
+        previous: The state the chat stored after its last turn, or ``None``
+            to measure again (a new chat, or the first call after a compaction).
+        model: The turn's model id.
+        connector_names: The names of the account's connector tools.
+        skill_names: The names of the listed skills.
+        named_skills: The names of the skills the user message names; their
+            full text joins the system prompt for this turn only.
+        skill_chars: The characters of the skill listing and the picked skills
+            in the system prompt.
+        window: The model's context window, or ``None`` when unknown.
+        max_output: The model's output limit, or ``None`` when unknown.
+
+    Returns:
+        The event data and the new state, or ``None`` when no call reported usage.
+    """
+    measured = [call for call in calls if _usage_field(call.get("usage"), "prompt_tokens") > 0]
+    if not measured:
+        return None
+    first, last = measured[0], measured[-1]
+    messages = [message for message in first.get("messages") or [] if isinstance(message, Mapping)]
+    tools = [spec for spec in first.get("tools") or [] if isinstance(spec, dict)]
+    # The system text changes with the files prompt and the environment block, not only with the tools.
+    system = [m.get("content") for m in messages if m.get("role") == "system"]
+    key = json.dumps(
+        [sorted(_tool_name(spec) for spec in tools), sorted(skill_names), sorted(named_skills), model, system],
+        default=str,
+    )
+    fingerprint = hashlib.sha256(key.encode()).hexdigest()[:16]
+    # Image parts count as 0 characters in the split, and the next turn replays this turn without them (SKY-1334).
+    turn_start = max(
+        0,
+        _usage_field(first["usage"], "prompt_tokens")
+        - IMAGE_TOKENS * sum(_image_parts(m) for m in messages if m.get("role") != "system"),
+    )
+    stored_parts = previous.get("parts") if previous else None
+    stored_total = previous.get("system_and_tools") if previous else None
+    if (
+        previous
+        and previous.get("fingerprint") == fingerprint
+        and isinstance(stored_total, int)
+        and isinstance(stored_parts, dict)
+    ):
+        system_and_tools, parts = stored_total, stored_parts
+    else:
+        system_chars = sum(_message_chars(m) for m in messages if m.get("role") == "system")
+        message_chars = sum(_message_chars(m) for m in messages if m.get("role") != "system")
+        tool_chars = {"builtin_tools": 0, "connector_tools": 0}
+        for spec in tools:
+            part = "connector_tools" if _tool_name(spec) in connector_names else "builtin_tools"
+            tool_chars[part] += len(json.dumps(spec, ensure_ascii=False))
+        skills = min(skill_chars, system_chars)
+        part_chars = {"system_prompt": system_chars - skills, "skills": skills, **tool_chars}
+        system_and_tools, parts = split_system_and_tools(
+            turn_start,
+            system_chars + message_chars + sum(tool_chars.values()),
+            message_chars,
+            part_chars,
+        )
+    total = _usage_field(last["usage"], "prompt_tokens")
+    costs = [call["cost"] for call in measured if isinstance(call.get("cost"), int | float)]
+    threshold = compact_threshold(window, max_output)
+    data = {
+        "used_tokens": total,
+        "context_window": window,
+        "auto_compact_threshold": threshold,
+        "buffer_tokens": window - threshold if window and threshold is not None else None,
+        "rows": context_rows(total, system_and_tools, parts),
+        "input_tokens": sum(_usage_field(call["usage"], "prompt_tokens") for call in measured),
+        "cached_input_tokens": sum(
+            _usage_field(call["usage"], "prompt_tokens_details", "cached_tokens")
+            or _usage_field(call["usage"], "cache_read_input_tokens")
+            for call in measured
+        ),
+        "output_tokens": sum(_usage_field(call["usage"], "completion_tokens") for call in measured),
+        "reasoning_tokens": sum(
+            _usage_field(call["usage"], "completion_tokens_details", "reasoning_tokens") for call in measured
+        ),
+        "cost_usd": sum(costs) if costs else None,
+    }
+    state = {
+        "system_and_tools": system_and_tools,
+        "parts": parts,
+        "fingerprint": fingerprint,
+        "turn_start": turn_start,
+    }
+    return data, state
+
+
 async def _drive_generalist_agent(
     *,
     mcp_url: str,
@@ -5523,6 +5836,11 @@ async def _drive_generalist_agent(
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_model: str | None = None,
     cli_settings: CliTurnSettings | None = None,
+    context_window: int | None = None,
+    max_output_tokens: int | None = None,
+    context_state: dict[str, Any] | None = None,
+    subagents: SubagentRouting | None = None,
+    subagent_lm: Callable[[ModelConfig], Any] | None = None,
 ) -> str:
     """Open the MCP session, run the turn on Pi, and return the final assistant message.
 
@@ -5569,6 +5887,13 @@ async def _drive_generalist_agent(
         cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
             user's own coding CLI instead of Pi, and ``lm`` is unused.
         cli_settings: The composer's options and files for a host CLI turn, or ``None``.
+        context_window: The model's context window, or ``None`` when unknown.
+        max_output_tokens: The model's output limit, or ``None`` when unknown.
+        context_state: The context state the chat stored after its last turn,
+            or ``None`` to measure the system prompt and tools again.
+        subagents: The chat's subagent catalogue and model routing; ``None``
+            leaves the ``subagent`` tool out.
+        subagent_lm: Builds a subagent's metered LM from its routed config.
 
     Returns:
         The full assistant reply text after the loop completes.
@@ -5757,6 +6082,8 @@ async def _drive_generalist_agent(
                 if not file_tools:
                     file_tools = command_tools(runner)
                 files_prompt = f"{files_prompt}\n\n{REPO_CHECKOUT_PROMPT}" if files_prompt else REPO_CHECKOUT_PROMPT
+        # A subagent gets no folder request tool, so it gets the files prompt without the request.
+        subagent_files_prompt = files_prompt
         # A Mac plain chat with no picked folder asks for one only when the task needs the user's files.
         folder_request = mac_chat and (host is None or scratch)
         if folder_request:
@@ -5781,6 +6108,7 @@ async def _drive_generalist_agent(
             manage_tools.append(delete_artifacts_tool(ArtifactStore(feedback_target.engine), feedback_target.username))
         if manage_tools:
             files_prompt = f"{files_prompt}\n\n{SECRET_MANAGE_PROMPT}" if files_prompt else SECRET_MANAGE_PROMPT
+        subagent_notes = _subagent_notes(subagent_files_prompt, manage_secrets=bool(manage_tools))
         dspy_tools += [
             _wrap_tool_with_approval(
                 tool,
@@ -5883,6 +6211,20 @@ async def _drive_generalist_agent(
                     approval_owner=approval_owner,
                 )
             )
+        if subagents is not None and subagent_lm is not None and screen is None and not cli_model:
+            dspy_tools.append(
+                subagent_tool(
+                    routing=subagents,
+                    tools=dspy_tools,
+                    build_lm=subagent_lm,
+                    emit=emit,
+                    outer_loop=outer_loop,
+                    binary=settings.pi_binary,
+                    exclude=SUBAGENT_EXCLUDED_TOOLS,
+                    environment=subagent_notes,
+                    owner=approval_owner,
+                )
+            )
         dspy_tools.append(plan_tool(emit))
         # Snapshot the live tool surface for downstream training-ground
         # persistence (training_ground_SPEC.md §4). The persistence wrapper
@@ -5916,12 +6258,16 @@ async def _drive_generalist_agent(
             if host_tools:
                 environment = environment.replace(_NO_CHANGES_SENTENCE, _HOST_CHANGES_SENTENCE)
             signature = signature.with_instructions(f"{signature.instructions}\n\n{environment}")
+            subagent_notes.append(environment)
         if listing_text := skills_prompt(skills):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{listing_text}")
-        if picked_text := mentions_prompt(mentioned_skills(user_message, found_skills), session_key or ""):
+            subagent_notes.append(listing_text)
+        picked = mentioned_skills(user_message, found_skills)
+        if picked_text := mentions_prompt(picked, session_key or ""):
             signature = signature.with_instructions(f"{signature.instructions}\n\n{picked_text}")
         if screen is None and SCRATCH_TOOLS & turn_tools:
             signature = signature.with_instructions(f"{signature.instructions}\n\n{SCRATCH_PROMPT}")
+            subagent_notes.append(SCRATCH_PROMPT)
         if images:
             signature = signature.append(
                 _IMAGES_FIELD,
@@ -5980,19 +6326,47 @@ async def _drive_generalist_agent(
                     # A provider without the ``steer`` capability leaves the steer for the next turn.
                     steer_inbox=inbox,
                     turn_settings=cli_settings,
+                    subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+                    subagent_prompt=subagent_instructions(subagent_notes),
                 )
             else:
-                reply_text = await run_react_turn_on_pi(
-                    react,
-                    inputs,
-                    lm,
-                    emit=emit,
-                    output_field="assistant_message",
-                    input_field="user_message",
-                    binary=settings.pi_binary,
-                    pending_skip=_PENDING_SKIP,
-                    steer_inbox=inbox,
-                )
+                calls = _record_model_calls(lm)
+                window_token = PI_CONTEXT_WINDOW.set(context_window)
+                try:
+                    reply_text = await run_react_turn_on_pi(
+                        react,
+                        inputs,
+                        lm,
+                        emit=emit,
+                        output_field="assistant_message",
+                        input_field="user_message",
+                        binary=settings.pi_binary,
+                        pending_skip=_PENDING_SKIP,
+                        steer_inbox=inbox,
+                    )
+                finally:
+                    PI_CONTEXT_WINDOW.reset(window_token)
+                    with suppress(TypeError):
+                        vars(lm).pop("update_history", None)
+                    # A stopped turn still used its context, so it reports it too. The report runs in a
+                    # ``finally``: its own failure must not hide the turn's error, so it is only logged.
+                    try:
+                        report = turn_context_usage(
+                            calls,
+                            previous=context_state,
+                            model=str(getattr(lm, "model", "")),
+                            connector_names={tool.name for tool in account_connectors.tools if tool.name},
+                            skill_names=[skill.name for skill in skills],
+                            named_skills=[skill.name for skill in picked],
+                            skill_chars=len(listing_text or "") + len(picked_text or ""),
+                            window=context_window,
+                            max_output=max_output_tokens,
+                        )
+                        if report is not None:
+                            emit({"event": "context_usage", "data": report[0]})
+                            emit({"event": "context_state", "data": report[1]})
+                    except Exception:
+                        logger.exception("Could not report the turn's context usage")
         except asyncio.CancelledError:
             # Stop ends the turn; a command that still runs in the folder copy must end with it.
             if folder_shell and feedback_target and (workspace := live_workspace(feedback_target.conversation_id)):
@@ -6144,6 +6518,45 @@ def build_turn_lm(model_config: ModelConfig | None) -> Any:
     return build_language_model(override, disable_cache=True)
 
 
+@dataclass
+class TurnContext:
+    """A turn's task and the last ``context_state`` it emitted (SKY-1334).
+
+    A stop closes the chat stream, and the turn reports its context only in its
+    ``finally``, after the router stopped reading events. The router cancels
+    :attr:`task` and reads :attr:`state` here, so the stored reply keeps it.
+    """
+
+    task: asyncio.Task[str] | None = None
+    state: dict[str, Any] | None = None
+    stopped: bool = False
+
+    def stop(self) -> None:
+        """Cancel :attr:`task` once; a later stop does nothing.
+
+        A second cancel would cut short the turn's stop cleanup (the CLI
+        interrupt grace, Pi's stop and kill). ``Task.cancelling()`` cannot
+        tell that a stop already came: on Python 3.12 an ``asyncio.wait_for``
+        timeout (the approval poll) also counts there, and then uncancels.
+        """
+        if self.task is not None and not self.stopped:
+            self.stopped = True
+            self.task.cancel()
+
+
+def _keep_context_state(turn_context: TurnContext, emit: Callable[[dict], None], ev: dict) -> None:
+    """Keep a ``context_state`` event's data in ``turn_context``, then emit the event.
+
+    Args:
+        turn_context: The turn's holder.
+        emit: The turn's emitter.
+        ev: The event.
+    """
+    if ev.get("event") == "context_state" and isinstance(ev.get("data"), dict):
+        turn_context.state = ev["data"]
+    emit(ev)
+
+
 async def run_generalist_agent(
     *,
     wizard_state: WizardState,
@@ -6167,6 +6580,11 @@ async def run_generalist_agent(
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
     cli_settings: CliTurnSettings | None = None,
+    context_window: int | None = None,
+    max_output_tokens: int | None = None,
+    context_state: dict[str, Any] | None = None,
+    turn_context: TurnContext | None = None,
+    subagents: SubagentRouting | None = None,
 ) -> AsyncGenerator[dict, None]:
     """Stream generalist-agent events for one user turn.
 
@@ -6188,6 +6606,11 @@ async def run_generalist_agent(
     * ``message_patch`` — per-token assistant reply
     * ``message_reset`` — ``{}``, take back the reply streamed so far (its
       submit was written beside another tool call and is dropped)
+    * ``context_usage`` — once per turn, before ``done``: the context the
+      last model call used, with its rows (SKY-1334); none when no call
+      reported usage
+    * ``context_state`` — private, before ``done``: the measured system and
+      tool tokens the router stores for the next turn; never sent to the client
     * ``done`` — terminal event with the final assistant message and the model id used
     * ``error`` — terminal event carrying a user-facing error string
 
@@ -6238,6 +6661,14 @@ async def run_generalist_agent(
             ``set_environment``, or ``None``.
         cli_settings: The composer's options and files for a host CLI turn;
             other turns ignore it.
+        context_window: The model's context window, or ``None`` when unknown.
+        max_output_tokens: The model's output limit, or ``None`` when unknown.
+        context_state: The context state the chat stored after its last turn,
+            or ``None`` to measure the system prompt and tools again.
+        turn_context: Gets the turn's task and its last ``context_state``, so
+            the router can store it when the stream closes first; or ``None``.
+        subagents: The chat's subagent catalogue and model routing, or
+            ``None`` for no ``subagent`` tool. A host CLI turn ignores it.
 
     Yields:
         SSE event dicts of shape ``{"event": str, "data": dict}``.
@@ -6264,8 +6695,27 @@ async def run_generalist_agent(
     # SSE events onto the out-queue below.
     out_queue: asyncio.Queue[dict] = asyncio.Queue()
     loop = asyncio.get_running_loop()
-    emit: Callable[[dict], None] = partial(_emit_to_queue_threadsafe, loop, out_queue)
+    emit: Callable[[dict], None] = tag_parent(partial(_emit_to_queue_threadsafe, loop, out_queue))
+    if turn_context is not None:
+        emit = partial(_keep_context_state, turn_context, emit)
     reply_language = _reply_language(locale)
+
+    def subagent_lm(config: ModelConfig) -> Any:
+        """Build a subagent's LM and meter it with the turn.
+
+        Args:
+            config: The subagent's routed model config.
+
+        Returns:
+            The LM, marked as a side call: its tokens are billed with the
+            turn but stay out of the reply's speed.
+        """
+        child = build_turn_lm(config)
+        child.side_call = True
+        if usage_sink is not None:
+            usage_sink.append(child)
+        return child
+
     summaries = _thinking_summaries(reply_language, out_queue, usage_sink, model_config)
     # As T3, only Auto has a reviewer; Auto-accept edits runs the edits with no review.
     reviewer = (
@@ -6298,8 +6748,15 @@ async def run_generalist_agent(
             change_environment=change_environment,
             cli_model=cli_model,
             cli_settings=cli_settings,
+            context_window=context_window,
+            max_output_tokens=max_output_tokens,
+            context_state=context_state,
+            subagents=subagents,
+            subagent_lm=subagent_lm,
         )
     )
+    if turn_context is not None:
+        turn_context.task = drive_task
     try:
         while not drive_task.done() or not out_queue.empty():
             getter = asyncio.create_task(out_queue.get())
@@ -6345,5 +6802,9 @@ async def run_generalist_agent(
     finally:
         # A closed stream arrives as GeneratorExit, a cancelled request as
         # CancelledError; either way the loop must not outlive the stream.
-        drive_task.cancel()
+        # A second cancel would cut short the loop's stop cleanup (SKY-1334).
+        if turn_context is not None:
+            turn_context.stop()
+        else:
+            drive_task.cancel()
         summaries.cancel()

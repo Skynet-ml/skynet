@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 import litellm
 import pytest
@@ -1925,3 +1926,181 @@ def test_prepaid_price_creation_has_no_recurring_terms() -> None:
         "lookup_key": "skynet_pack_pro",
         "product_data": {"name": "Prepaid top-up"},
     }
+
+
+def _fund_customer(engine: Engine, username: str = "u@x.com", cents: int = 100_000) -> None:
+    """Seed a paid balance so a debit charges its full cost.
+
+    Args:
+        engine: Test database engine.
+        username: Account to fund.
+        cents: Paid balance to seed.
+    """
+    with Session(engine) as session:
+        session.add(
+            BillingCustomerModel(
+                username=username, stripe_customer_id=f"cus_{username}", balance_cents=cents, grant_remaining=0
+            )
+        )
+        session.commit()
+
+
+def _split_costs(row: WalletLedgerModel) -> tuple[int, int, int, int]:
+    """Return a ledger row's cost by type, in micro-USD.
+
+    Args:
+        row: The ledger row.
+
+    Returns:
+        Input, cache-read, cache-write and output cost.
+    """
+    return (
+        row.input_cost_micro_usd or 0,
+        row.cache_read_cost_micro_usd or 0,
+        row.cache_write_cost_micro_usd or 0,
+        row.output_cost_micro_usd or 0,
+    )
+
+
+def test_debit_run_stamps_the_token_split_scaled_to_the_charge(engine: Engine) -> None:
+    """The run row records the token types and a cost by type that sums to the charge (SKY-1360).
+
+    Args:
+        engine: Test database engine.
+    """
+    _fund_customer(engine)
+    usage = ModelUsage(
+        model=_TEST_MODEL,
+        input_tokens=100_000,
+        output_tokens=10_000,
+        cache_read_tokens=40_000,
+        cache_write_tokens=10_000,
+        reasoning_tokens=5_000,
+    )
+    charged = StripeBillingService(engine=engine).debit_run("u@x.com", [usage], model="m", description="Run")
+    with Session(engine) as session:
+        row = session.query(WalletLedgerModel).one()
+    assert (row.cache_read_tokens, row.cache_write_tokens, row.reasoning_tokens) == (40_000, 10_000, 5_000)
+    input_cost, read_cost, write_cost, output_cost = _split_costs(row)
+    # The test model has no cache rates, so every input token costs the prompt rate.
+    assert input_cost == pytest.approx(read_cost * 50 / 40, rel=1e-3)
+    assert write_cost == pytest.approx(read_cost / 4, rel=1e-3)
+    assert input_cost + read_cost + write_cost + output_cost == pytest.approx(charged * 10_000, abs=4)
+    assert row.cache_savings_micro_usd == 0
+
+
+def test_debit_run_counts_only_managed_tokens_on_a_mixed_run(engine: Engine) -> None:
+    """BYOK usage is not tracked: a mixed run's tokens and split cover only its managed models.
+
+    Args:
+        engine: Test database engine.
+    """
+    _fund_customer(engine)
+    managed = ModelUsage(model=_TEST_MODEL, input_tokens=100_000, output_tokens=1_000, cache_read_tokens=30_000)
+    byok = ModelUsage(model="byok/model", input_tokens=900_000, output_tokens=9_000, cache_read_tokens=500_000)
+    charged = StripeBillingService(engine=engine).debit_run(
+        "u@x.com",
+        [managed, byok],
+        model="m",
+        description="Mixed",
+        token_sources_by_model={_TEST_MODEL: TOKEN_SOURCE_MANAGED, "byok/model": TOKEN_SOURCE_BYOK},
+    )
+    assert charged == cents_for_usage([managed])
+    with Session(engine) as session:
+        row = session.query(WalletLedgerModel).one()
+    assert (row.input_tokens, row.output_tokens, row.cache_read_tokens) == (100_000, 1_000, 30_000)
+    assert sum(_split_costs(row)) == pytest.approx(charged * 10_000, abs=4)
+
+
+def _add_split_row(engine: Engine, username: str, when: datetime, delta: int, **split: int) -> None:
+    """Insert a run row that carries the SKY-1360 token split.
+
+    Args:
+        engine: Test database engine.
+        username: Account the row belongs to.
+        when: ``created_at`` of the row.
+        delta: Signed delta in cents.
+        **split: Split column values.
+    """
+    with Session(engine) as session:
+        session.add(
+            WalletLedgerModel(
+                username=username,
+                delta_cents=delta,
+                kind="run",
+                description="run",
+                model="m",
+                created_at=when,
+                input_tokens=1000,
+                output_tokens=100,
+                **split,
+            )
+        )
+        session.commit()
+
+
+def test_get_usage_sums_the_split_and_counts_legacy_rows_as_zero(engine: Engine) -> None:
+    """Per-day and per-model rows sum the split; a row from before the split adds zero.
+
+    Args:
+        engine: Test database engine.
+    """
+    now = datetime.now(UTC)
+    when = now - timedelta(days=2)
+    _add_split_row(
+        engine,
+        "u@x.com",
+        when,
+        -30,
+        cache_read_tokens=400,
+        reasoning_tokens=20,
+        input_cost_micro_usd=100_000,
+        output_cost_micro_usd=200_000,
+        cache_savings_micro_usd=7_000,
+    )
+    _add_ledger(engine, "u@x.com", delta=-10, kind="run", model="m", when=when)
+    snapshot = StripeBillingService(engine=engine).get_usage("u@x.com", now - timedelta(days=7), now)
+    assert snapshot.resolution == "day"
+    assert snapshot.by_hour == []
+    for row in (snapshot.by_day[0], snapshot.by_model[0]):
+        assert (row.cache_read_tokens, row.reasoning_tokens, row.cache_write_tokens) == (400, 20, 0)
+        assert (row.input_cost_micro_usd, row.output_cost_micro_usd) == (100_000, 200_000)
+        assert row.cache_savings_micro_usd == 7_000
+        assert row.runs == 2
+
+
+def test_get_usage_buckets_a_one_day_window_by_hour(engine: Engine) -> None:
+    """A window of 24 hours or less adds hour buckets keyed as the web tab keys them.
+
+    Args:
+        engine: Test database engine.
+    """
+    start = datetime(2026, 12, 1, 10, 30, tzinfo=UTC)
+    end = start + timedelta(hours=24)
+    _add_split_row(engine, "u@x.com", start + timedelta(hours=2, minutes=5), -30, cache_read_tokens=5)
+    _add_split_row(engine, "u@x.com", start + timedelta(hours=2, minutes=50), -20)
+    _add_split_row(engine, "u@x.com", end, -10)
+    snapshot = StripeBillingService(engine=engine).get_usage("u@x.com", start, end)
+    assert snapshot.resolution == "hour"
+    assert [(row.hour_start, row.billed_cents, row.runs) for row in snapshot.by_hour] == [
+        ("2026-12-01T12:30:00.000Z", 50, 2),
+        # The end instant belongs to the last hour, not to a 25th one.
+        ("2026-12-02T09:30:00.000Z", 10, 1),
+    ]
+    assert snapshot.by_hour[0].cache_read_tokens == 5
+    assert sum(row.billed_cents for row in snapshot.by_day) == 60
+
+
+def test_get_usage_cuts_days_in_the_given_time_zone(engine: Engine) -> None:
+    """The per-day series uses the caller's calendar days, so a late UTC charge moves to the next day.
+
+    Args:
+        engine: Test database engine.
+    """
+    when = datetime(2026, 12, 1, 23, 0, tzinfo=UTC)
+    _add_split_row(engine, "u@x.com", when, -30)
+    service = StripeBillingService(engine=engine)
+    window = (when - timedelta(days=3), when + timedelta(days=1))
+    assert [d.date for d in service.get_usage("u@x.com", *window).by_day] == ["2026-12-01"]
+    jerusalem = service.get_usage("u@x.com", *window, tz=ZoneInfo("Asia/Jerusalem"))
+    assert [d.date for d in jerusalem.by_day] == ["2026-12-02"]

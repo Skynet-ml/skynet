@@ -129,6 +129,7 @@ class SessionConfig:
         mode: The T3 runtime mode.
         mcp: Skynet's MCP server, added to the CLI's own MCP servers.
         system_prompt: Skynet's instructions, appended to the CLI's own prompt where the CLI allows it.
+        subagent_prompt: The instructions of a subagent the CLI starts, in place of ``system_prompt``.
         resume_id: The provider session id from an earlier turn of this chat, if any.
         env: Extra environment variables (allow-listed by the caller).
         options: The composer's effort and fast mode.
@@ -147,6 +148,7 @@ class SessionConfig:
     mode: ChatMode
     mcp: McpEndpoint
     system_prompt: str = ""
+    subagent_prompt: str = ""
     resume_id: str | None = None
     env: dict[str, str] = field(default_factory=dict)
     options: TurnOptions = field(default_factory=TurnOptions)
@@ -177,10 +179,14 @@ class TextDelta:
 
 @dataclass(frozen=True)
 class ReasoningDelta:
-    """Assistant reasoning text. ``replaces`` is the tail of the reasoning sent before that ``text`` replaces."""
+    """Assistant reasoning text. ``replaces`` is the tail of the reasoning sent before that ``text`` replaces.
+
+    ``parent_call_id`` names the subagent call whose reasoning this is, so it shows only in that subagent's chat.
+    """
 
     text: str
     replaces: str = ""
+    parent_call_id: str | None = None
     type: Literal["reasoning_delta"] = "reasoning_delta"
 
 
@@ -210,6 +216,8 @@ class ToolStarted:
     # The MCP server and tool from the CLI protocol's own metadata, never from the tool's arguments; empty when unknown.
     mcp_server: str = ""
     mcp_tool: str = ""
+    # For a ``subagent`` row: whether the provider's ``stop_subagent`` can stop this one subagent.
+    stoppable: bool = True
     type: Literal["tool_started"] = "tool_started"
 
 
@@ -297,6 +305,14 @@ class UserInputRequested:
 
 
 @dataclass(frozen=True)
+class RequestWithdrawn:
+    """The CLI no longer waits for an approval or questions it asked; their card goes away, and the turn goes on."""
+
+    request_id: str
+    type: Literal["request_withdrawn"] = "request_withdrawn"
+
+
+@dataclass(frozen=True)
 class PlanStep:
     """One step of the CLI's to-do list."""
 
@@ -337,6 +353,11 @@ class UsageUpdated:
     output_tokens: int | None = None
     reasoning_tokens: int | None = None
     cost_usd: float | None = None
+    # Only Claude Code reports these, from its ``get_context_usage`` answer (SKY-1334).
+    auto_compact_threshold: int | None = None
+    buffer_tokens: int | None = None
+    # ``(row id, tokens)`` pairs; empty when the CLI gives only a total.
+    rows: tuple[tuple[str, int], ...] = ()
     type: Literal["usage_updated"] = "usage_updated"
 
 
@@ -409,6 +430,7 @@ ProviderEvent = (
     | ToolFinished
     | ApprovalRequested
     | UserInputRequested
+    | RequestWithdrawn
     | PlanUpdated
     | ProposedPlan
     | UsageUpdated

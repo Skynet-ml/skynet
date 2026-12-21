@@ -62,10 +62,10 @@ logger = logging.getLogger(__name__)
 _USER_FACING_OPTIMIZATION_TYPES = frozenset({OPTIMIZATION_TYPE_BLACKBOX})
 
 
-def enforce_llm_balance(job_store, username: str) -> None:
+def enforce_llm_balance(job_store, username: str, spent_cents: int = 0) -> None:
     """Refuse an interactive LLM turn for an account below the minimum turn balance.
 
-    The turn-surface twin of the submit gate: agent chats and interview turns
+    The turn-surface twin of the submit gate: agent chats
     spend managed tokens and are billed only after the
     turn, so the account must hold at least
     ``settings.interactive_min_balance_cents`` (never less than one cent)
@@ -76,16 +76,19 @@ def enforce_llm_balance(job_store, username: str) -> None:
     Args:
         job_store: Job-store instance whose ORM engine backs the billing tables.
         username: Account attempting the turn.
+        spent_cents: Cents the turn spent so far and did not bill yet. A
+            subagent's check counts them, since billing waits for the turn's end.
 
     Raises:
-        DomainError: 402 when the account's spendable balance is below the
-            minimum turn balance (including accounts carrying refund debt).
+        DomainError: 402 when the account's spendable balance, less
+            ``spent_cents``, is below the minimum turn balance (including
+            accounts carrying refund debt).
     """
     engine = getattr(job_store, "engine", None)
     if engine is None or not username:
         return
     floor = max(1, settings.interactive_min_balance_cents)
-    if StripeBillingService(engine=engine).spendable_cents(username) >= floor:
+    if StripeBillingService(engine=engine).spendable_cents(username) - spent_cents >= floor:
         return
     raise DomainError("billing.insufficient_funds", status=402)
 
@@ -136,7 +139,10 @@ async def stream_with_llm_metering(
     try:
         async for event in source:
             name = event.get("event")
-            if name == "message_patch":
+            data = event.get("data")
+            # A subagent's text streams with parent_id; it is not the parent's reply.
+            nested = isinstance(data, dict) and bool(data.get("parent_id"))
+            if name == "message_patch" and not nested:
                 if first_token_at is None:
                     first_token_at = time.monotonic()
                 if not answer_open:

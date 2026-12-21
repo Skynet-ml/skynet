@@ -17,10 +17,12 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
@@ -89,6 +91,23 @@ def _parse_instant(value: str | None, default: datetime) -> datetime:
     except ValueError:
         return default
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _usage_zone(name: str | None) -> ZoneInfo | Any:
+    """Resolve the Usage tab's IANA time zone, falling back to UTC.
+
+    Like :func:`_parse_instant`, a bad value degrades to the default instead of a 422.
+
+    Args:
+        name: The zone name from the query string, or ``None``.
+
+    Returns:
+        The zone, or UTC.
+    """
+    try:
+        return ZoneInfo(name) if name else UTC
+    except (ZoneInfoNotFoundError, ValueError):
+        return UTC
 
 
 # Live ``/models`` listings are refetched per account at most this often; a key
@@ -192,7 +211,7 @@ def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]
     ]
 
 
-def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
+def byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
     """List only the models the account's verified BYOK keys can actually run.
 
     Each verified connection contributes exactly the models routable through
@@ -363,6 +382,21 @@ class UsageDayResponse(BaseModel):
     runs: int = Field(default=0, description="Billed runs (debited ledger rows) that day.")
     input_tokens: int = Field(default=0, description="Measured input tokens behind that day's billed runs.")
     output_tokens: int = Field(default=0, description="Measured output tokens behind that day's billed runs.")
+    cache_read_tokens: int = Field(default=0, description="Cache-read tokens, a part of the input tokens.")
+    cache_write_tokens: int = Field(default=0, description="Cache-write tokens, a part of the input tokens.")
+    reasoning_tokens: int = Field(default=0, description="Reasoning tokens, a part of the output tokens.")
+    input_cost_micro_usd: int = Field(default=0, description="Billed cost of uncached input tokens, in micro-USD.")
+    cache_read_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-read tokens, in micro-USD.")
+    cache_write_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-write tokens, in micro-USD.")
+    output_cost_micro_usd: int = Field(
+        default=0, description="Billed cost of output tokens, reasoning included, in micro-USD."
+    )
+    cache_savings_micro_usd: int = Field(
+        default=0, description="Cost the cache-read tokens saved against the plain input price, in micro-USD."
+    )
+    hour_start: str | None = Field(
+        default=None, description="Start of the hour bucket (ISO-8601, UTC, milliseconds); null for a day bucket."
+    )
 
 
 class UsageModelResponse(BaseModel):
@@ -373,6 +407,18 @@ class UsageModelResponse(BaseModel):
     runs: int = Field(description="Billed runs attributed to this model.")
     input_tokens: int = Field(default=0, description="Measured input tokens behind this model's billed runs.")
     output_tokens: int = Field(default=0, description="Measured output tokens behind this model's billed runs.")
+    cache_read_tokens: int = Field(default=0, description="Cache-read tokens, a part of the input tokens.")
+    cache_write_tokens: int = Field(default=0, description="Cache-write tokens, a part of the input tokens.")
+    reasoning_tokens: int = Field(default=0, description="Reasoning tokens, a part of the output tokens.")
+    input_cost_micro_usd: int = Field(default=0, description="Billed cost of uncached input tokens, in micro-USD.")
+    cache_read_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-read tokens, in micro-USD.")
+    cache_write_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-write tokens, in micro-USD.")
+    output_cost_micro_usd: int = Field(
+        default=0, description="Billed cost of output tokens, reasoning included, in micro-USD."
+    )
+    cache_savings_micro_usd: int = Field(
+        default=0, description="Cost the cache-read tokens saved against the plain input price, in micro-USD."
+    )
 
 
 class UsageResponse(BaseModel):
@@ -388,6 +434,12 @@ class UsageResponse(BaseModel):
     )
     entries: list[UsageEntryResponse] = Field(
         default_factory=list, description="Most-recent-first raw ledger rows in the window."
+    )
+    resolution: Literal["hour", "day"] = Field(
+        default="day", description="'hour' for a window of one day or less, which also fills by_hour."
+    )
+    by_hour: list[UsageDayResponse] = Field(
+        default_factory=list, description="Per-hour spend series from the window start, ascending; hour windows only."
     )
 
 
@@ -774,6 +826,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         user: AuthenticatedUserDep,
         start: str | None = None,
         end: str | None = None,
+        tz: str | None = None,
     ) -> UsageResponse:
         """Return the caller's usage rollup over an optional date window.
 
@@ -786,39 +839,22 @@ def create_billing_router(*, job_store) -> APIRouter:
             user: Authenticated caller whose ledger is summarized.
             start: ISO-8601 window start, or null for ``end`` minus the default window.
             end: ISO-8601 window end, or null for now.
+            tz: IANA time zone for the per-day series; null or unknown means UTC.
 
         Returns:
-            The totals, per-day and per-model series, and recent ledger rows.
+            The totals, per-day, per-hour and per-model series, and recent ledger rows.
         """
         now = datetime.now(UTC)
         end_dt = _parse_instant(end, now)
         start_dt = _parse_instant(start, end_dt - timedelta(days=USAGE_DEFAULT_WINDOW_DAYS))
-        snapshot = service.get_usage(user.username, start_dt, end_dt)
+        snapshot = service.get_usage(user.username, start_dt, end_dt, _usage_zone(tz))
         return UsageResponse(
             start=snapshot.start,
             end=snapshot.end,
             billed_cents=snapshot.billed_cents,
             runs=snapshot.runs,
-            by_day=[
-                UsageDayResponse(
-                    date=day.date,
-                    billed_cents=day.billed_cents,
-                    runs=day.runs,
-                    input_tokens=day.input_tokens,
-                    output_tokens=day.output_tokens,
-                )
-                for day in snapshot.by_day
-            ],
-            by_model=[
-                UsageModelResponse(
-                    model=row.model,
-                    cents=row.cents,
-                    runs=row.runs,
-                    input_tokens=row.input_tokens,
-                    output_tokens=row.output_tokens,
-                )
-                for row in snapshot.by_model
-            ],
+            by_day=[UsageDayResponse(**asdict(day)) for day in snapshot.by_day],
+            by_model=[UsageModelResponse(**asdict(row)) for row in snapshot.by_model],
             entries=[
                 UsageEntryResponse(
                     id=row.id,
@@ -830,6 +866,8 @@ def create_billing_router(*, job_store) -> APIRouter:
                 )
                 for row in snapshot.entries
             ],
+            resolution="hour" if snapshot.resolution == "hour" else "day",
+            by_hour=[UsageDayResponse(**asdict(row)) for row in snapshot.by_hour],
         )
 
     @router.get(
@@ -1089,7 +1127,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The account-scoped BYOK model catalog.
         """
-        return _byok_catalog_for_user(vault, user.username)
+        return byok_catalog_for_user(vault, user.username)
 
     @router.put(
         "/billing/byok/keys",

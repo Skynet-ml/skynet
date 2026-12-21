@@ -14,7 +14,16 @@ import type { ConnectorProvider } from "@/shared/lib/api";
 import type { ArtifactJobsState } from "../hooks/use-artifact-jobs";
 import type { PaneTab, UiLibrary } from "../hooks/use-artifacts";
 
-export type TabKind = "changes" | "tasks" | "library" | "artifact" | "setup" | "data" | "file";
+export type TabKind =
+  | "changes"
+  | "tasks"
+  | "library"
+  | "artifact"
+  | "setup"
+  | "data"
+  | "file"
+  | "subagents"
+  | "optimizations";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "changes",
@@ -24,6 +33,8 @@ export const TAB_KINDS: readonly TabKind[] = [
   "setup",
   "data",
   "file",
+  "subagents",
+  "optimizations",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
@@ -33,7 +44,10 @@ const FIXED_KINDS: readonly TabKind[] = ["changes", "tasks", "library"];
 export interface OpenTab {
   id: string;
   kind: TabKind;
-  /** The artifact, dataset or file path the tab shows; null for a tab with one instance (Setup). */
+  /**
+   * The artifact, dataset or file path the tab shows; null for a tab with one instance (Setup).
+   * The Subagents tab keeps its selected subagent's call id here; null shows the list.
+   */
   ref: string | null;
   pinned: boolean;
   preview: boolean;
@@ -191,6 +205,9 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
       existing.preview && !request.preview
         ? state.tabs.map((t) => (t.id === id ? { ...t, preview: false } : t))
         : state.tabs;
+    // The Subagents tab has one id, so an open of another subagent selects it in that tab.
+    if (request.kind === "subagents" && existing.ref !== request.ref)
+      return setTabRef({ tabs, active: id }, id, request.ref);
     return { tabs, active: id };
   }
   const tab: OpenTab = {
@@ -205,6 +222,22 @@ export function openTab(state: PaneTabs, request: TabRequest): PaneTabs {
   const tabs = [...state.tabs];
   tabs[at] = tab;
   return { tabs, active: id };
+}
+
+/**
+ * Change what an opened tab shows, such as the Subagents tab's selected subagent.
+ *
+ * Args:
+ *   state: The opened tabs and the selection.
+ *   id: The tab.
+ *   ref: The new ref; null for the tab's list.
+ *
+ * Returns:
+ *   The new state; the same state when the tab is not open or already shows the ref.
+ */
+export function setTabRef(state: PaneTabs, id: string, ref: string | null): PaneTabs {
+  if (!state.tabs.some((t) => t.id === id && t.ref !== ref)) return state;
+  return { ...state, tabs: state.tabs.map((t) => (t.id === id ? { ...t, ref } : t)) };
 }
 
 /**
@@ -462,7 +495,7 @@ export function requestSetupLaunch(): void {
 export interface TabContext {
   /** The Changes pane, from the host. */
   changes: React.ReactNode;
-  /** The chat whose jobs and runs the Tasks tab lists. */
+  /** The chat whose jobs the Tasks tab and runs the Optimizations tab list. */
   conversationId: string | null;
   /** The chat that the pane shows, local or hosted; null for a blank chat. */
   chatKey: string | null;
@@ -481,6 +514,8 @@ export interface TabContext {
   setupLaunch: number;
   /** The Setup tab started the run, so the queued launches are taken. */
   takeSetupLaunch: () => void;
+  /** Change what an opened tab shows; the Subagents tab selects a subagent with it. */
+  setTabRef?: (id: string, ref: string | null) => void;
 }
 
 export interface TabProps {

@@ -2,17 +2,23 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import { ArrowCounterClockwise, Square, type Icon } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, ArrowSquareOut, Square, type Icon } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { looksLikeMarkdown } from "@/shared/lib/markdown-hint";
 
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
+import {
+  hasSubagentModel,
+  SubagentDefaultsContext,
+  SubagentModelChip,
+  subagentModel,
+} from "@/shared/ui/agent/subagent-model";
 
 import { isPlainObject } from "../lib/entry-format";
 import { getCallLabel, getToolMeta, kindIcon } from "../lib/tool-meta";
-import { diffStat, elapsedParts, subagentProgress } from "../lib/tool-row-stats";
+import { diffStat, elapsedParts } from "../lib/tool-row-stats";
 
 // The backend's sandbox shell tool (attachment_sandbox.EXEC_COMMAND_TOOL).
 const EXEC_COMMAND_TOOL = "exec_command";
@@ -47,10 +53,12 @@ interface ToolCallRowProps {
   awaitingApproval?: boolean;
   /** A local CLI subagent's own calls, shown before its args and result. */
   nested?: React.ReactNode;
-  /** A subagent's own calls: the line shows their settled/total count, as in T3 Code. */
+  /** A subagent's own calls; their presence marks the row as a subagent. */
   subagentCalls?: readonly AgentToolCall[];
   /** Stops a running subagent; the open row shows the action. */
   onStop?: () => void;
+  /** Opens the subagent's own chat in the Subagents tab; the open row shows the action. */
+  onOpen?: () => void;
 }
 
 /**
@@ -70,6 +78,7 @@ export function ToolCallRow({
   nested,
   subagentCalls,
   onStop,
+  onOpen,
 }: ToolCallRowProps) {
   const meta = getToolMeta(call.tool);
   const derivedTitle = title ?? getCallLabel(call, awaitingApproval);
@@ -118,9 +127,9 @@ export function ToolCallRow({
   const changes = fileChangesOf(payload);
   const stat = diffStat(changes);
   const isSubagent = payload.kind === "subagent" || subagentCalls !== undefined;
-  const progress = subagentCalls?.length ? subagentProgress(subagentCalls) : null;
   const elapsed = useElapsedMs(isSubagent ? call : null);
   const canStop = isSubagent && call.status === "running" && Boolean(onStop);
+  const canOpen = isSubagent && Boolean(onOpen);
   const changesBody = customBody === undefined && changes.length > 0 && (
     <FileChangesList changes={changes} />
   );
@@ -131,6 +140,7 @@ export function ToolCallRow({
     customBody !== undefined ||
     Boolean(nested) ||
     canStop ||
+    canOpen ||
     Boolean(changesBody) ||
     showReasonInBody ||
     (commandBody !== undefined
@@ -153,17 +163,8 @@ export function ToolCallRow({
       errorLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.7")}
       marks={
         <>
+          {isSubagent && <SubagentModelMark callId={call.id} args={args} />}
           {stat && <DiffStat {...stat} />}
-          {progress && (
-            <span className="shrink-0 font-mono text-[0.6875rem] tabular-nums opacity-70">
-              <span aria-hidden="true">
-                {progress.settled}/{progress.total}
-              </span>
-              <span className="sr-only">
-                {formatMsg("agent.subagent.progress", { settled: progress.settled, total: progress.total })}
-              </span>
-            </span>
-          )}
           {elapsed !== null && (
             <span className="shrink-0 tabular-nums opacity-70">{formatElapsed(elapsed)}</span>
           )}
@@ -178,6 +179,17 @@ export function ToolCallRow({
     >
       {hasBody && (
         <>
+          {canOpen && (
+            <button
+              type="button"
+              onClick={onOpen}
+              aria-label={formatMsg("agent.subagents.open_named", { title: derivedTitle })}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-border/60 px-2 py-0.5 text-[0.75rem] text-foreground/80 transition-colors hover:bg-accent"
+            >
+              <ArrowSquareOut className="size-3 rtl:-scale-x-100" aria-hidden="true" />
+              {msg("agent.subagents.open")}
+            </button>
+          )}
           {canStop && (
             <button
               type="button"
@@ -243,6 +255,18 @@ export function ToolCallRow({
   );
 }
 
+/** A subagent row's model chip: the call's own model, or else its turn's. */
+function SubagentModelMark({ callId, args }: { callId: string; args: Record<string, unknown> }) {
+  const fallback = React.useContext(SubagentDefaultsContext)?.(callId);
+  const model = subagentModel(args);
+  if (!hasSubagentModel(model, fallback)) return null;
+  return (
+    <span className="shrink-0 text-[0.6875rem]">
+      <SubagentModelChip model={model} fallback={fallback} />
+    </span>
+  );
+}
+
 /** T3 Code's diff stat: "+N -N" in the added and removed colors, read out as words. */
 function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
   return (
@@ -262,7 +286,7 @@ function DiffStat({ additions, deletions }: { additions: number; deletions: numb
   );
 }
 
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   const p = elapsedParts(ms);
   if (p.unit === "s") return formatMsg("agent.elapsed.seconds", { seconds: p.seconds });
   if (p.unit === "m") return formatMsg("agent.elapsed.minutes", { minutes: p.minutes, seconds: p.seconds });

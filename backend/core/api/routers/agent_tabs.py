@@ -43,7 +43,7 @@ from .optimizations_meta import _sanitize_payload
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-TAB_KINDS = ("setup", "data", "tasks", "changes", "library", "artifact")
+TAB_KINDS = ("setup", "data", "tasks", "optimizations", "changes", "library", "artifact")
 _REF_KINDS = ("data", "artifact")
 # The setup draft keys of ``frontend/src/features/submit/lib/session-state.ts``.
 WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
@@ -63,7 +63,9 @@ _START_REFUSALS = {
 # The body of ``POST /agent/tabs/open``.
 class OpenTabRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=36, description="The chat that opens the tab.")
-    kind: str = Field(max_length=40, description="The tab: setup, data, tasks, changes, library or artifact.")
+    kind: str = Field(
+        max_length=40, description="The tab: setup, data, tasks, optimizations, changes, library or artifact."
+    )
     ref: str | None = Field(
         default=None,
         max_length=200,
@@ -653,7 +655,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         tags=["agent"],
     )
     def open_tab(req: OpenTabRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Open a tab beside the chat: setup, data (ref: dataset id), tasks, changes, library or artifact (ref: artifact id).
+        """Open a tab beside the chat: setup, data (ref: dataset id), tasks, optimizations, changes, library or artifact (ref: artifact id).
 
         Args:
             req: The chat, the tab kind, its optional ref and the preview flag.

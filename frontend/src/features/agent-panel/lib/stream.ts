@@ -3,7 +3,6 @@ import type {
   ApprovalResolvedPayload,
   ChatMode,
   ChatTurn,
-  ContextUsage,
   GoalUpdate,
   InteractionMode,
   PendingApprovalPayload,
@@ -15,10 +14,11 @@ import type {
   WizardState,
 } from "./types";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import type { ContextReport } from "@/shared/ui/agent/context-usage";
 import type { RawWorkspace } from "./chat-workspace";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { readServerSentEvents } from "@/shared/lib/sse";
-import { dispatchGeneralistEvent } from "./stream-events";
+import { dispatchGeneralistEvent, type SubagentPatch } from "./stream-events";
 import { announceWalletChange, apiUrl, fetchWithAuthRetry } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 
@@ -78,6 +78,8 @@ interface ConversationMetaPayload {
 }
 
 export interface GeneralistAgentHandlers {
+  /** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
+  onSubagentPatch?: (patch: SubagentPatch) => void;
   /** Reasoning text; `replace` is how many UTF-16 units of earlier reasoning it replaces. */
   onReasoningPatch?: (chunk: string, replace?: number) => void;
   /** A one- or two-sentence label for the turn's `index`-th stretch of reasoning. */
@@ -112,8 +114,8 @@ export interface GeneralistAgentHandlers {
   onUserInputResolved?: (requestId: string) => void;
   /** A local CLI's whole to-do list. */
   onTodoUpdate?: (ev: TodoList) => void;
-  /** A local CLI's token use and context window. */
-  onContextUsage?: (ev: ContextUsage) => void;
+  /** A turn's `context_usage` report: token use, context window and rows. */
+  onContextUsage?: (ev: ContextReport) => void;
   /** A local CLI condensed its own context. */
   onCliCompaction?: () => void;
   /** A local CLI's retry, rate-limit or other notice. */
@@ -355,10 +357,13 @@ export async function confirmGeneralistApproval(
 }
 
 /**
- * Stop one subagent of a local CLI turn, as T3's `stopSubagent`; false when the CLI did not stop it.
- * A 404 means the subagent ended before the stop arrived, so nothing is left to stop.
+ * Stop one subagent of a chat turn, as T3's `stopSubagent`. `cancelled` is a confirmed stop;
+ * `ended` means the subagent ended before the stop reached it; `failed` means the stop did not happen.
  */
-export async function stopCliSubagent(callId: string, source: ApiSource = "local"): Promise<boolean> {
+export async function stopCliSubagent(
+  callId: string,
+  source: ApiSource = "local",
+): Promise<"cancelled" | "ended" | "failed"> {
   try {
     const res = await fetchWithAuthRetry(
       agentUrl("/optimizations/generalist-agent/subagent-stop", source),
@@ -368,9 +373,13 @@ export async function stopCliSubagent(callId: string, source: ApiSource = "local
         body: JSON.stringify({ call_id: callId }),
       },
     );
-    return res.ok || res.status === 404;
+    // A 404, or a completed or failed outcome: the subagent ended before the stop reached it.
+    if (res.status === 404) return "ended";
+    if (!res.ok) return "failed";
+    const body = (await res.json().catch(() => null)) as { outcome?: unknown } | null;
+    return body?.outcome === "cancelled" ? "cancelled" : "ended";
   } catch {
-    return false;
+    return "failed";
   }
 }
 

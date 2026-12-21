@@ -21,6 +21,9 @@ export const MARKDOWN_CSS = `
     --md-s: 0.25em;
     --md-border: var(--border);
     --md-border-light: var(--border-subtle);
+    /* ChatGPT's monospace stack; Settings > Code can set its own font. */
+    --md-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono",
+      monospace;
     overflow-wrap: anywhere;
     line-height: 1.625;
   }
@@ -161,17 +164,30 @@ export const MARKDOWN_CSS = `
   }
 
   .md-root :not(pre) > code {
-    font-family: var(--md-code-font, var(--font-mono));
+    font-family: var(--md-code-font, var(--md-mono));
     font-size: 0.92em;
     padding: 1px 6px;
     border-radius: 6px;
-    background: color-mix(in oklab, var(--muted), currentColor 6%);
+    background: color-mix(in oklab, var(--accent) 60%, currentColor 6%);
+    overflow-wrap: anywhere;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
     unicode-bidi: isolate;
   }
 
+  /* ChatGPT's code surface and syntax palette. Settings > Code colours set
+     the same variables in an unlayered rule, which wins over this layer. */
   .md-root .md-code {
+    --md-code-bg: light-dark(#ececec, color-mix(in srgb, var(--background), white 12%));
+    --code-keyword: light-dark(#ab4f7a, #f8a6c8);
+    --code-string: light-dark(#3a843f, #83d197);
+    --code-number: light-dark(#ac4f23, #f1a275);
+    --code-function: light-dark(#1f4e94, #63a8f8);
+    --code-type: light-dark(#643cae, #b897f4);
+    --code-attr: light-dark(#b8802b, #f9dc78);
+    --code-comment: light-dark(#4f4f4f, #b9b9b9);
+    /* The code's max height is 16:9 of the block's width. */
+    container-type: inline-size;
     margin-block: calc(var(--md-s) * 5);
     border: 1px solid var(--md-border-light);
     border-radius: 1.25rem;
@@ -179,9 +195,14 @@ export const MARKDOWN_CSS = `
     background: var(--md-code-bg, var(--surface-2));
   }
   .md-root .md-code pre {
-    font-family: var(--md-code-font, var(--font-mono));
+    font-family: var(--md-code-font, var(--md-mono));
     font-size: var(--md-code-size, 0.875rem);
     line-height: max(1.5em, 1.25rem);
+    max-height: 56.25cqw;
+    overflow-y: auto;
+  }
+  .md-root .md-visualization {
+    margin-block: calc(var(--md-s) * 5);
   }
 
   .md-root .md-table-scroll {

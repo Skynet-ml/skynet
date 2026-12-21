@@ -27,6 +27,18 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   pretendToBeVisual: true,
 });
 Object.assign(globalThis, {
+  // The subagent model chip loads provider logos, which read these at import.
+  customElements: dom.window.customElements,
+  matchMedia: (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }),
   React,
   window: dom.window,
   self: dom.window,
@@ -52,6 +64,8 @@ const parts = await import("./CliTurnParts");
 const { UserInputCard } = await import("./UserInputCard");
 const { ProposedPlanCard } = await import("./ProposedPlanCard");
 const { ToolCallRow } = await import("./ToolCallRow");
+const { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } = await import("@/shared/ui/agent/subagent-model");
+const { publishSubagents } = await import("@/features/artifacts/tabs/subagents-tab");
 
 after(() => dom.window.close());
 
@@ -203,7 +217,7 @@ void test("a plan's headings sit three levels under the card, as in T3", async (
   await view.unmount();
 });
 
-void test("a tool row shows its diff stat, and a running subagent shows its count, time and stop action", async () => {
+void test("a tool row shows its diff stat, and a running subagent shows its elapsed time and stop action", async () => {
   const diff = "@@ -1 +1,2 @@\n-old\n+new\n+more\n";
   const edit = await mount(
     <ToolCallRow
@@ -250,10 +264,9 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
     />,
   );
   const text = sub.container.textContent ?? "";
-  assert.match(text, /1\/2/);
+  // The row shows no settled/total step count, as in the Subagents tab.
+  assert.doesNotMatch(text, /1\/2/);
   assert.match(text, /1m 0[5-9]s/);
-  // A screen reader reads the words, not the bare count.
-  assert.match(sub.container.querySelector(".sr-only")?.textContent ?? "", /1 of 2 steps done/);
   await click(sub.container.querySelector("button"));
   const stop = [...sub.container.querySelectorAll("button")].find(
     (b) => b.textContent === "Stop subagent",
@@ -262,6 +275,68 @@ void test("a tool row shows its diff stat, and a running subagent shows its coun
   await click(stop);
   assert.equal(stopped, 1);
   await sub.unmount();
+});
+
+void test("a subagent call that names no model keeps its turn's model after a later pick", () => {
+  const call = (id: string) => ({ id, tool: "Task", reason: "", status: "done" as const, startedAt: 0, endedAt: 1 });
+  const messages: AgentMessage[] = [
+    { role: "user", content: "a" },
+    { role: "assistant", content: "", model: "claude-code/sonnet", toolCalls: [call("old")] },
+    { role: "user", content: "b" },
+    { role: "assistant", content: "", model: "claude-code/opus", toolCalls: [call("new")] },
+    { role: "assistant", content: "", toolCalls: [call("unknown")] },
+  ];
+  const turnModels = subagentTurnModels(messages);
+  const fallback = subagentFallbacks(turnModels, (id) => `name:${id}`);
+  assert.deepEqual(fallback("old"), { modelId: "claude-code/sonnet", effort: null, name: "name:claude-code/sonnet" });
+  assert.equal(fallback("new")?.modelId, "claude-code/opus");
+  // A turn that recorded no model shows no guess.
+  assert.equal(fallback("unknown"), undefined);
+  // A streamed token changes no call or model, so the memo key stays equal.
+  const streamed = messages.map((m, i) => (i === 4 ? { ...m, content: "more text" } : m));
+  assert.equal(subagentTurnModels(streamed), turnModels);
+});
+
+void test("a subagent row that names no model shows its turn's model only inside that chat", async () => {
+  const subagent = (
+    <ToolCallRow
+      call={{
+        id: "s2",
+        tool: "Task",
+        reason: "",
+        status: "done",
+        startedAt: 0,
+        endedAt: 1,
+        payload: { kind: "subagent", arguments: { prompt: "Read the tests" } },
+      }}
+    />
+  );
+  const defaults = (id: string) =>
+    id === "s2" ? { modelId: "claude-code/sonnet", effort: "high", name: "Sonnet 4.5" } : undefined;
+  // Another chat's published defaults (docs, harden) do not reach this row.
+  publishSubagents({
+    items: [],
+    formatElapsed: String,
+    canStop: () => false,
+    stop: () => {},
+    stopAll: () => {},
+    defaults,
+  });
+  const outside = await mount(subagent);
+  assert.equal(outside.container.querySelector("[data-model]"), null, outside.container.innerHTML);
+  assert.equal(outside.container.querySelector(".text-\\[0\\.6875rem\\]"), null, "no empty chip wrapper");
+  await outside.unmount();
+  publishSubagents(null);
+
+  const inside = await mount(
+    <SubagentDefaultsContext.Provider value={defaults}>{subagent}</SubagentDefaultsContext.Provider>,
+  );
+  const chip = inside.container.querySelector("[data-model]");
+  assert.ok(chip, inside.container.innerHTML);
+  // The name reads as the composer's model chip shows it, not the id's tail.
+  assert.match(chip.textContent ?? "", /Sonnet 4\.5/);
+  assert.doesNotMatch(chip.textContent ?? "", /sonnet/);
+  await inside.unmount();
 });
 
 void test("a file change shows its path, its kind and its diff lines in color", async () => {

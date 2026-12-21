@@ -326,7 +326,7 @@ for (const local of [false, true]) {
   });
 }
 
-void test("the Suggested and All tabs switch the list, and a search selects All", async () => {
+void test("the Suggested and All tabs switch the list, and a search hides them", async () => {
   const m = await mount(null, null);
   try {
     await click(byLabel("Choose a model: GPT-5.5")!);
@@ -347,9 +347,14 @@ void test("the Suggested and All tabs switch the list, and a search selects All"
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "candidate");
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     });
-    assert.equal(radio(/All/).getAttribute("aria-checked"), "true");
-    await click(radio(/Suggested/));
-    assert.equal(input.value, "");
+    // A search covers every section, so the switch hides while it is typed.
+    assert.equal(document.querySelector('[role="radiogroup"]'), null);
+    assert.equal(menuRows().length, 1);
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(radio(/Suggested/).getAttribute("aria-checked"), "true");
     assert.deepEqual(menuRows(), ["GPT-5.5", "GPT-5.4 mini"]);
   } finally {
     await m.unmount();
@@ -599,76 +604,117 @@ async function openModelList() {
   await click(document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!);
 }
 
-void test("a web list that mixes credits and a key names the own-key rows", async () => {
+/** The open list's section headers, each with its row names. */
+function groups(): Array<[string | null, string[]]> {
+  return [...document.querySelectorAll('[role="group"].model-section')].map((group) => [
+    group.getAttribute("aria-label"),
+    [...group.querySelectorAll("span.flex-col > span")].map((el) => el.textContent ?? ""),
+  ]);
+}
+
+const sectionSwitch = () => document.querySelector('[role="radiogroup"][aria-label="Model source"]');
+const sectionNames = () =>
+  [...document.querySelectorAll('[role="radio"]')].map((radio) => radio.getAttribute("aria-label"));
+
+void test("a web list shows credits under All and the account's keys in their own section", async () => {
   const m = await mount(null, [LISTED[0]!, OWN_KEY], undefined, undefined, "web");
   try {
     await openModelList();
-    assert.deepEqual(rowNotes(), [
-      ["GPT-5.5", ""],
-      ["GPT-5.4 mini", "Bring your own key"],
-    ]);
-    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
+    assert.ok(sectionSwitch());
+    assert.deepEqual(sectionNames(), ["All (1)", "Bring your own key"]);
+    assert.deepEqual(rowNotes(), [["GPT-5.5", ""]]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini"]]]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("the Local list splits CLI models from own-key models with a source switch", async () => {
-  const m = await mount(null, [CLI_ROW, OWN_KEY], undefined, undefined, "local");
-  try {
-    await openModelList();
-    const sources = document.querySelector('[role="radiogroup"][aria-label="Model source"]');
-    assert.ok(sources);
-    assert.deepEqual(rowNotes(), [["Opus", ""]]);
-    await click(sources.querySelector('[role="radio"][aria-label="BYOK"]')!);
-    // The switch names the source, so the rows carry no own-key line.
-    assert.deepEqual(rowNotes(), [["GPT-5.4 mini", ""]]);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a split Local list shows a credit row once, under CLI", async () => {
+void test("the Local list shows CLI, own-key and Managed sections, each row once", async () => {
   const m = await mount(null, [CLI_ROW, OWN_KEY, LISTED[0]!], undefined, undefined, "local");
   try {
     await openModelList();
-    const names = () => rowNotes().map(([name]) => name).sort();
-    assert.deepEqual(names(), ["GPT-5.5", "Opus"]);
-    await click(byLabel("BYOK")!);
-    assert.deepEqual(names(), ["GPT-5.4 mini"]);
+    assert.deepEqual(sectionNames(), ["CLI", "Bring your own key", "Managed"]);
+    const names = () => rowNotes().map(([name]) => name);
+    assert.deepEqual(names(), ["Opus"]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini"]]]);
+    await click(byLabel("Managed")!);
+    assert.deepEqual(names(), ["GPT-5.5"]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("a source with no suggested rows lists all its rows and shows no Suggested tab", async () => {
+void test("a Local list with no Managed rows shows no empty Managed section", async () => {
   const otherKey: CatalogModel = { ...LISTED[0]!, byok_provider: "openai" };
   const m = await mount(null, [CLI_ROW], [CLI_ROW, OWN_KEY, otherKey], undefined, "local");
   try {
     await openModelList();
+    assert.deepEqual(sectionNames(), ["CLI", "Bring your own key"]);
     assert.deepEqual(rowNotes().map(([name]) => name), ["Opus"]);
-    await click(byLabel("BYOK")!);
-    assert.deepEqual(rowNotes().map(([name]) => name).sort(), ["GPT-5.4 mini", "GPT-5.5"]);
-    assert.equal(
-      [...document.querySelectorAll('[role="radio"]')].some((r) =>
-        /Suggested/.test(r.getAttribute("aria-label") ?? r.textContent ?? ""),
-      ),
-      false,
-    );
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini", "GPT-5.5"]]]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("a credit row on the Local side is no own-key row, so CLI and credits do not split", async () => {
-  const m = await mount(null, [CLI_ROW, LISTED[0]!], undefined, undefined, "local");
+// SKY-1361: one OpenRouter model under Managed and under the OpenRouter key, with two ids.
+const KEYED_GPT: CatalogModel = {
+  ...LISTED[0]!,
+  value: `openrouter::${LISTED[0]!.value}`,
+  byok_provider: "openrouter",
+  artificial_analysis_url: "https://artificialanalysis.ai/models/gpt-5-5",
+};
+const MANAGED_GPT: CatalogModel = {
+  ...LISTED[0]!,
+  artificial_analysis_url: "https://artificialanalysis.ai/models/gpt-5-5",
+};
+
+void test("one model under Managed and under the key picks two different ids", async () => {
+  const m = await mount(null, [CLI_ROW, KEYED_GPT, MANAGED_GPT], undefined, undefined, "local");
   try {
     await openModelList();
-    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
-    assert.deepEqual(rowNotes(), [
-      ["Opus", ""],
-      ["GPT-5.5", ""],
-    ]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenRouter key", ["GPT-5.5"]]]);
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), KEYED_GPT.value);
+    await openModelList();
+    assert.equal(byLabel("Bring your own key")!.getAttribute("aria-checked"), "true");
+    await click(byLabel("Managed")!);
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), MANAGED_GPT.value);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("only a managed row shows model details and an Artificial Analysis link", async () => {
+  const m = await mount(null, [CLI_ROW, KEYED_GPT, MANAGED_GPT], undefined, undefined, "local");
+  try {
+    await openModelList();
+    const details = () => document.querySelectorAll('[role="menuitem"] button[aria-label="Model details"]');
+    const aaLinks = () => document.querySelectorAll('[role="menuitem"] a[aria-label="Artificial Analysis"]');
+    assert.equal(details().length, 0);
+    await click(byLabel("Bring your own key")!);
+    assert.equal(details().length, 0);
+    assert.equal(aaLinks().length, 0);
+    await click(byLabel("Managed")!);
+    assert.equal(details().length, 1);
+    assert.equal(aaLinks()[0]?.getAttribute("href"), MANAGED_GPT.artificial_analysis_url);
+    // A click on the stats picks nothing and keeps the list open.
+    const picks = m.calls.model.length;
+    for (const el of [details()[0]!, aaLinks()[0]!]) {
+      await React.act(async () => {
+        for (const type of ["pointerdown", "pointerup"]) {
+          el.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true }));
+        }
+        el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
+    }
+    assert.equal(m.calls.model.length, picks);
+    assert.equal(menuRows().length, 1);
   } finally {
     await m.unmount();
   }
@@ -825,6 +871,18 @@ void test("the right-side reset returns effort to the model default", async () =
     assert.ok(byLabel("Fast mode"));
     await click(reset);
     assert.deepEqual(m.calls.effort, [null]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("an own-key model has no reset, so the model button spans the whole row", async () => {
+  const m = await mount("high", [OWN_KEY]);
+  try {
+    assert.equal(byLabel("Reset to the model default"), null);
+    const pick = document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!;
+    assert.equal(pick.previousElementSibling, null);
+    assert.equal(pick.nextElementSibling, null);
   } finally {
     await m.unmount();
   }

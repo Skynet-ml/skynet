@@ -270,51 +270,6 @@ class AgentSteerMessageModel(Base):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class AgentTurnModel(Base):
-    """One resumable wizard-agent turn, shared across backend replicas.
-
-    The turn runs as a server-side task on the replica that started it, while
-    the browser's stream connection is capped by the hosting edge and may
-    reconnect to any replica. This row carries what those other replicas need:
-    the owner (resume/cancel authorization), the run status, a cancel request
-    for the owning replica to act on, the owner's liveness heartbeat, and the
-    last time any reader was attached. Rows (and their events) are purged an
-    hour after their last heartbeat.
-    """
-
-    __tablename__ = "agent_turns"
-
-    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    owner: Mapped[str] = mapped_column(String(255), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
-    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    heartbeat_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
-    )
-    last_read_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-
-class AgentTurnEventModel(Base):
-    """One SSE event of an :class:`AgentTurnModel`, in emission order.
-
-    ``seq`` is the turn's monotonic event number (the SSE ``id``); a
-    reconnecting stream replays every row after the last ``seq`` it saw.
-    ``data`` is the event payload as JSON text, exactly as it was streamed.
-    """
-
-    __tablename__ = "agent_turn_events"
-
-    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
-    event: Mapped[str] = mapped_column(String(64), nullable=False)
-    data: Mapped[str] = mapped_column(Text, nullable=False)
-
-
 class UserModel(Base):
     """A Skynet account row, keyed by the cross-app identity.
 
@@ -403,20 +358,6 @@ class MonthlyActiveUserModel(Base):
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
-
-
-class WizardAgentUsageModel(Base):
-    """How many black-box wizard agent turns an identity started on one UTC day.
-
-    The wizard agent is free to use, so instead of a credit charge each turn
-    counts against a daily cap (``settings.wizard_agent_daily_turns``).
-    """
-
-    __tablename__ = "wizard_agent_usage"
-
-    day: Mapped[date] = mapped_column(Date, primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class NotificationPreferenceModel(Base):
@@ -849,6 +790,30 @@ class WalletLedgerModel(Base):
     # debt). Kept so revenue lost to the balance floor is queryable instead of
     # only living in a log line. None/0 when the full amount was collected.
     uncollected_cents: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    # SKY-1360: the token types and the cost split behind a run row's charge,
+    # for the web Usage tab. Only managed model usage counts. The costs are
+    # integer micro-USD of the charged cents, so SQL sums stay exact and a
+    # sub-cent part keeps its value. None on rows written before this split.
+    cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    input_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_read_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_write_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    output_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_savings_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
     stripe_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # The PaymentIntent behind a top-up (``pi_…``), the join key a refund or
     # dispute webhook uses to find the account and the cents to claw back —

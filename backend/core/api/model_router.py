@@ -23,7 +23,6 @@ from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
 from ..models.common import is_subscription_model_id
 from .errors import DomainError
-from .interview_model import interview_model_id
 from .model_catalog import (
     REASONING_EFFORTS,
     agent_model_id,
@@ -197,58 +196,35 @@ def route_menu_model(model: str | None) -> str | None:
     return default_model_id()
 
 
-def route_interview_model(model: str | None) -> str | None:
-    """Resolve an agent interview's model field, defaulting to the interview pick.
-
-    Args:
-        model: Raw ``model`` value from the request.
-
-    Returns:
-        The validated catalog id when one was picked, else the measured
-        interview model (see :mod:`core.api.interview_model`).
-
-    Raises:
-        DomainError: 422 when an explicit id is not a catalog model; 422
-            ``models.managed_unavailable_local`` in local mode for any pick.
-    """
-    name = str(model or "").strip()
-    _refuse_subscription_model(name)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        return route_menu_model(name)
-    _refuse_local_managed()
-    return interview_model_id()
-
-
 def route_local_byok_model(
     model: str | None,
     *,
     job_store: object | None,
     username: str,
-    interview: bool = False,
 ) -> ModelConfig | None:
     """Route a Mac composer through its saved key or its signed-in Skynet account.
 
-    A verified saved key takes precedence. An explicit pick that is not an
-    OpenRouter id runs on the saved custom-endpoint key that serves it.
-    Without a key, model inference runs on hosted using the linked account;
-    platform credentials never reach the Mac.
+    An explicit pick that is not an OpenRouter id runs on the saved
+    custom-endpoint key that serves it. A keyed ``openrouter::<id>`` pick runs
+    on the saved OpenRouter key. A plain OpenRouter id runs on hosted using the
+    linked account, and on the saved key only when no account is linked. An
+    empty pick runs on the saved key when one is verified, else on hosted.
+    Platform credentials never reach the Mac.
 
     Args:
         model: The pick after the agent engine filled an empty one.
         job_store: Job store whose engine backs the encrypted key vault.
         username: The caller, who owns the key.
-        interview: Whether an empty pick runs the interview default instead
-            of the composer default.
 
     Returns:
-        A BYOK config, or a scoped hosted config when no verified key exists.
-        None outside local mode, with no store, or without a saved key or
-        account link.
+        A BYOK config, or a scoped hosted config. None outside local mode,
+        with no store, or without a saved key or account link.
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
             an OpenRouter model id and no saved custom endpoint serves it; 400 ``billing.byok_missing_connection``
-            when the key is deleted after the verified-key check; 400
+            for a keyed pick with no verified key, or when the key is deleted
+            after the verified-key check; 400
             ``billing.byok_model_not_served`` when the saved connection cannot
             route the model; 409 ``billing.byok_key_undecryptable`` when the
             saved key cannot be decrypted; 503 ``billing.byok_not_configured``
@@ -266,18 +242,25 @@ def route_local_byok_model(
         custom = _route_custom_endpoint(name, username=username, vault=vault)
         if custom is not None:
             return custom
-    if not vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
-        if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-            if not _OPENROUTER_MODEL_ID.fullmatch(name):
-                raise DomainError("models.unknown_model", status=422)
-        else:
-            name = ""
-        return hosted_model_config(engine, username, name or None)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        if not _OPENROUTER_MODEL_ID.fullmatch(name):
-            raise DomainError("models.unknown_model", status=422)
-    else:
-        name = (interview_model_id() if interview else default_model_id()) or agent_model_id()
+    # The menu lists one OpenRouter model twice: under Managed with its plain id
+    # and under the saved key with a keyed id (SKY-1361), so the id says where it runs.
+    plain = name.removeprefix(f"{_LOCAL_BYOK_PROVIDER}{_KEYED_PICK_SEPARATOR}")
+    on_key = plain != name
+    name = plain
+    explicit = bool(name) and name != _RETIRED_AUTO_ID and not is_removed_model(name)
+    if explicit and not _OPENROUTER_MODEL_ID.fullmatch(name):
+        raise DomainError("models.unknown_model", status=422)
+    verified = vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER)
+    if on_key and not verified:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER)
+    if not on_key and (explicit or not verified):
+        # A plain id saved before SKY-1361 also lands here: it runs managed when
+        # the account is linked, else on the saved key as before.
+        hosted = hosted_model_config(engine, username, name if explicit else None)
+        if hosted is not None or not verified:
+            return hosted
+    if not explicit:
+        name = default_model_id() or agent_model_id()
     config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=_LOCAL_BYOK_PROVIDER)
     try:
         resolved = resolve_byok_model_config(config, username=username, vault=vault)
@@ -458,7 +441,7 @@ def metering_token_source(model_config: ModelConfig | None) -> str:
 def _refuse_local_managed() -> None:
     """Refuse a managed model in local mode.
 
-    Catalog ids and the catalog, interview and server defaults all run on
+    Catalog ids and the catalog and server defaults all run on
     managed OpenRouter, and the Mac app has no managed key, so a turn sent
     there fails with a 401. A saved OpenRouter key takes the BYOK route
     instead (see :func:`route_local_byok_model`).

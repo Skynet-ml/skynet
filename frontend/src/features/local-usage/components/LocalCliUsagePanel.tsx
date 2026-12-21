@@ -29,6 +29,7 @@ import { RangePicker } from "@/shared/ui/range-picker";
 import { Segmented } from "@/shared/ui/segmented";
 import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
+import { SettingsHeading } from "@/shared/ui/settings-row";
 import {
   holdAutoConnect,
   RUNNING_STEPS,
@@ -186,8 +187,8 @@ function QuotaRow({
 /** One titled block of the card, under a rule, so every CLI shows the same sections. */
 function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
-    <section className="flex flex-col gap-3 border-t border-border/60 pt-4">
-      <p className="text-base font-medium text-foreground">{title}</p>
+    <section className="flex flex-col gap-3 border-t border-border/40 pt-4">
+      <SettingsHeading>{title}</SettingsHeading>
       {children}
     </section>
   );

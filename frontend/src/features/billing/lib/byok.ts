@@ -120,18 +120,6 @@ interface OrderedKey {
 }
 
 /**
- * Whether the URL holds an OpenRouter sign-in return for the keys section: the
- * ``#oauth_flow=openrouter`` fragment or a ``?byok_error`` param. The Mac app
- * opens the BYOK tab then, because only that tab reads and clears them.
- */
-export function byokReturnPending(search: string, hash: string): boolean {
-  const fragment = new URLSearchParams(hash.startsWith("#") ? hash.slice(1) : hash);
-  return (
-    fragment.get("oauth_flow") === "openrouter" || new URLSearchParams(search).has("byok_error")
-  );
-}
-
-/**
  * The key a run uses for each provider: the first enabled key in key order.
  * `keys` must already be in key order.
  */

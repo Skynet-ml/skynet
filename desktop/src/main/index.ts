@@ -3,11 +3,13 @@ import path from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
 import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
+import { setupUsercontent } from "./usercontent";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
 import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
 import { allocatePorts, type PortPlan } from "./ports";
+import { installPiLauncher, piEnv } from "./pi";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -418,8 +420,10 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
   });
+  const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
+  log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const uvEnv = buildChildEnv(process.env, {
-    PATH: loginPath,
+    ...piEnv(piBin, loginPath),
     UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
     UV_NO_PROGRESS: "1",
     PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),
@@ -878,6 +882,8 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // Charts run in a <webview>; setupUsercontent decides which ones attach.
+      webviewTag: true,
     },
   });
   win.once("ready-to-show", () => win?.show());
@@ -996,7 +1002,7 @@ function fromOnboardingPage(event: IpcMainInvokeEvent): boolean {
 }
 
 /** True when a folder call comes from the local web app page in the app window. */
-function fromAppPage(event: IpcMainInvokeEvent): boolean {
+function fromAppPage(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): boolean {
   const frame = event.senderFrame;
   return isAppPageSender(
     {
@@ -1087,6 +1093,12 @@ if (!app.requestSingleInstanceLock()) {
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.
     app.configureHostResolver({ secureDnsMode: "automatic", secureDnsServers: ["https://cloudflare-dns.com/dns-query"] });
+    setupUsercontent({
+      appWindow: () => win?.webContents ?? null,
+      isAppSender: fromAppPage,
+      preload: path.join(__dirname, "..", "preload", "usercontent.js"),
+      dev: !app.isPackaged,
+    });
     createWindow();
     applyTheme();
     nativeTheme.on("updated", applyTheme);

@@ -215,6 +215,9 @@
   --primary-foreground: #ffffff;
   --primary-hover: #8f4318;
   --primary-fill: #b4521f;
+  /* The composer Send fill matches the Claude app's Code-tab Send button 1:1 (SKY-1344). */
+  --composer-send: #c6613f;
+  --composer-send-hover: #d97757;
   --secondary: #f3eee8;
   --secondary-foreground: #1c1612;
   --muted: #f3eee8;
@@ -283,9 +286,9 @@
   --shadow-inset: none;
   --shadow-float: 0 8px 24px -6px rgba(19, 19, 19, 0.14), 0 2px 6px -2px rgba(19, 19, 19, 0.08);
 
-  /* Run-status palette (Light): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Light): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #3f6faa;
   --status-failed: var(--danger);
   --status-pending: #f1dccb;
@@ -312,6 +315,14 @@
   --chart-3: #ddb27c;
   --chart-4: #6aa5dc;
   --chart-5: #c9def2;
+  /* --chart-6..12 give each of a chat chart's up to 12 series or slices its own colour. */
+  --chart-6: #2e7d4f;
+  --chart-7: #7a5bb5;
+  --chart-8: #2a8f8a;
+  --chart-9: #c04f86;
+  --chart-10: #8a8f2a;
+  --chart-11: #5f7186;
+  --chart-12: #c03a3a;
 
   --gradient-progress: linear-gradient(90deg, #8f4318, #b4521f, #cf7a3a);
 
@@ -369,6 +380,7 @@
      brighten on hover; --primary is a lifted amber because it also colours text on dark. */
   --primary-hover: #c9622a;
   --primary-fill: #b4521f;
+  --composer-send-hover: #db7e5f;
   --secondary: #382f28;
   --secondary-foreground: #f3ede6;
   --muted: #382f28;
@@ -421,9 +433,9 @@
 
   --shadow-float: 0 10px 28px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
 
-  /* Run-status palette (Dark): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Dark): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #82b8e6;
   --status-failed: var(--danger);
   --status-pending: #5a3e2c;
@@ -449,6 +461,13 @@
   --chart-3: #ddb27c;
   --chart-4: #82b8e6;
   --chart-5: #8a7d70;
+  --chart-6: #7fbf8e;
+  --chart-7: #b39ce6;
+  --chart-8: #6cc7bf;
+  --chart-9: #e58bb7;
+  --chart-10: #c3c76a;
+  --chart-11: #9fb0c3;
+  --chart-12: #e8706a;
 
   --gradient-progress: linear-gradient(90deg, #b4521f, #e0935a, #f0b98a);
 
@@ -490,6 +509,8 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
   --color-primary-fill: var(--primary-fill);
+  --color-composer-send: var(--composer-send);
+  --color-composer-send-hover: var(--composer-send-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);

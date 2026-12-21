@@ -15,6 +15,7 @@ export {
   menuModelGroup,
   menuPickState,
   type MenuSide,
+  ownKeyName,
   runEstimateLabelKey,
   usageChargedKey,
   usageCostNoteKey,

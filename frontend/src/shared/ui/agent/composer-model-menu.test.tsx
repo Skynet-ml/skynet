@@ -14,7 +14,9 @@ import type { CatalogModel } from "@/shared/types/api";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
-const { ComposerModelMenu, hiddenPickEffortStale, modelSections } = await import("./composer-model-menu");
+const { ComposerModelMenu, hiddenPickEffortStale, menuDefaultModel, modelSections } = await import(
+  "./composer-model-menu"
+);
 
 const LISTED: CatalogModel[] = [
   {
@@ -107,16 +109,25 @@ void describe("modelSections", () => {
   });
   const keys = (rows: CatalogModel[]) => modelSections(rows).map(({ key, rows }) => [key, rows.map((m) => m.value)]);
 
-  void it("groups Web rows by lab and keeps the first row's lab first", () => {
+  void it("groups rows by lab, own-key rows by key, and keeps the first row's group first", () => {
     const rows = [
       web("openrouter/anthropic/claude-haiku-5.5"),
       web("openrouter/google/gemini-4"),
       web("openrouter/anthropic/claude-opus-5.5"),
       web("anthropic/claude-sonnet-5.5", { provider: "anthropic", byok_provider: "anthropic" }),
+      web("openrouter::openrouter/anthropic/claude-haiku-5.5", { byok_provider: "openrouter" }),
+      web("silk::openai/silk-large", { provider: "silk", byok_provider: "silk" }),
+      web("openrouter::openrouter/google/gemini-4", { byok_provider: "openrouter" }),
     ];
     assert.deepEqual(keys(rows), [
-      ["lab:anthropic", ["openrouter/anthropic/claude-haiku-5.5", "openrouter/anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]],
+      ["lab:anthropic", ["openrouter/anthropic/claude-haiku-5.5", "openrouter/anthropic/claude-opus-5.5"]],
       ["lab:google", ["openrouter/google/gemini-4"]],
+      ["key:anthropic", ["anthropic/claude-sonnet-5.5"]],
+      [
+        "key:openrouter",
+        ["openrouter::openrouter/anthropic/claude-haiku-5.5", "openrouter::openrouter/google/gemini-4"],
+      ],
+      ["key:silk", ["silk::openai/silk-large"]],
     ]);
   });
 });
@@ -157,5 +168,25 @@ void describe("ComposerModelMenu", () => {
     assert.doesNotMatch(html, /agent\.model_menu\.effort_/);
     // With no side the same pick is stale, so the effort is not set aside.
     assert.match(render("google/gemini-3-pro", TWO_LABS, "max"), /agent\.model_menu\.effort_max/);
+  });
+});
+
+// SKY-1350: the chip and /model name one default model through this rule.
+void describe("menuDefaultModel", () => {
+  const [sonnet, opus] = LISTED as [CatalogModel, CatalogModel];
+
+  void it("skips a given list's unavailable first row, as the chip does", () => {
+    const models = [{ ...opus, available: false }, sonnet];
+    assert.equal(menuDefaultModel(models, [sonnet])?.value, sonnet.value);
+  });
+
+  void it("names the first side row when the given list is empty", () => {
+    assert.equal(menuDefaultModel([], [opus, sonnet])?.value, opus.value);
+  });
+
+  void it("names the catalog's flagged default, not its first row, with no list", () => {
+    const flagged = { ...sonnet, is_default: true };
+    assert.equal(menuDefaultModel(undefined, [opus, flagged])?.value, sonnet.value);
+    assert.equal(menuDefaultModel(undefined, [opus]), null);
   });
 });

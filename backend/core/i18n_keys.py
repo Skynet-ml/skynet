@@ -49,7 +49,6 @@ class I18nKey(StrEnum):
     AGENT_STATUS_TOOL_END = 'agent.status.tool_end'
     AGENT_STATUS_TOOL_START = 'agent.status.tool_start'
     AGENT_STEER_PENDING_FULL = 'agent.steer_pending_full'
-    AGENT_TURN_NOT_FOUND = 'agent.turn.not_found'
     AGENT_SETTINGS_HOSTED_ONLY = 'agent_settings.hosted_only'
     AGENT_SETTINGS_INVALID_PAGE = 'agent_settings.invalid_page'
     AGENT_SETTINGS_INVALID_VALUE = 'agent_settings.invalid_value'
@@ -462,7 +461,6 @@ class I18nKey(StrEnum):
     WIZARD_SPLIT_FRACTIONS_NOT_NUMBER = 'wizard.split_fractions_not_number'
     WIZARD_SPLIT_FRACTIONS_NOT_OBJECT = 'wizard.split_fractions_not_object'
     WIZARD_SPLIT_FRACTIONS_SUM = 'wizard.split_fractions_sum'
-    WIZARD_AGENT_DAILY_LIMIT_REACHED = 'wizard_agent.daily_limit_reached'
     WORKFLOW_VALIDATION_FAILED = 'workflow.validation_failed'
 
 

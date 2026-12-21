@@ -23,6 +23,22 @@ export function useSessionCard(chatKey: number) {
   return { open: openFor === chatKey, show, close };
 }
 
+/** The context row's value: the route's own report, the same numbers as the context ring. */
+function contextValue(
+  stats: SessionStats,
+  count: Intl.NumberFormat,
+  percent: Intl.NumberFormat,
+): string {
+  if (stats.contextTokens == null) return msg("agent.session.context_unknown");
+  if (stats.contextWindow == null)
+    return formatMsg("agent.session.context_tokens", { tokens: count.format(stats.contextTokens) });
+  return formatMsg("agent.session.context_value", {
+    tokens: count.format(stats.contextTokens),
+    window: count.format(stats.contextWindow),
+    percent: percent.format(Math.min(1, stats.contextTokens / stats.contextWindow)),
+  });
+}
+
 /** The `/session` card: the chat's message, tool, context, compaction and cost numbers. */
 export function SessionStatsCard({ stats, onClose }: { stats: SessionStats; onClose: () => void }) {
   const reduce = useReducedMotion();
@@ -47,14 +63,7 @@ export function SessionStatsCard({ stats, onClose }: { stats: SessionStats; onCl
     [msg("agent.session.user_messages"), count.format(stats.userMessages)],
     [msg("agent.session.assistant_messages"), count.format(stats.assistantMessages)],
     [msg("agent.session.tool_calls"), count.format(stats.toolCalls)],
-    [
-      msg("agent.session.context"),
-      formatMsg("agent.session.context_value", {
-        tokens: count.format(stats.contextTokens),
-        window: count.format(stats.contextWindow),
-        percent: percent.format(Math.min(1, stats.contextTokens / stats.contextWindow)),
-      }),
-    ],
+    [msg("agent.session.context"), contextValue(stats, count, percent)],
     [msg("agent.session.compactions"), count.format(stats.compactions)],
     [msg("agent.session.cost"), usd.format(stats.cents / 100)],
   ];

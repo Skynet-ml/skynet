@@ -8,7 +8,7 @@ import {
   ChatText,
   Trash,
   ArrowSquareOut,
-  RocketLaunch,
+  ChartLineUp,
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -31,7 +31,7 @@ const TYPE_META: Record<
   { icon: Icon; label: MessageKey; href: (id: string) => string | null }
 > = {
   optimization: {
-    icon: RocketLaunch,
+    icon: ChartLineUp,
     label: "storage.type.optimization",
     href: (id) => `/optimizations/${id}`,
   },

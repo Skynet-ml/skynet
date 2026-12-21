@@ -32,7 +32,7 @@ const stubs: Record<string, string> = {
     " globalThis.compactTestCalls.push({ req, handlers, close: resolve }));" +
     "export const confirmGeneralistApproval = async () => true;" +
     "export const submitUserInput = async () => true;" +
-    "export const stopCliSubagent = async () => true;" +
+    "export const stopCliSubagent = async () => 'cancelled';" +
     "export const prewarmHostCli = async () => {};",
   "../lib/chat-media":
     "export const deleteChatMedia = async (id) => void globalThis.deletedTestMedia?.push(id);",
@@ -585,6 +585,145 @@ test("the end of /compact runs the held hidden send before the user's queued mes
     await act(settle);
     assert.equal(calls.length, 4);
     assert.equal(calls[3]!.req.user_message, "three");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a /compact hides the context usage, because its after count is an estimate", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: 120_000,
+        outputTokens: 10_000,
+        costUsd: 0.42,
+        rows: [
+          { id: "system_prompt", tokens: 5_000 },
+          { id: "messages", tokens: 155_000 },
+        ],
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    assert.equal(agent().contextUsage?.usedTokens, 160_000);
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() =>
+      compacts[0]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        kept_turns: 1,
+        tokens_before: 172_000,
+        tokens_after: 20_000,
+      }),
+    );
+    assert.equal(agent().contextUsage, null);
+    // The marker shows the backend's saved counts, so it shows the same numbers after a reload.
+    const marked = agent().messages.find((m) => m.compaction)?.compaction;
+    assert.equal(marked?.tokensBefore, 172_000);
+    assert.equal(marked?.tokensAfter, 20_000);
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    assert.equal(agent().contextUsage, null);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a threshold compaction in a turn keeps the backend's before count, not the ring's total", async () => {
+  const chat = await mountChat();
+  const { agent, calls, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 80_000,
+        contextWindow: 200_000,
+        inputTokens: 78_000,
+        cachedInputTokens: null,
+        outputTokens: 2_000,
+        costUsd: null,
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    assert.equal(agent().contextUsage?.usedTokens, 80_000);
+
+    await act(() => agent().send("four"));
+    await act(() =>
+      calls[3]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "threshold",
+        summarized_turns: 2,
+        kept_turns: 1,
+        tokens_before: 172_000,
+        tokens_after: 135_000,
+      }),
+    );
+    const marked = agent().messages.find((m) => m.compaction)?.compaction;
+    assert.equal(marked?.tokensBefore, 172_000);
+    assert.equal(marked?.tokensAfter, 135_000);
+  } finally {
+    await unmount();
+  }
+});
+
+test("after a /compact, the next context report shows as usual", async () => {
+  const chat = await mountChat();
+  const { agent, calls, compacts, act, unmount } = chat;
+  try {
+    await act(() => agent().send("three"));
+    await act(() =>
+      calls[2]!.handlers.onContextUsage!({
+        usedTokens: 160_000,
+        contextWindow: 200_000,
+        inputTokens: 150_000,
+        cachedInputTokens: null,
+        outputTokens: 10_000,
+        costUsd: null,
+      }),
+    );
+    await finishCall(chat, 2);
+    await act(settle);
+    await act(() => agent().compact(""));
+    await act(settle);
+    await act(() =>
+      compacts[0]!.handlers.onCompaction!({
+        summary: "short",
+        reason: "manual",
+        summarized_turns: 1,
+        kept_turns: 1,
+        tokens_before: 160_000,
+        tokens_after: 12_000,
+      }),
+    );
+    await act(() => compacts[0]!.close());
+    await act(settle);
+    assert.equal(agent().contextUsage, null);
+
+    await act(() => agent().send("four"));
+    const next = calls.length - 1;
+    const report = {
+      usedTokens: 30_000,
+      contextWindow: 200_000,
+      inputTokens: 28_000,
+      cachedInputTokens: null,
+      outputTokens: 2_000,
+      costUsd: 0.01,
+      rows: [
+        { id: "system_prompt", tokens: 5_000 },
+        { id: "messages", tokens: 25_000 },
+      ],
+    };
+    await act(() => calls[next]!.handlers.onContextUsage!(report));
+    assert.deepEqual(agent().contextUsage, report);
   } finally {
     await unmount();
   }

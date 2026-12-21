@@ -220,9 +220,11 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   rs: "rust",
   sh: "bash",
   tex: "latex",
+  plain: "plaintext",
   text: "plaintext",
   ts: "typescript",
   tsx: "typescript",
+  txt: "plaintext",
   vb: "vbnet",
   yml: "yaml",
   zsh: "bash",
@@ -238,6 +240,35 @@ export function codeBlockLabel(language: string): string {
   if (key === "html") return "HTML";
   const name = LANGUAGE_NAMES[LANGUAGE_ALIASES[key] ?? key];
   return name ?? language;
+}
+
+// A language's usual file extension, where it differs from its name, so the
+// code block shows the Files tab's icon for that language.
+const LANGUAGE_EXTENSIONS: Record<string, string> = {
+  bash: "sh",
+  csharp: "cs",
+  javascript: "js",
+  kotlin: "kt",
+  markdown: "md",
+  plaintext: "txt",
+  python: "py",
+  ruby: "rb",
+  rust: "rs",
+  shell: "sh",
+  typescript: "ts",
+};
+
+/** A file name whose Files-tab icon fits a fence's language: the fence word first ("tsx"), then its language's extension. */
+export function codeBlockFileNames(language: string): string[] {
+  const key = language.trim().toLowerCase();
+  const canonical = LANGUAGE_ALIASES[key] ?? key;
+  return [`code.${key}`, `code.${LANGUAGE_EXTENSIONS[canonical] ?? canonical}`];
+}
+
+/** Whether a fence is plain text, such as ASCII art: no colours and no wrap, as in ChatGPT. */
+export function isPlainLanguage(language: string): boolean {
+  const key = language.trim().toLowerCase();
+  return (LANGUAGE_ALIASES[key] ?? key) === "plaintext";
 }
 
 const DATA_IMAGE = /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i;

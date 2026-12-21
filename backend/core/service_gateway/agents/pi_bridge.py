@@ -34,7 +34,7 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,6 +80,14 @@ _STOP_GRACE_SECONDS = 3.0
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
+# The turn model's real context window, which the chat sets before a Pi turn
+# (SKY-1334). ``None`` is an unknown window: Pi then gets
+# _UNKNOWN_CONTEXT_WINDOW, a size no prompt reaches, because Pi's own
+# compaction is off, and the chat router compacts such a model at
+# ``compaction.DEFAULT_CONTEXT_WINDOW``.
+PI_CONTEXT_WINDOW: ContextVar[int | None] = ContextVar("pi_context_window", default=None)
+_UNKNOWN_CONTEXT_WINDOW = 1_000_000
+_PI_MAX_OUTPUT_TOKENS = 64_000
 # The artifact write tools whose ``content`` argument streams into the pane's
 # draft tab (SKY-1059). ``update_artifact`` finds and replaces, so it has no text to show.
 STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
@@ -115,6 +123,26 @@ def turn_stopped() -> bool:
         Whether the stop signal of this turn, or of a turn above it, is set.
     """
     return any(stop.is_set() for stop in _TURN_STOP.get())
+
+
+@contextlib.contextmanager
+def joined_turn_stop(stop: threading.Event) -> Generator[None]:
+    """Add a stop signal to the current turn's stops while the block runs.
+
+    A nested turn that starts in the block copies the context, so its tool
+    threads see this signal through :func:`turn_stopped`, as they see a turn stop.
+
+    Args:
+        stop: The added stop signal, such as one subagent's.
+
+    Yields:
+        Nothing; the stops go back as they were after the block.
+    """
+    token = _TURN_STOP.set((*_TURN_STOP.get(), stop))
+    try:
+        yield
+    finally:
+        _TURN_STOP.reset(token)
 
 
 @dataclass
@@ -210,18 +238,20 @@ def _log_dropped_read(task: asyncio.Future[str]) -> None:
         logger.warning("A cancelled Pi model-call read failed: %r", error)
 
 
-def _write_agent_dir(root: Path, base_url: str) -> Path:
+def _write_agent_dir(root: Path, base_url: str, context_window: int | None = None) -> Path:
     """Write Pi's ``models.json`` and ``settings.json`` for one turn.
 
     Args:
         root: The turn's private temporary directory.
         base_url: The bridge's OpenAI-compatible base URL.
+        context_window: The turn model's context window, or ``None`` when unknown.
 
     Returns:
         The agent directory to pass as ``PI_CODING_AGENT_DIR``.
     """
     agent_dir = root / "agent"
     agent_dir.mkdir(mode=0o700)
+    window = context_window if context_window and context_window > 0 else _UNKNOWN_CONTEXT_WINDOW
     model = {
         "id": PI_MODEL,
         "name": PI_MODEL,
@@ -229,8 +259,9 @@ def _write_agent_dir(root: Path, base_url: str) -> Path:
         # must not add its own thinking fields to the request.
         "reasoning": False,
         "input": ["text"],
-        "contextWindow": 1_000_000,
-        "maxTokens": 64_000,
+        "contextWindow": window,
+        # Half the window at most, so a small window still leaves Pi room for the prompt.
+        "maxTokens": min(_PI_MAX_OUTPUT_TOKENS, window // 2),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     models = {
@@ -402,6 +433,8 @@ class _BridgeApp:
             The handler's outcome.
         """
         _TURN_STOP.set(self._stops)
+        # A nested turn in this tool must not take this turn's window; its own caller sets one.
+        PI_CONTEXT_WINDOW.set(None)
         return await self._handlers.call_tool(name, args)
 
     def _stopped(self) -> bool:
@@ -818,14 +851,14 @@ async def run_pi_turn(
             caller's budget and gateway error handling still applies.
     """
     if not pi_available(binary):
-        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 0.87.1")
+        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 1.10.0")
     argv = pi_command(binary, extensions=extensions, skills=skills)
     token = secrets.token_urlsafe(32)
     app = _BridgeApp(handlers, token)
     with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
         root = Path(tmp)
         async with _serve(app) as base_url:
-            agent_dir = _write_agent_dir(root, f"{base_url}/v1")
+            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get())
             pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
             try:
                 await _drive(pi, app, translator, prompt)

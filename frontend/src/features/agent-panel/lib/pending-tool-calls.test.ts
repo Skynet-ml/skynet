@@ -30,6 +30,24 @@ test("a started call takes over the first placeholder for its tool", () => {
   );
 });
 
+test("a subagent's call leaves the parent's placeholder alone", () => {
+  let calls = placeToolCall([], pendingToolCall("subagent", 0, 10));
+  calls = placeToolCall(calls, pendingToolCall("exec_command", 1, 11));
+  calls = placeToolCall(calls, started("s1", "subagent", 20));
+  calls = placeToolCall(calls, {
+    ...started("s1/c1", "exec_command", 30),
+    payload: { parentId: "s1" },
+  });
+  assert.deepEqual(
+    calls.map((row) => [row.id, row.startedAt]),
+    [
+      ["s1", 10],
+      ["pending:1", 11],
+      ["s1/c1", 30],
+    ],
+  );
+});
+
 test("a started call with no placeholder goes last", () => {
   const calls = placeToolCall([started("c1", "search", 1)], started("c2", "search", 2));
   assert.deepEqual(

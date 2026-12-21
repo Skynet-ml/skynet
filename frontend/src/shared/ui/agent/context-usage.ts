@@ -1,44 +1,11 @@
 /** How full a chat's context window is, in the numbers the composer's context meter shows. */
 
-export interface ContextUsage {
-  /** Whole percent used, 0 to 100. */
-  usage: number;
-  /** Used and total tokens, in thousands. */
-  usedK: number;
-  windowK: number;
-}
-
-/**
- * Turns token counts into the meter's numbers, or null when the counts are unknown or invalid.
- * As in Codex, usage above the window counts as a full window.
- */
-export function contextUsage(usedTokens: number | null, contextWindow: number | null): ContextUsage | null {
-  if (usedTokens == null || contextWindow == null || contextWindow <= 0 || usedTokens < 0) return null;
-  const used = Math.min(usedTokens, contextWindow);
-  const usage = Math.round((used / contextWindow) * 100);
-  return {
-    usage,
-    usedK: Math.round(used / 1000),
-    windowK: Math.round(contextWindow / 1000),
-  };
-}
-
-/** From half full, Codex says "N% full" instead of "N% used (M% left)". */
-export const CONTEXT_FULL_FROM = 50;
-
 /** The meter's dots: a 4×4 grid. */
 export const CONTEXT_DOTS = 16;
 
 /** How many of the meter's dots are lit at `usage` percent. */
 export function litDots(usage: number): number {
   return Math.round((usage / 100) * CONTEXT_DOTS);
-}
-
-/** The lit dots' color: the accent, then a warning from 80%, and an error from 95%. */
-export function dotColor(usage: number): string {
-  if (usage >= 95) return "var(--destructive)";
-  if (usage >= 80) return "var(--warning)";
-  return "var(--primary)";
 }
 
 /** A local CLI's reported token and cost counts, for the meter's tooltip. */
@@ -74,4 +41,221 @@ export function breakdownLines(
   if (b.outputTokens != null) out.push({ line: "output", tokens: b.outputTokens });
   if (b.costUsd != null) out.push({ line: "cost", usd: b.costUsd });
   return out;
+}
+
+/** One context row as the backend reports it: a category id and its tokens. */
+export interface ContextRowReport {
+  id: string;
+  tokens: number;
+}
+
+/**
+ * A chat turn's `context_usage` report: the exact total, the window, the
+ * auto-compaction threshold and the Claude Code rows. A route without a split
+ * sends no rows; a count the route did not report is null or absent.
+ */
+export interface ContextReport extends ContextBreakdown {
+  usedTokens: number | null;
+  contextWindow: number | null;
+  autoCompactThreshold?: number | null;
+  bufferTokens?: number | null;
+  rows?: readonly ContextRowReport[];
+}
+
+/** The Claude Code rows, in the order that fixes each row's color. */
+export const CONTEXT_ROW_IDS = [
+  "system_prompt",
+  "builtin_tools",
+  "connector_tools",
+  "connector_instructions",
+  "skills",
+  "memory_files",
+  "messages",
+] as const;
+
+/** The one row of a route that reports only a total. */
+export const TOTAL_ROW = "cli_context";
+export const BUFFER_ROW = "autocompact_buffer";
+export const FREE_ROW = "free_space";
+export const OTHER_ROW = "other";
+
+export const WARNING_FROM = 75;
+export const CRITICAL_FROM = 90;
+/** The popover offers a manual compaction from this percent. */
+export const COMPACT_FROM = 50;
+/** Within this many tokens of the threshold, auto-compaction is "soon". */
+export const COMPACT_SOON_TOKENS = 30_000;
+/** The stacked bar's most segments; more rows fold into one "Other" segment. */
+export const MAX_SEGMENTS = 6;
+/** Categorical colors before the rows turn muted. */
+export const CATEGORY_COLORS = 8;
+
+/** A row's color: one of the categorical colors, muted, or the free-space tint. */
+export type ContextTone = { category: number } | "muted" | "other" | "free";
+
+export interface ContextPanelRow {
+  id: string;
+  tokens: number;
+  /** Tokens over the window, 0 to 1 or more; null when the window is unknown. */
+  share: number | null;
+  /** `share` as a percent, rounded to one decimal for each row. Null without a window. */
+  percent: number | null;
+  tone: ContextTone;
+}
+
+export type ContextLevel = "normal" | "warning" | "critical";
+
+/** Everything the context ring and popover show, worked out from one report. */
+export interface ContextPanel {
+  /** The reported total, or the rows' sum when the rows add up to more. */
+  used: number;
+  window: number | null;
+  /** Whole percent, at most 100; null when the window is unknown. */
+  percent: number | null;
+  level: ContextLevel;
+  /** Tokens over the window; 0 when within it or when the window is unknown. */
+  over: number;
+  /** Used rows largest first, then the autocompact buffer, then free space. */
+  rows: ContextPanelRow[];
+  /** Null without a known threshold. */
+  autoCompact: { soon: true } | { soon: false; tokens: number } | null;
+}
+
+/** A finite count of zero or more, else null. */
+function tokenCount(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** The warning level at `percent`. */
+export function contextLevel(percent: number | null): ContextLevel {
+  if (percent == null) return "normal";
+  if (percent >= CRITICAL_FROM) return "critical";
+  if (percent >= WARNING_FROM) return "warning";
+  return "normal";
+}
+
+/** The color of the ring's lit dots and of the popover's percent at `level`. */
+export function levelColor(level: ContextLevel): string {
+  if (level === "critical") return "var(--destructive)";
+  if (level === "warning") return "var(--warning)";
+  return "var(--primary)";
+}
+
+/**
+ * The context panel for one report, or null without a total. Row tokens that
+ * the split does not cover (the total minus the rows) go to Messages. When the
+ * rows add up to more than the total, their sum is the used total, so the rows,
+ * buffer and free space fill the window exactly. The buffer and free space
+ * need a window; rows with 0 tokens drop out.
+ */
+export function contextPanel(report: ContextReport | null | undefined): ContextPanel | null {
+  const reportedUsed = tokenCount(report?.usedTokens);
+  if (!report || reportedUsed == null) return null;
+  const rawWindow = tokenCount(report.contextWindow);
+  const window = rawWindow && rawWindow > 0 ? rawWindow : null;
+
+  const split = new Map<string, number>();
+  for (const row of report.rows ?? []) {
+    const tokens = tokenCount(row?.tokens);
+    if (typeof row?.id !== "string" || !row.id || tokens == null) continue;
+    split.set(row.id, (split.get(row.id) ?? 0) + tokens);
+  }
+  const totalOnly = split.size === 0;
+  if (totalOnly) split.set(TOTAL_ROW, reportedUsed);
+  else {
+    const rest = reportedUsed - [...split.values()].reduce((a, b) => a + b, 0);
+    if (rest > 0) split.set("messages", (split.get("messages") ?? 0) + rest);
+  }
+  const used = Math.max(reportedUsed, [...split.values()].reduce((a, b) => a + b, 0));
+
+  // A known row keeps its color whatever its size; unknown rows take the next free colors.
+  let nextColor = CONTEXT_ROW_IDS.length;
+  const toneOf = (id: string): ContextTone => {
+    const known = (CONTEXT_ROW_IDS as readonly string[]).indexOf(id);
+    const index = id === TOTAL_ROW ? CONTEXT_ROW_IDS.indexOf("messages") : known >= 0 ? known : nextColor++;
+    return index < CATEGORY_COLORS ? { category: index } : "muted";
+  };
+  const share = (tokens: number) => (window ? tokens / window : null);
+  const rows: ContextPanelRow[] = [...split]
+    .filter(([, tokens]) => tokens > 0)
+    .map(([id, tokens]) => ({ id, tokens, share: share(tokens), percent: null, tone: toneOf(id) }))
+    .sort((a, b) => b.tokens - a.tokens);
+
+  const threshold =
+    tokenCount(report.autoCompactThreshold) ??
+    (window && tokenCount(report.bufferTokens) != null ? window - (report.bufferTokens as number) : null);
+  if (window) {
+    const room = Math.max(0, window - used);
+    const reported = tokenCount(report.bufferTokens) ?? (threshold != null ? window - threshold : 0);
+    const buffer = Math.min(Math.max(0, reported), room);
+    if (buffer > 0) rows.push({ id: BUFFER_ROW, tokens: buffer, share: share(buffer), percent: null, tone: "muted" });
+    const free = room - buffer;
+    if (free > 0) rows.push({ id: FREE_ROW, tokens: free, share: share(free), percent: null, tone: "free" });
+    setRowPercents(rows, window);
+  }
+
+  const percent = window ? Math.min(100, Math.round((used / window) * 100)) : null;
+  const left = threshold != null ? threshold - used : null;
+  return {
+    used,
+    window,
+    percent,
+    level: contextLevel(percent),
+    over: window ? Math.max(0, used - window) : 0,
+    rows,
+    autoCompact: left == null ? null : left <= COMPACT_SOON_TOKENS ? { soon: true } : { soon: false, tokens: left },
+  };
+}
+
+/** Sets each row's percent: its tokens as a share of the window, with one decimal. */
+function setRowPercents(rows: ContextPanelRow[], window: number): void {
+  for (const r of rows) r.percent = Math.round((r.tokens / window) * 1000) / 10;
+}
+
+/**
+ * The stacked bar's segments. With more than `MAX_SEGMENTS` rows, the
+ * smallest used rows fold into one "Other" segment; the buffer and free
+ * space keep their own segments.
+ */
+export function barSegments(rows: readonly ContextPanelRow[]): ContextPanelRow[] {
+  if (rows.length <= MAX_SEGMENTS) return [...rows];
+  const tail = rows.filter((r) => r.id === BUFFER_ROW || r.id === FREE_ROW);
+  const usedRows = rows.filter((r) => r.id !== BUFFER_ROW && r.id !== FREE_ROW);
+  const keep = Math.max(0, MAX_SEGMENTS - tail.length - 1);
+  const folded = usedRows.slice(keep);
+  const tokens = folded.reduce((sum, r) => sum + r.tokens, 0);
+  const share = folded.every((r) => r.share != null)
+    ? folded.reduce((sum, r) => sum + (r.share as number), 0)
+    : null;
+  const percent = share == null ? null : Math.round(share * 1000) / 10;
+  return [...usedRows.slice(0, keep), { id: OTHER_ROW, tokens, share, percent, tone: "other" }, ...tail];
+}
+
+/** The CSS color of a row's tone. */
+export function toneColor(tone: ContextTone): string {
+  if (tone === "free") return "color-mix(in oklab, var(--muted-foreground) 14%, transparent)";
+  if (tone === "muted") return "color-mix(in oklab, var(--muted-foreground) 45%, transparent)";
+  // Darker than the muted buffer beside it in the bar, so the two never look alike.
+  if (tone === "other") return "color-mix(in oklab, var(--foreground) 65%, transparent)";
+  return CATEGORY_TOKENS[tone.category] ?? "var(--muted-foreground)";
+}
+
+// Skynet has five chart tokens; the mode tokens give three more distinct hues
+// that already pass contrast in both themes.
+// Messages, usually the largest row, takes the brand color.
+const CATEGORY_TOKENS = [
+  "var(--chart-4)",
+  "var(--chart-2)",
+  "var(--mode-auto-accept-edits)",
+  "var(--chart-3)",
+  "var(--mode-supervised)",
+  "var(--chart-5)",
+  "var(--chart-1)",
+  "var(--mode-auto)",
+];
+
+/** A row id as words, for an id the catalog does not name: `web_cache` → "Web cache". */
+export function humanizeRowId(id: string): string {
+  const words = id.replace(/[_-]+/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : id;
 }

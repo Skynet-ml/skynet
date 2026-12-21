@@ -105,7 +105,8 @@ class CatalogModel(BaseModel):
     is_interview_default: bool = Field(
         default=False,
         description=(
-            "The model agent interviews run when the user picks none: the fastest "
+            "The model the docs agent and the generalist agent's thinking labels "
+            "run on: the fastest "
             "of the cheaper half of the featured models, by OpenRouter's live "
             "latency and throughput. At most one per catalog."
         ),
@@ -872,6 +873,19 @@ def _probe_item_max_output_tokens(item: dict) -> int | None:
     return None
 
 
+def _meta_max_input_tokens(meta: dict) -> int | None:
+    """Read LiteLLM's context window for a model.
+
+    Args:
+        meta: The model's LiteLLM ``model_cost`` entry.
+
+    Returns:
+        ``max_input_tokens`` when it is a positive ``int``, else ``None``.
+    """
+    val = meta.get("max_input_tokens")
+    return val if isinstance(val, int) and not isinstance(val, bool) and val > 0 else None
+
+
 def _meta_max_output_tokens(meta: dict) -> int | None:
     """Read LiteLLM's output-token limit for a model.
 
@@ -1454,7 +1468,12 @@ def _fetch_native_models_index(provider_slug: str, api_key: str) -> dict[str, di
             return None
         for item in raw:
             if isinstance(item, dict) and isinstance(item.get("id"), str):
-                items[item["id"]] = {"type": "chat"}
+                # The model API's limits are the window and output cap a BYOK chat uses (SKY-1334).
+                limits = {"max_input_tokens": item.get("max_input_tokens"), "max_output_tokens": item.get("max_tokens")}
+                items[item["id"]] = {
+                    "type": "chat",
+                    **{key: value for key, value in limits.items() if isinstance(value, int) and value > 0},
+                }
         return items
     if provider_slug == "gemini":
         data = _fetch_json(
@@ -1474,10 +1493,13 @@ def _fetch_native_models_index(provider_slug: str, api_key: str) -> dict[str, di
                 continue
             if _GEMINI_NON_CHAT_RE.search(model_id):
                 continue
+            # The output cap sizes the BYOK compaction reserve, as Anthropic's ``max_tokens`` does (SKY-1334).
+            output = item.get("outputTokenLimit")
             items[model_id] = {
                 "type": "chat",
                 "supports_reasoning": bool(item.get("thinking")),
                 "context_length": item.get("inputTokenLimit"),
+                **({"max_output_tokens": output} if isinstance(output, int) and output > 0 else {}),
             }
         return items
     if provider_slug == "cohere_chat":
@@ -1621,7 +1643,9 @@ def get_catalog() -> ModelCatalogResponse:
                     **reasoning,
                     supports_vision=bool(meta.get("supports_vision")),
                     available=available,
-                    max_input_tokens=meta.get("max_input_tokens"),
+                    # The live listing's window (OpenRouter ``context_length``) wins; LiteLLM's table only
+                    # fills a gap, so a model the probe misses still compacts (SKY-1334).
+                    max_input_tokens=_probe_item_max_input_tokens(probe_item) or _meta_max_input_tokens(meta),
                     max_output_tokens=_probe_item_max_output_tokens(probe_item) or _meta_max_output_tokens(meta),
                     default_temperature=_probe_item_default_temperature(probe_item),
                     takes_temperature=_probe_item_takes_temperature(probe_item),
@@ -1726,6 +1750,14 @@ def get_catalog() -> ModelCatalogResponse:
     strongest_value = strongest[0] if strongest else None
 
     def _practical(m: CatalogModel) -> bool:
+        """Tell if the model is on its data center's practical list.
+
+        Args:
+            m: The catalog model.
+
+        Returns:
+            True when the data center has no list, or the list names the model.
+        """
         allowed = practical_by_dc.get((m.provider, m.data_center))
         return allowed is None or m.value in allowed
 
@@ -2066,7 +2098,10 @@ def get_byok_catalog() -> ModelCatalogResponse:
                 supports_thinking=bool(meta.get("supports_reasoning")),
                 supports_vision=bool(meta.get("supports_vision")),
                 available=True,
-                max_input_tokens=meta.get("max_input_tokens"),
+                # LiteLLM's table is the fallback. narrow_models_to_served puts the vendor's window over it
+                # in the user's narrowed BYOK catalog, which the chat turn reads first. OpenRouter, Anthropic,
+                # Gemini (inputTokenLimit) and Cohere list a window; OpenAI's model API does not (SKY-1334).
+                max_input_tokens=_meta_max_input_tokens(meta),
                 max_output_tokens=_meta_max_output_tokens(meta),
                 input_cost_per_token=_positive_cost(meta, "input_cost_per_token"),
                 output_cost_per_token=_positive_cost(meta, "output_cost_per_token"),
@@ -2184,7 +2219,16 @@ def narrow_models_to_served(
         if bare in deployed or model.value in deployed:
             item = deployed.get(bare, deployed.get(model.value, {}))
             reasoning = _probe_item_reasoning(item) if "reasoning" in item else {}
-            kept.append(model.model_copy(update={"byok_provider": byok_provider, **reasoning}))
+            # The vendor's model API gives the window and output cap, when it lists them (SKY-1334).
+            limits = {
+                key: value
+                for key, value in (
+                    ("max_input_tokens", _probe_item_max_input_tokens(item)),
+                    ("max_output_tokens", _probe_item_max_output_tokens(item)),
+                )
+                if value
+            }
+            kept.append(model.model_copy(update={"byok_provider": byok_provider, **reasoning, **limits}))
             seen.add(bare)
     for model_id, item in deployed.items():
         bare = model_id.removeprefix(f"{provider_slug}/")

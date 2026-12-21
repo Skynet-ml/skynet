@@ -5,7 +5,9 @@ import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { getSetupBilling, updateSetupBilling } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { Wallet } from "@/shared/ui/icons";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { SettingsRow } from "@/shared/ui/settings-row";
 
 /** The account's choice of whether new runs bill setup checks to the balance only. */
 export function SetupBillingSetting() {
@@ -50,15 +52,13 @@ function SetupBillingSwitch({ owner }: { owner: string }) {
   };
 
   return (
-    <div className="flex items-start justify-between gap-4 border-t px-3 py-4">
-      <div className="space-y-1">
-        <p id="settings-setup-billing" className="text-sm font-medium">
-          {msg("settings.setup_billing.label")}
-        </p>
-        <p id="settings-setup-billing-hint" className="text-xs text-muted-foreground">
-          {msg("settings.setup_billing.description")}
-        </p>
-      </div>
+    <SettingsRow
+      icon={Wallet}
+      label={<span id="settings-setup-billing">{msg("settings.setup_billing.label")}</span>}
+      description={
+        <span id="settings-setup-billing-hint">{msg("settings.setup_billing.description")}</span>
+      }
+    >
       <Switch
         checked={fromWallet ?? true}
         disabled={!owner || fromWallet === null || saving}
@@ -67,6 +67,6 @@ function SetupBillingSwitch({ owner }: { owner: string }) {
         aria-describedby="settings-setup-billing-hint"
         aria-busy={saving}
       />
-    </div>
+    </SettingsRow>
   );
 }

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from core.billing.metering import estimate_run_cents, meter_llm_run
 from core.billing.pricing import ModelUsage, cents_for_usage, fallback_priced_usages
+from core.service_gateway.language_models import LmUsageTotals
 from core.storage.models import Base, BillingCustomerModel, WalletLedgerModel
 
 
@@ -193,3 +194,69 @@ def test_meter_llm_run_charges_fallback_price_when_harvest_fails(
     assert row.delta_cents == -cents
     assert (row.input_tokens, row.output_tokens) == (100_000, 40_000)
     assert any(r.levelname == "ERROR" and "fallback price" in r.getMessage() for r in caplog.records)
+
+
+class _SplitLm(_FakeLm):
+    """LM double that also carries live usage totals, as a metered LM does."""
+
+    usage_totals: LmUsageTotals
+
+
+def _split_lm(model: str = "openrouter/test/unpriced") -> _SplitLm:
+    """Build an LM whose live totals carry a reported cost and a cache and reasoning split.
+
+    Args:
+        model: Model id the LM reports.
+
+    Returns:
+        The LM double, with one counted call in ``usage_totals``.
+    """
+    lm = _SplitLm([], model=model)
+    totals = LmUsageTotals(calls=1)
+    totals.add_split(
+        {
+            "cost": 0.01,
+            "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 100},
+            "completion_tokens_details": {"reasoning_tokens": 50},
+        },
+        (1000, 200),
+    )
+    lm.usage_totals = totals
+    return lm
+
+
+def test_add_split_keeps_the_token_types_of_a_reported_cost() -> None:
+    """A call with a reported cost keeps its cache and reasoning counts apart from the priced ones (SKY-1360)."""
+    totals = _split_lm().usage_totals
+    usage = totals.model_usage("m")
+    assert (usage.reported_cache_read_tokens, usage.reported_cache_write_tokens) == (600, 100)
+    assert usage.reported_reasoning_tokens == 50
+    # The reported cost already covers these tokens, so they are not priced again.
+    assert (usage.cache_read_tokens, usage.cache_write_tokens, usage.reasoning_tokens) == (0, 0, 0)
+
+
+def test_meter_llm_run_stamps_the_token_split(engine: object) -> None:
+    """A metered run writes the cache and reasoning counts and the cost by type on its row."""
+    _fund(engine, "alice@x.io")
+    cents = meter_llm_run(engine, "alice@x.io", [_split_lm()], description="Agent chat")
+    (row,) = _ledger_rows(engine)
+    assert (row.cache_read_tokens, row.cache_write_tokens, row.reasoning_tokens) == (600, 100, 50)
+    parts = [
+        row.input_cost_micro_usd or 0,
+        row.cache_read_cost_micro_usd or 0,
+        row.cache_write_cost_micro_usd or 0,
+        row.output_cost_micro_usd or 0,
+    ]
+    assert all(part > 0 for part in parts)
+    assert sum(parts) == pytest.approx(cents * 10_000, abs=4)
+
+
+def test_fallback_charge_keeps_the_token_split(engine: object, caplog: pytest.LogCaptureFixture) -> None:
+    """When the harvest fails, the fallback charge still records the cache and reasoning split."""
+    _fund(engine, "alice@x.io")
+    with patch("core.billing.metering._harvest_usages", side_effect=RuntimeError("boom")):
+        cents = meter_llm_run(engine, "alice@x.io", [_split_lm()], description="Agent chat")
+    assert cents == _fallback_cost("openrouter/test/unpriced", 1000, 200)
+    (row,) = _ledger_rows(engine)
+    assert (row.input_tokens, row.output_tokens) == (1000, 200)
+    assert (row.cache_read_tokens, row.cache_write_tokens, row.reasoning_tokens) == (600, 100, 50)

@@ -44,7 +44,8 @@ import {
   Play,
   Plug,
   PushPin,
-  Robot,
+  AgentRobot,
+  ChartLineUp,
   RocketLaunch,
   Scroll,
   ShieldCheck,
@@ -316,7 +317,7 @@ export const TOOL_META: Record<string, ToolMetaDef> = {
     description: () => msg("agent.tool.launch_optimization.description"),
     confirmLabel: () => msg("agent.tool.launch_optimization.confirm"),
     severity: "warning",
-    icon: RocketLaunch,
+    icon: ChartLineUp,
   },
   restart_job_optimizations: {
     title: () => formatMsg("agent.tool.restart_job.title", { p1: TERMS.optimization }),
@@ -702,14 +703,14 @@ const NATIVE_TOOLS: Record<string, NativeTool> = {
   // Codex's item types, as the backend names them (codex.py).
   commandexecution: run(),
   filechange: edit(),
-  subagent: { icon: Robot },
+  subagent: { icon: AgentRobot },
   // Steps with no verb keep their own name and get an icon.
   todowrite: { icon: ListChecks },
   todoread: { icon: ListChecks },
   write_todos: { icon: ListChecks },
   update_plan: { icon: ListChecks },
-  task: { icon: Robot },
-  agent: { icon: Robot },
+  task: { icon: AgentRobot },
+  agent: { icon: AgentRobot },
   think: { icon: Brain },
   save_memory: { icon: Brain },
 };
@@ -722,7 +723,7 @@ const KIND_ICONS: Record<string, Icon> = {
   file_read: Eye,
   web_search: Globe,
   mcp_tool: Plug,
-  subagent: Robot,
+  subagent: AgentRobot,
 };
 
 /** The icon for a local CLI call's item kind; undefined for any other call. */

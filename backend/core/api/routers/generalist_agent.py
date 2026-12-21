@@ -1,9 +1,9 @@
 """SSE endpoint for the generalist agent that drives the Skynet wizard. [INTERNAL]
 
-Mirrors the ``code_agent`` router's shape: one streaming POST that emits
-reasoning / tool / message events, plus a companion confirm POST so the
-client can respond to ``pending_approval`` events (the SSE channel is
-server → client only).
+One streaming POST that emits reasoning / tool / message events (framed by
+``_helpers.sse_from_events``), plus a companion confirm POST so the client can
+respond to ``pending_approval`` events (the SSE channel is server → client
+only).
 
 Persistence: when the caller is authenticated and ``job_store`` was wired
 in at router construction, every turn is mirrored into the
@@ -21,10 +21,13 @@ import asyncio
 import base64
 import contextlib
 import dataclasses
+import hashlib
 import logging
 import re
 import threading
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -39,11 +42,12 @@ from sqlalchemy.orm import Session
 from starlette.responses import StreamingResponse
 from starlette.types import Receive, Scope, Send
 
+from ...billing import ProviderKeyVault
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
 from ...connectors.vault import ConnectorVault
-from ...constants import TOKEN_SOURCE_MANAGED
+from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...local.chat_providers.base import LEGACY_TRUST_MODES
 from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
@@ -75,6 +79,7 @@ from ...service_gateway.agents.generalist import (
     CHAT_RULES_MAX_TOOLS,
     ThinkingTrail,
     TrustMode,
+    TurnContext,
     WizardState,
     _repo_checkout,
     approval_key,
@@ -95,6 +100,15 @@ from ...service_gateway.agents.steering import (
     SteerLimitError,
     get_steer_store,
 )
+from ...service_gateway.agents.subagents import (
+    SubagentCatalog,
+    SubagentHeadroom,
+    SubagentPickError,
+    SubagentRouting,
+    build_catalog,
+    resolve_pick,
+)
+from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_subagent_stops
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
 from ...service_gateway.language_models import usage_by_model_from_history
@@ -103,7 +117,7 @@ from ..agent_engine import engine_agent_model
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
-from ..model_catalog import ReasoningEffort, catalog_snapshot
+from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
 from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
 from ..suggest_model import hosted_suggest_model
@@ -123,6 +137,7 @@ from .agent_history import (
     row_activity,
     turn_may_run,
 )
+from .billing import byok_catalog_for_user
 from .chat_media import (
     MAX_MEDIA_PER_MESSAGE,
     MAX_MODEL_IMAGE_BYTES,
@@ -147,6 +162,23 @@ logger = logging.getLogger(__name__)
 # The chat title call uses this timeout too (_ai_title → _next_prompt_lm).
 # Keep in sync with TITLE_RELOAD_GAPS_MS in frontend/src/features/agent-panel/lib/title-reload.ts.
 _SUGGEST_TIMEOUT_SECONDS = 30.0
+# A BYOK turn's catalog entry, by (username, model), with its ``time.monotonic()``. The user's BYOK
+# catalog reads the key vault each time, and does not cache a custom endpoint that lists no models, so
+# without this each turn could ask that endpoint again before its stream starts (SKY-1334).
+_BYOK_ENTRY_TTL_SECONDS = 60.0
+_byok_entry_cache: dict[tuple[str, str], tuple[float, Any]] = {}
+# Turns read the cache in worker threads.
+_byok_entry_lock = threading.Lock()
+# How long the background task of a stopped turn waits for its context report. A Pi turn reports in
+# its ``finally`` as soon as the cancel lands, so this only caps a turn that is slow to stop.
+_STOPPED_REPORT_SECONDS = 5.0
+# The tasks that store a stopped turn's late context report; the loop keeps only weak references.
+_stopped_context_tasks: set[asyncio.Task[None]] = set()
+# How long a turn waits for its BYOK catalog entry before its stream starts. A cold entry asks the
+# vendor's /models; urlopen's 4 s limit does not cover a slow DNS lookup, and an offline Mac app would
+# wait on it at the start of each turn. The lookup ends in the background and fills the caches.
+_BYOK_LIMITS_WAIT_SECONDS = 1.5
+_byok_limits_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="byok-limits")
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
@@ -1584,6 +1616,8 @@ async def _wrap_with_persistence(
     claim_overlaps: bool = False,
     on_start: Callable[[], None] | None = None,
     proposes_plan: bool = False,
+    stopped_context: Callable[[], Awaitable[dict[str, Any] | None]] | None = None,
+    cli_model: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -1598,7 +1632,8 @@ async def _wrap_with_persistence(
     ``turn_metadata`` event, and ``wizard_state_after`` by merging each
     tool's ``result.wizard_state`` patch onto the running snapshot. Drops
     the ``turn_metadata`` event before forwarding so the frontend doesn't
-    have to learn a new SSE schema.
+    have to learn a new SSE schema. The private ``context_state`` event is
+    dropped the same way and stored as ``router_metadata["context"]``.
 
     Args:
         source: Upstream async event stream from ``run_generalist_agent``.
@@ -1619,6 +1654,10 @@ async def _wrap_with_persistence(
             generator's ``finally`` settles the turn's activity.
         proposes_plan: Whether the turn ran in plan mode, so its plan is a
             proposal that the user can run after a reload too.
+        stopped_context: Stops the turn and returns its last context state,
+            for a reply that the stream's close salvages; or ``None``.
+        cli_model: A host CLI turn's model pick, stored with the window the
+            CLI reports; ``None`` for other turns.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -1631,10 +1670,13 @@ async def _wrap_with_persistence(
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
+    # Tool calls started so far under each subagent, which places its stored text among them.
+    child_tools: dict[str, int] = {}
     model_used: str | None = None
     served_model_used: str | None = None
     turn_stats: dict[str, Any] | None = None
     plan: str | None = None
+    context_state: dict[str, Any] | None = None
     thinking = ThinkingTrail()
     # T3 stores each notice as a turn item, so a reload keeps its place among the calls.
     notices: list[dict[str, Any]] = []
@@ -1783,16 +1825,19 @@ async def _wrap_with_persistence(
         Args:
             content: Final assistant message text for the row.
         """
-        nonlocal persisted, saved_message_id
+        nonlocal persisted
         if persisted or not (conversation_id and job_store is not None):
             return
         # Set first: a cancel that lands during the write must not let the
         # salvage in ``finally`` write the turn a second time.
         persisted = True
+        _mark_stopped(tool_calls)
         ordered_tools = [tool_calls[tid] for tid in tool_order if tid in tool_calls]
-        try:
-            saved_message_id = await _finish_in_thread(
-                _persist_assistant_turn,
+
+        def _persist() -> None:
+            """Store the row, and keep its id also when a cancel ends the wait for the thread."""
+            nonlocal saved_message_id
+            saved_message_id = _persist_assistant_turn(
                 job_store,
                 conversation_id,
                 content,
@@ -1813,11 +1858,15 @@ async def _wrap_with_persistence(
                         ("todos", todos),
                         ("thinking", _labelled(thinking.rows())),
                         ("notices", notices),
+                        ("context", context_state),
                     )
                     if value
                 }
                 or None,
             )
+
+        try:
+            await _finish_in_thread(_persist)
         except Exception:
             logger.exception("Failed to persist assistant turn")
 
@@ -1840,16 +1889,27 @@ async def _wrap_with_persistence(
             if name in ("pending_approval", "user_input_request"):
                 waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
                 await _mark(ACTIVITY_APPROVAL)
-            elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
+            elif name in ("approval_resolved", "approval_expired", "user_input_resolved") or (
+                # A stopped subagent ends its waiting call with no resolve event, while the turn goes on.
+                name == "tool_end" and (False, data.get("id")) in waiting_cards
+            ):
                 waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
                 if not waiting_cards:
                     await _mark(ACTIVITY_WORKING)
+            parent = data.get("parent_id")
+            if name in ("message_patch", "reasoning_patch") and isinstance(parent, str) and parent:
+                _add_transcript(
+                    tool_calls.get(parent),
+                    name,
+                    data,
+                    child_tools.get(parent, 0),
+                )
             if name == "message_patch":
                 chunk = data.get("chunk")
                 replace = data.get("replace")
                 cut = replace if isinstance(replace, int) and replace > 0 else 0
                 # A subagent's text is in its card, and commentary is not the reply.
-                if isinstance(chunk, str) and not data.get("parent_id"):
+                if isinstance(chunk, str) and not parent:
                     if data.get("phase") == "commentary":
                         commentary = _cut_utf16(commentary, cut) + chunk
                     else:
@@ -1864,6 +1924,17 @@ async def _wrap_with_persistence(
                 raw_plan = data.get("text")
                 if isinstance(raw_plan, str) and raw_plan.strip():
                     plan = raw_plan.strip()
+            elif name == "context_state":
+                # The next turn reads the measured system and tool tokens from the reply's row (SKY-1334).
+                context_state = dict(data) if isinstance(data, dict) else None
+                continue
+            elif name == "context_usage" and context_state is None and cli_model is not None:
+                # A host CLI sends no context_state; its next replay is trimmed to the window it reported.
+                # Only a CLI turn stores it: a Pi turn closed before its context_state keeps the
+                # stopped-turn salvage. ``turn_model`` stops a switch to another CLI from trimming to this window.
+                cli_window = data.get("context_window")
+                if isinstance(cli_window, int) and not isinstance(cli_window, bool) and cli_window > 0:
+                    context_state = {"cli_window": cli_window, "turn_model": cli_model}
             elif name == "turn_metadata":
                 raw_allowed = data.get("allowed_tools")
                 if isinstance(raw_allowed, list):
@@ -1908,15 +1979,21 @@ async def _wrap_with_persistence(
                         "payload": {"arguments": data.get("arguments", {}), **_card_start(data)},
                     }
                     tool_order.append(tid)
+                    if isinstance(parent, str) and parent:
+                        child_tools[parent] = child_tools.get(parent, 0) + 1
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
                 if existing is not None:
-                    existing["status"] = "done" if data.get("status") == "ok" else "error"
+                    # A stopped subagent is not a failure: the parent gets its report and goes on.
+                    stopped = data.get("status") == "stopped"
+                    existing["status"] = "done" if data.get("status") == "ok" or stopped else "error"
                     existing["endedAt"] = int(datetime.now(UTC).timestamp() * 1000)
                     payload = existing.get("payload") or {}
                     result = data.get("result")
                     payload["result"] = result
+                    if stopped:
+                        payload["stopped"] = True
                     payload |= _card_end(data)
                     existing["payload"] = payload
                     _merge_wizard_patch(wizard_state_after, result)
@@ -1929,6 +2006,9 @@ async def _wrap_with_persistence(
                 served_model_used = raw_served if isinstance(raw_served, str) and raw_served else None
                 raw_stats = data.get("stats")
                 turn_stats = raw_stats if isinstance(raw_stats, dict) else None
+                # A stop that the CLI still confirms decides whether its row is saved as stopped. Only here:
+                # the salvage after a cancel cannot wait, as its scope cancels every await.
+                await _wait_for_pending_stops(tool_calls)
                 await _do_persist(content)
                 await _settle()
             elif name == "thinking_summary" and persisted:
@@ -1969,7 +2049,15 @@ async def _wrap_with_persistence(
                     if call["status"] == "running":
                         call["status"] = "error"
                         call["endedAt"] = ended_at
-                await _do_persist("".join(assistant_buf))
+                try:
+                    await _do_persist("".join(assistant_buf))
+                finally:
+                    if context_state is None and stopped_context is not None and saved_message_id is not None:
+                        # The reply is saved first: the user can send again at once after a stop, and a reply
+                        # saved after the stop's wait would sort after the new message (SKY-1334).
+                        task = asyncio.create_task(_store_stopped_context(job_store, saved_message_id, stopped_context))
+                        _stopped_context_tasks.add(task)
+                        task.add_done_callback(_stopped_context_tasks.discard)
         finally:
             # Last, and also when a cancel stops the steps above: on a cancelled
             # stream it re-raises the cancel once it ends.
@@ -1988,6 +2076,108 @@ def _cut_utf16(text: str, count: int) -> str:
     """
     units = text.encode("utf-16-le")
     return units[: max(0, len(units) - 2 * count)].decode("utf-16-le", errors="ignore")
+
+
+# The subagents whose stop the CLI confirmed, so their stored row says "stopped" after a reload.
+# A local CLI's own tool_end cannot say it, and it often comes before the confirmation, so the
+# saved turn reads this set when it is written, not at the tool_end. The values are confirm times:
+# a confirmation that no saved turn takes (its turn ended first) leaves after _STOPPED_TTL_SECONDS,
+# a day, far longer than a chat turn runs.
+_STOPPED_CALLS: dict[str, float] = {}
+# The stops that wait for the CLI's answer, by call id; the saved turn waits for them.
+_PENDING_STOPS: dict[str, int] = {}
+_STOPPED_LOCK = threading.Lock()
+_STOPPED_TTL_SECONDS = 86_400.0
+# Longer than the CLI registry's wait for an outcome, so a stop's answer comes before the save.
+_PENDING_STOP_WAIT_SECONDS = 6.0
+_PENDING_STOP_POLL_SECONDS = 0.05
+
+
+def _take_stopped(call_id: str) -> bool:
+    """Tell whether a stop request stopped a call, and forget it.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+
+    Returns:
+        True when the stop route recorded the call.
+    """
+    with _STOPPED_LOCK:
+        return _STOPPED_CALLS.pop(call_id, None) is not None
+
+
+def _confirm_stopped(call_id: str) -> None:
+    """Record a stop that the CLI confirmed, and forget confirmations that no saved turn took.
+
+    Args:
+        call_id: The call's ``tool_start`` id.
+    """
+    now = time.monotonic()
+    with _STOPPED_LOCK:
+        for old in [key for key, at in _STOPPED_CALLS.items() if now - at > _STOPPED_TTL_SECONDS]:
+            del _STOPPED_CALLS[old]
+        _STOPPED_CALLS[call_id] = now
+
+
+async def _wait_for_pending_stops(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Wait, for a bounded time, until no stop of the turn's calls waits for the CLI's answer.
+
+    Args:
+        tool_calls: The turn's stored calls, by id.
+    """
+    deadline = time.monotonic() + _PENDING_STOP_WAIT_SECONDS
+    while time.monotonic() < deadline:
+        with _STOPPED_LOCK:
+            if not any(call_id in _PENDING_STOPS for call_id in tool_calls):
+                return
+        await asyncio.sleep(_PENDING_STOP_POLL_SECONDS)
+
+
+def _mark_stopped(tool_calls: dict[str, dict[str, Any]]) -> None:
+    """Mark the turn's calls whose stop the CLI confirmed as stopped, as the live panel does.
+
+    Args:
+        tool_calls: The turn's stored calls, by id; changed in place.
+    """
+    for call_id, call in tool_calls.items():
+        if _take_stopped(call_id) and call["status"] != "running":
+            call["status"] = "done"
+            call["payload"] = {**(call.get("payload") or {}), "stopped": True}
+
+
+def _add_transcript(call: dict[str, Any] | None, name: str, data: dict[str, Any], tools: int) -> None:
+    """Add one text or thinking chunk of a subagent to its stored transcript.
+
+    The transcript lets a reloaded chat show the subagent's text and thinking
+    between its tool rows, as they ran. Each entry is ``{"kind": "text" |
+    "thinking", "text", "at", "end", "tools"}``; ``tools`` counts the
+    subagent's tool calls that started before the entry, so the rows keep
+    their place among the stored calls.
+
+    Args:
+        call: The stored subagent call, or ``None`` when its row is unknown; an ended call keeps its transcript.
+        name: ``message_patch`` or ``reasoning_patch``.
+        data: The event's data.
+        tools: The subagent's tool calls so far.
+    """
+    # As the live panel: a chunk that the cancelled nested turn sends after the row ended is dropped.
+    chunk = data.get("chunk")
+    if call is None or call.get("status") != "running" or not isinstance(chunk, str):
+        return
+    entries: list[dict[str, Any]] = call["payload"].setdefault("transcript", [])
+    kind = "text" if name == "message_patch" else "thinking"
+    replace = data.get("replace")
+    cut = replace if isinstance(replace, int) and replace > 0 else 0
+    # As the live panel: an empty chunk that takes nothing back changes nothing.
+    if not chunk and not cut:
+        return
+    now = int(datetime.now(UTC).timestamp() * 1000)
+    last = entries[-1] if entries else None
+    if last is not None and last["kind"] == kind and last["tools"] == tools:
+        last["text"] = _cut_utf16(last["text"], cut) + chunk
+        last["end"] = now
+    elif chunk:
+        entries.append({"kind": kind, "text": chunk, "at": now, "end": now, "tools": tools})
 
 
 def _card_start(data: dict[str, Any]) -> dict[str, Any]:
@@ -2031,19 +2221,381 @@ def _card_end(data: dict[str, Any]) -> dict[str, Any]:
     return fields
 
 
-def _context_window(model_name: str) -> int:
-    """Read a model's context window from the model catalog.
+def _subagent_catalog(model_config: ModelConfig, vault: ProviderKeyVault | None, username: str) -> SubagentCatalog:
+    """Build the subagent catalogue of a chat turn: only models that bill like the parent.
+
+    A subagent is metered with its turn, under the parent's billing source,
+    so the catalogue lists only models that run under that source. In a
+    Mac app chat on a saved key, a BYOK registry model whose provider has no
+    saved key is left out, and a pick of it names the missing key.
+
+    Args:
+        model_config: The parent turn's model config.
+        vault: The encrypted key vault, or ``None`` with no job store.
+        username: The caller, who owns the keys.
+
+    Returns:
+        On the server, the hosted models a platform route serves. In the Mac
+        app, the models of the account's saved keys for a BYOK parent, or the
+        OpenRouter models of the linked account for a managed parent.
+    """
+    effort = model_config.extra.get("reasoning_effort")
+    parent_effort = effort if isinstance(effort, str) else None
+    if not settings.local_mode or vault is None:
+        entries = [entry for entry in get_catalog_cached().models if entry.available]
+        return build_catalog(entries, model_config.name, parent_effort)
+    if metering_token_source(model_config) == TOKEN_SOURCE_MANAGED:
+        # The linked account serves OpenRouter ids only (route_local_byok_model).
+        # A saved key cannot serve this chat (_subagent_config refuses another
+        # billing source), so no pick asks for one.
+        entries = [entry for entry in get_byok_catalog_cached().models if entry.provider == "openrouter"]
+        return build_catalog(entries, model_config.name, parent_effort)
+    keyed = list(byok_catalog_for_user(vault, username).models)
+    providers = {entry.provider for entry in keyed}
+    missing = {
+        entry.value: entry.provider for entry in get_byok_catalog_cached().models if entry.provider not in providers
+    }
+    return build_catalog(keyed, model_config.name, parent_effort, missing)
+
+
+def _turn_subagent_catalog(
+    model_config: ModelConfig, engine: Any, username: str, offered: bool
+) -> SubagentCatalog | None:
+    """Build a turn's subagent catalogue, or none when the turn gets no subagent tool.
+
+    In the Mac app the build can call a provider's ``/models``. A turn that
+    cannot offer subagents skips it, and a failed build costs the turn only
+    its subagent tool.
+
+    Args:
+        model_config: The parent turn's model config.
+        engine: The job store's engine, or ``None`` with no job store.
+        username: The caller, who owns the keys.
+        offered: Whether the turn can offer the subagent tool.
+
+    Returns:
+        The catalogue, or ``None`` when the turn offers no subagent tool.
+    """
+    if not offered:
+        return None
+    try:
+        return _subagent_catalog(model_config, None if engine is None else ProviderKeyVault(engine=engine), username)
+    except Exception:
+        logger.warning("Could not build the subagent catalogue; this turn offers no subagent tool", exc_info=True)
+        return None
+
+
+def _with_subagent_effort(config: ModelConfig, catalog: SubagentCatalog, model: str, effort: str | None) -> ModelConfig:
+    """Set a subagent's effort as the subagent's own catalogue allows it.
+
+    The parent's route snaps an effort onto the hosted catalogue's ladder. In
+    the Mac app the subagent's catalogue is the BYOK one, so a valid BYOK
+    effort could change without a word. The subagent's effort is checked on
+    its own catalogue and is never replaced.
+
+    Args:
+        config: The subagent's routed model config.
+        catalog: The chat's subagent catalogue.
+        model: The subagent's model.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The config with the checked effort; unchanged for no effort.
+
+    Raises:
+        SubagentPickError: When the catalogue does not allow the model or the effort.
+    """
+    _, checked = resolve_pick(catalog, model, effort)
+    if not checked:
+        return config
+    return config.model_copy(update={"extra": {**config.extra, "reasoning_effort": checked}})
+
+
+async def _subagent_config(
+    turn_config: Callable[[str | None, str | None, bool], Awaitable[ModelConfig]],
+    parent: ModelConfig,
+    parent_standard: ModelConfig,
+    catalog: SubagentCatalog,
+    model: str,
+    effort: str | None,
+) -> ModelConfig:
+    """Route a subagent's checked pick the way the parent turn is routed.
+
+    Args:
+        turn_config: Routes a model pick, an effort and the fast-mode switch
+            for the caller, as the parent turn's route does.
+        parent: The parent turn's model config, at its speed tier.
+        parent_standard: The parent turn's model config at the standard tier.
+        catalog: The chat's subagent catalogue; it checks the effort.
+        model: The subagent's model, from the chat's catalogue.
+        effort: The subagent's effort, or ``None`` for the model's default.
+
+    Returns:
+        The subagent's model config, at the standard speed tier.
+
+    Raises:
+        SubagentPickError: When the model runs on a host CLI, when the
+            route refuses it, when the catalogue refuses the effort, or
+            when it bills under another source than the parent: the turn
+            meters all its calls under one source.
+    """
+    if is_host_cli_model(model):
+        # A host CLI runs outside the Pi bridge and its metering.
+        raise SubagentPickError(f"Model {model!r} runs on a coding CLI. A subagent cannot use it.")
+    if model == parent.name:
+        # The parent's name is a routed id: a server default or a custom endpoint's
+        # stripped name may not route again, and the parent already runs on it.
+        routed = parent_standard.model_copy(
+            update={"extra": {key: value for key, value in parent_standard.extra.items() if key != "reasoning_effort"}}
+        )
+    else:
+        try:
+            # No effort here: the parent's route snaps it onto the hosted ladder.
+            routed = await turn_config(model, None, False)
+        except DomainError as error:
+            raise SubagentPickError(f"This chat cannot run model {model!r}: {error.detail}") from error
+    config = _with_subagent_effort(routed, catalog, model, effort)
+    if metering_token_source(config) != metering_token_source(parent):
+        raise SubagentPickError(
+            f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
+        )
+    return config
+
+
+def _subagent_hold(headroom: SubagentHeadroom, config: ModelConfig) -> contextlib.AbstractContextManager[Any]:
+    """Hold a managed subagent's wallet headroom while it runs.
+
+    Args:
+        headroom: The turn's subagent headroom.
+        config: The subagent's routed model config.
+
+    Returns:
+        The hold; it yields the balance check for each model call of the
+        subagent. A BYOK model call bills the user's own key, so it holds
+        nothing and yields no check.
+    """
+    if metering_token_source(config) != TOKEN_SOURCE_MANAGED:
+        return contextlib.nullcontext()
+    return headroom.hold()
+
+
+def _catalog_entry(model_name: str) -> Any:
+    """Find a model in the managed catalog, then in the BYOK catalog.
+
+    A BYOK vendor id (for example ``anthropic/...``) is often only in the
+    BYOK catalog, and the managed catalog is ``None`` until the boot prewarm
+    lands (SKY-1334).
 
     Args:
         model_name: The LiteLLM id the turn runs on.
 
     Returns:
-        The catalog's ``max_input_tokens``, or ``DEFAULT_CONTEXT_WINDOW`` when
-        the catalog is not built yet or does not list a window for the model.
+        The catalog entry, or ``None`` when no catalog lists the model (for
+        example a custom-endpoint model).
     """
-    catalog = catalog_snapshot()
-    entry = next((m for m in catalog.models if m.value == model_name), None) if catalog else None
-    return entry.max_input_tokens if entry and entry.max_input_tokens else compaction.DEFAULT_CONTEXT_WINDOW
+    for catalog in (catalog_snapshot(), get_byok_catalog_cached()):
+        entry = next((m for m in catalog.models if m.value == model_name), None) if catalog else None
+        if entry is not None:
+            return entry
+    return None
+
+
+def _context_window(model_name: str) -> int | None:
+    """Read a model's context window from the model catalog.
+
+    Managed models get it from OpenRouter, BYOK models from the static BYOK
+    catalog. A vendor-reported window comes only through ``_byok_user_entry``
+    (SKY-1334).
+
+    Args:
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog's ``max_input_tokens``, or ``None`` when the window is
+        unknown: the event then has no window, and compaction uses
+        ``DEFAULT_CONTEXT_WINDOW``.
+    """
+    entry = _catalog_entry(model_name)
+    return entry.max_input_tokens if entry and entry.max_input_tokens else None
+
+
+def _max_output_tokens(model_name: str) -> int | None:
+    """Read a model's output limit from the model catalog.
+
+    Args:
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog's ``max_output_tokens``, or ``None`` when unknown.
+    """
+    entry = _catalog_entry(model_name)
+    return entry.max_output_tokens if entry and entry.max_output_tokens else None
+
+
+def _byok_user_entry(engine: Any, username: str, model_name: str) -> Any:
+    """Find a model in the user's narrowed BYOK catalog, the one the billing route lists.
+
+    That catalog puts the vendor listing's window on each model; the static
+    BYOK table has none for a model that LiteLLM's registry does not size
+    (SKY-1334). The result, also a missing entry, is kept for
+    :data:`_BYOK_ENTRY_TTL_SECONDS` for each user and model, so the turns of
+    one chat do not read the vault or ask the vendor again.
+
+    Args:
+        engine: The database engine of the key vault, or ``None``.
+        username: The caller, whose verified keys narrow the catalog.
+        model_name: The LiteLLM id the turn runs on.
+
+    Returns:
+        The catalog entry, or ``None`` when the catalog does not list the
+        model or cannot be read.
+    """
+    if engine is None:
+        return None
+    now = time.monotonic()
+    with _byok_entry_lock:
+        hit = _byok_entry_cache.get((username, model_name))
+    if hit is not None and now - hit[0] < _BYOK_ENTRY_TTL_SECONDS:
+        return hit[1]
+    try:
+        catalog = byok_catalog_for_user(ProviderKeyVault(engine=engine), username)
+    except Exception:
+        # The window only sizes the meter and compaction; the static table stands in.
+        logger.warning("Could not read the BYOK catalog of %s", username, exc_info=True)
+        return None
+    entry = next((m for m in catalog.models if m.value == model_name), None)
+    with _byok_entry_lock:
+        for key in [key for key, (at, _old) in _byok_entry_cache.items() if now - at >= _BYOK_ENTRY_TTL_SECONDS]:
+            del _byok_entry_cache[key]
+        # A missing entry is kept too: it is the case that the user's catalog does not cache.
+        _byok_entry_cache[(username, model_name)] = (now, entry)
+    return entry
+
+
+def _turn_limits(engine: Any, username: str, model_config: ModelConfig) -> tuple[int | None, int | None]:
+    """Read the context window and output limit of a turn's model.
+
+    A BYOK turn takes them from the user's narrowed BYOK catalog first, then
+    from the static catalogs; other turns read the static catalogs only. A
+    BYOK lookup that takes more than :data:`_BYOK_LIMITS_WAIT_SECONDS` gives
+    the static values, and a later turn reads the lookup's cached result.
+
+    Args:
+        engine: The database engine of the key vault, or ``None``.
+        username: The caller.
+        model_config: The turn's routed model config.
+
+    Returns:
+        ``(window, max_output)``; each is ``None`` when unknown.
+    """
+    name = model_config.name
+    entry = None
+    if model_config.token_source == TOKEN_SOURCE_BYOK:
+        lookup = _byok_limits_pool.submit(_byok_user_entry, engine, username, name)
+        try:
+            entry = lookup.result(timeout=_BYOK_LIMITS_WAIT_SECONDS)
+        except TimeoutError:
+            logger.warning("The BYOK catalog of %s is slow; the turn uses the static limits", username)
+    window = entry.max_input_tokens if entry and entry.max_input_tokens else _context_window(name)
+    max_output = entry.max_output_tokens if entry and entry.max_output_tokens else _max_output_tokens(name)
+    return window, max_output
+
+
+def _summary_key(summary: str | None) -> str | None:
+    """Fingerprint the chat's compaction summary, so a new summary forces a new context measure.
+
+    Args:
+        summary: The summary that stands in for older turns, if any.
+
+    Returns:
+        A short hash, or ``None`` with no summary.
+    """
+    return hashlib.sha256(summary.encode()).hexdigest()[:16] if summary else None
+
+
+def _count(value: Any) -> int | None:
+    """Return ``value`` when it is a token count: an int of 0 or more, and not a bool.
+
+    Args:
+        value: A field of a ``context_usage`` event.
+
+    Returns:
+        The count, or ``None``.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _ring_total(data: Any) -> int | None:
+    """Count the total that the chat's context ring shows for a ``context_usage`` report (SKY-1355).
+
+    The ring shows the larger of the reported total and the sum of the
+    reported rows (``contextPanel`` in ``context-usage.ts``).
+
+    Args:
+        data: The ``context_usage`` event data.
+
+    Returns:
+        The shown total, or ``None`` when the report has no total.
+    """
+    used = _count(data.get("used_tokens")) if isinstance(data, dict) else None
+    if used is None:
+        return None
+    rows = data.get("rows")
+    split = sum(
+        tokens
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and row["id"]
+        and (tokens := _count(row.get("tokens"))) is not None
+    )
+    return max(used, split)
+
+
+def _shown_before(state: dict[str, Any] | None, estimate: int) -> int:
+    """Pick a compaction's ``tokens_before``: the ring's last total, else the estimate (SKY-1355).
+
+    The live marker shows the ring's total, so the saved entry must show it
+    too, or the number changes after a reload.
+
+    Args:
+        state: The last reply's context state when it applies to this
+            compaction (the same model and summary), else ``None``.
+        estimate: The router's estimate of the prompt tokens.
+
+    Returns:
+        The reported total of the last turn, or ``estimate`` when none was reported.
+    """
+    reported = _count(state.get("reported_tokens")) if state else None
+    return estimate if reported is None else reported
+
+
+def _last_context_state(job_store, conversation_id: str, username: str | None = None) -> dict[str, Any] | None:
+    """Read the context state that the chat's latest reply stored (SKY-1334).
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The saved conversation.
+        username: The caller, for a route that has not checked the chat's
+            access yet; ``None`` when the route already checked it.
+
+    Returns:
+        The latest assistant row's ``router_metadata["context"]``, or ``None``;
+        also ``None`` when ``username`` may not continue the chat.
+    """
+    with Session(job_store.engine) as session:
+        if username is not None:
+            owner = session.get(AgentConversationModel, conversation_id)
+            if owner is None or not may_continue(session, owner, username):
+                return None
+        meta = session.scalars(
+            select(AgentMessageModel.router_metadata)
+            .where(AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.role == "assistant")
+            .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+            .limit(1)
+        ).first()
+    state = meta.get("context") if isinstance(meta, dict) else None
+    return state if isinstance(state, dict) else None
 
 
 def _sees_images(model_config: ModelConfig) -> bool:
@@ -2324,6 +2876,49 @@ def _add_side_cents(
         session.commit()
 
 
+async def _store_stopped_context(
+    job_store, message_id: int, stopped_context: Callable[[], Awaitable[dict[str, Any] | None]]
+) -> None:
+    """Add a stopped turn's late context report to its saved reply (SKY-1334).
+
+    Without it the next turn measures the system prompt and tools again.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        message_id: The salvaged reply's row.
+        stopped_context: Stops the turn and returns its last context state.
+    """
+    try:
+        state = await stopped_context()
+        if state:
+            await asyncio.to_thread(_save_late_metadata, job_store, message_id, {"context": state})
+    except Exception:
+        logger.exception("Could not store the stopped turn's context state")
+
+
+async def _stop_for_context(turn_context: TurnContext) -> dict[str, Any] | None:
+    """Cancel a turn whose stream closed, and wait a short time for its context report (SKY-1334).
+
+    The closed stream would cancel the turn later anyway; the turn emits its
+    context report in its ``finally``, so the wait lets the report land. Only
+    the background task :func:`_store_stopped_context` calls this, outside
+    the request's cancel scope, so a plain wait is enough. A turn that the
+    closed stream already stopped gets no second cancel
+    (:meth:`TurnContext.stop`).
+
+    Args:
+        turn_context: The turn's task and its last context state.
+
+    Returns:
+        The last ``context_state`` the turn emitted, or ``None``.
+    """
+    task = turn_context.task
+    if task is not None and not task.done():
+        turn_context.stop()
+        await asyncio.wait({task}, timeout=_STOPPED_REPORT_SECONDS)
+    return turn_context.state
+
+
 async def _finish_in_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
     """Run ``func`` in a worker thread, and wait for it to end also when the caller is cancelled.
 
@@ -2364,13 +2959,16 @@ async def _compaction_events(
     turns: list[ChatTurn],
     previous_summary: str | None,
     instructions: str | None,
-    window: int,
+    window: int | None,
+    compact_window: int,
     tokens_before: int,
     kept_history: list[dict[str, Any]],
     user_message: str,
     reason: str,
     result: dict[str, Any],
     save: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+    overhead: int = 0,
+    max_output: int | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Run one compaction and stream its ``compaction_start`` and ``compaction`` events.
 
@@ -2384,9 +2982,15 @@ async def _compaction_events(
         turns: The chat turns to summarize, oldest first.
         previous_summary: The summary from the chat's latest compaction, if any.
         instructions: What the summary should focus on, if anything.
-        window: The model's context window.
-        tokens_before: The estimated prompt tokens before the compaction.
-        kept_history: The history entries that stay after the cut.
+        window: The model's context window, or ``None`` when unknown; only the
+            entry's ``context_window`` shows it.
+        compact_window: The window that the turn's clearing and compaction use:
+            ``window``, or ``DEFAULT_CONTEXT_WINDOW`` when it is unknown.
+        tokens_before: The prompt tokens before the compaction: the ring's last
+            reported total, or else the estimate after old tool results are
+            cleared, as the next turn would send them.
+        kept_history: The history entries that stay after the cut, with their
+            tool results in full: ``tokens_after`` clears them as the next turn does.
         user_message: The new user message, or ``""`` for no new turn.
         reason: ``"threshold"`` or ``"manual"``.
         result: Filled with ``summary`` and ``entry`` on success. A call that
@@ -2394,6 +2998,10 @@ async def _compaction_events(
             ``lost_cents`` to its cost instead.
         save: Stores the entry before the ``compaction`` event goes out, so a
             stop after that event keeps the summary and its cost.
+        overhead: The measured system prompt and tool tokens, which
+            ``tokens_after`` adds as ``tokens_before`` does.
+        max_output: The model's output limit, or ``None`` when unknown; the
+            next turn clears tool results with it, so ``tokens_after`` does too.
 
     Yields:
         ``compaction_start``, then ``compaction`` with the entry, or
@@ -2432,7 +3040,7 @@ async def _compaction_events(
             [turn.model_dump() for turn in turns],
             previous_summary=previous_summary,
             instructions=instructions,
-            window=window,
+            window=compact_window,
         )
     except asyncio.CancelledError:
         if lm is not None:
@@ -2451,7 +3059,17 @@ async def _compaction_events(
         "summarized_turns": len(turns),
         "kept_turns": len(kept_history),
         "tokens_before": tokens_before,
-        "tokens_after": compaction.context_tokens(kept_history, user_message, summary),
+        # The chat's context meter and the next turn clear old tool results the same way (SKY-1330).
+        "tokens_after": compaction.context_tokens(
+            compaction.clear_tool_results(
+                kept_history, user_message, summary, compact_window, overhead=overhead, max_output=max_output
+            ),
+            user_message,
+            summary,
+            overhead,
+        ),
+        # The chat counts the notice's numbers with the window that applied then (SKY-1330).
+        "context_window": window,
         "input_tokens": sum(pair[0] for pair in breakdown.values()) if breakdown else None,
         "output_tokens": sum(pair[1] for pair in breakdown.values()) if breakdown else None,
         "cents": cost(lm),
@@ -2512,6 +3130,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
     if engine is not None:
         get_approval_registry().bind_engine(engine)
         get_steer_store().bind_engine(engine)
+        # The Mac app's stop route stops a subagent in process, so the database read each second is waste.
+        if not settings.local_mode:
+            get_pi_subagent_stops().bind_engine(engine)
 
     async def _turn_model_config(
         username: str,
@@ -2535,14 +3156,41 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         Raises:
             DomainError: When a host CLI pick comes outside the Mac app.
         """
+        _, config = await _turn_model_configs(username, model, reasoning_effort, fast_mode, ultrafast_mode)
+        return config
+
+    async def _turn_model_configs(
+        username: str,
+        model: str | None,
+        reasoning_effort: str | None,
+        fast_mode: bool,
+        ultrafast_mode: bool = False,
+    ) -> tuple[ModelConfig, ModelConfig]:
+        """Resolve a chat turn's model config at the standard tier and at the picked speed tier.
+
+        Args:
+            username: The caller.
+            model: The composer's model pick, or ``None``.
+            reasoning_effort: The composer's effort pick, or ``None``.
+            fast_mode: The composer's fast-mode switch.
+            ultrafast_mode: The composer's Ultrafast choice.
+
+        Returns:
+            The routed config with effort at the standard tier, and the same
+            config with the picked speed tier applied.
+
+        Raises:
+            DomainError: When a host CLI pick comes outside the Mac app.
+        """
         if is_host_cli_model(model):
             # The user's own CLI runs the turn (SKY-1286); only the Mac app has one.
             if not settings.local_mode:
                 raise DomainError("models.unknown_model", status=422)
             # The CLI checks the effort itself; the hosted catalog does not list its models.
-            return ModelConfig(
+            cli_config = ModelConfig(
                 name=str(model).strip(), extra={"reasoning_effort": reasoning_effort} if reasoning_effort else {}
             )
+            return cli_config, cli_config
         picked = await asyncio.to_thread(engine_agent_model, job_store, username, model)
         # A cold model catalog builds on the calling thread, so the catalog
         # reads below run off the event loop (SKY-603).
@@ -2552,7 +3200,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         effort = await asyncio.to_thread(effective_reasoning_effort, model_config.name, reasoning_effort)
         if effort:
             model_config = model_config.model_copy(update={"extra": {**model_config.extra, "reasoning_effort": effort}})
-        return await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
+        return model_config, await asyncio.to_thread(with_fast_mode, model_config, fast_mode, ultrafast_mode)
 
     async def _save_compaction_safely(
         conversation_id: str,
@@ -2776,10 +3424,57 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             guest = owner != current_user.username
 
             wizard_state: WizardState = {**req.wizard_state}  # type: ignore[typeddict-item]
-            model_config = await _turn_model_config(
+            standard_config, model_config = await _turn_model_configs(
                 current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
             )
-            window = await asyncio.to_thread(_context_window, model_config.name)
+            window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
+            subagent_catalog = await asyncio.to_thread(
+                _turn_subagent_catalog,
+                model_config,
+                engine,
+                current_user.username,
+                # The same gate as run_generalist_agent's subagent tool.
+                not cli_turn and wizard_state.get("wizard_screen") is None,
+            )
+            usage_sink: list = []
+
+            def subagent_balance(held_cents: int) -> None:
+                """Refuse a subagent when the balance, less the turn's spend and held headroom, is below the minimum.
+
+                Args:
+                    held_cents: The headroom that the turn's running subagents hold.
+
+                Raises:
+                    SubagentPickError: When the rest is below the minimum.
+                """
+                # The turn checks the balance once and bills at its end, so each
+                # managed subagent checks again with the turn's spend so far.
+                try:
+                    enforce_llm_balance(
+                        job_store, current_user.username, spent_cents=estimate_run_cents(usage_sink) + held_cents
+                    )
+                except DomainError as error:
+                    raise SubagentPickError(
+                        "The balance is too low to start another subagent in this turn. Do the task yourself."
+                    ) from error
+
+            # Each running subagent holds the minimum turn balance, as the turn itself needs it to start.
+            headroom = SubagentHeadroom(subagent_balance, max(1, settings.interactive_min_balance_cents))
+            subagents = (
+                None
+                if subagent_catalog is None
+                else SubagentRouting(
+                    catalog=subagent_catalog,
+                    route=partial(
+                        _subagent_config,
+                        partial(_turn_model_config, current_user.username),
+                        model_config,
+                        standard_config,
+                        subagent_catalog,
+                    ),
+                    hold=partial(_subagent_hold, headroom),
+                )
+            )
             if req.media_ids and engine is None:
                 raise HTTPException(status_code=503, detail="Chat media storage is not available.")
             media = (
@@ -2851,9 +3546,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 title_task = _start_title_task(
                     job_store, current_user.username, req.model, conversation_id, first_message, title
                 )
-        usage_sink: list = []
         auto_review_send = _auto_review_sender(model_config, current_user.username, getattr(job_store, "engine", None))
         compaction_cents: float | None = None
+        turn_context = TurnContext()
+        sent_state: dict[str, Any] = {}
         steer_ids: dict[str, int] = {}
         # The agent offers its stored-chat tools (scratch files, checkout box, Mac shell and folder, connectors,
         # saved secrets) only with a target, so an editor's turn gets none of them.
@@ -2906,62 +3602,112 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             Yields:
                 The compaction events, if any, then the agent's events.
             """
-            nonlocal compaction_cents
+            nonlocal compaction_cents, sent_state
             full_history = history_for_agent(req.chat_history)
             summary = req.compaction_summary
-            history = compaction.clear_tool_results(full_history, req.user_message, summary, window)
-            tokens = compaction.context_tokens(history, req.user_message, summary)
-            cut = 0
-            if compaction.should_compact(tokens, window):
-                cut = compaction.manual_cut(history, compaction.keep_tokens(window))
-                # A summary that frees almost nothing would run again on every
-                # turn of a small window; fit_history below drops turns instead.
-                if not compaction.shrinks_prompt(history, cut):
-                    cut = 0
-            # A host CLI turn makes no paid summary call; fit_history below drops the oldest turns instead.
-            if cut > 0 and not cli_turn:
-                result: dict[str, Any] = {}
-                anchor_id = req.chat_history[cut].id
-                by_text = _anchor_by_text(req.chat_history, cut, user_message_id) if anchor_id is None else None
-                try:
-                    async for event in _compaction_events(
-                        model_config=model_config,
-                        usage_sink=usage_sink,
-                        turns=req.chat_history[:cut],
-                        previous_summary=summary,
-                        instructions=None,
-                        window=window,
-                        tokens_before=tokens,
-                        kept_history=history[cut:],
-                        user_message=req.user_message,
-                        reason="threshold",
-                        result=result,
-                        save=(
-                            partial(
-                                _save_compaction_safely,
-                                conversation_id,
-                                anchor_id,
-                                username=current_user.username,
-                                by_text=by_text,
-                            )
-                            if conversation_id and job_store is not None
-                            else None
-                        ),
-                    ):
-                        yield event
-                finally:
-                    # The turn's stats include a failed call too; the chat counts it from side_cents.
-                    compaction_cents = result.get("lost_cents")
-                    await _save_side_cents_safely(conversation_id, result, current_user.username, user_message_id)
-                if "summary" in result:
-                    compaction_cents = result["entry"]["cents"]
-                    summary = result["summary"]
-                    # The summary frees room, so the kept turns may get their cleared results back.
-                    history = compaction.clear_tool_results(full_history[cut:], req.user_message, summary, window)
-            if compaction.should_compact(compaction.context_tokens(history, req.user_message, summary), window):
-                # A failed summary, or one large recent turn, would still
-                # overflow the window; the oldest turns go so the turn can run.
-                history = compaction.fit_history(history, req.user_message, summary, window)
+            history = full_history
+            context_state: dict[str, Any] | None = None
+            last = (
+                await asyncio.to_thread(_last_context_state, job_store, conversation_id)
+                if conversation_id and job_store is not None
+                else None
+            )
+            if cli_turn:
+                # A host CLI compacts its own context and makes no paid summary call here (SKY-1334). Its
+                # replay still drops the oldest turns to fit the window the CLI reported last.
+                reported = last.get("cli_window") if last and last.get("turn_model") == model_config.name else None
+                cli_window = (
+                    reported
+                    if isinstance(reported, int) and not isinstance(reported, bool)
+                    else window or compaction.DEFAULT_CONTEXT_WINDOW
+                )
+                limits = {"overhead": compaction.UNMEASURED_OVERHEAD_TOKENS, "max_output": max_output}
+                history = compaction.clear_tool_results(full_history, req.user_message, summary, cli_window, **limits)
+                history = compaction.fit_history(history, req.user_message, summary, cli_window, **limits)
+            else:
+                # The stored measure counts tokens with the last turn's model; another model's tokenizer and
+                # system prompt differ, so a model switch measures again (SKY-1334).
+                if last and last.get("turn_model") != model_config.name:
+                    last = None
+                measured = last.get("system_and_tools") if last else None
+                overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
+                # A new summary changes the messages, so the next call measures the context again.
+                context_state = last if last and last.get("summary") == _summary_key(summary) else None
+                limits = {"overhead": overhead, "max_output": max_output}
+                # A model that no catalog lists (a custom endpoint, or before the catalog loads) still
+                # compacts; the event keeps ``window`` None, so the chat shows no percent (SKY-1334).
+                compact_window = window or compaction.DEFAULT_CONTEXT_WINDOW
+                history = compaction.clear_tool_results(
+                    full_history, req.user_message, summary, compact_window, **limits
+                )
+                tokens = compaction.compared_tokens(history, req.user_message, summary, overhead=overhead, last=last)
+                cut = 0
+                if compaction.should_compact(tokens, compact_window, max_output):
+                    cut = compaction.manual_cut(history, compaction.keep_tokens(compact_window))
+                    # A summary that frees almost nothing would run again on every
+                    # turn of a small window; fit_history below drops turns instead.
+                    if not compaction.shrinks_prompt(history, cut):
+                        cut = 0
+                if cut > 0:
+                    result: dict[str, Any] = {}
+                    anchor_id = req.chat_history[cut].id
+                    by_text = _anchor_by_text(req.chat_history, cut, user_message_id) if anchor_id is None else None
+                    try:
+                        async for event in _compaction_events(
+                            model_config=model_config,
+                            usage_sink=usage_sink,
+                            turns=req.chat_history[:cut],
+                            previous_summary=summary,
+                            instructions=None,
+                            window=window,
+                            compact_window=compact_window,
+                            tokens_before=_shown_before(context_state, tokens),
+                            kept_history=full_history[cut:],
+                            user_message=req.user_message,
+                            reason="threshold",
+                            result=result,
+                            save=(
+                                partial(
+                                    _save_compaction_safely,
+                                    conversation_id,
+                                    anchor_id,
+                                    username=current_user.username,
+                                    by_text=by_text,
+                                )
+                                if conversation_id and job_store is not None
+                                else None
+                            ),
+                            overhead=overhead,
+                            max_output=max_output,
+                        ):
+                            yield event
+                    finally:
+                        # The turn's stats include a failed call too; the chat counts it from side_cents.
+                        compaction_cents = result.get("lost_cents")
+                        await _save_side_cents_safely(conversation_id, result, current_user.username, user_message_id)
+                    if "summary" in result:
+                        compaction_cents = result["entry"]["cents"]
+                        summary = result["summary"]
+                        context_state = None
+                        # The summary frees room, so the kept turns may get their cleared results back.
+                        history = compaction.clear_tool_results(
+                            full_history[cut:], req.user_message, summary, compact_window, **limits
+                        )
+                if compaction.should_compact(
+                    compaction.context_tokens(history, req.user_message, summary, overhead),
+                    compact_window,
+                    max_output,
+                ):
+                    # A failed summary, or one large recent turn, would still
+                    # overflow the window; the oldest turns go so the turn can run.
+                    history = compaction.fit_history(history, req.user_message, summary, compact_window, **limits)
+            # The next turn's compaction check corrects the measured total by how these messages change.
+            sent_state = {
+                "messages_estimate": compaction.context_tokens(history, req.user_message, summary),
+                "summary": _summary_key(summary),
+                "turn_model": model_config.name,
+            }
+            reported: int | None = None
             if media_references:
                 reference_ids = [held_media.get(row.id, row.id) for row in media_references]
                 yield {"event": "media_notice", "data": {"reference_ids": reference_ids}}
@@ -2989,7 +3735,18 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     else None
                 ),
                 cli_settings=cli_settings,
+                context_window=window,
+                max_output_tokens=max_output,
+                context_state=context_state,
+                turn_context=turn_context,
+                subagents=subagents,
             ):
+                if event.get("event") == "context_usage":
+                    reported = _ring_total(event.get("data"))
+                if event.get("event") == "context_state" and isinstance(event.get("data"), dict):
+                    # A later compaction shows the ring's total as its "before" count (SKY-1355).
+                    shown = {"reported_tokens": reported} if reported is not None else {}
+                    event = {"event": "context_state", "data": {**event["data"], **sent_state, **shown}}
                 yield event
 
         async def _charge_sandbox() -> int:
@@ -3061,6 +3818,15 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     event = {**event, "data": {**data, "stats": {**stats, "compaction_cents": compaction_cents}}}
                 yield event
 
+        async def _stopped_context() -> dict[str, Any] | None:
+            """Stop the turn and return its last context state, with the state the router sent.
+
+            Returns:
+                The state the reply stores, or ``None`` when the turn reported none.
+            """
+            state = await _stop_for_context(turn_context)
+            return {**state, **sent_state} if state else None
+
         stream_started = threading.Event()
         metered = stream_with_llm_metering(
             _turn_source(),
@@ -3082,6 +3848,9 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             claim_overlaps=claim.overlaps,
             on_start=stream_started.set,
             proposes_plan=cli_settings is not None and cli_settings.interaction_mode == "plan",
+            # A CLI turn emits no context_state, so a stop has nothing to wait for.
+            stopped_context=None if cli_turn else _stopped_context,
+            cli_model=model_config.name if cli_turn else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:
@@ -3133,7 +3902,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
         model_config = await _turn_model_config(
             current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
         )
-        window = await asyncio.to_thread(_context_window, model_config.name)
+        window, max_output = await asyncio.to_thread(_turn_limits, engine, current_user.username, model_config)
         usage_sink: list = []
 
         async def _source() -> AsyncIterator[dict[str, Any]]:
@@ -3142,8 +3911,20 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             Yields:
                 The compaction events, then ``done``.
             """
+            last = (
+                await asyncio.to_thread(_last_context_state, job_store, req.conversation_id, current_user.username)
+                if req.conversation_id and job_store is not None
+                else None
+            )
+            if last and last.get("turn_model") != model_config.name:
+                last = None
+            measured = last.get("system_and_tools") if last else None
+            # The same overhead as the automatic check, so the notice matches the context meter (SKY-1334).
+            overhead = measured if isinstance(measured, int) else compaction.UNMEASURED_OVERHEAD_TOKENS
             history = history_for_agent(req.chat_history)
-            cut = compaction.manual_cut(history, compaction.keep_tokens(window))
+            # As in the turn: a model with no known window compacts at the default window (SKY-1334).
+            compact_window = window or compaction.DEFAULT_CONTEXT_WINDOW
+            cut = compaction.manual_cut(history, compaction.keep_tokens(compact_window))
             if cut == 0:
                 yield {"event": "error", "data": {"code": "nothing_to_compact"}}
                 return
@@ -3156,7 +3937,24 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     previous_summary=req.compaction_summary,
                     instructions=req.instructions,
                     window=window,
-                    tokens_before=compaction.context_tokens(history, "", req.compaction_summary),
+                    compact_window=compact_window,
+                    tokens_before=_shown_before(
+                        # The ring's total counts the messages under the summary that the last reply used.
+                        last if last and last.get("summary") == _summary_key(req.compaction_summary) else None,
+                        compaction.context_tokens(
+                            compaction.clear_tool_results(
+                                history,
+                                "",
+                                req.compaction_summary,
+                                compact_window,
+                                overhead=overhead,
+                                max_output=max_output,
+                            ),
+                            "",
+                            req.compaction_summary,
+                            overhead,
+                        ),
+                    ),
                     kept_history=history[cut:],
                     user_message="",
                     reason="manual",
@@ -3176,6 +3974,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         if req.conversation_id and job_store is not None
                         else None
                     ),
+                    overhead=overhead,
+                    max_output=max_output,
                 ):
                     yield event
             finally:
@@ -3259,12 +4059,10 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",
-        # The host CLI turns run only in the Mac app; a hosted server keeps only the four chat modes.
-        dependencies=[Depends(require_local_mode)],
         response_model=SubagentStopResponse,
-        summary="Stop one subagent of a host CLI turn",
+        summary="Stop one subagent of a chat turn",
     )
-    def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
+    async def stop_subagent(req: SubagentStopRequest, current_user: AuthenticatedUserDep) -> SubagentStopResponse:
         """Stop one running subagent and return its outcome, as T3's ``stopSubagent`` does.
 
         Args:
@@ -3276,9 +4074,32 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
 
         Raises:
             HTTPException: 404 when no stoppable subagent runs under the id, 403
-                when another user's turn runs it, 409 when the CLI gave no outcome in time.
+                when another user's turn in this API task runs it (in another task, such a
+                stop never matches and gets 404), 409 when the CLI gave no outcome in time.
+            DomainError: 404 for an id that no remote Pi subagent has, outside local mode.
         """
-        status, outcome = get_subagent_stops().stop(req.call_id, current_user.username)
+        # A remote Pi subagent runs in this process in every mode; host CLI turns only in the Mac app.
+        pi_status = get_pi_subagent_stops().stop(req.call_id, current_user.username)
+        if pi_status == "forbidden":
+            raise HTTPException(status_code=403, detail="This subagent belongs to another user.")
+        if pi_status == "stopped":
+            return SubagentStopResponse(outcome="cancelled")
+        # Another API task may run the turn; it takes the stop from the shared store. The wait is async,
+        # so stops for ended or unknown ids hold no worker thread.
+        if not settings.local_mode and await get_pi_subagent_stops().stop_elsewhere(req.call_id, current_user.username):
+            return SubagentStopResponse(outcome="cancelled")
+        require_local_mode()
+        with _STOPPED_LOCK:
+            _PENDING_STOPS[req.call_id] = _PENDING_STOPS.get(req.call_id, 0) + 1
+        try:
+            status, outcome = await asyncio.to_thread(get_subagent_stops().stop, req.call_id, current_user.username)
+            if outcome == "cancelled":
+                _confirm_stopped(req.call_id)
+        finally:
+            with _STOPPED_LOCK:
+                left = _PENDING_STOPS.pop(req.call_id) - 1
+                if left:
+                    _PENDING_STOPS[req.call_id] = left
         # Plain HTTP errors, as the question route: the Mac app's card shows its own text.
         if status == "unknown":
             raise HTTPException(status_code=404, detail="No subagent that can stop runs under this id.")

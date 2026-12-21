@@ -35,8 +35,8 @@ Find the bugs before you push. Follow this order for every PR:
 2. Review the full diff locally. Use two reviewers with fresh context (for
    example, two subagents). Verify each finding with a failing test, then
    fix it. Repeat until a review finds nothing new.
-3. Push once. Let the PR checks and the automated review gate run. The full
-   CI runs later on the batch (section 7).
+3. Push once. Let the automated review gate run. The full CI and the
+   policy checks run later on the batch, locally (section 7).
 4. After the merge reaches staging, the orchestrator runs the acceptance
    checks on staging (section 4).
 
@@ -65,7 +65,7 @@ green (SKY-625, SKY-626).
 - Add a table with the columns **Scope**, **Check or exact command**,
   **Result** and **Evidence**.
 - Keep passed, failed, skipped and not run apart. Give counts when the runner
-  reports them. Link the CI run or saved output.
+  reports them. Link the saved output.
 - State material coverage gaps and the reason for any skipped required check.
   Never invent a result or evidence.
 - Run checks that fit the change, locally. The full CI runs on the batch
@@ -75,7 +75,7 @@ green (SKY-625, SKY-626).
 - Explain affected users, compatibility, data changes, rollout and rollback
   only when they matter. Link long logs; do not paste them.
 - Keep the description current when the scope changes.
-- Keep the PR draft while its PR checks or local tests fail, or review
+- Keep the PR draft while its local checks or tests fail, or review
   evidence is missing.
 
 ### Description structure
@@ -138,9 +138,9 @@ for review until the evidence is there.
   permits a production deploy.
 - For a PR the automation cannot control, record the failed gate. Do not
   call it ready to merge.
-- **A red `staging` run is never a "known failure".** This covers the batch
-  CI run (`ci` by `workflow_dispatch`), the `ci` run on the promotion PR and
-  the `staging deploy` run (`staging-deploy.yml`). For a failed staging
+- **A red `staging` run is never a "known failure".** This covers the local
+  Dagger run on the batch, the local Dagger run on the promotion PR and
+  the staging deploy. For a failed staging
   deploy or a staging smoke failure, gate 5 applies. The reviewer or
   implementation agent that sees a red run names the failing check and the
   commit where it started, in its report. When a PR in the current batch
@@ -291,8 +291,8 @@ A manual hold on a change or on a promotion still stops it.
 - The orchestrator may put any PR into the batch (see "PR tests and batch
   CI") without human approval.
   Gates: one current Opus 5.5 medium-effort approval of the current head and
-  base, and the PR's own checks and its local test evidence pass. The full
-  CI runs on the batch, not on the PR.
+  base, and the PR's local checks and test evidence pass. The full CI
+  runs on the batch, not on the PR.
 - Automatic scope: every path. It covers only merges into `staging`. It
   never covers `main`, production or other repositories.
 - Just before a PR goes into the batch, check the full changed-file list
@@ -328,30 +328,91 @@ A manual hold on a change or on a promotion still stops it.
 - No CI workflow (`ci`, `i18n`, `desktop`) runs on a pull request to
   `staging`. Before every push, run the local gate in `AGENTS.md`
   ("Verification"). Put the exact commands and their results in the PR body.
-- The policy checks still run on every PR: gitleaks, pr files scope
-  (`scope`), pr kind label and terraform.
-- CI runs on each batch (dispatch), on the `staging` → `main` promotion PR
-  and on the push to `main`.
+- **GitHub Actions is off on purpose** (Gilad, 2026-12-21: its budget costs
+  too much). No workflow runs: not CI, not the policy checks (gitleaks,
+  `scope`, pr kind label, terraform), not the staging deploy. Never dispatch
+  a workflow, and never ask to turn Actions back on.
+- CI runs locally with Dagger (the `skynet-ci` module), on each batch head
+  and on the `staging` → `main` promotion head. Run every check that
+  `dagger check -l` lists under `skynet-ci/`, at most 3 at a time.
+- Three `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
+  `skynet-ci`) adds them. Until it lands, run two of them by hand on the
+  batch head, with the steps of their `ci.yml` job:
+  - `backend-sandbox-providers`: for each matrix variant, `uv sync --frozen
+    --extra dev <extras>`, then `uv run --no-sync pytest core/sandbox/tests/
+    -q -rs` in `backend/`. No test may skip for an extra that the variant
+    installs.
+  - `docker-pip-path`: `docker build --build-arg PKG_MANAGER=pip` of the
+    backend image, then its `pip check`, import smoke test and node version
+    check.
+  - The shard-coverage step (each collected test runs in exactly one core
+    shard) has no local command. Record it as not run in the batch PR body.
+- The `desktop` gate (`desktop.yml`) is not a Dagger check, because it
+  builds the macOS app. Run it by hand on a Mac when the batch head changes
+  `desktop/**`, `frontend/src/shared/ui/wordmark-alphabet.ts` or
+  `desktop.yml`. Also run it when the promotion head changes `desktop/**`,
+  `backend/**`, `frontend/**` or `desktop.yml`: the app bundles the backend
+  and the frontend build, as the old push-to-`main` run checked.
+  1. Use Node 22 and a buildx builder that can export OCI
+     (`docker buildx create --use --driver docker-container`). Build the
+     sandbox image: `node desktop/scripts/build-sandbox-image.mjs <dir>`.
+  2. In `desktop/`, run `npm ci --no-audit --no-fund`, `npm run typecheck`
+     and `npm test`.
+  3. Run `npm run build:mac` with `CSC_IDENTITY_AUTO_DISCOVERY=false` and
+     `SKYNET_SANDBOX_IMAGE_DIR=<dir>`.
+  4. Run the bundled Pi and signature steps of the `desktop.yml` job, with
+     two local changes: set `HOME` to a new temporary directory for the Pi
+     check, and compare the bundled digest with `jq -r .digest
+     <dir>/image.json`.
+  Put each result in the batch PR body. A step you cannot run is "not run",
+  with the reason.
+- The orchestrator runs the policy checks locally on the batch head: `gitleaks
+  git --log-opts=origin/staging..HEAD` (no leaks), and the Files-list
+  check (each PR's changed files are in its issue's `## Files`).
+- When the batch changes `infra/terraform/**`, also run the static checks of
+  `terraform.yml` locally: `terraform -chdir=infra/terraform fmt -check
+  -recursive`, `init -backend=false` and `validate` in each root, `tflint
+  --recursive --config "$PWD/.tflint.hcl"` in `infra/terraform`, and
+  `checkov --directory infra/terraform --config-file
+  infra/terraform/.checkov.yaml`.
+- The pr kind label only adds labels and gates no merge. It needs no local
+  replacement.
+- Deploy staging after the batch merge, from a clean checkout of the merge
+  commit:
+  1. Sign in (`aws login --profile skynet`) and export `AWS_PROFILE=skynet`.
+     The scripts need Bash 5.1 or newer.
+  2. Export the frontend build values from the `aws-staging` environment:
+     `NEXT_PUBLIC_SENTRY_DSN` and `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE`
+     (`gh variable get <name> --env aws-staging`). Without them, the image
+     has no Sentry, and its tag cannot be built again.
+  3. Run `infra/terraform/scripts/build-push.sh staging <sha>`, then
+     `infra/terraform/scripts/deploy.sh staging <sha>`. The deploy runs the
+     migrations.
+  4. Check the served commit (`skynet-test-accounts`).
+  5. Run the staging smoke test (gate 5), the same checks as
+     `staging-smoke.yml`: `$API/health` has `.status == "ok"`,
+     `$API/registry` has optimizers, `$API/models` has models, and the app
+     root returns 200. Give each check three tries.
 - An individual PR never merges on its own. The orchestrator merges approved
   PRs into `staging` through one batch PR. GitHub marks each included PR as
   merged when the batch merges.
-- **Only the orchestrator creates `batch/` branches.** The `scope` check
-  passes for any `batch/` branch in this repository, because it trusts the
-  name. Never use the `batch/` prefix for other work.
+- **Only the orchestrator creates `batch/` branches.** Never use the
+  `batch/` prefix for other work.
 - The orchestrator builds each batch:
   1. Create `batch/<date>-<n>` from current `staging`. `<n>` counts the
      batches of that day (1, 2, ...), so each batch has a new name.
   2. Merge the approved head of each PR branch into it with a merge commit.
      Never force-push.
-  3. Run `gh workflow run ci.yml --ref batch/<date>-<n>` and `gh workflow
-     run i18n.yml --ref batch/<date>-<n>`. Wait for both runs to pass.
+  3. Run the local Dagger checks and the local policy checks on the batch
+     head. Wait for all of them to pass.
   4. Open one PR from `batch/<date>-<n>` to `staging`. List the included PRs
-     and their merged heads, and link the CI run.
+     and their merged heads. Add a table with the batch head SHA and the
+     result of each check.
   5. Merge it with a merge commit (`gh pr merge <pr> --merge --delete-branch
      --match-head-commit <sha>`).
-- The `staging merge gates` ruleset requires only `scope`. So the
-  orchestrator must check the green batch run itself before the merge. A new
-  batch commit needs a new dispatched run.
+- The `staging merge gates` ruleset requires no status check. So the
+  orchestrator must check the green local run itself before the merge. A new
+  batch commit needs a new local run.
 - **No unreviewed code on the batch branch.**
   - Some PRs cause a problem: a conflict the orchestrator cannot resolve, a
     CI failure, or a bug. Remove each such PR from the batch, as "Merging

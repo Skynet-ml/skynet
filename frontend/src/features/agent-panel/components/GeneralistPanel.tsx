@@ -50,7 +50,12 @@ import {
   withLineComments,
   type LineComment,
 } from "@/shared/ui/agent/line-comments";
-import { ComposerModelMenu, type ModelMenuHandle } from "@/shared/ui/agent/composer-model-menu";
+import { SubagentDefaultsContext, subagentFallbacks, subagentTurnModels } from "@/shared/ui/agent/subagent-model";
+import {
+  ComposerModelMenu,
+  menuDefaultModel,
+  type ModelMenuHandle,
+} from "@/shared/ui/agent/composer-model-menu";
 import {
   labelsOnlyValue,
   resolveSlashOption,
@@ -65,7 +70,6 @@ import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
 import {
-  catalogFallbackModel,
   modelDisplayName,
   modelProviderSlug,
 } from "@/shared/lib/model-provider";
@@ -97,6 +101,12 @@ import {
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
 import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
+import {
+  openSubagents,
+  publishSubagents,
+  unpublishSubagents,
+  type SubagentsSource,
+} from "@/features/artifacts/tabs/subagents-tab";
 import { isLocale } from "@/shared/lib/locale";
 import { useLocale } from "@/shared/providers/locale-provider";
 import { useColorTheme } from "@/shared/providers/theme-provider";
@@ -113,10 +123,11 @@ import { modelChanges } from "../lib/model-changes";
 import { adoptPaneTabs } from "../lib/pane-tabs-api";
 import { railItemsOf } from "../lib/rail-items";
 import { sessionStats } from "../lib/session-stats";
-import { subagentChildren } from "../lib/subagent-calls";
+import { stableSubagentLister, subagentChildren } from "../lib/subagent-calls";
 import { noticeRecovered, noticesBeforeCalls } from "../lib/notice-order";
 import { advanceInput, shownInput, userInputAnswers, withCustomAnswer } from "../lib/user-input";
 import { toolStepLabel } from "../lib/tool-meta";
+import type { CompactBlock, ContextCompactControls } from "./ChatContextPopover";
 import { ChatContextUsage } from "./ChatContextUsage";
 import { QueuedComments } from "./QueuedComments";
 import { FOLDER_PICKED_EVENT } from "./FolderRequestCard";
@@ -216,7 +227,7 @@ import {
 import { EditedFilesCard } from "./EditedFilesCard";
 import { LibraryDatasetCard, type ConfirmedLibraryDataset } from "./LibraryDatasetCard";
 import { PresenceStrip } from "./PresenceStrip";
-import { ToolCallRow } from "./ToolCallRow";
+import { ToolCallRow, formatElapsed } from "./ToolCallRow";
 import { ChatSourceContext } from "./JobSummaryCard";
 import { ChatModeControl } from "./ChatModeControl";
 import { getToolKind, getToolRenderer } from "./tool-renderers";
@@ -1277,6 +1288,28 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // except while the user edits an earlier message.
   const [editingTurn, setEditingTurn] = React.useState(false);
   const pendingInput = shownInput(agent.pendingInputs, editingTurn);
+  // The context popover's compact button: the same /compact as the slash command.
+  // A request that waits for an answer comes first: its turn also counts as busy.
+  const compactBlock: CompactBlock | null =
+    agent.pendingApprovals.length > 0 || agent.pendingInputs.length > 0
+      ? "answer"
+      : activeBusy
+        ? "turn"
+        : chatMedia.tiles.length > 0 || draftFiles.length > 0
+          ? "files"
+          : null;
+  const lastCompactedAt =
+    agent.messages[latestCompactionIndex(agent.messages)]?.compaction?.createdAt || null;
+  const agentCompact = agent.compact;
+  const contextCompact = React.useMemo<ContextCompactControls>(
+    () => ({
+      onCompact: () => agentCompact(""),
+      blocked: compactBlock,
+      compacting: Boolean(agent.compacting),
+      lastCompactedAt,
+    }),
+    [agentCompact, compactBlock, agent.compacting, lastCompactedAt],
+  );
   // Keyed by request id, so a chat the user leaves keeps its half-answered
   // card. Request ids are unique, and an entry is a few answers, so old
   // entries stay until the panel unmounts.
@@ -1344,8 +1377,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         if (agentSend(message)) clearLineComments?.();
       },
       busy: uiBusy,
+      conversationId: shownChatId,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers],
+    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId],
   );
   React.useEffect(() => {
     const drain = () => {
@@ -1393,11 +1427,18 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     ? agent.model
     : localMenu.models?.[0]?.value;
   const cliCaps = localMenu.capabilities?.get(cliModel ?? "");
-  // T3 shows a subagent's Stop only for a CLI that can stop one subagent. The subagent runs on
-  // the CLI of the turn that started it, which a later chip change does not change.
-  const turnPick = agent.turnModel ?? agent.model;
-  const turnCliModel = cliRows?.some((m) => m.value === turnPick) ? turnPick : localMenu.models?.[0]?.value;
-  const subagentStoppable = localMenu.capabilities?.get(turnCliModel ?? "")?.has("stop_subagent") === true;
+  // T3 shows a subagent's Stop only where a stop can reach it. The server marks each such
+  // subagent when it registers the stop, so a CLI or chat that cannot stop it shows no Stop.
+  // The hook stops only the last turn's subagents, so only those offer Stop.
+  const lastTurnCalls = React.useMemo(
+    () => new Set((agent.messages.at(-1)?.toolCalls ?? []).map((c) => c.id)),
+    [agent.messages],
+  );
+  const subagentStoppable = React.useCallback(
+    (call: AgentToolCall) =>
+      call.payload?.kind === "subagent" && call.payload?.stoppable === true && lastTurnCalls.has(call.id),
+    [lastTurnCalls],
+  );
   const renderCall = React.useCallback(
     (call: AgentToolCall, ctx: { isRetry: boolean }) => {
       // The turn's last write of an artifact shows its one card.
@@ -1452,9 +1493,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           awaitingApproval={pendingApprovalIds.has(c.id)}
           nested={subagentCalls.get(c.id)?.map((child) => row(child, false))}
           subagentCalls={subagentCalls.get(c.id)}
-          onStop={
-            subagentStoppable && c.payload?.kind === "subagent" ? () => void agentStopSubagent(c.id) : undefined
-          }
+          onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
+          onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
         />
       );
       return row(call, ctx.isRetry);
@@ -1557,7 +1597,30 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       toolStepLabel(call, getToolRenderer(call.tool)?.summary?.(call) ?? null),
     [],
   );
-
+  // The Subagents tab reads the chat's subagents (SKY-1341).
+  // Each streamed token gives new messages; the lister keeps its last list while the calls stay the
+  // same, so the tab does not publish and render again on every token.
+  const [subagentLister] = React.useState(stableSubagentLister);
+  const subagentItems = React.useMemo(
+    () => subagentLister(agent.messages),
+    [subagentLister, agent.messages],
+  );
+  const agentStopAllSubagents = agent.stopAllSubagents;
+  // The row renderers change with every token; the source calls the newest ones through this ref, so it
+  // publishes again only when the subagents, the ones that offer Stop, or the calls that wait for an
+  // approval change.
+  const subagentRenderers = React.useRef({ renderToolCall, isStepCall, stepLabel });
+  React.useEffect(() => {
+    subagentRenderers.current = { renderToolCall, isStepCall, stepLabel };
+  });
+  const stoppableSubagents = React.useMemo(
+    () =>
+      subagentItems
+        .filter((item) => subagentStoppable(item.call))
+        .map((item) => item.call.id)
+        .join(" "),
+    [subagentItems, subagentStoppable],
+  );
   // Pi runs its built-in slash commands only in its own terminal, so the
   // composer runs the ones that fit a hosted chat on this panel's controls
   // (SKY-604). /model and /thinking list what the model menu lists.
@@ -1581,6 +1644,15 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [localMenu.models],
   );
   const slashModels = localModels ?? catalogModels;
+  // The model menu's `available`: the full side list, so an empty shortlist
+  // still names the first side row, as the chip does.
+  const localAvailable = React.useMemo(
+    () =>
+      (localMenu.allModels ?? localMenu.models)?.filter(
+        (m) => m.available !== false && menuListable(m),
+      ) ?? [],
+    [localMenu.allModels, localMenu.models],
+  );
   // The model menu's pick rule: a retired "auto" pick, one the list does not
   // show, or one without the effort slider counts as no pick.
   const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
@@ -1603,17 +1675,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         : undefined;
     return extra ? [extra, ...rows] : rows;
   }, [localModels, catalogModels, slashPick]);
-  // The /session context window: the catalog's for the chat's model; the
-  // stats fall back to the backend's default without it.
-  const contextWindow = React.useMemo(() => {
-    const effective =
-      slashPick ?? (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value;
-    return catalogAll?.find((m) => m.value === effective)?.max_input_tokens ?? null;
-  }, [slashPick, localModels, slashModels, catalogAll]);
+  // Named from the list the composer's model chip names it from.
+  const turnModels = React.useMemo(() => subagentTurnModels(agent.messages), [agent.messages]);
+  const subagentDefaults = React.useMemo(
+    () => subagentFallbacks(turnModels, (id) => modelDisplayName(id, pickSource)),
+    [turnModels, pickSource],
+  );
   const slashCommands = React.useMemo(() => {
     const effective =
       slashPick ??
-      (localModels ? localModels[0] : catalogFallbackModel(slashModels))?.value ??
+      menuDefaultModel(localMenu.models, localModels ? localAvailable : slashModels)?.value ??
       null;
     const current = slashModels.find((m) => m.value === effective);
     const efforts = slashEfforts(effective, slashModels);
@@ -1717,11 +1788,39 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     agent.conversationId,
     agent.messages,
     canFork,
+    localMenu.models,
     localModels,
+    localAvailable,
     slashModels,
     slashMenuModels,
     setupChat,
     locale,
+  ]);
+
+  const pendingApprovalKey = [...pendingApprovalIds].join(" ");
+  React.useEffect(() => {
+    const source: SubagentsSource = {
+      items: subagentItems,
+      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
+      isStepCall: (call) => subagentRenderers.current.isStepCall(call),
+      stepKind,
+      stepLabel: (call) => subagentRenderers.current.stepLabel(call),
+      formatElapsed,
+      canStop: (call) => stoppableSubagents.split(" ").includes(call.id),
+      stop: (id) => void agentStopSubagent(id),
+      stopAll: () => void agentStopAllSubagents(),
+      defaults: subagentDefaults,
+    };
+    publishSubagents(source);
+    return () => unpublishSubagents(source);
+  }, [
+    subagentItems,
+    stoppableSubagents,
+    pendingApprovalKey,
+    stepKind,
+    agentStopSubagent,
+    agentStopAllSubagents,
+    subagentDefaults,
   ]);
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
@@ -1970,7 +2069,9 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                         animatePairs
                         onFork={canFork ? (index) => void handleFork(index) : undefined}
                         editable={!rollbackBlocked}
-                        renderCompaction={(entry) => <CompactionMarker entry={entry} />}
+                        renderCompaction={(entry) => (
+                          <CompactionMarker entry={entry} />
+                        )}
                         compacting={
                           agent.compacting?.reason === "threshold" ? (
                             <CompactionHold
@@ -2003,7 +2104,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
                             </AnimatePresence>
                             {sessionCardOpen && (
                               <SessionStatsCard
-                                stats={sessionStats(agent.messages, contextWindow)}
+                                stats={sessionStats(agent.messages, agent.contextUsage)}
                                 onClose={closeSessionCard}
                               />
                             )}
@@ -2140,12 +2241,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         modelMenu={
           // The setup chat puts the model menu on the start side; every other chat keeps it here.
           <>
-            <ChatContextUsage
-              messages={agent.messages}
-              contextWindow={contextWindow}
-              streaming={streaming}
-              cliUsage={agent.contextUsage}
-            />
+            <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
             {!setupChat && modelMenuNode}
           </>
         }
@@ -2188,7 +2284,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   return (
     <>
-      {panelDock && createPortal(chatBody, panelDock)}
+      {panelDock &&
+        createPortal(
+          <SubagentDefaultsContext.Provider value={subagentDefaults}>{chatBody}</SubagentDefaultsContext.Provider>,
+          panelDock,
+        )}
 
       <SubmitSplashOverlay show={submitSplash} />
     </>

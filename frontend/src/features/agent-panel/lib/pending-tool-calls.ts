@@ -31,9 +31,11 @@ export function pendingToolCall(tool: string, seq: number, now: number): AgentTo
 /**
  * Add `call` to the rows: a started call takes over the first placeholder for
  * the same tool, keeping its place and start time; anything else goes last.
+ * A subagent's own call (it has a `parentId`) never takes a placeholder: the
+ * placeholders belong to the parent's model call.
  */
 export function placeToolCall(calls: readonly AgentToolCall[], call: AgentToolCall): AgentToolCall[] {
-  const at = isPendingToolCall(call)
+  const at = isPendingToolCall(call) || call.payload?.parentId
     ? -1
     : calls.findIndex((row) => isPendingToolCall(row) && row.tool === call.tool);
   const placeholder = calls[at];
