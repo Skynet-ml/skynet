@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from core.local import app_terminal
+from core.local import app_terminal, terminal
 
 
 @pytest.fixture
@@ -87,3 +87,22 @@ async def test_close_kills_a_job_that_ignores_the_hangup(chat: str, tmp_path: Pa
             os.kill(pid, 9)
             pytest.fail("the job outlived the closed tab")
         await asyncio.sleep(0.05)
+
+
+async def test_write_to_a_shell_that_does_not_read_returns_at_once(tmp_path: Path) -> None:
+    """A full pty keeps the rest of a long write, and the command reads it all later."""
+    out = tmp_path / "lines"
+    session = terminal.TerminalSession()
+    session.start(terminal.shell_env(), argv=["/bin/sh", "-c", f"stty -echo; sleep 2; head -n 400 > {out}"])
+    try:
+        await asyncio.sleep(0.3)
+        began = time.monotonic()
+        session.write(("x" * 19 + "\r") * 400)
+        assert time.monotonic() - began < 0.5
+        deadline = time.monotonic() + 10.0
+        while session.status == "running":
+            assert time.monotonic() < deadline
+            await asyncio.sleep(0.05)
+        assert out.read_text().count("x" * 19 + "\n") == 400
+    finally:
+        await asyncio.to_thread(session.kill)

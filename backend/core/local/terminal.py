@@ -103,6 +103,9 @@ class TerminalSession:
         self.proc: subprocess.Popen[bytes] | None = None
         self.master: int | None = None
         self.lock = threading.Lock()
+        # Keys the pty did not take yet; the read thread sends them when it can.
+        self.pending = bytearray()
+        self.write_lock = threading.Lock()
         self.on_exit: Callable[[], None] = lambda: None
 
     def start(self, env: dict[str, str], cwd: Path | None = None, argv: list[str] | None = None) -> None:
@@ -134,6 +137,9 @@ class TerminalSession:
             raise
         finally:
             os.close(slave)
+        # A program that does not read its input fills the pty; a blocking write would then
+        # stop the caller, often the server's event loop. ``_pump`` sends what is left.
+        os.set_blocking(master, False)
         self.proc, self.master = proc, master
         threading.Thread(target=self._pump, daemon=True).start()
 
@@ -195,8 +201,24 @@ class TerminalSession:
             data: The keys, for example ``"ls\\r"`` or an arrow key's escape sequence.
         """
         if data and self.status == "running" and self.master is not None:
-            with contextlib.suppress(OSError):
-                os.write(self.master, data.encode())
+            with self.write_lock:
+                self.pending += data.encode()
+                self._flush()
+
+    def _flush(self) -> None:
+        """Send the waiting keys that the pty takes now, and keep the rest.
+
+        The caller holds ``write_lock``, so ``_pump`` cannot close the pty during the write.
+        """
+        while self.pending and self.master is not None:
+            try:
+                sent = os.write(self.master, self.pending)
+            except BlockingIOError:
+                return
+            except OSError:
+                self.pending.clear()
+                return
+            del self.pending[:sent]
 
     def resize(self, columns: int, rows: int) -> None:
         """Give the shell a new size; the kernel tells the running command.
@@ -251,22 +273,30 @@ class TerminalSession:
         while True:
             # A process that left the shell can hold the pty open for good, so the shell's own
             # end also ends the read; otherwise the session would show "running" forever.
-            ready, _, _ = select.select([self.master], [], [], _EXIT_POLL_SECONDS)
+            waiting = [self.master] if self.pending else []
+            ready, writable, _ = select.select([self.master], waiting, [], _EXIT_POLL_SECONDS)
+            if writable:
+                with self.write_lock:
+                    self._flush()
             if not ready:
                 if self.proc.poll() is not None:
                     break
                 continue
             try:
                 data = os.read(self.master, 65536)
+            except BlockingIOError:
+                continue
             except OSError:
                 break
             if not data:
                 break
             self.feed(data)
         code = self.proc.wait()
-        with contextlib.suppress(OSError):
-            os.close(self.master)
-        self.master = None
+        with self.write_lock:
+            with contextlib.suppress(OSError):
+                os.close(self.master)
+            self.master = None
+            self.pending.clear()
         if self.status == "running":
             self.exit_code = code
             self.status = "done" if code == 0 else "failed"

@@ -21,6 +21,7 @@ Nothing here reads, stores or returns a credential: the CLI keeps its own login.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shlex
 import shutil
 import tempfile
@@ -485,4 +486,6 @@ def cancel(provider_id: str) -> None:
         session.status, session.error = "failed", "cancelled"
     session.kill()
     if session.task is not None:
-        session.task.cancel()
+        # ``start`` runs this in a worker thread; a task is cancelled only on its own loop.
+        with contextlib.suppress(RuntimeError):
+            session.task.get_loop().call_soon_threadsafe(session.task.cancel)
