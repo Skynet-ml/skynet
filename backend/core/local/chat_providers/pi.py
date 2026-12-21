@@ -35,7 +35,6 @@ import subprocess
 import tempfile
 from collections.abc import AsyncIterator, Callable, Iterable
 from dataclasses import dataclass, replace
-from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -568,13 +567,20 @@ def _node_version(node: str) -> tuple[int, ...] | None:
     return tuple(int(part) for part in match.groups()) if match else None
 
 
-@cache
+_found_node: dict[str, str] = {}
+
+
 def _pi_node() -> str | None:
     """Find the newest ``node`` on this host that Pi supports.
+
+    Only a found binary is cached, so a ``node`` that the user installs after a failed start counts
+    on the next start.
 
     Returns:
         The binary's path, or ``None`` when no supported ``node`` is installed.
     """
+    if found := _found_node.get("node"):
+        return found
     candidates = [str(Path(folder) / "node") for folder in search_path().split(os.pathsep) if folder]
     for pattern in _NODE_FOLDERS:
         home = Path.home()
@@ -586,7 +592,27 @@ def _pi_node() -> str | None:
         version = _node_version(node)
         if version and version[:2] >= _PI_MIN_NODE and (best is None or version > best[0]):
             best = (version, node)
-    return best[1] if best else None
+    if best is None:
+        return None
+    _found_node["node"] = best[1]
+    return best[1]
+
+
+def _runs_node(first_line: bytes) -> bool:
+    """Tell whether a script's first line is a shebang that runs ``node``.
+
+    Args:
+        first_line: The script's first line.
+
+    Returns:
+        ``True`` for ``#!/path/node`` and ``#!/usr/bin/env [-S] node``, else ``False``.
+    """
+    if not first_line.startswith(b"#!"):
+        return False
+    words = first_line[2:].split()
+    if words and Path(words[0].decode(errors="replace")).name == "env":
+        words = [word for word in words[1:] if not word.startswith(b"-")]
+    return bool(words) and Path(words[0].decode(errors="replace")).name == "node"
 
 
 def _pi_command(binary: str) -> list[str]:
@@ -603,7 +629,7 @@ def _pi_command(binary: str) -> list[str]:
             first_line = file.readline(200)
     except OSError:
         return [binary]
-    node = _pi_node() if first_line.startswith(b"#!") and b"node" in first_line else None
+    node = _pi_node() if _runs_node(first_line) else None
     return [node, binary] if node else [binary]
 
 
@@ -1255,7 +1281,7 @@ class PiChatSession:
         if binary is None:
             raise PiRpcError("the pi CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            *_pi_command(binary),
+            *await asyncio.to_thread(_pi_command, binary),
             *args,
             cwd=str(cwd),
             env=env,

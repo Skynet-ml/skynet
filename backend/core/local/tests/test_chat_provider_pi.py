@@ -2249,7 +2249,7 @@ async def test_real_pi_runs_a_turn_with_the_users_pi_config(tmp_path: Path) -> N
     assert _ScriptedModel.requests[0]["auth"] == "Bearer sk-from-auth-json"
 
 
-def test_pi_starts_with_a_supported_node(tmp_path, monkeypatch):
+def test_pi_starts_with_a_supported_node(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A Node-script ``pi`` runs under the newest supported ``node``, not the first one on PATH."""
     script = tmp_path / "pi"
     script.write_text("#!/usr/bin/env node\n")
@@ -2258,11 +2258,37 @@ def test_pi_starts_with_a_supported_node(tmp_path, monkeypatch):
     monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
     monkeypatch.setattr(pi.os, "access", lambda path, mode: path in versions or path == str(script))
     monkeypatch.setattr(pi, "_node_version", versions.get)
-    pi._pi_node.cache_clear()
-    try:
-        assert pi._pi_command(str(script)) == ["/new/node", str(script)]
-        native = tmp_path / "pi-native"
-        native.write_bytes(b"\xcf\xfa\xed\xfe")
-        assert pi._pi_command(str(native)) == [str(native)]
-    finally:
-        pi._pi_node.cache_clear()
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_command(str(script)) == ["/new/node", str(script)]
+    native = tmp_path / "pi-native"
+    native.write_bytes(b"\xcf\xfa\xed\xfe")
+    assert pi._pi_command(str(native)) == [str(native)]
+
+
+@pytest.mark.parametrize(
+    ("first_line", "runs_node"),
+    [
+        (b"#!/usr/bin/env node\n", True),
+        (b"#!/usr/bin/env -S node --no-warnings\n", True),
+        (b"#!/opt/node/bin/node\n", True),
+        (b"#!/home/node/.venv/bin/python\n", False),
+        (b"#!/usr/bin/env python3\n", False),
+        (b"\xcf\xfa\xed\xfe", False),
+    ],
+)
+def test_pi_runs_node_reads_the_shebang_program(first_line: bytes, runs_node: bool) -> None:
+    """Only a shebang whose program is ``node`` counts, not a path that contains the word."""
+    assert pi._runs_node(first_line) is runs_node
+
+
+def test_pi_node_does_not_cache_a_missing_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``node`` that the user installs after a failed start counts on the next start."""
+    installed: dict[str, tuple[int, ...]] = {}
+    monkeypatch.setattr(pi, "search_path", lambda: "/new")
+    monkeypatch.setattr(pi, "_NODE_FOLDERS", ())
+    monkeypatch.setattr(pi.os, "access", lambda path, mode: path in installed)
+    monkeypatch.setattr(pi, "_node_version", installed.get)
+    monkeypatch.setattr(pi, "_found_node", {})
+    assert pi._pi_node() is None
+    installed["/new/node"] = (24, 21, 0)
+    assert pi._pi_node() == "/new/node"
