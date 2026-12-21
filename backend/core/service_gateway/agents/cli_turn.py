@@ -875,7 +875,8 @@ def _turn_cost(
 
     Returns:
         The cost in USD, or ``None`` when the turn has no counted call, the
-        price table is not ready, or a call's model has no list price.
+        price table is not ready, a call's model has no list price, or the CLI
+        gave only one total for the turn's calls.
     """
     if reported is not None:
         return reported
@@ -883,6 +884,9 @@ def _turn_cost(
         return None
     total = 0.0
     for call in calls:
+        # One total for many calls could cross a long-context price tier that no single call reached.
+        if call.turn_total:
+            return None
         cost = estimate_cost_usd(
             prices.result().rates,
             config.model,
@@ -1320,10 +1324,15 @@ async def _stream_turn(
         await _interrupt(provider, pump)
         raise
     finally:
+        stopped: asyncio.CancelledError | None = None
         # A turn that ends or fails still filled the context, so the chat gets the CLI's last report. A failed
         # resume runs the turn again in a new session, and only that attempt reports.
         if usage is not None and not (completed is not None and completed.resume_failed):
-            await asyncio.wait({prices}, timeout=_PRICE_WAIT_SECONDS)
+            try:
+                await asyncio.wait({prices}, timeout=_PRICE_WAIT_SECONDS)
+            except asyncio.CancelledError as error:
+                # A stop during the wait still sends the report and runs the cleanup below, then stops the turn.
+                stopped = error
             cost = _turn_cost(reported, calls, prices, config)
             emit(context_usage_payload(dataclasses.replace(usage, cost_usd=cost)))
         pump.cancel()
@@ -1339,6 +1348,8 @@ async def _stream_turn(
         # T3 marks a request the provider can no longer answer as not resumable.
         for card_id in sorted(waiting):
             emit({"event": "approval_expired", "data": {"id": card_id}})
+        if stopped is not None:
+            raise stopped
     # A plan-mode turn may end with the plan and no other text.
     return "".join(reply) or plan, completed
 

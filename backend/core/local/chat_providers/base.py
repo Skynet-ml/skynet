@@ -358,6 +358,8 @@ class UsageUpdated:
     buffer_tokens: int | None = None
     # ``(row id, tokens)`` pairs; empty when the CLI gives only a total.
     rows: tuple[tuple[str, int], ...] = ()
+    # The counts are one total for all of the turn's model calls, not one call's (SKY-1353).
+    turn_total: bool = False
     type: Literal["usage_updated"] = "usage_updated"
 
 

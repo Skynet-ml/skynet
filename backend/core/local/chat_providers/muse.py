@@ -1129,6 +1129,8 @@ class MuseChatSession:
                 return
             self._items = {}
             self._joined = set()
+            # A context fill before this turn's first token report must not resend the last turn's counts (SKY-1353).
+            self._tokens = (None, None, None, None)
             self._turn_id = turn_id
             self._compacting = compact
             if compact:

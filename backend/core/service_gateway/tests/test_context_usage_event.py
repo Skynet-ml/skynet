@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import threading
 import time
@@ -22,6 +23,7 @@ from core.api import model_catalog
 from core.local import cli_token_pricing
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import (
+    ApprovalRequested,
     ChatMode,
     McpEndpoint,
     ProviderEvent,
@@ -393,6 +395,91 @@ async def test_a_cli_turn_on_an_unpriced_model_sends_no_cost() -> None:
 
     assert await _turn_cost("unknown-model", [counted]) is None
     assert await _turn_cost("cli-test", [UsageUpdated(1_500, 200_000)]) is None
+
+
+@pytest.mark.usefixtures("_priced")
+async def test_a_cli_turn_with_one_total_for_all_its_calls_sends_no_estimate() -> None:
+    """One total for many calls (agy, GLM) could cross a long-context tier, so it gets no estimate (SKY-1353)."""
+    total = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500, turn_total=True)
+    reported = dataclasses.replace(total, cost_usd=0.25)
+
+    assert await _turn_cost("cli-test", [total]) is None
+    assert await _turn_cost("cli-test", [reported]) == 0.25
+
+
+async def test_a_stop_while_the_turn_waits_for_prices_still_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop during the end-of-turn price wait still sends the report and the expired card, and leaks no task.
+
+    Args:
+        monkeypatch: Replaces the price table and the approval card.
+    """
+    release = threading.Event()
+    waiting = asyncio.Event()
+
+    def slow(state_dir: str) -> cli_token_pricing.RateTable:
+        """Block like a download until the test ends.
+
+        Args:
+            state_dir: Unused.
+
+        Returns:
+            The table.
+        """
+        release.wait(5)
+        return cli_token_pricing.RateTable(_CLI_TABLE, "fresh", 0)
+
+    async def never_answered(_pending: dict[str, Any]) -> tuple[bool, str]:
+        """Wait for an answer that never comes.
+
+        Args:
+            _pending: Unused.
+
+        Returns:
+            Never.
+        """
+        await asyncio.Event().wait()
+        return False, ""
+
+    real_wait = asyncio.wait
+
+    async def wait(*args: Any, **kwargs: Any) -> Any:
+        """Signal the price wait, then wait as asyncio does.
+
+        Args:
+            *args: Passed on.
+            **kwargs: Passed on.
+
+        Returns:
+            What ``asyncio.wait`` returns.
+        """
+        waiting.set()
+        return await real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(cli_turn, "rate_table", slow)
+    monkeypatch.setattr(cli_turn.asyncio, "wait", wait)
+    events: list[ProviderEvent] = [
+        ApprovalRequested("r1", "command", "rm", "", {}),
+        UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500),
+        TurnCompleted(None),
+    ]
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider(events)
+    before = asyncio.all_tasks()
+    try:
+        turn = asyncio.create_task(
+            cli_turn._stream_turn(provider, _cli_config("cli-test"), "hi", set(), out.append, never_answered)
+        )
+        await asyncio.wait_for(waiting.wait(), 2)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    finally:
+        release.set()
+    assert [event["event"] for event in out if event["event"] in ("context_usage", "approval_expired")] == [
+        "context_usage",
+        "approval_expired",
+    ]
+    assert asyncio.all_tasks() - before - {asyncio.current_task()} == set()
 
 
 async def test_a_cli_turn_never_waits_on_a_slow_price_table(monkeypatch: pytest.MonkeyPatch) -> None:
