@@ -104,6 +104,10 @@ void test("a to-do or plan tool opens to its checklist in each CLI's shape", () 
   assert.deepEqual(todoItems({ plan: [{ step: "S", status: "in_progress" }] }), [{ text: "S", status: "in_progress" }]);
   assert.deepEqual(todoItems({ todos: [{ description: "G", status: "pending" }, 3] }), [{ text: "G", status: "pending" }]);
   assert.equal(nativeToolView("TodoWrite", "other", { todos: [] }, ""), null);
+  assert.deepEqual(
+    todoItems({ todos: [{ content: "Kept", status: "pending" }, { content: "Dropped", status: "cancelled" }] }),
+    [{ text: "Kept", status: "pending" }],
+  );
 });
 
 void test("a subagent opens to its description, type and prompt; an MCP tool to its server and tool", () => {
@@ -128,5 +132,7 @@ void test("an unknown tool has no card, and JSON text and MCP content parts are 
   assert.deepEqual(parseJsonText("[1, 2]"), [1, 2]);
   assert.equal(parseJsonText("{not json"), null);
   assert.equal(parseJsonText("plain"), null);
+  assert.equal(parseJsonText('{"id": 1234567890123456789}'), null, "a bigint id stays raw text");
+  assert.deepEqual(parseJsonText('{"id": 123456789012345, "n": 1.5}'), { id: 123456789012345, n: 1.5 });
   assert.equal(resultText([{ type: "text", text: "a" }, { type: "image" }, "b"]), "a\nb");
 });

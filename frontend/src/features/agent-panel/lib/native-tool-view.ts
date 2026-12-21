@@ -159,6 +159,8 @@ export function todoItems(args: Record<string, unknown>): TodoItem[] {
     const itemText = text(r.content ?? r.step ?? r.description ?? r.text).trim();
     if (!itemText) return [];
     const status = text(r.status);
+    // A cancelled to-do is dropped work, not open work (OpenCode sends "cancelled").
+    if (status === "cancelled") return [];
     return [{ text: itemText, status: TODO_STATUSES.has(status) ? (status as TodoItem["status"]) : "pending" }];
   });
 }
@@ -243,6 +245,8 @@ export function nativeToolView(
 export function parseJsonText(value: string): Record<string, unknown> | unknown[] | null {
   const t = value.trim();
   if (!/^[[{]/.test(t)) return null;
+  // JSON.parse rounds integers past 2^53 (a bigint id); keep such text raw so no wrong number shows.
+  if (/(?<![\w.])-?\d{16,}(?![\w.])/.test(t)) return null;
   try {
     const parsed: unknown = JSON.parse(t);
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown> | unknown[]) : null;
