@@ -218,6 +218,7 @@ def test_opencode_403_means_no_go_plan(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_cursor_exchanges_the_api_key_and_maps_the_cycle(monkeypatch: pytest.MonkeyPatch) -> None:
     """The API key becomes a token; the total is the month window and Auto and API are model rows."""
     monkeypatch.setenv("CURSOR_API_KEY", "fake-cursor")
+    provider_usage.allow("acp:cursor")
     calls: list[str] = []
 
     def _post(url: str, headers: dict[str, str], json: Any, timeout: float) -> _Response:
@@ -257,6 +258,7 @@ def test_cursor_exchanges_the_api_key_and_maps_the_cycle(monkeypatch: pytest.Mon
 
 def test_cursor_without_env_has_no_usage_data_and_a_failure_is_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     """No env token means no read; a failed call is an error row."""
+    provider_usage.allow("acp:cursor")
     assert provider_usage.read_quotas(["acp:cursor"])["acp:cursor"]["status"] == "none"
     provider_usage.clear_cache()
     monkeypatch.setenv("CURSOR_AUTH_TOKEN", "fake-token")
@@ -264,9 +266,26 @@ def test_cursor_without_env_has_no_usage_data_and_a_failure_is_unavailable(monke
     assert provider_usage.read_quotas(["acp:cursor"])["acp:cursor"]["status"] == "unavailable"
 
 
+def test_cursor_needs_access_and_sends_no_token_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before the allow, the Cursor token goes to no endpoint."""
+    monkeypatch.setenv("CURSOR_AUTH_TOKEN", "fake-token")
+
+    def _post(*_args: Any, **_kwargs: Any) -> _Response:
+        """Fail when called.
+
+        Raises:
+            AssertionError: Always, because no call may happen.
+        """
+        raise AssertionError("the token was sent before the allow")
+
+    monkeypatch.setattr(provider_usage.requests, "post", _post)
+    assert provider_usage.read_quotas(["acp:cursor"])["acp:cursor"]["status"] == "needs_access"
+
+
 def test_quota_is_cached(monkeypatch: pytest.MonkeyPatch) -> None:
     """A second read inside the cache time makes no second call."""
     monkeypatch.setenv("CURSOR_AUTH_TOKEN", "fake-token")
+    provider_usage.allow("acp:cursor")
     calls: list[int] = []
 
     def _post(*_args: Any, **_kwargs: Any) -> _Response:

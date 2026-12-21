@@ -372,7 +372,8 @@ async def _run(session: _Session, provider: Any) -> None:
     except AcpError:
         session.status, session.error = "failed", "sign_in_failed"
     finally:
-        session.kill()
+        # ``kill`` waits for the shell to stop, so it runs off the event loop.
+        await asyncio.to_thread(session.kill)
 
 
 async def start(provider_id: str, kind: Literal["login", "install"] = "login") -> dict[str, Any]:

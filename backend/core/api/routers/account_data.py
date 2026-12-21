@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
 from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
@@ -160,10 +161,12 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 logger.exception("Account deletion stopped: the image builds of the account were not stopped")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
             session.commit()
-        # A deleted account's chats must not keep a paid sandbox or a Mac workspace with its files.
+        # A deleted account's chats must not keep a paid sandbox, a Mac workspace with its files, or
+        # a Mac terminal shell.
         # They stop before the pack delete, so a failed pack delete cannot leave them running.
         for conversation_id in chats:
             stop_chat_runner(conversation_id)
+            app_terminal.close(conversation_id)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

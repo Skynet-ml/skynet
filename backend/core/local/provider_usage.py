@@ -6,7 +6,8 @@ limits, when the provider has a plan with limits and a way to read them:
 
 * OpenCode Zen/Go: the usage endpoint, with OpenCode's own stored key. Skynet reads that key only
   after the user allows it in the Usage tab (stored in ``usage-access.json``).
-* Cursor: the dashboard usage endpoint, with ``CURSOR_AUTH_TOKEN`` or ``CURSOR_API_KEY``.
+* Cursor: the dashboard usage endpoint, with ``CURSOR_AUTH_TOKEN`` or ``CURSOR_API_KEY``. Skynet sends
+  that token only after the user allows it in the Usage tab, as for OpenCode.
 * Muse: the last ``usage/changed`` push of a Muse chat in this backend process.
 """
 
@@ -42,8 +43,8 @@ _USAGE_KEYS = {
 _OPENCODE_IDS = frozenset({"opencode", "acp:opencode", "acp:opencode-v2"})
 _CURSOR_IDS = frozenset({"acp:cursor"})
 _MUSE_IDS = frozenset({"muse"})
-# Only OpenCode's reader reads another program's stored credential, so only it needs the user's allow.
-_NEEDS_ACCESS = _OPENCODE_IDS
+# These readers send a credential that the user gave another program, so they need the user's allow.
+_NEEDS_ACCESS = _OPENCODE_IDS | _CURSOR_IDS
 
 _OPENCODE_USAGE_URL = "https://opencode.ai/zen/go/v1/usage"
 _OPENCODE_CONSOLE = "https://opencode.ai/console"

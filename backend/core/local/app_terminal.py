@@ -45,10 +45,11 @@ _MAX_LINE = 4000
 # A trailing single ``&`` sends the command to the background; the tab would not show it.
 _BACKGROUND = re.compile(r"(?<!&)&\s*$")
 # What the tab sends on its own, not the user: cursor position, focus, device attribute,
-# mode, OSC and DCS replies. Every other key, arrows and Delete too, edits the shell's line.
+# mode, status, OSC and DCS replies. Every other key, arrows and Delete too, edits the shell's line.
 _TERMINAL_REPLY = re.compile(
     r"\x1b\[\d+;\d+R|\x1b\[[IO]|\x1b\[[?>][\d;]*c|\x1b\[\??[\d;]*\$y"
     r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\"
+    r"|\x1b\[\d*n|\x1b\[\?\d+;\d+R"
 )
 
 

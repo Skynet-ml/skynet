@@ -368,7 +368,8 @@ def create_local_runtime_router() -> APIRouter:
         Returns:
             ``{cancelled: true}``.
         """
-        host_login.cancel(provider_id)
+        # ``cancel`` waits for the shell to stop, so it runs off the event loop.
+        await asyncio.to_thread(host_login.cancel, provider_id)
         return {"cancelled": True}
 
     @router.get("/local/git-access/repos", include_in_schema=False, dependencies=[Depends(require_local_mode)])

@@ -160,7 +160,9 @@ async def test_run_line_counts_an_edit_key_as_typing(chat: str, key: str) -> Non
     assert await app_terminal.run_line(terminal, "echo agent") == "in_use"
 
 
-@pytest.mark.parametrize("reply", ["\x1b[12;40R", "\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b]11;rgb:0/0/0\x1b\\"])
+@pytest.mark.parametrize(
+    "reply", ["\x1b[12;40R", "\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b]11;rgb:0/0/0\x1b\\", "\x1b[0n", "\x1b[?3;5R"]
+)
 def test_terminal_replies_do_not_count_as_typing(reply: str) -> None:
     """A cursor, focus, device or color reply from the tab is not the user's key."""
     terminal = app_terminal.AppTerminal()

@@ -17,6 +17,7 @@ import contextlib
 import fcntl
 import os
 import pty
+import select
 import signal
 import struct
 import subprocess
@@ -38,6 +39,7 @@ ROWS = 30
 # The terminal keeps this much output, so a reconnect can draw the screen again.
 _OUTPUT_LIMIT = 512_000
 _STOP_GRACE_SECONDS = 2.0
+_EXIT_POLL_SECONDS = 0.5
 _STREAM_TICK_SECONDS = 0.03
 # The shells to try, in order, when ``$SHELL`` is not set or not there.
 _SHELLS = ("/bin/zsh", "/bin/bash", "/bin/sh")
@@ -209,23 +211,51 @@ class TerminalSession:
                 fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
 
     def kill(self) -> None:
-        """Stop the shell's process group. Safe to call twice."""
+        """Stop the shell's process group and the job in front of it. Safe to call twice.
+
+        A shell with job control runs each command in its own process group, so the shell's
+        group alone misses it. A job that outlives the hangup (a server that reloads on SIGHUP)
+        is killed after the grace time.
+        """
         proc = self.proc
         if proc is None or proc.poll() is not None:
             return
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGHUP)
-        try:
-            proc.wait(_STOP_GRACE_SECONDS)
-        except subprocess.TimeoutExpired:
+        groups = {proc.pid}
+        master = self.master
+        if master is not None:
+            # Before the shell owns the pty, the foreground group can be this process's own.
+            # Only a group inside the shell's session is the shell's job.
+            with contextlib.suppress(OSError):
+                front = os.tcgetpgrp(master)
+                if front > 0 and os.getsid(front) == proc.pid:
+                    groups.add(front)
+        for group in groups:
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
+                os.killpg(group, signal.SIGHUP)
+        deadline = time.monotonic() + _STOP_GRACE_SECONDS
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            proc.wait(_STOP_GRACE_SECONDS)
+        for group in groups - {proc.pid}:
+            while time.monotonic() < deadline and _group_alive(group):
+                time.sleep(0.05)
+        for group in groups:
+            if group == proc.pid and proc.poll() is not None:
+                continue
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(group, signal.SIGKILL)
 
     def _pump(self) -> None:
         """Keep the shell's output until it exits, then record how it ended."""
         assert self.master is not None
         assert self.proc is not None
         while True:
+            # A process that left the shell can hold the pty open for good, so the shell's own
+            # end also ends the read; otherwise the session would show "running" forever.
+            ready, _, _ = select.select([self.master], [], [], _EXIT_POLL_SECONDS)
+            if not ready:
+                if self.proc.poll() is not None:
+                    break
+                continue
             try:
                 data = os.read(self.master, 65536)
             except OSError:
@@ -241,3 +271,21 @@ class TerminalSession:
             self.exit_code = code
             self.status = "done" if code == 0 else "failed"
         self.on_exit()
+
+
+def _group_alive(group: int) -> bool:
+    """Return whether a process group still has a process.
+
+    Args:
+        group: The process group id.
+
+    Returns:
+        ``True`` while a process of the group runs.
+    """
+    try:
+        os.killpg(group, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True

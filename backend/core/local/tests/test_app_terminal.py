@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
@@ -61,3 +64,26 @@ def test_close_stops_the_shell(chat: str) -> None:
     assert app_terminal.get(chat) is None
     assert proc is not None
     assert proc.wait(5) is not None
+
+
+async def test_close_kills_a_job_that_ignores_the_hangup(chat: str, tmp_path: Path) -> None:
+    """A job in its own process group that ignores SIGHUP still ends when the tab closes."""
+    pid_file = tmp_path / "pid"
+    terminal = app_terminal.ensure(chat)
+    terminal.write(f"sh -c 'trap \"\" HUP; echo $$ > {pid_file}; exec sleep 300'\r")
+    deadline = time.monotonic() + 5.0
+    while not pid_file.exists() or not pid_file.read_text().strip():
+        assert time.monotonic() < deadline
+        await asyncio.sleep(0.05)
+    pid = int(pid_file.read_text())
+    await asyncio.to_thread(app_terminal.close, chat)
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        if time.monotonic() > deadline:
+            os.kill(pid, 9)
+            pytest.fail("the job outlived the closed tab")
+        await asyncio.sleep(0.05)

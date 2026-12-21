@@ -13,6 +13,7 @@ local mode, so the hosted API contract does not change.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -434,7 +435,8 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if terminal.opened_by != "agent" or terminal.user_typed:
             return {"status": "error", "code": "not_yours"}
         if req.close:
-            app_terminal.end(req.conversation_id)
+            # ``end`` waits for the shell to stop, so it runs off the event loop.
+            await asyncio.to_thread(app_terminal.end, req.conversation_id)
             await app_terminal.settle(terminal, 2.0)
         else:
             await app_terminal.stop(terminal)
