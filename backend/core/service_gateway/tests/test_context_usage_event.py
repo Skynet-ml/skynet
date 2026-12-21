@@ -219,6 +219,69 @@ def test_a_real_dspy_history_entry_is_recorded_and_measured(monkeypatch: pytest.
     assert _rows(data)["builtin_tools"] > 0
 
 
+def test_the_cost_is_the_provider_reported_cost_not_litellms_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiteLLM prices an unknown model at 0.0; the event sends OpenRouter's ``usage.cost`` instead (SKY-1353).
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+    costs = iter([0.004, 0.006, None])
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM on OpenRouter: the provider's cost in ``usage``, LiteLLM's own 0.0 beside it.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with 4,000 input and 50 output tokens.
+        """
+        usage: dict[str, Any] = {"prompt_tokens": 4_000, "completion_tokens": 50}
+        if (cost := next(costs)) is not None:
+            usage["cost"] = cost
+        response = ModelResponse(
+            model="openrouter/openai/m1", choices=[{"message": {"role": "assistant", "content": "hi"}}], usage=usage
+        )
+        response._hidden_params["response_cost"] = 0.0
+        return response
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openrouter/openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    messages = [{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * 4_000}]
+    lm(messages=messages)
+    lm(messages=messages)
+
+    assert [call["cost"] for call in calls] == [0.004, 0.006]
+    report = _usage(calls)
+    assert report is not None
+    assert report[0]["cost_usd"] == pytest.approx(0.01)
+
+    lm(messages=messages)
+    assert calls[-1]["cost"] is None
+    unknown = _usage(calls)
+    assert unknown is not None
+    assert unknown[0]["cost_usd"] is None
+
+
+def test_a_byok_turn_and_an_unknown_cost_send_no_cost() -> None:
+    """A BYOK turn sends ``None`` even with a reported cost; a call with no cost makes the total ``None``, not 0.0."""
+    priced = [_call(1_000, system="s" * 1_000, chat="u" * 1_000, cost=0.02)]
+    byok = _usage(priced, byok=True)
+    assert byok is not None
+    assert byok[0]["cost_usd"] is None
+
+    unknown = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)])
+    assert unknown is not None
+    assert unknown[0]["cost_usd"] is None
+
+    managed = _usage(priced)
+    assert managed is not None
+    assert managed[0]["cost_usd"] == pytest.approx(0.02)
+
+
 def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
     """The recorder keeps the request of the first call with input tokens only; the report stays the same.
 
