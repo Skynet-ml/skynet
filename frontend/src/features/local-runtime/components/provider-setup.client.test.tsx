@@ -7,7 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import type { HostCliProvider } from "../lib/add-provider";
+import { PROVIDERS_CHANGED_EVENT, type HostCliProvider } from "../lib/add-provider";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -337,6 +337,65 @@ void test("the arrow keys move the provider choice and its one Tab stop", async 
     await press("Home");
     assert.equal(document.activeElement, radios()[0]);
   } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});
+
+void test("a finished install marks the CLI installed once and does not loop", async () => {
+  const opencode: HostCliProvider = {
+    ...row("opencode", "OpenCode"),
+    installed: false,
+    enabled: false,
+    install_command: "opencode-install",
+  };
+  globalThis.fetch = async (input) => {
+    if (String(input).includes("/install")) {
+      return new Response(
+        JSON.stringify({
+          provider: "opencode",
+          kind: "install",
+          mode: "agent",
+          status: "done",
+          method: "",
+          url: null,
+          user_code: null,
+          exit_code: 0,
+          error: null,
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 200 });
+  };
+  let changes = 0;
+  const onChange = () => (changes += 1);
+  window.addEventListener(PROVIDERS_CHANGED_EVENT, onChange);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () =>
+      root.render(
+        <AddProviderWizard
+          providers={[opencode]}
+          initial={opencode}
+          save={async () => {}}
+          onDone={() => {}}
+          onCancel={() => {}}
+        />,
+      ),
+    );
+    const start = [...host.querySelectorAll("button")].find((b) =>
+      (b.textContent ?? "").includes("install OpenCode"),
+    );
+    assert.ok(start, "no install button");
+    await act(async () => {
+      start.click();
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    });
+    assert.equal(changes, 1);
+  } finally {
+    window.removeEventListener(PROVIDERS_CHANGED_EVENT, onChange);
     await act(async () => root.unmount());
     host.remove();
   }

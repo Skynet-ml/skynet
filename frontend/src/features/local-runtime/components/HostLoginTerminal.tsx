@@ -234,9 +234,15 @@ export function HostLoginTerminal({
   const failureKey =
     (kind === "install" ? INSTALL_ERROR_KEYS : ERROR_KEYS)[failure ?? ""] ?? text.failed;
   const ready = noSignIn || login?.status === "done";
+  // Callers pass a new arrow each render; firing on that change would loop once
+  // onReady sets state. Fire only when the session becomes ready.
+  const onReadyRef = React.useRef(onReady);
   React.useEffect(() => {
-    if (ready) onReady?.();
-  }, [ready, onReady]);
+    onReadyRef.current = onReady;
+  });
+  React.useEffect(() => {
+    if (ready) onReadyRef.current?.();
+  }, [ready]);
 
   return (
     <section
