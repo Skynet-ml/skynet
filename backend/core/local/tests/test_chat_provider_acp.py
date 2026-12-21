@@ -1604,7 +1604,7 @@ async def test_registry_flavor_failures_usage_and_subagents(agent: Path, tmp_pat
     ]
     assert results["mistral-vibe"][-1].stop_reason == "error"
     assert results["glm-acp-agent"] == [
-        UsageUpdated(15, input_tokens=10, cached_input_tokens=4, output_tokens=5, reasoning_tokens=0),
+        UsageUpdated(15, input_tokens=10, cached_input_tokens=4, output_tokens=5, reasoning_tokens=0, turn_total=True),
         TurnCompleted("s1"),
     ]
     assert results["devin"] == [

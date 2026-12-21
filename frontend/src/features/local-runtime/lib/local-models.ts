@@ -369,51 +369,28 @@ export function runEstimateLabelKey(
   return "submit.summary.estimate_cost";
 }
 
-/**
- * The usage tab column that sits next to the provider column. The hosted label
- * names a Skynet charge; the local build only draws on its free local balance.
- */
-export function usageChargedKey(
-  localMode: boolean,
-): "usage_tab.charged" | "usage_tab.charged_local" {
-  return localMode ? "usage_tab.charged_local" : "usage_tab.charged";
-}
-
-type UsageNoteRow = Pick<
-  RunUsageRow,
-  "billing" | "charged_cents" | "provider_cents" | "api_rate_cents" | "calls" | "unpriced_calls"
->;
+type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "calls">;
 
 /**
- * The note above the local usage table, or null for none. Own-key amounts in
- * the provider column are at API rates and the provider bills the user's key,
- * so that column gets an asterisk and this note. A run whose model calls drew
- * no charge and no provider spend ran on the subscription, so nothing was
- * billed. That claim is final, so it waits until the run stops and its ledger
- * settles, and it applies only to the whole-run view. When the backend priced
- * every call's tokens at API rates, the note also explains the "*" amounts; a
- * run with an unpriced model keeps the plain note, so no partial sum reads as
- * the run's amount. Any other run, and hosted mode, gets no note.
+ * The note above the local usage table, or null for none. A run whose model
+ * calls drew no charge ran on the subscription, so nothing was billed. That
+ * claim is final, so it waits until the run stops and its ledger settles, and
+ * it applies only to the whole-run view. When the backend priced every call's
+ * tokens at API rates, the note also explains the "*" amounts; a run with an
+ * unpriced model keeps the plain note, so no partial sum reads as the run's
+ * amount. A run where any model used the owner's key gets no note: that key
+ * paid the provider, and Skynet does not track those calls (SKY-1362). Any
+ * other run, and hosted mode, gets no note.
  */
 export function usageCostNoteKey(
   localMode: boolean,
   rows: readonly UsageNoteRow[],
-  view: { final: boolean },
-):
-  | "usage_tab.api_rates_note_local"
-  | "usage_tab.subscription_note_local"
-  | "usage_tab.subscription_api_rates_note_local"
-  | null {
-  if (!localMode) return null;
-  if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
-  if (!view.final) return null;
+  view: { final: boolean; ownKey: boolean },
+): "usage_tab.subscription_note_local" | "usage_tab.subscription_api_rates_note_local" | null {
+  if (!localMode || !view.final || view.ownKey) return null;
   // A managed call on the linked account bills the web account, not this
-  // Mac, so a local row with no charge and no own-key billing is a CLI call
-  // on the user's subscription.
-  const billed = rows.some(
-    (r) =>
-      r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "byok" || r.billing === "direct",
-  );
+  // Mac, so a local row with no charge is a CLI call on the user's subscription.
+  const billed = rows.some((r) => r.charged_cents > 0);
   const calls = rows.reduce((n, r) => n + r.calls, 0);
   if (calls === 0 || billed) return null;
   return rows.every((r) => r.calls === 0 || r.api_rate_cents != null)

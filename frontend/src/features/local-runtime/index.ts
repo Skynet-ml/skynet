@@ -17,7 +17,6 @@ export {
   type MenuSide,
   ownKeyName,
   runEstimateLabelKey,
-  usageChargedKey,
   usageCostNoteKey,
   RETIRED_AUTO_MODEL,
   subscriptionModels,

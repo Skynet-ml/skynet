@@ -533,14 +533,15 @@ def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | N
     return tuple(rows.items()), buffer_tokens
 
 
-def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
+def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int, int]:
     """Read one API call's token counts (T3 ``claudeUsageSnapshot``).
 
     Args:
         usage: A message's ``usage``.
 
     Returns:
-        Input tokens (with cache reads and writes), cached input tokens and output tokens.
+        Input tokens (with cache reads and writes), cached input tokens, output tokens
+        and cache writes.
     """
     iterations = usage.get("iterations")
     if isinstance(iterations, list):
@@ -548,8 +549,9 @@ def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
         if messages:
             usage = messages[-1]
     cached = _int(usage.get("cache_read_input_tokens"))
-    total_input = _int(usage.get("input_tokens")) + _int(usage.get("cache_creation_input_tokens")) + cached
-    return total_input, cached, _int(usage.get("output_tokens"))
+    writes = _int(usage.get("cache_creation_input_tokens"))
+    total_input = _int(usage.get("input_tokens")) + writes + cached
+    return total_input, cached, _int(usage.get("output_tokens")), writes
 
 
 def _unified_diff(path: str, hunks: Any, created: bool, content: Any) -> str:
@@ -1885,6 +1887,7 @@ class ClaudeCodeSession:
             output_tokens=last.output_tokens if last else None,
             reasoning_tokens=last.reasoning_tokens if last else None,
             cost_usd=last.cost_usd if last else None,
+            cache_write_tokens=last.cache_write_tokens if last else 0,
             auto_compact_threshold=_optional_int(answer.get("autoCompactThreshold")),
             buffer_tokens=buffer_tokens,
             rows=rows,
@@ -2556,7 +2559,7 @@ class ClaudeCodeSession:
         Returns:
             The snapshot.
         """
-        total_input, cached, output = _token_usage(usage)
+        total_input, cached, output, writes = _token_usage(usage)
         self._usage = UsageUpdated(
             used_tokens=total_input + output,
             context_window=self._context_window,
@@ -2564,6 +2567,7 @@ class ClaudeCodeSession:
             cached_input_tokens=cached,
             output_tokens=output,
             cost_usd=cost_usd,
+            cache_write_tokens=writes,
         )
         return self._usage
 

@@ -785,6 +785,7 @@ def prompt_usage(result: dict[str, Any], add_cached_read: bool = False) -> Usage
         cached_input_tokens=min(cached_read, input_tokens),
         output_tokens=output,
         reasoning_tokens=min(count("thoughtTokens"), output),
+        turn_total=True,
     )
 
 

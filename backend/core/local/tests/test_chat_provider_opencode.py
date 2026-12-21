@@ -666,7 +666,9 @@ async def test_features_map_todo_usage_compaction_subagents_and_rich_tools(fake_
     assert TextDelta("child says", parent_call_id="call_k") in events
     assert ToolStarted("call_c", "read", "read", {"filePath": "x"}, "file_read", "call_k") in events
     assert TextDelta("not mine") not in events
-    assert [e for e in events if isinstance(e, UsageUpdated)] == [UsageUpdated(160, 200000, 140, 30, 20, 5)]
+    assert [e for e in events if isinstance(e, UsageUpdated)] == [
+        UsageUpdated(160, 200000, 140, 30, 20, 5, cache_write_tokens=10)
+    ]
     assert ContextCompacted("auto") in events
     assert events[-1] == TurnCompleted("ses_new", "end_turn")
 

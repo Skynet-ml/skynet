@@ -13,11 +13,10 @@ import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 (globalThis as { React?: typeof React }).React = React;
 const { Summary, UsageTabSkeleton } = await import("./UsageTab");
 
-const shape = (patch: { apiRate?: boolean; cache?: boolean; splitCost?: boolean } = {}) => ({
+const shape = (patch: { apiRate?: boolean; cache?: boolean } = {}) => ({
   groupings: ["role" as const],
   grouping: "role" as const,
   rows: 2,
-  splitCost: false,
   notModelAt: -1,
   ...patch,
 });
@@ -55,14 +54,14 @@ void describe("UsageTabSkeleton", () => {
 
   void it("draws no money tiles or columns of a This Mac run with no limit", () => {
     const html = renderToStaticMarkup(
-      <UsageTabSkeleton budgeted={false} noLimit shape={shape({ splitCost: true })} summary />,
+      <UsageTabSkeleton budgeted={false} noLimit shape={shape()} summary />,
     );
     const hosted = renderToStaticMarkup(
-      <UsageTabSkeleton budgeted={false} shape={shape({ splitCost: true })} summary />,
+      <UsageTabSkeleton budgeted={false} shape={shape()} summary />,
     );
     assert.equal(tiles(html), 3);
     assert.equal(count(html, /<li\b/g), 0);
-    assert.equal(count(html, /<th\b/g), count(hosted, /<th\b/g) - 2);
+    assert.equal(count(html, /<th\b/g), count(hosted, /<th\b/g) - 1);
   });
 
   void it("draws the Cached input and Cache savings columns the table showed", () => {
@@ -83,13 +82,11 @@ void describe("Summary budget tiles", () => {
     model: "gpt",
     stage: null,
     candidate: null,
-    billing: "byok",
+    billing: "skynet",
     charged_cents: 123,
-    provider_cents: 456,
     calls: 2,
     input_tokens: 10,
     output_tokens: 5,
-    unpriced_calls: 0,
   };
   const usage = { rows: [row], settling: false, proposer: false };
   const budget = (patch: Record<string, unknown> = {}) => ({
@@ -114,8 +111,6 @@ void describe("Summary budget tiles", () => {
           <Summary
             job={{ optimization_id: "run-1", status: "running", ...job } as never}
             usage={usage as never}
-            splitCost
-            apiRatesNote={false}
             source={source}
           />
         </TooltipProvider>,
@@ -126,14 +121,13 @@ void describe("Summary budget tiles", () => {
     }
   }
 
-  void it("keeps a hosted run's limit, spent, provider, reserved and available tiles", () => {
+  void it("keeps a hosted run's limit, spent, reserved and available tiles", () => {
     for (const local of [false, true]) {
       const html = renderSummary({ execution_budget: budget() }, local, local ? "hosted" : undefined);
-      assert.equal(tiles(html), 7);
+      assert.equal(tiles(html), 6);
       assert.match(html, /usage_tab\.summary\.spent_so_far/);
       assert.match(html, /\$1\.23/);
-      assert.match(html, /usage_tab\.provider/);
-      assert.match(html, /\$4\.56/);
+      assert.doesNotMatch(html, /usage_tab\.provider/);
       assert.match(html, /\$5\.00/);
       assert.match(html, /usage_tab\.summary\.reserved/);
       assert.match(html, /usage_tab\.summary\.available/);
@@ -142,13 +136,13 @@ void describe("Summary budget tiles", () => {
 
   void it("shows the usage limit tiles of a capped This Mac run", () => {
     const html = renderSummary({ execution_budget: budget() }, true, "local");
-    assert.equal(tiles(html), 7);
+    assert.equal(tiles(html), 6);
     assert.match(html, /\$5\.00/);
     assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_limit/);
   });
 
   void it("counts a capped This Mac run's spend at API value, not the wallet's 0", () => {
-    const plan = { ...row, billing: "subscription", charged_cents: 0, provider_cents: null, api_rate_cents: 275 };
+    const plan = { ...row, billing: "subscription", charged_cents: 0, api_rate_cents: 275 };
     const before = process.env.APP_LOCAL_MODE;
     process.env.APP_LOCAL_MODE = "1";
     try {
@@ -157,8 +151,6 @@ void describe("Summary budget tiles", () => {
           <Summary
             job={{ optimization_id: "run-1", status: "running", execution_budget: budget() } as never}
             usage={{ ...usage, rows: [plan] } as never}
-            splitCost={false}
-            apiRatesNote={false}
             source="local"
           />
         </TooltipProvider>,
@@ -174,7 +166,7 @@ void describe("Summary budget tiles", () => {
   void it("keeps the money tiles of a hosted run with no limit in the Mac app", () => {
     const uncapped = { execution_budget: budget({ uncapped: true, total_cents: 100_000_000 }) };
     const hosted = renderSummary(uncapped, true, "hosted");
-    assert.equal(tiles(hosted), 7);
+    assert.equal(tiles(hosted), 6);
     assert.match(hosted, /submit\.budget\.uncapped_short/);
     assert.match(hosted, /usage_tab\.summary\.spent_so_far/);
     assert.doesNotMatch(hosted, /submit\.v2\.optimizer\.budget\.no_limit/);

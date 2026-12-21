@@ -16,7 +16,6 @@ registerHooks({
 
 const {
   runEstimateLabelKey,
-  usageChargedKey,
   usageCostNoteKey,
   isLocalModelRefusal,
   CLI_MODEL_DEFAULT,
@@ -66,64 +65,40 @@ test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey(null, true), null);
 });
 
-test("the usage tab names no Skynet charge in local mode", () => {
-  assert.equal(usageChargedKey(false), "usage_tab.charged");
-  assert.equal(usageChargedKey(true), "usage_tab.charged_local");
-});
-
 test("the local usage note says nothing was billed only for a CLI subscription run", () => {
   const row = (patch: Partial<Parameters<typeof usageCostNoteKey>[1][number]> = {}) => ({
-    billing: "skynet",
     charged_cents: 0,
-    provider_cents: null,
     calls: 12,
-    unpriced_calls: 0,
     ...patch,
   });
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   const subscription = [row(), row({ calls: 3 })];
-  const ownKey = [row({ billing: "byok", charged_cents: 1, provider_cents: 14 })];
-  const mixed = [row(), ...ownKey];
   const credits = [row(), row({ calls: 0, charged_cents: 5 })];
   assert.equal(usageCostNoteKey(true, subscription, done), "usage_tab.subscription_note_local");
-  assert.equal(usageCostNoteKey(true, ownKey, done), "usage_tab.api_rates_note_local");
-  assert.equal(usageCostNoteKey(true, mixed, done), "usage_tab.api_rates_note_local");
+  // A mixed run: the owner's key paid for some calls, which leave no usage rows (SKY-1362).
+  assert.equal(usageCostNoteKey(true, subscription, { final: true, ownKey: true }), null);
   assert.equal(usageCostNoteKey(true, credits, done), null);
-  assert.equal(usageCostNoteKey(true, [row({ billing: "byok", unpriced_calls: 12 })], done), null);
   assert.equal(usageCostNoteKey(true, [row({ calls: 0 })], done), null);
   assert.equal(usageCostNoteKey(true, [], done), null);
-  for (const rows of [subscription, ownKey, mixed, credits]) {
+  for (const rows of [subscription, credits]) {
     assert.equal(usageCostNoteKey(false, rows, done), null);
   }
 });
 
 test("the local subscription note waits for a final whole-run view", () => {
-  const row = {
-    billing: "skynet",
-    charged_cents: 0,
-    provider_cents: null,
-    calls: 12,
-    unpriced_calls: 0,
-  };
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
-  const ownKey = { ...row, billing: "byok", provider_cents: 14 };
+  const row = { charged_cents: 0, calls: 12 };
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
   assert.equal(
-    usageCostNoteKey(true, [ownKey], { final: false }),
-    "usage_tab.api_rates_note_local",
+    usageCostNoteKey(true, [row], { final: true, ownKey: false }),
+    "usage_tab.subscription_note_local",
   );
 });
 
 test("a final subscription run with an API-rate amount gets the API-rates subscription note", () => {
-  const row = {
-    billing: "subscription",
-    charged_cents: 0,
-    provider_cents: null,
-    api_rate_cents: 3.2,
-    calls: 12,
-    unpriced_calls: 0,
-  };
-  const done = { final: true };
+  const row = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
+  const done = { final: true, ownKey: false };
   assert.equal(usageCostNoteKey(true, [row], done), "usage_tab.subscription_api_rates_note_local");
+  assert.equal(usageCostNoteKey(true, [row], { final: true, ownKey: true }), null);
   // A row without calls needs no price.
   assert.equal(
     usageCostNoteKey(true, [row, { ...row, api_rate_cents: null, calls: 0 }], done),
@@ -133,21 +108,14 @@ test("a final subscription run with an API-rate amount gets the API-rates subscr
     usageCostNoteKey(true, [{ ...row, api_rate_cents: null }], done),
     "usage_tab.subscription_note_local",
   );
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
   assert.equal(usageCostNoteKey(false, [row], done), null);
 });
 
 test("a subscription run with an unpriced model shows no partial API-rate amount", () => {
-  const priced = {
-    billing: "subscription",
-    charged_cents: 0,
-    provider_cents: null,
-    api_rate_cents: 3.2,
-    calls: 12,
-    unpriced_calls: 0,
-  };
+  const priced = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
   const unpriced = { ...priced, api_rate_cents: null, calls: 4 };
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   assert.equal(
     usageCostNoteKey(true, [priced, unpriced], done),
     "usage_tab.subscription_note_local",
@@ -163,9 +131,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
   ) as Record<string, string>;
   for (const key of [
-    "usage_tab.charged_local",
-    "tooltip.usage_tab.charged_local",
-    "usage_tab.api_rates_note_local",
     "usage_tab.subscription_note_local",
     "usage_tab.subscription_api_rates_note_local",
     "usage_tab.api_rate",
