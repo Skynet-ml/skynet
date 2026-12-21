@@ -477,7 +477,7 @@ def rate_table(state_dir: str) -> RateTable:
 
 
 def estimate_cost_usd(
-    state_dir: str,
+    table: dict[str, ModelRates],
     model: str,
     *,
     input_tokens: int,
@@ -485,10 +485,10 @@ def estimate_cost_usd(
     output_tokens: int,
     speed: str = "standard",
 ) -> float | None:
-    """Estimate a CLI chat turn's cost at list price, as the local Usage tab prices it (SKY-1353).
+    """Estimate one model call's cost at list price, as the local Usage tab prices it (SKY-1353).
 
     Args:
-        state_dir: The local state folder that holds the price cache.
+        table: The rates from :func:`rate_table`.
         model: The CLI's model name.
         input_tokens: Input tokens, the cached ones included.
         cached_input_tokens: The cached part of ``input_tokens``.
@@ -498,7 +498,7 @@ def estimate_cost_usd(
     Returns:
         The cost in USD, or ``None`` when the table has no price for ``model``.
     """
-    rates = lookup_rates(rate_table(state_dir).rates, model)
+    rates = lookup_rates(table, model)
     if rates is None:
         return None
     cached = min(max(0, cached_input_tokens), max(0, input_tokens))
