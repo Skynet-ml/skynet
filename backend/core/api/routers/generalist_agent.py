@@ -2370,7 +2370,9 @@ def _subagent_hold(headroom: SubagentHeadroom, config: ModelConfig) -> contextli
         config: The subagent's routed model config.
 
     Returns:
-        The hold. A BYOK model call bills the user's own key, so it holds nothing.
+        The hold; it yields the balance check for each model call of the
+        subagent. A BYOK model call bills the user's own key, so it holds
+        nothing and yields no check.
     """
     if metering_token_source(config) != TOKEN_SOURCE_MANAGED:
         return contextlib.nullcontext()

@@ -43,6 +43,7 @@ from core.service_gateway.agents.host_shell import SCRATCH_PATH_REFUSAL, request
 from core.service_gateway.agents.secret_request import secret_request_tool
 from core.service_gateway.agents.subagents import (
     STOPPED_REPORT,
+    SUBAGENT_MAX_ITERS,
     SUBAGENT_TOOL,
     SubagentHeadroom,
     SubagentPickError,
@@ -1750,7 +1751,8 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     The balance passes the turn's check at zero spend, so a managed pick
     passes while the sink is empty, and is refused once the sink holds more
     spend than the headroom above the minimum. A running sibling's held
-    headroom counts as spend too (SKY-1348).
+    headroom counts as spend too (SKY-1348). The check before each model
+    call of a held subagent counts spend that comes after the hold.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
@@ -1800,17 +1802,23 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
                     held.append(floor)
             except SubagentPickError as error:
                 picks.append("sibling: " + str(error))
+        before_calls: list[Any] = []
         for spent in (False, True):
             if spent:
                 kwargs["usage_sink"].append(_UsedLM())
             try:
                 config = await kwargs["subagents"].route(_PARENT.name, None)
-                with kwargs["subagents"].hold(config):
-                    pass
+                with kwargs["subagents"].hold(config) as before_call:
+                    before_call()
+                    before_calls.append(before_call)
             except SubagentPickError as error:
                 picks.append(str(error))
             else:
                 picks.append("passed")
+        try:
+            before_calls[0]()
+        except SubagentPickError as error:
+            picks.append("call: " + str(error))
         yield {"event": "done", "data": {"assistant_message": "ok", "model": _PARENT.name}}
 
     monkeypatch.setattr(settings, "local_mode", False)
@@ -1843,12 +1851,13 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     engine.dispose()
 
     assert res.status_code == 200, res.text
-    assert len(picks) == 3, res.text
+    assert len(picks) == 4, res.text
     assert picks[0].startswith("sibling: The balance is too low"), picks
     # Each running sibling holds the minimum, so the headroom of spend - 1 cents fits this many.
     assert len(held) == (spend - 1) // floor + 1
     assert picks[1] == "passed"
     assert "balance is too low" in picks[2], picks
+    assert picks[3].startswith("call: The balance is too low"), picks
 
 
 async def test_subagent_config_refuses_a_host_cli_model() -> None:
@@ -1926,15 +1935,17 @@ class _Fanout:
     """A parent Pi turn whose ``subagent`` calls the test sends to the bridge at once, as Pi's parallel mode does.
 
     Each fake nested turn sleeps for the seconds that its task names, or
-    fails for the task ``fail``, or waits for its stop for the task ``wait``.
+    fails for the task ``fail``, or waits for its stop for the task ``wait``,
+    or makes the most model calls a subagent may make for the task ``calls``.
     """
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, hold: Any = None) -> None:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, hold: Any = None, build_lm: Any = None) -> None:
         """Build the parent program with ``lookup`` and ``subagent``, and serve it on a bridge.
 
         Args:
             monkeypatch: Replaces the nested Pi turn.
             hold: The routing's headroom hold, or ``None`` for none.
+            build_lm: Builds each subagent's LM, or ``None`` for the fake turn's.
         """
         # Another test's router may have bound the stop table to its database, which is gone now.
         monkeypatch.setattr(get_subagent_stops(), "_engine", None)
@@ -1953,7 +1964,7 @@ class _Fanout:
             subagent_tool(
                 routing=routing,
                 tools=tools,
-                build_lm=self.turn.build_lm,
+                build_lm=build_lm or self.turn.build_lm,
                 emit=emit,
                 outer_loop=asyncio.get_running_loop(),
                 binary="pi",
@@ -1984,7 +1995,7 @@ class _Fanout:
         Args:
             program: The nested program, unused.
             inputs: Its inputs; the task says what the fake does.
-            lm: Its LM, unused.
+            lm: Its LM; only the task ``calls`` calls it.
             **_: Other run options, ignored.
 
         Returns:
@@ -2000,6 +2011,11 @@ class _Fanout:
         try:
             if task == "fail":
                 raise ValueError("the subagent broke")
+            if task == "calls":
+                for _call in range(SUBAGENT_MAX_ITERS):
+                    await asyncio.to_thread(lm, messages=[{"role": "user", "content": "go"}])
+                    await asyncio.sleep(0.01)
+                return {"report": "done calls"}
             await asyncio.sleep(30 if task == "wait" else float(task))
         except asyncio.CancelledError:
             self.cancelled.append(task)
@@ -2183,7 +2199,12 @@ async def test_a_subagent_with_no_headroom_returns_no_credit_and_its_siblings_go
             raise SubagentPickError("The balance is too low to start another subagent in this turn.")
 
     headroom = SubagentHeadroom(check, 50)
-    fanout = _Fanout(monkeypatch, hold=lambda _config: headroom.hold())
+    # A held subagent's LM gets the balance check on its ``forward``; these subagents make no model call.
+    fanout = _Fanout(
+        monkeypatch,
+        hold=lambda _config: headroom.hold(),
+        build_lm=lambda _config: SimpleNamespace(forward=lambda **_: ["ok"]),
+    )
     try:
         first = asyncio.ensure_future(fanout.call("0.6", "0.6"))
         await fanout.wait_started(2)
@@ -2239,3 +2260,76 @@ async def test_stopping_the_parent_stops_every_subagent(monkeypatch: pytest.Monk
     assert sorted(fanout.cancelled) == ["wait", "wait", "wait"]
     ends = [event["data"]["status"] for event in fanout.turn.events if event["event"] == "tool_end"]
     assert ends == ["error", "error", "error"]
+
+
+class _PaidLM:
+    """A stand-in LM: each call goes through ``forward``, as on ``dspy.BaseLM``, and spends 10 cents."""
+
+    def __init__(self, spent: list[int], lock: threading.Lock) -> None:
+        """Share one spend counter with the other subagents.
+
+        Args:
+            spent: The turn's spend in cents, in its only item.
+            lock: Guards the counter.
+        """
+        self.spent = spent
+        self.lock = lock
+
+    def __call__(self, **kwargs: Any) -> list[str]:
+        """Make one model call.
+
+        Args:
+            **kwargs: The call's arguments.
+
+        Returns:
+            The outputs.
+        """
+        return self.forward(**kwargs)
+
+    def forward(self, **_: Any) -> list[str]:
+        """Spend 10 cents.
+
+        Args:
+            **_: The call's arguments, ignored.
+
+        Returns:
+            The outputs.
+        """
+        with self.lock:
+            self.spent[0] += 10
+        return ["ok"]
+
+
+async def test_parallel_subagents_stop_with_no_credit_once_their_model_calls_spend_the_balance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each managed subagent checks the balance before each model call, so parallel subagents cannot overspend.
+
+    Args:
+        monkeypatch: Replaces the nested Pi turn.
+    """
+    spent = [0]
+    lock = threading.Lock()
+
+    def check(held_cents: int) -> None:
+        """Pass while 100 cents, less the spend and the held headroom, still cover a 20-cent minimum.
+
+        Args:
+            held_cents: The headroom that running subagents hold.
+
+        Raises:
+            SubagentPickError: Below the minimum.
+        """
+        if 100 - spent[0] - held_cents < 20:
+            raise SubagentPickError("The balance is too low to start another subagent in this turn.")
+
+    headroom = SubagentHeadroom(check, 20)
+    fanout = _Fanout(monkeypatch, hold=lambda _config: headroom.hold(), build_lm=lambda _config: _PaidLM(spent, lock))
+    try:
+        replies = await fanout.call(*["calls"] * 5)
+    finally:
+        await fanout.close()
+    # With no check per call, each subagent makes all its calls: 5 x 12 x 10 = 600 cents.
+    assert all(reply["ok"] is False and "balance is too low" in reply["error"] for reply in replies), replies
+    # Each running subagent makes at most one call after the balance falls below the minimum.
+    assert spent[0] <= 100 - 20 + 5 * 10, spent
