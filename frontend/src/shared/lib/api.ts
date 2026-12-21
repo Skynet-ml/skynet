@@ -3388,6 +3388,21 @@ export async function transcribeAudio(
   });
 }
 
+/** Where one live dictation streams its audio, and the single-use key for it. */
+export interface LiveTranscriptionSession {
+  url: string;
+  model: string;
+  api_key: string;
+  max_seconds: number;
+}
+
+/** Ask for one live dictation stream; it fails where live dictation is not set up. */
+export async function startLiveTranscription(
+  signal?: AbortSignal,
+): Promise<LiveTranscriptionSession> {
+  return request<LiveTranscriptionSession>("/transcribe/live", { method: "POST", signal });
+}
+
 /** Bulk-delete the caller's pending (staged) uploads. */
 async function bulkDeleteStagedUploads(ids: string[]): Promise<BulkDeleteResult> {
   const res = await request<BulkDeleteResult>("/usage/storage/staged/bulk-delete", {

@@ -32,6 +32,11 @@ export function SlidingHighlight() {
         y += el.offsetTop;
         el = el.offsetParent as HTMLElement | null;
       }
+      // A row inside a scrolled list (the branch list) sits higher by that list's scroll.
+      for (let box = row?.parentElement ?? null; box && box !== host; box = box.parentElement) {
+        x -= box.scrollLeft;
+        y -= box.scrollTop;
+      }
       if (!row || el !== host) {
         pill.style.opacity = "0";
         pill.removeAttribute("data-live");
@@ -59,11 +64,14 @@ export function SlidingHighlight() {
     });
     const events = ["pointerover", "pointerleave", "focusin", "focusout"] as const;
     for (const name of events) host.addEventListener(name, place);
+    // Scroll does not bubble; capture it so the fill follows rows in a scrolled list.
+    host.addEventListener("scroll", place, true);
     place();
     return () => {
       observer.disconnect();
       token++;
       for (const name of events) host.removeEventListener(name, place);
+      host.removeEventListener("scroll", place, true);
     };
   }, []);
 

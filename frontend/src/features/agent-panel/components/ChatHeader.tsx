@@ -21,6 +21,7 @@ import type { AgentMessage } from "@/shared/ui/agent/types";
 
 import { ChatShareDialog } from "./ChatShareDialog";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /**
  * Show the chat's title at the start, and the Share menu and the workspace toggle at the end.
@@ -194,6 +195,7 @@ function ShareMenu({
               restoringFocus.current = false;
             }}
           >
+            <SlidingHighlight />
             {conversationId ? (
               <PopoverPrimitive.Close asChild>
                 <button

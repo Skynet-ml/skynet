@@ -1,4 +1,4 @@
-"""Tests for the submission router: the retired ``/optimize``, engine catalog and spend ceiling.
+"""Tests for the submission router: the retired ``/optimize`` and the engine catalog.
 
 The unified-run specifics (staged datasets, seeding, overview keys) live in
 ``test_unified_submit.py``; the optimizer catalog in ``test_optimizer_catalog.py``.
@@ -20,11 +20,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import Settings
 from ...models.blackbox import ENGINE_RETIRED
 from ...models.common import ModelConfig
 from ...service_gateway.optimization.blackbox import service as _bb_service
-from ...storage.models import Base, BillingCustomerModel, BillingProviderKeyModel, WalletLedgerModel
+from ...storage.models import Base, BillingCustomerModel, BillingProviderKeyModel
 from ...storage.remote import RemoteDBJobStore
 from ...storage.usage import StorageUsage
 from ..errors import DomainError
@@ -677,44 +676,3 @@ def test_blackbox_engine_catalog_ignores_retired_runtime_query(monkeypatch: pyte
 
     assert response.status_code == 200
     assert [runtime["id"] for runtime in response.json()["proposer_runtimes"]] == ["vercel"]
-
-
-class _EngineStore:
-    """Job-store double exposing only the SQL engine the spend ceiling reads."""
-
-    def __init__(self, engine: object) -> None:
-        """Store the engine."""
-        self.engine = engine
-
-
-def _ledger_engine(spent_cents: int) -> object:
-    """Build an in-memory billing DB whose trailing 24h holds one run charge of ``spent_cents``."""
-    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    Base.metadata.create_all(engine)
-    with Session(engine) as session:
-        session.add(WalletLedgerModel(username="u@x.io", delta_cents=-spent_cents, kind="run", description="r"))
-        session.commit()
-    return engine
-
-
-def test_global_daily_spend_ceiling_defaults_on() -> None:
-    """The platform spend backstop ships enabled at 5000 cents ($50) rather than disabled."""
-    assert Settings.model_fields["global_daily_spend_ceiling_cents"].default == 5000
-
-
-def test_global_daily_spend_ceiling_refuses_loudly_when_reached(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """Hitting the ceiling refuses with a 503 and logs at ERROR so operators are alerted."""
-    monkeypatch.setattr(_sub_mod.settings, "global_daily_spend_ceiling_cents", 100)
-    with pytest.raises(DomainError) as err:
-        _sub_mod._enforce_global_daily_spend_ceiling(_EngineStore(_ledger_engine(100)))
-    assert err.value.status_code == 503
-    assert err.value.code == "submission.capacity_reached"
-    assert any(r.levelname == "ERROR" and "spend ceiling" in r.getMessage() for r in caplog.records)
-
-
-def test_global_daily_spend_ceiling_admits_below_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Spend under the ceiling passes the gate."""
-    monkeypatch.setattr(_sub_mod.settings, "global_daily_spend_ceiling_cents", 100)
-    _sub_mod._enforce_global_daily_spend_ceiling(_EngineStore(_ledger_engine(99)))

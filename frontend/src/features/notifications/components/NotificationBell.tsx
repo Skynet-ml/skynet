@@ -12,7 +12,7 @@ import { formatRelativeTime, formatScore } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
-import { Bell, Checks, GearSix, Trash, X, type Icon, Funnel, ListBullets } from "@/shared/ui/icons";
+import { Bell, Checks, Gear, Trash, X, type Icon, FunnelSimple, ListBullets } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { TooltipBody, TooltipButton } from "@/shared/ui/tooltip-button";
@@ -35,7 +35,7 @@ const TABS: ReadonlyArray<{
 }> = [
   {
     value: "focused",
-    icon: Funnel,
+    icon: FunnelSimple,
     label: "notifications.tab.focused",
     tip: "notifications.tab.focused_tip",
   },
@@ -306,7 +306,7 @@ function PanelBody({
             onClick={onOpenSettings}
             className={ICON_BUTTON}
           >
-            <GearSix className="size-4" aria-hidden="true" />
+            <Gear className="size-4" aria-hidden="true" />
           </button>
         </div>
       </div>

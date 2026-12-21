@@ -1559,33 +1559,6 @@ class StripeBillingService:
             ).one()
         return max(int(paid) + int(granted), 0)
 
-    def cents_spent_since(self, since: datetime) -> int:
-        """Return platform-wide cents spent on runs since a timestamp.
-
-        Sums the magnitude of the negative ``run`` ledger deltas (run charges)
-        posted at or after ``since``; top-ups, refund/dispute clawbacks and debt
-        repayments are money movements, not token spend, and are excluded. Backs the global daily spend kill-switch,
-        which refuses new submissions once a trailing-window total is reached.
-
-        Args:
-            since: Lower bound (inclusive) on ``created_at``; pass a timezone-aware
-                UTC datetime such as ``now - 24h``.
-
-        Returns:
-            Total cents spent in the window, never negative.
-        """
-        with Session(self._engine) as session:
-            spent = (
-                session.query(func.coalesce(func.sum(-WalletLedgerModel.delta_cents), 0))
-                .filter(
-                    WalletLedgerModel.kind == "run",
-                    WalletLedgerModel.delta_cents < 0,
-                    WalletLedgerModel.created_at >= since,
-                )
-                .scalar()
-            )
-        return max(int(spent or 0), 0)
-
     def debit_run(
         self,
         username: str,

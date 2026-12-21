@@ -103,7 +103,21 @@ export const STACK_SECRETS_FILE = "stack-secrets.json";
  */
 export const SECRET_ENV_KEYS = ["REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "AUTH_SECRET"] as const;
 
-export type StackSecrets = Record<(typeof SECRET_ENV_KEYS)[number], string>;
+export type StackSecrets = Record<(typeof SECRET_ENV_KEYS)[number], string> & DevSecrets;
+
+/** Provider keys of a dev run. A packaged app never reads them. */
+export type DevSecrets = { SONIOX_API_KEY?: string };
+
+/** The developer's own file in the data folder; dev mode refuses .env files in the checkout. */
+export const DEV_SECRETS_FILE = "dev-secrets.json";
+
+/** Read the dictation key of a dev run, or nothing when the file is absent. */
+export function loadDevSecrets(dataDir: string): DevSecrets {
+  const file = path.join(dataDir, DEV_SECRETS_FILE);
+  if (!fs.existsSync(file)) return {};
+  const key: unknown = JSON.parse(fs.readFileSync(file, "utf8")).SONIOX_API_KEY;
+  return typeof key === "string" && key ? { SONIOX_API_KEY: key } : {};
+}
 
 /**
  * Write the stack's secrets to a 0600 JSON file in the private data folder, and

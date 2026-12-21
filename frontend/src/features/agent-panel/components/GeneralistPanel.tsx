@@ -657,6 +657,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     store.setActiveId(null);
     setDraftWorkspace(null);
   }, [agent, store]);
+  const newChatFromLink = React.useCallback(
+    (workspace: ChatWorkspace | null) => {
+      handleNewConversation();
+      setDraftWorkspace(workspace);
+    },
+    [handleNewConversation],
+  );
 
   // ?chat=<id> is how every surface opens one chat (the sidebar's Chats view,
   // the storage page's chat rows), and ?new=1 is the sidebar's "New chat".
@@ -673,7 +680,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     searchParams,
     inSetup: setupChat,
     onOpen: openChatLink,
-    onNew: handleNewConversation,
+    onNew: newChatFromLink,
     replace: stripChatLink,
   });
 
@@ -2237,11 +2244,23 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           // T3 Code shows a local CLI's prompt suggestion as the composer's ghost hint.
           provided: agent.promptSuggestions[0] ?? null,
         }}
-        modelMenu={
-          // The setup chat puts the model menu on the start side; every other chat keeps it here.
+        barStart={
+          // As in Claude, the project, place and branch stay in the bar for the whole chat, also with no project.
+          !setupChat && (
+            <WorkspaceChip
+              value={shownWorkspace}
+              onChange={changeWorkspace}
+              allowFolder={!webChat}
+              chats={store.conversations}
+            />
+          )
+        }
+        barEnd={
           <>
             <ChatContextUsage usage={agent.contextUsage} compact={contextCompact} />
-            {!setupChat && modelMenuNode}
+            {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
+            <ChatModeControl mode={trustMode} onChange={setTrustMode} />
+            {modelMenuNode}
           </>
         }
         // Dataset files are read into rows first; every file then becomes
@@ -2257,22 +2276,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         sendBlocked={chatMedia.blocked(draftFiles)}
         // The file card in the draft shows the dataset, so nothing else opens (SKY-783).
         onAttachFile={attachComposerDataset}
-        leadingControls={
-          <>
-            {/* Every agent screen, setup too: in Supervised mode the setup agent's file writes wait for approval. */}
-            <ChatModeControl mode={trustMode} onChange={setTrustMode} />
-            {setupChat && modelMenuNode}
-            {/* As in Claude, the environment is picked before the first message and then hides. */}
-            {!setupChat && agent.messages.length === 0 && (
-              <WorkspaceChip
-                value={shownWorkspace}
-                onChange={changeWorkspace}
-                allowFolder={!webChat}
-                chats={store.conversations}
-              />
-            )}
-          </>
-        }
         sendAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.6")}
         stopAriaLabel={msg("auto.features.agent.panel.components.generalistpanel.literal.7")}
       />

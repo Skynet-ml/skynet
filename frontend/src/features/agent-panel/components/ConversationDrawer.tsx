@@ -10,6 +10,7 @@ import {
   GitFork,
   PencilSimple,
   PushPin,
+  PushPinSlash,
   Trash,
 } from "@/shared/ui/icons";
 
@@ -40,6 +41,7 @@ import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
 
 import type { ConversationSummary } from "../lib/conversation-api";
 import { workspaceFullName, workspaceShortName } from "../lib/chat-workspace";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /** The date field a chat list sorts by. */
 export type ConversationSortField = "updatedAt" | "createdAt";
@@ -498,6 +500,7 @@ function ConversationRow({
             className={COMPACT_POPOVER_PANEL_CLASS}
             onClick={(e) => e.stopPropagation()}
           >
+            <SlidingHighlight />
             <PopoverPrimitive.Close asChild>
               <button type="button" onClick={onRenameStart} className={COMPACT_POPOVER_ITEM_CLASS}>
                 <PencilSimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
@@ -525,10 +528,11 @@ function ConversationRow({
                 onClick={() => onTogglePin(row.id, !row.pinned)}
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
-                <PushPin
-                  className={cn(COMPACT_POPOVER_ICON_CLASS, row.pinned && "text-foreground")}
-                  aria-hidden="true"
-                />
+                {row.pinned ? (
+                  <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                ) : (
+                  <PushPin className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                )}
                 <span className="flex-1 text-start">
                   {row.pinned
                     ? msg("auto.features.agent.panel.components.conversationdrawer.unpin")

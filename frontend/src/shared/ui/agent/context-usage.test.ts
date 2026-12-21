@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { CONTEXT_DOTS, breakdownLines, contextPanel, litDots } from "./context-usage.ts";
+import { CONTEXT_DOTS, contextPanel, litDots } from "./context-usage.ts";
 
 test("litDots rounds usage to the 16 dots", () => {
   assert.equal(CONTEXT_DOTS, 16);
@@ -11,18 +11,6 @@ test("litDots rounds usage to the 16 dots", () => {
   assert.equal(litDots(50), 8);
   assert.equal(litDots(97), 16);
   assert.equal(litDots(100), 16);
-});
-
-test("breakdownLines lists input (with the cached part) and output, never the cost, and skips unknown counts", () => {
-  const counts = { inputTokens: 1200, cachedInputTokens: 800, outputTokens: 300, costUsd: 0.0123 };
-  assert.deepEqual(breakdownLines(counts), [
-    { line: "input_cached", tokens: 1200, cached: 800 },
-    { line: "output", tokens: 300 },
-  ]);
-  assert.deepEqual(breakdownLines({ ...counts, cachedInputTokens: 0, outputTokens: null, costUsd: null }), [
-    { line: "input", tokens: 1200 },
-  ]);
-  assert.deepEqual(breakdownLines(null), []);
 });
 
 /** A report with no token or cost counts. */

@@ -52,7 +52,6 @@ _SETTINGS_ENV_VARS = (
     "MAX_TOTAL_USERS",
     "MAX_MONTHLY_ACTIVE_USERS",
     "MAX_CONCURRENT_JOBS_PER_USER",
-    "GLOBAL_DAILY_SPEND_CEILING_CENTS",
     "SUBMISSIONS_PAUSED",
     "REDIS_URL",
     "RATE_LIMIT_SUBMISSIONS_PER_MINUTE",
@@ -783,23 +782,23 @@ def test_settings_default_agent_models_use_shared_constant() -> None:
 
 
 def test_settings_defaults_cost_guardrails() -> None:
-    """Population caps are opt-in; per-user concurrency, platform spend and turn balance are guarded by default."""
+    """Population caps are opt-in; the turn balance is guarded by default."""
     s = Settings(_env_file=None)
 
     assert s.max_total_users == 0
     assert s.max_monthly_active_users == 0
-    assert s.max_concurrent_jobs_per_user == 5
-    assert s.global_daily_spend_ceiling_cents == 5000
+    assert s.max_concurrent_jobs_per_user == 0
     assert s.interactive_min_balance_cents == 5
     assert s.submissions_paused is False
 
 
 def test_settings_defaults_rate_limits() -> None:
-    """Rate-limit defaults: no Redis URL, 30 submissions/min, 20 account acts/hr."""
+    """Rate-limit defaults: no Redis URL, no submission or upload cap, 20 account acts/hr."""
     s = Settings(_env_file=None)
 
     assert s.redis_url is None
-    assert s.rate_limit_submissions_per_minute == 30
+    assert s.rate_limit_submissions_per_minute == 0
+    assert s.rate_limit_attachments_per_hour == 0
     assert s.rate_limit_account_requests_per_hour == 20
 
 
@@ -829,7 +828,6 @@ def test_settings_cost_guardrails_from_env(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("MAX_TOTAL_USERS", "250")
     monkeypatch.setenv("MAX_MONTHLY_ACTIVE_USERS", "200")
     monkeypatch.setenv("MAX_CONCURRENT_JOBS_PER_USER", "3")
-    monkeypatch.setenv("GLOBAL_DAILY_SPEND_CEILING_CENTS", "1000000")
     monkeypatch.setenv("SUBMISSIONS_PAUSED", "true")
 
     s = Settings(_env_file=None)
@@ -837,7 +835,6 @@ def test_settings_cost_guardrails_from_env(monkeypatch: pytest.MonkeyPatch) -> N
     assert s.max_total_users == 250
     assert s.max_monthly_active_users == 200
     assert s.max_concurrent_jobs_per_user == 3
-    assert s.global_daily_spend_ceiling_cents == 1000000
     assert s.submissions_paused is True
 
 
@@ -987,6 +984,21 @@ def test_settings_read_the_secrets_file_and_not_the_environment(
     assert settings.backend_auth_secret.get_secret_value() == "b" * 64
     assert "BACKEND_AUTH_SECRET" not in os.environ
     assert os.environ["REMOTE_DB_URL"] == "postgresql://u:env@/db"
+
+
+def test_the_secrets_file_can_hold_the_dev_dictation_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the Soniox key that a dev run of the Mac app puts in the secrets file.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest monkeypatch.
+    """
+    file = tmp_path / "stack-secrets.json"
+    file.write_text('{"SONIOX_API_KEY": "dev-key"}', encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    key = Settings(_env_file=None).soniox_api_key
+    assert key is not None
+    assert key.get_secret_value() == "dev-key"
 
 
 def test_settings_keep_the_environment_without_a_secrets_file(monkeypatch: pytest.MonkeyPatch) -> None:

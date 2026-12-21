@@ -60,6 +60,7 @@ import { ChartLineUp as ChartLineUpBase } from "@phosphor-icons/react/dist/ssr/C
 import { ChatCenteredDots as ChatCenteredDotsBase } from "@phosphor-icons/react/dist/ssr/ChatCenteredDots";
 import { ChatText as ChatTextBase } from "@phosphor-icons/react/dist/ssr/ChatText";
 import { ChatsCircle as ChatsCircleBase } from "@phosphor-icons/react/dist/ssr/ChatsCircle";
+import { CircleNotch as CircleNotchBase } from "@phosphor-icons/react/dist/ssr/CircleNotch";
 import { CheckCircle as CheckCircleBase } from "@phosphor-icons/react/dist/ssr/CheckCircle";
 import { Checks as ChecksBase } from "@phosphor-icons/react/dist/ssr/Checks";
 import { Clock as ClockBase } from "@phosphor-icons/react/dist/ssr/Clock";
@@ -77,6 +78,7 @@ import { Cube as CubeBase } from "@phosphor-icons/react/dist/ssr/Cube";
 import { CubeTransparent as CubeTransparentBase } from "@phosphor-icons/react/dist/ssr/CubeTransparent";
 import { CursorText as CursorTextBase } from "@phosphor-icons/react/dist/ssr/CursorText";
 import { Database as DatabaseBase } from "@phosphor-icons/react/dist/ssr/Database";
+import { Cloud as CloudBase } from "@phosphor-icons/react/dist/ssr/Cloud";
 import { Desktop as DesktopBase } from "@phosphor-icons/react/dist/ssr/Desktop";
 import { DeviceMobile as DeviceMobileBase } from "@phosphor-icons/react/dist/ssr/DeviceMobile";
 import { DiceFive as DiceFiveBase } from "@phosphor-icons/react/dist/ssr/DiceFive";
@@ -161,6 +163,7 @@ import { Info as InfoBase } from "@phosphor-icons/react/dist/ssr/Info";
 import { Key as KeyBase } from "@phosphor-icons/react/dist/ssr/Key";
 import { Keyboard as KeyboardBase } from "@phosphor-icons/react/dist/ssr/Keyboard";
 import { Lightbulb as LightbulbBase } from "@phosphor-icons/react/dist/ssr/Lightbulb";
+import { Laptop as LaptopBase } from "@phosphor-icons/react/dist/ssr/Laptop";
 import { Lightning as LightningBase } from "@phosphor-icons/react/dist/ssr/Lightning";
 import { List as ListBase } from "@phosphor-icons/react/dist/ssr/List";
 import { ListChecks as ListChecksBase } from "@phosphor-icons/react/dist/ssr/ListChecks";
@@ -290,6 +293,7 @@ export const ChartLineUp = /* @__PURE__ */ bold(ChartLineUpBase);
 export const ChatCenteredDots = /* @__PURE__ */ bold(ChatCenteredDotsBase);
 export const ChatText = /* @__PURE__ */ bold(ChatTextBase);
 export const ChatsCircle = /* @__PURE__ */ bold(ChatsCircleBase);
+export const CircleNotch = /* @__PURE__ */ bold(CircleNotchBase);
 // The Hairline check, Skynet's own mark for "done": one thin stroke. The Mac app's startup timeline keeps the older Feather check.
 export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
   { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
@@ -329,6 +333,7 @@ export const Cube = /* @__PURE__ */ bold(CubeBase);
 export const CubeTransparent = /* @__PURE__ */ bold(CubeTransparentBase);
 export const CursorText = /* @__PURE__ */ bold(CursorTextBase);
 export const Database = /* @__PURE__ */ bold(DatabaseBase);
+export const Cloud = /* @__PURE__ */ bold(CloudBase);
 export const Desktop = /* @__PURE__ */ bold(DesktopBase);
 export const DeviceMobile = /* @__PURE__ */ bold(DeviceMobileBase);
 export const DiceFive = /* @__PURE__ */ bold(DiceFiveBase);
@@ -428,6 +433,7 @@ export const Info = /* @__PURE__ */ bold(InfoBase);
 export const Key = /* @__PURE__ */ bold(KeyBase);
 export const Keyboard = /* @__PURE__ */ bold(KeyboardBase);
 export const Lightbulb = /* @__PURE__ */ bold(LightbulbBase);
+export const Laptop = /* @__PURE__ */ bold(LaptopBase);
 export const Lightning = /* @__PURE__ */ bold(LightningBase);
 export const List = /* @__PURE__ */ bold(ListBase);
 export const ListChecks = /* @__PURE__ */ bold(ListChecksBase);

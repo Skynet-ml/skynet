@@ -6,7 +6,7 @@ import {
   ArrowUp,
   ArrowDown,
   ArrowsDownUp,
-  Funnel,
+  FunnelSimple,
   ArrowCounterClockwise,
   FunnelX,
 } from "@/shared/ui/icons";
@@ -199,7 +199,7 @@ export function ColumnHeader<K extends string>({
             }}
             aria-label={formatMsg("shared.excel_filter.filter_column", { label })}
           >
-            <Funnel className="size-3" />
+            <FunnelSimple className="size-3" />
           </button>
         ) : null}
       </div>

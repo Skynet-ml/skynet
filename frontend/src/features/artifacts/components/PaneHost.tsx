@@ -11,7 +11,6 @@ import type { SidebarRowStatus } from "@/shared/ui/sidebar-row-status";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import {
   Books,
-  CaretRight,
   FolderOpen,
   Plus,
   Pulse,
@@ -848,7 +847,7 @@ export function PaneHost({
         })}
         {current === "new" && (
           // Laid out as Claude's activity panel: one row per pane with its status.
-          <div data-new-tab className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
+          <div data-new-tab className="flex min-h-0 flex-1 flex-col overflow-y-auto p-2">
             {LAUNCH_TILES.filter(
               (t) => (hasFiles || t.kind !== "changes") && (t.kind !== "terminal" || isLocalMode()),
             ).map(
@@ -856,12 +855,12 @@ export function PaneHost({
                 const status = overviewStatus(kind);
                 return (
                   <button key={kind} type="button" className={ROW} onClick={() => launch(kind)}>
-                    <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <Icon className="size-5 shrink-0 text-foreground" aria-hidden />
                     <span className="min-w-0 truncate">{label()}</span>
                     {status && (
                       <span
                         data-status={kind}
-                        className="ms-auto flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                        className="flex min-w-0 items-center gap-1.5 text-muted-foreground"
                       >
                         {status.mark && (
                           <span aria-hidden className="inline-flex shrink-0">
@@ -871,13 +870,6 @@ export function PaneHost({
                         <span className="truncate">{status.text}</span>
                       </span>
                     )}
-                    <CaretRight
-                      className={cn(
-                        "size-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100 rtl:-scale-x-100",
-                        !status && "ms-auto",
-                      )}
-                      aria-hidden
-                    />
                   </button>
                 );
               },
@@ -946,4 +938,4 @@ const BODY_ENTER =
   "[&>*:not(:first-child)]:animate-in [&>*:not(:first-child)]:fade-in-0 [&>*:not(:first-child)]:duration-200 [&>*:not(:first-child)]:ease-(--ease-snappy) motion-safe:[&>*:not(:first-child)]:slide-in-from-bottom-1";
 
 const ROW =
-  "group flex h-9 w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-md px-2.5 text-start text-[13px] text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";
+  "group flex h-10 w-full shrink-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-start text-[15px] leading-[1.375rem] text-foreground transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50";

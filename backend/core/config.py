@@ -168,8 +168,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 # environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
-# app's AUTH_SECRET, which the backend does not read.
-SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
+# app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
 
 
 def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -269,6 +269,13 @@ class Settings(BaseSettings):
             "OpenRouter API key for dictation speech-to-text (Whisper large-v3-turbo "
             "through OpenRouter) — the platform's sole STT provider. Unset disables "
             "dictation with a typed 503."
+        ),
+    )
+    soniox_api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Soniox API key for live dictation. The backend only uses it to issue single-use "
+            "browser keys. Unset disables live dictation with a typed 503."
         ),
     )
 
@@ -1419,22 +1426,14 @@ class Settings(BaseSettings):
             "refused once the cap is reached. 0 disables the cap."
         ),
     )
+    # Claude and Codex publish no count or per-minute caps: plan usage is their
+    # bound. A run here is bounded by the wallet, so these caps are off by default.
     max_concurrent_jobs_per_user: int = Field(
-        default=5,
+        default=0,
         ge=0,
         description=(
             "Cap on a single user's concurrently active runs (pending/validating/running/"
             "paused); further submissions are refused until one finishes. 0 disables the cap."
-        ),
-    )
-    global_daily_spend_ceiling_cents: int = Field(
-        validation_alias=AliasChoices("GLOBAL_DAILY_SPEND_CEILING_CENTS", "GLOBAL_DAILY_SPEND_CEILING_CREDITS"),
-        default=5000,
-        ge=0,
-        description=(
-            "Platform-wide spend backstop over a trailing 24h ($50 at the default); new "
-            "submissions are refused with a 503 and an ERROR alert once reached. 0 disables the "
-            "kill-switch (per-user balance gate still applies)."
         ),
     )
     interactive_min_balance_cents: int = Field(
@@ -1464,35 +1463,19 @@ class Settings(BaseSettings):
         ),
     )
     rate_limit_submissions_per_minute: int = Field(
-        default=30,
+        default=0,
         ge=0,
         description=(
             "Per-account cap on run submissions per rolling minute, enforced across "
             "replicas via Redis. Bounds a runaway script or abusive key. 0 disables the cap."
         ),
     )
-    rate_limit_transcriptions_per_hour: int = Field(
-        default=120,
-        ge=0,
-        description=(
-            "Per-account cap on dictation clips per hour, enforced across replicas via Redis. "
-            "Dictation runs on the platform's transcription key and is not billed to user balances. 0 disables the cap."
-        ),
-    )
     rate_limit_attachments_per_hour: int = Field(
-        default=300,
+        default=0,
         ge=0,
         description=(
             "Per-account cap on agent chat media uploads per hour, enforced across replicas via Redis. "
-            "0 disables the cap."
-        ),
-    )
-    transcription_monthly_budget_usd: float = Field(
-        default=10.0,
-        ge=0,
-        description=(
-            "Platform-wide monthly cap on dictation spend in dollars, counted in Redis from the "
-            "cost OpenRouter reports for each clip. Dictation answers a typed 503 once it is reached. 0 disables the cap."
+            "0 disables the cap; the storage quota still bounds the total."
         ),
     )
     docs_agent_monthly_budget_usd: float = Field(
@@ -1549,7 +1532,7 @@ class Settings(BaseSettings):
         ge=0,
         le=1,
         description=(
-            "Share of each platform budget (dictation, embeddings, per-account embeddings) a single "
+            "Share of each platform budget (docs agent, embeddings, per-account embeddings) a single "
             "process may spend per month when Redis is unset or unreachable, counted in memory. 0 refuses "
             "every budgeted call without Redis."
         ),
