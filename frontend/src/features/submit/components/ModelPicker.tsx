@@ -19,7 +19,6 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import {
-  AaLinkTip,
   formatNumber as number,
   ModelDetailsTip,
   RowIconTip,
@@ -578,7 +577,6 @@ export function ModelPicker({
                   </button>
                   <span className={LINKS_COL}>
                     <ModelDetailsTip model={m} />
-                    <AaLinkTip url={m.artificial_analysis_url} />
                   </span>
                 </div>
               ))}

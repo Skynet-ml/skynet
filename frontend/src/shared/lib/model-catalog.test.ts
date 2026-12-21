@@ -196,7 +196,7 @@ test("the Mac's BYOK catalog keeps custom-endpoint rows out of the run picker", 
   };
   Object.assign(globalThis, { window: {}, __byokReplies: { local: [reply] } });
   try {
-    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5"]);
+    assert.deepEqual(values((await getByokModelCatalog()).models), ["openai/gpt-5", "openai/gpt-4o-mini"]);
   } finally {
     invalidateByokModelCatalog();
     Reflect.deleteProperty(globalThis, "window");

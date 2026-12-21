@@ -11,7 +11,6 @@ export { useLocalSkills } from "./hooks/use-local-skills";
 export {
   MENU_GROUP_LABELS,
   isHostCliModelId,
-  menuListable,
   menuModelGroup,
   menuPickState,
   type MenuSide,

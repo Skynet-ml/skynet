@@ -1734,7 +1734,6 @@ def test_turn_does_not_block_the_event_loop_on_a_cold_catalog(
 
     monkeypatch.setattr(model_catalog, "_cached_response", None)
     monkeypatch.setattr(model_catalog, "_refresh_in_flight", False)
-    monkeypatch.setattr(model_catalog, "_refresh_thread", None)
     monkeypatch.setattr(model_catalog, "get_catalog", held_build)
 
     async def post_and_release() -> httpx.Response:

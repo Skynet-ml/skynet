@@ -301,6 +301,31 @@ class RoutePlan:
 
 
 @dataclass(frozen=True)
+class SyncedKey:
+    """One key with its plaintext secret, for the Mac app's key sync (SKY-1363).
+
+    Only the desktop export route and the local key sync use it; it never
+    reaches a web session or the renderer. ``secret`` is ``None`` when the
+    vault key cannot decrypt the key, or when the key is deleted. ``deleted``
+    marks a deleted key that still names a hosted key, so its delete can reach
+    hosted.
+    """
+
+    id: str
+    provider: str
+    label: str | None
+    api_base: str | None
+    params: dict[str, Any]
+    secret: str | None
+    status: str
+    disabled: bool
+    hosted_key_id: str | None = None
+    hosted_sync_digest: str | None = None
+    hosted_account: str | None = None
+    deleted: bool = False
+
+
+@dataclass(frozen=True)
 class VaultSnapshot:
     """The account's stored BYOK connections as a single read for the settings surface."""
 
@@ -343,6 +368,29 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         is_required=bool(row.is_required),
         is_byok_only=bool(row.is_byok_only),
         is_exclusive=bool(row.is_exclusive),
+    )
+
+
+def _row_matches(row: BillingProviderKeyModel, key: SyncedKey, cipher: Fernet) -> bool:
+    """Return whether a stored key still has the synced fields of a sync snapshot.
+
+    Args:
+        row: The stored key row.
+        key: The key as the sync read it.
+        cipher: The vault cipher.
+
+    Returns:
+        True when the secret, endpoint, label and on or off state are the same.
+    """
+    try:
+        secret = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
+    except InvalidToken:
+        return False
+    return (
+        secret == key.secret
+        and (row.api_base or None) == (key.api_base or None)
+        and (row.label or None) == (key.label or None)
+        and bool(row.disabled) == bool(key.disabled)
     )
 
 
@@ -557,6 +605,185 @@ class ProviderKeyVault:
                 by_provider.setdefault(row.provider, []).append(row)
             chosen = [_run_row(rows, verified_only=verified_only) for rows in by_provider.values()]
             return [_row_view(row) for row in chosen if row is not None]
+
+    def export_keys(self, username: str, *, include_deleted: bool = False) -> list[SyncedKey]:
+        """Return the account's keys with their plaintext secrets, for the key sync.
+
+        Args:
+            username: Account whose keys are read.
+            include_deleted: Also return the deleted keys that still name a
+                hosted key, so the local sync can delete that hosted key.
+
+        Returns:
+            The keys in key order, then the deleted ones. A key that the vault
+            key cannot decrypt has no secret.
+
+        Raises:
+            DomainError: 503 when the vault key is unconfigured.
+        """
+        cipher = self._cipher()
+        with Session(self._engine) as session:
+            rows = _active_rows(session, username)
+            if include_deleted:
+                rows += (
+                    session.query(BillingProviderKeyModel)
+                    .filter(
+                        BillingProviderKeyModel.username == username,
+                        BillingProviderKeyModel.deleted_at.is_not(None),
+                        BillingProviderKeyModel.hosted_key_id.is_not(None),
+                    )
+                    .all()
+                )
+            keys: list[SyncedKey] = []
+            for row in rows:
+                secret: str | None = None
+                if row.deleted_at is None:
+                    try:
+                        secret = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
+                    except InvalidToken:
+                        logger.warning("Exporting an undecryptable %s key without its secret", row.provider)
+                keys.append(
+                    SyncedKey(
+                        id=row.id,
+                        provider=row.provider,
+                        label=row.label,
+                        api_base=row.api_base,
+                        params=safe_connection_params(row.params),
+                        secret=secret,
+                        status=row.status,
+                        disabled=bool(row.disabled),
+                        hosted_key_id=row.hosted_key_id,
+                        hosted_sync_digest=row.hosted_sync_digest,
+                        hosted_account=row.hosted_account,
+                        deleted=row.deleted_at is not None,
+                    )
+                )
+        return keys
+
+    def store_synced_key(
+        self,
+        username: str,
+        key: SyncedKey,
+        *,
+        key_id: str | None,
+        hosted_key_id: str,
+        digest: str,
+        hosted_account: str,
+        expect: SyncedKey | None = None,
+    ) -> bool:
+        """Store a key that came from the linked hosted account, with no provider probe.
+
+        Hosted verified the key when it was saved there, so the local copy
+        keeps hosted's status and makes no provider call (SKY-1363).
+
+        Args:
+            username: Local account that gets the key.
+            key: The hosted key, with its secret.
+            key_id: The local key to overwrite, or ``None`` to add a new key.
+            hosted_key_id: Id of the hosted key the local key mirrors.
+            digest: The sync digest of the stored fields.
+            hosted_account: Tag of the linked account that holds the hosted key.
+            expect: The local key as the sync read it. When the stored key
+                differs from it now, the user changed it during the sync, so
+                nothing is stored and the next sync sends that change.
+
+        Returns:
+            Whether the key was stored.
+
+        Raises:
+            DomainError: 400 when the key has no secret, an unknown provider
+                without an endpoint, an unsafe endpoint, or the account holds
+                the most keys allowed; 404 when ``key_id`` names no active key;
+                503 when the vault key is unconfigured.
+        """
+        secret = (key.secret or "").strip()
+        api_base = (key.api_base or "").strip() or None
+        if not secret:
+            raise DomainError("billing.byok_empty_secret", status=400, provider=key.provider)
+        if not key.provider or len(key.provider) > 32 or (key.provider not in _PROVIDER_PROBES and api_base is None):
+            raise DomainError("billing.byok_unknown_provider", status=400, provider=key.provider[:32])
+        if api_base is not None:
+            try:
+                if len(api_base) > 255:
+                    raise ValueError("endpoint too long")
+                validate_custom_base(api_base)
+            except ValueError as error:
+                raise DomainError("billing.byok_invalid_endpoint", status=400) from error
+        status = key.status if key.status in (STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_INVALID) else STATUS_UNVERIFIED
+        ciphertext = self._cipher().encrypt(secret.encode("utf-8"))
+        now = datetime.now(UTC)
+        with Session(self._engine) as session:
+            if key_id is None:
+                row = BillingProviderKeyModel(
+                    username=username,
+                    provider=key.provider,
+                    sort_order=self._next_sort_order(session, username),
+                    created_at=now,
+                )
+                session.add(row)
+            else:
+                # The lock makes a local delete that commits first hide the row
+                # (404), so the sync cannot put a secret back into a deleted key.
+                row = self._owned_row(session, username, key_id, lock=True)
+                if expect is not None and not _row_matches(row, expect, self._cipher()):
+                    return False
+            params = safe_connection_params(key.params)
+            try:
+                same_secret = (
+                    key_id is not None and self._cipher().decrypt(row.secret_ciphertext).decode("utf-8") == secret
+                )
+            except InvalidToken:
+                same_secret = False
+            used_by_runs_changed = (
+                not same_secret or row.api_base != api_base or row.params != params or row.disabled != key.disabled
+            )
+            row.label = key.label[:120] if key.label else None
+            row.api_base = api_base
+            row.params = params
+            row.secret_ciphertext = ciphertext
+            row.last4 = key_last4(secret)
+            row.status = status
+            row.disabled = key.disabled
+            row.hosted_key_id = hosted_key_id
+            row.hosted_sync_digest = digest
+            row.hosted_account = hosted_account
+            # The preflight fingerprint reads updated_at; as in update_key, a label
+            # alone does not change what a run uses, so a rename keeps preflights fresh.
+            if used_by_runs_changed:
+                row.updated_at = now
+            session.commit()
+        return True
+
+    def mark_synced(
+        self,
+        username: str,
+        key_id: str,
+        *,
+        hosted_key_id: str | None,
+        digest: str | None,
+        hosted_account: str | None,
+    ) -> None:
+        """Record which hosted key a local key mirrors, and its digest at this sync.
+
+        Works on deleted keys too, so the sync can forget a deleted key's hosted
+        key once hosted deleted it.
+
+        Args:
+            username: Account that owns the key.
+            key_id: Id of the local key, deleted or not.
+            hosted_key_id: Id of the hosted key, or ``None`` for no hosted key.
+            digest: The sync digest, or ``None``.
+            hosted_account: Tag of the linked account, or ``None``.
+        """
+        with Session(self._engine) as session:
+            session.query(BillingProviderKeyModel).filter(
+                BillingProviderKeyModel.id == key_id,
+                BillingProviderKeyModel.username == username,
+            ).update(
+                {"hosted_key_id": hosted_key_id, "hosted_sync_digest": digest, "hosted_account": hosted_account},
+                synchronize_session=False,
+            )
+            session.commit()
 
     def has_verified_connection(self, username: str, provider: str, model: str | None = None) -> bool:
         """Return whether the account has a verified connection for a provider.

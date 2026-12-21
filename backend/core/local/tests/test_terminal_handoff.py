@@ -1,0 +1,318 @@
+"""Tests for the hand-off terminal: prompt marks, ``run_line``, the line checks and the agent routes.
+
+Each test that starts a shell sets ``HOME`` to a temp folder, so no dotfile of the user loads.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from core.api.auth import get_authenticated_user
+from core.api.routers import local_terminal
+from core.api.routers.local_runtime import require_local_mode
+from core.local import app_terminal
+from core.local.shell_integration import MarkReader, launch
+from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
+
+_SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
+
+
+def _mark(nonce: str, body: str) -> str:
+    """Build one prompt mark as the shell hooks print it.
+
+    Args:
+        nonce: The shell's nonce.
+        body: ``P;<exit>`` or ``C``.
+
+    Returns:
+        The OSC sequence.
+    """
+    return f"\x1b]6973;{nonce};{body}\x07"
+
+
+def test_mark_reader_joins_a_split_mark_and_skips_a_foreign_nonce() -> None:
+    """A mark split across two reads counts once; a mark with another nonce counts never."""
+    own, other = "a" * 32, "b" * 32
+    reader = MarkReader(own)
+    whole = _mark(own, "P;3") + "$ " + _mark(other, "C") + _mark(own, "C")
+    cut = len(whole) - 3
+    assert reader.scan(whole[:cut]) == [("P", 3)]
+    assert reader.scan(whole[cut:]) == [("C", None)]
+    assert reader.rest == ""
+
+
+@pytest.mark.skipif(not shutil.which("/bin/bash"), reason="needs bash")
+def test_bash_keeps_the_users_debug_trap(tmp_path: Path) -> None:
+    """A DEBUG trap from the user's files still runs, with ``$_`` as it was, and the marks still print."""
+    (tmp_path / ".bash_profile").write_text('trap \'echo "user $_" >> "$HOME/log"\' DEBUG\n')
+    argv, env, nonce = launch("/bin/bash", {"HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+    out = subprocess.run(
+        argv, check=False, input="true lastarg\necho hi\nexit\n", env=env, capture_output=True, text=True, timeout=30
+    )
+    assert "user lastarg" in (tmp_path / "log").read_text().splitlines()
+    assert _mark(nonce or "", "C") + "hi" in out.stdout
+
+
+@pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
+def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
+    """``/etc/zshrc`` reads HISTFILE from the hook folder; the tab points it back at the user's folder."""
+    argv, env, _ = launch("/bin/zsh", {"HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+    out = subprocess.run(
+        [*argv, "-i"],
+        check=False,
+        input="print -r -- HF=$HISTFILE\nexit\n",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    histfile = out.stdout.split("HF=", 1)[1].split("\n", 1)[0]
+    assert histfile in ("", str(tmp_path / ".zsh_history"))
+
+
+@pytest.mark.parametrize(
+    ("line", "refused"),
+    [
+        ("aws sso login --profile skynet", False),
+        ("", True),
+        ("echo a\necho b", True),
+        ("echo é", True),
+        ("sleep 9 &", True),
+        ("true && echo ok", False),
+        ("x" * 4001, True),
+    ],
+)
+def test_check_line(line: str, refused: bool) -> None:
+    """Only one printable ASCII line that runs in the foreground passes."""
+    assert (app_terminal.check_line(line) is not None) is refused
+
+
+async def test_parse_error_reports_a_broken_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shell's ``-n`` check refuses an unclosed quote and passes a good line."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    assert await app_terminal.parse_error("echo 'open") is not None
+    assert await app_terminal.parse_error("echo ok | wc -c") is None
+
+
+async def test_parse_error_skips_a_shell_whose_n_flag_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell outside the known set (nushell's ``-n`` runs the line) is never started."""
+    monkeypatch.setattr(app_terminal, "default_shell", lambda: "/opt/homebrew/bin/nu")
+    started: list[object] = []
+    monkeypatch.setattr(app_terminal.subprocess, "run", lambda *a, **k: started.append(a))
+    assert await app_terminal.parse_error("echo 'open") is None
+    assert started == []
+
+
+@pytest.fixture(params=_SHELLS)
+def chat(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[str]:
+    """Give a chat whose shell is bash or zsh under a temp ``HOME``, and close it after the test.
+
+    Args:
+        request: The fixture request; its param is the shell.
+        monkeypatch: The patcher.
+        tmp_path: The temp ``HOME``.
+
+    Yields:
+        The chat id.
+    """
+    monkeypatch.setenv("SHELL", request.param)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("ZDOTDIR", raising=False)
+    yield "chat-handoff"
+    app_terminal.close("chat-handoff")
+
+
+async def test_run_line_follows_the_command_to_its_exit_code(chat: str) -> None:
+    """A typed line starts, the shell reports running, then idle with the exit code."""
+    terminal = app_terminal.ensure(chat, "agent")
+    assert await app_terminal.run_line(terminal, "sleep 1; (exit 7)") == "typed"
+    assert terminal.phase() == "running"
+    await app_terminal.wait_for_end(terminal, 10.0)
+    assert (terminal.phase(), terminal.last_exit) == ("idle", 7)
+
+
+async def test_run_line_waits_out_a_busy_shell_and_stop_ends_it(chat: str) -> None:
+    """A second line while a command runs is ``busy``; Ctrl+C stops the command with 130."""
+    terminal = app_terminal.ensure(chat, "agent")
+    assert await app_terminal.run_line(terminal, "sleep 30") == "typed"
+    assert await app_terminal.run_line(terminal, "echo late") == "busy"
+    assert await app_terminal.stop(terminal) == "idle"
+    assert terminal.last_exit == 130
+
+
+async def test_run_line_never_types_over_the_users_half_line(chat: str) -> None:
+    """A line the user started at the prompt makes the run ``in_use``."""
+    terminal = app_terminal.ensure(chat, "user")
+    assert await app_terminal.run_line(terminal, "true") == "typed"
+    await app_terminal.wait_for_end(terminal, 5.0)
+    terminal.user_input("ech")
+    assert await app_terminal.run_line(terminal, "echo agent") == "in_use"
+
+
+@pytest.mark.parametrize("key", ["\x1b[A", "\x1b[3~", "\x1b[H"])
+async def test_run_line_counts_an_edit_key_as_typing(chat: str, key: str) -> None:
+    """An arrow, Delete or Home key edits the prompt line, so the run is ``in_use``."""
+    terminal = app_terminal.ensure(chat, "user")
+    assert await app_terminal.run_line(terminal, "true") == "typed"
+    await app_terminal.wait_for_end(terminal, 5.0)
+    terminal.user_input(key)
+    assert await app_terminal.run_line(terminal, "echo agent") == "in_use"
+
+
+@pytest.mark.parametrize(
+    "reply", ["\x1b[12;40R", "\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b]11;rgb:0/0/0\x1b\\", "\x1b[0n", "\x1b[?3;5R"]
+)
+def test_terminal_replies_do_not_count_as_typing(reply: str) -> None:
+    """A cursor, focus, device or color reply from the tab is not the user's key."""
+    terminal = app_terminal.AppTerminal()
+    terminal.write = lambda data: None  # type: ignore[method-assign]
+    terminal.user_input(reply)
+    assert not terminal.user_typed
+
+
+@pytest.fixture
+def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
+    """Serve the terminal routes with a fake user who owns every chat, and ``/bin/bash`` as the shell.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: The temp ``HOME``.
+
+    Yields:
+        The test client.
+    """
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(local_terminal, "owns_chat", lambda *_: True)
+    app = FastAPI()
+    app.include_router(local_terminal.create_local_terminal_router(job_store=SimpleNamespace(engine=None)))
+    app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(username="u")
+    app.dependency_overrides[require_local_mode] = lambda: None
+    with TestClient(app) as test_client:
+        yield test_client
+    app_terminal.close("chat-route")
+
+
+def test_agent_run_opens_the_tab_and_reports_the_end(client: TestClient) -> None:
+    """``terminal_run`` returns the tab request and the finished command's exit code."""
+    body = {"conversation_id": "chat-route", "command": "echo handed-off; (exit 2)", "wait_seconds": 10}
+    reply = client.post("/agent/terminal/run", json=body).json()
+    assert reply["status"] == "queued"
+    assert reply["tab"] == {"kind": "terminal", "ref": None, "preview": False}
+    assert reply["terminal"]["outcome"] == "typed"
+    assert reply["terminal"]["phase"] == "idle"
+    assert reply["terminal"]["last_exit"] == 2
+    assert "handed-off" in reply["terminal"]["screen"]
+
+
+def test_agent_run_refuses_a_broken_line(client: TestClient) -> None:
+    """A line that does not parse is refused before any key is typed."""
+    reply = client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "echo 'x"}).json()
+    assert (reply["status"], reply["code"]) == ("error", "syntax")
+    assert app_terminal.get("chat-route") is None
+
+
+def test_agent_stop_leaves_the_users_shell_alone(client: TestClient) -> None:
+    """The Run button opens the shell as the user's, so the agent's stop is ``not_yours``."""
+    ran = client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"}).json()
+    assert ran["outcome"] == "typed"
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
+    assert (reply["status"], reply["code"]) == ("error", "not_yours")
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    assert terminal.phase() == "running"
+
+
+def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
+    """A command the agent started stops with Ctrl+C."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
+    assert reply["terminal"]["phase"] == "idle"
+    assert reply["terminal"]["last_exit"] == 130
+
+
+def test_agent_close_keeps_the_ended_shell_for_the_tab(client: TestClient) -> None:
+    """After ``close`` the tab still reads the shell as exited, so it shows Restart, not a dead view."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route", "close": True}).json()
+    assert reply["terminal"]["phase"] == "exited"
+    output = client.get("/local/terminal/chat-route/output")
+    assert output.status_code == 200
+    assert output.json()["status"] != "running"
+
+
+@pytest.mark.parametrize("key", ["\u0003", "\u0004", "\u001a", "\u001c", "\u0019"])
+def test_agent_write_refuses_signal_keys_in_the_users_shell(client: TestClient, key: str) -> None:
+    """``terminal_write`` cannot stop a command in a shell the user opened, as ``terminal_stop`` cannot."""
+    client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"})
+    body = {"conversation_id": "chat-route", "data": f"x{key}", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body).json()
+    assert (reply["status"], reply["code"]) == ("error", "not_yours")
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    assert terminal.phase() == "running"
+
+
+def test_agent_write_never_types_over_the_users_half_line(client: TestClient) -> None:
+    """A line the user started at the prompt makes the agent's write ``in_use``."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "true", "wait_seconds": 5})
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    terminal.user_input("ech")
+    body = {"conversation_id": "chat-route", "data": "rm -rf ~\r", "wait_seconds": 0}
+    reply = client.post("/agent/terminal/write", json=body).json()
+    assert (reply["status"], reply["code"]) == ("error", "in_use")
+
+
+def test_half_line_guard_holds_in_a_shell_with_no_prompt_marks(client: TestClient) -> None:
+    """With no prompt marks, the user's half line blocks the agent until Enter, Ctrl+C or Ctrl+U ends it."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "true", "wait_seconds": 5})
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    terminal.marks = None
+    body = {"conversation_id": "chat-route", "data": "echo agent\r", "wait_seconds": 0}
+    terminal.user_input("ech")
+    assert client.post("/agent/terminal/write", json=body).json()["code"] == "in_use"
+    terminal.user_input("\u0015")
+    assert client.post("/agent/terminal/write", json=body).json()["status"] == "queued"
+
+
+@pytest.mark.parametrize("tool", ["terminal_run", "terminal_write"])
+def test_terminal_typing_asks_as_a_command_does(tool: str) -> None:
+    """Typing into the user's shell asks in Supervised and Auto-accept edits, and no chat rule covers it."""
+    assert _needs_approval(tool, "supervised")
+    assert _needs_approval(tool, "auto_accept_edits")
+    assert not chat_rule_allowed(tool)
+
+
+def test_ensure_starts_one_shell_for_racing_callers(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Two callers that open the same chat's shell at once get the same shell, and no shell is left behind."""
+    monkeypatch.setenv("SHELL", "/bin/bash")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    gate = threading.Barrier(4)
+    found: list[app_terminal.AppTerminal] = []
+
+    def open_shell() -> None:
+        """Wait for the other callers, then open the chat's shell."""
+        gate.wait()
+        found.append(app_terminal.ensure("chat-race", "user"))
+
+    callers = [threading.Thread(target=open_shell) for _ in range(4)]
+    for caller in callers:
+        caller.start()
+    for caller in callers:
+        caller.join()
+    try:
+        assert len({id(terminal) for terminal in found}) == 1
+    finally:
+        app_terminal.close("chat-race")

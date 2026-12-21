@@ -11,15 +11,13 @@ import { CliLogo } from "@/shared/ui/cli-logo";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { AccountInfo } from "./AccountInfo";
 import {
-  ArrowClockwise,
-  ArrowSquareOut,
   CaretRight,
   Check,
-  SignIn,
   Warning,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Spinner } from "@/shared/ui/spinner";
+import { TerminalPrompt } from "@/shared/ui/terminal-prompt";
 import {
   RUNNING_STEPS,
   SETUP_CLIS,
@@ -97,10 +95,6 @@ type Tone = "run" | "ok" | "err" | "dim";
 const ACTION_CLASS =
   "size-6 text-muted-foreground duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] hover:scale-110 hover:bg-transparent hover:text-foreground focus-visible:scale-110 focus-visible:border-transparent focus-visible:text-primary focus-visible:ring-0 active:scale-90 active:duration-75 dark:hover:bg-transparent [&_svg]:transition-transform [&_svg]:duration-200 [&_svg]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:[&_svg]:transition-none";
 
-/** Hover accents for single glyphs: the open arrow points out, the retry arrow turns. */
-const OPEN_GLYPH =
-  "group-hover/action:translate-x-px group-hover/action:-translate-y-px rtl:group-hover/action:-translate-x-px motion-reduce:transform-none";
-const RETRY_GLYPH = "group-hover/action:rotate-45 motion-reduce:transform-none";
 
 /** Everything in the terminal that the arrows can stop on. */
 const STOPS = '[role="listbox"], input, [data-terminal-action]:not(:disabled)';
@@ -263,23 +257,15 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       )}
       {page && (
         <>
-          <Line
-            tone="dim"
-            actions={
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className={`group/action ${ACTION_CLASS}`}
-                data-terminal-action
-                data-terminal-first={opened ? undefined : ""}
-                aria-label={msg("localUsage.terminal.openPage")}
-                onClick={openPage}
-              >
-                <ArrowSquareOut className={`size-3.5 ${OPEN_GLYPH}`} aria-hidden="true" />
-              </Button>
-            }
-          >
-            {msg(opened ? "localUsage.terminal.pageOpened" : "localUsage.terminal.pressEnter")}
+          <Line tone="dim">
+            <TerminalPrompt
+              data-terminal-action
+              data-terminal-first={opened ? undefined : ""}
+              aria-label={msg("localUsage.terminal.openPage")}
+              onClick={openPage}
+            >
+              {msg(opened ? "localUsage.terminal.pageOpened" : "localUsage.terminal.pressEnter")}
+            </TerminalPrompt>
           </Line>
           {setup.userCode && (
             <Line
@@ -318,23 +304,14 @@ function SetupLog({ cli, setup, reading }: { cli: CliProvider; setup: CliSetup; 
       {step === "done" && reading && <Line tone="run">{msg("localUsage.terminal.reading", { cli: name })}</Line>}
       {step === "failed" && (
         <>
-          <Line
-            tone="err"
-            title={msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
-            actions={
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                className={`group/action ${ACTION_CLASS}`}
-                data-terminal-action
-                aria-label={msg("localUsage.setup.retry")}
-                onClick={() => void setUpClis([cli])}
-              >
-                <ArrowClockwise className={`size-3.5 ${RETRY_GLYPH}`} aria-hidden="true" />
-              </Button>
-            }
-          >
-            {msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
+          <Line tone="err" title={msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}>
+            <TerminalPrompt
+              data-terminal-action
+              aria-label={msg("localUsage.setup.retry")}
+              onClick={() => void setUpClis([cli])}
+            >
+              {msg(ERROR_KEYS[setup.error ?? "sign_in"], { cli: name })}
+            </TerminalPrompt>
           </Line>
         </>
       )}
@@ -625,26 +602,16 @@ function ConnectLine({
         ? msg("localUsage.setup.error.check", { cli: name })
         : msg("localUsage.signedOut", { cli: name });
   const failed = setup.folder === "error";
-  const Icon = failed ? ArrowClockwise : SignIn;
   return (
-    <Line
-      tone={failed ? "err" : "dim"}
-      title={text}
-      actions={
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          className={`group/action ${ACTION_CLASS}`}
-          data-terminal-action
-          disabled={locked}
-          aria-label={msg(failed ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}
-          onClick={() => onPick(cli)}
-        >
-          <Icon className={`size-3.5 ${failed ? RETRY_GLYPH : OPEN_GLYPH}`} aria-hidden="true" />
-        </Button>
-      }
-    >
-      {text}
+    <Line tone={failed ? "err" : "dim"} title={text}>
+      <TerminalPrompt
+        data-terminal-action
+        disabled={locked}
+        aria-label={msg(failed ? "localUsage.setup.retry" : "localUsage.terminal.connect", { cli: name })}
+        onClick={() => onPick(cli)}
+      >
+        {text}
+      </TerminalPrompt>
     </Line>
   );
 }

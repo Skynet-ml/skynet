@@ -139,9 +139,10 @@ void describe("ComposerModelMenu", () => {
     assert.doesNotMatch(html, /agent\.model_menu\.effort_default/);
   });
 
-  void it("replaces a saved pick without an effort slider", () => {
-    const html = render("openrouter/anthropic/claude-opus-4.1", LISTED);
-    assert.match(html, />Claude Sonnet 4\.5</);
+  void it("keeps a saved pick without an effort slider and names no effort", () => {
+    const html = render("openrouter/anthropic/claude-opus-4.1", LISTED, "high");
+    assert.match(html, />claude-opus-4\.1</);
+    assert.doesNotMatch(html, /agent\.model_menu\.effort_/);
   });
 
   void it("keeps the catalog default with no list, as in hosted builds", () => {

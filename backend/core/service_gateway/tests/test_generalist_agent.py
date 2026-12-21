@@ -39,7 +39,7 @@ from core.local.picked_folders import is_picked
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
 from core.service_gateway.agents.agent_program import AgentProgram
-from core.service_gateway.agents.cli_turn import TurnInterruptedError
+from core.service_gateway.agents.cli_turn import TurnInterruptedError, _ToolServer
 from core.service_gateway.agents.code import (
     AgentStoppedError,
     ModelToolsUnsupportedError,
@@ -2647,6 +2647,94 @@ async def test_a_cli_slash_command_leaves_the_job_notices_for_the_next_turn(
     assert bool(taken) is takes_notices
     assert sent[0].endswith(message)
     assert sent[0].startswith("<job_notices>") is takes_notices
+
+
+@pytest.mark.parametrize("path", ["managed", "byok", "cli"])
+async def test_every_agent_path_gets_the_same_skynet_tools(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, path: str
+) -> None:
+    """A managed model, a BYOK model and a host CLI all get every Skynet tool that drives the app.
+
+    The CLI gets them through its per-turn MCP server, so the check reads that
+    server's names. Only ``submit`` (the Pi loop's own end) differs.
+
+    Args:
+        monkeypatch: Replaces the MCP session and both turn runners.
+        tmp_path: The CLI turn's folder.
+        path: The agent path under test.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add(AgentConversationModel(id="c1", username="bob", title="t"))
+        session.commit()
+    skynet = sorted(tools_for(WizardState()))
+    seen: dict[str, set[str]] = {}
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(skynet)
+
+    async def pi_turn(react: AgentProgram, *_args: Any, **_kwargs: Any) -> str:
+        """Record the tools a Pi turn offers the model.
+
+        Args:
+            react: The turn's program.
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Returns:
+            The reply.
+        """
+        seen["tools"] = set(react.tools) - {"submit"}
+        return "Done."
+
+    async def cli_turn(react: AgentProgram, *_args: Any, **_kwargs: Any) -> str:
+        """Record the tools the CLI's MCP server serves.
+
+        Args:
+            react: The turn's program.
+            *_args: Ignored.
+            **_kwargs: Ignored.
+
+        Returns:
+            The reply.
+        """
+        seen["tools"] = set(_ToolServer(react, "token").names)
+        return "Done."
+
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_react_turn_on_pi", pi_turn)
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+
+    await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="open a terminal and run the tests",
+        trust_mode="supervised",
+        registry=ApprovalRegistry(),
+        emit=lambda _event: None,
+        lm=_ScriptedLM([]),
+        reply_language="English",
+        cli_model="claude-code/sonnet" if path == "cli" else None,
+        byok=path == "byok",
+        feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
+    )
+
+    assert set(skynet) <= seen["tools"]
+    assert {"terminal_run", "terminal_write", "terminal_read", "terminal_stop"} <= seen["tools"]
 
 
 def _make_fake_tool(name: str, return_value: Any = "ok") -> dspy.Tool:

@@ -68,7 +68,7 @@ import { downloadChatMarkdown } from "@/shared/lib/chat-export";
 import { ChatHeader } from "./ChatHeader";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import { cachedCatalog, getModelCatalog } from "@/shared/lib/model-catalog";
-import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
+import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
   modelDisplayName,
   modelProviderSlug,
@@ -86,7 +86,6 @@ import { formatMsg } from "@/shared/lib/messages";
 import {
   AddProviderDialog,
   isHostCliModelId,
-  menuListable,
   menuPickState,
   RETIRED_AUTO_MODEL,
   useLocalAgentMenuModels,
@@ -100,7 +99,7 @@ import {
 } from "@/features/settings";
 import { I18N_KEY } from "@/shared/lib/i18n";
 import { isColorTheme } from "@/shared/lib/color-theme";
-import { openPaneTab, paneTabAction, requestSetupLaunch } from "@/features/artifacts";
+import { openPaneTab, paneTabAction, requestSetupLaunch, runInTerminal } from "@/features/artifacts";
 import {
   openSubagents,
   publishSubagents,
@@ -1378,8 +1377,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       },
       busy: uiBusy,
       conversationId: shownChatId,
+      // Only the Mac app has a terminal, and only a chat on this Mac runs in it.
+      runCommand:
+        isLocalMode() && !webChat && shownChatId
+          ? (command) => void runInTerminal(shownChatId, command)
+          : undefined,
     }),
-    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId],
+    [agentSend, uiBusy, lineComments, clearLineComments, asked, askAnswers, shownChatId, webChat],
   );
   React.useEffect(() => {
     const drain = () => {
@@ -1440,7 +1444,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     [lastTurnCalls],
   );
   const renderCall = React.useCallback(
-    (call: AgentToolCall, ctx: { isRetry: boolean }) => {
+    (call: AgentToolCall) => {
       // The turn's last write of an artifact shows its one card.
       if (replacedArtifacts.has(call.id)) return null;
       if (call.tool === REQUEST_DATASET_TOOL) {
@@ -1464,7 +1468,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }
       // A web chat's library card would act on the Mac's data.
       if (webChat && call.tool === REQUEST_LIBRARY_TOOL) {
-        return <ToolCallRow call={call} isRetry={ctx.isRetry} summary={null} />;
+        return <ToolCallRow call={call} summary={null} />;
       }
       if (call.tool === REQUEST_LIBRARY_TOOL) {
         return (
@@ -1484,20 +1488,19 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       if (renderer?.card && (call.status !== "running" || renderer.live)) {
         return renderer.card(call);
       }
-      const row = (c: AgentToolCall, isRetry: boolean): React.ReactNode => (
+      const row = (c: AgentToolCall): React.ReactNode => (
         <ToolCallRow
           key={c.id}
           call={c}
-          isRetry={isRetry}
           summary={getToolRenderer(c.tool)?.summary?.(c) ?? null}
           awaitingApproval={pendingApprovalIds.has(c.id)}
-          nested={subagentCalls.get(c.id)?.map((child) => row(child, false))}
+          nested={subagentCalls.get(c.id)?.map((child) => row(child))}
           subagentCalls={subagentCalls.get(c.id)}
           onStop={subagentStoppable(c) ? () => void agentStopSubagent(c.id) : undefined}
           onOpen={c.payload?.kind === "subagent" ? () => openSubagents(c.id) : undefined}
         />
       );
-      return row(call, ctx.isRetry);
+      return row(call);
     },
     [
       pendingApprovalIds,
@@ -1525,8 +1528,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     return out;
   }, [agent.messages]);
   const renderToolCall = React.useCallback(
-    (call: AgentToolCall, ctx: { isRetry: boolean }) => {
-      const node = renderCall(call, ctx);
+    (call: AgentToolCall) => {
+      const node = renderCall(call);
       const notices = noticesBefore.get(call.id);
       if (!notices) return node;
       return (
@@ -1640,7 +1643,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   }, []);
   const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
   const localModels = React.useMemo(
-    () => localMenu.models?.filter((m) => m.available !== false && menuListable(m)),
+    () => localMenu.models?.filter((m) => m.available !== false),
     [localMenu.models],
   );
   const slashModels = localModels ?? catalogModels;
@@ -1648,21 +1651,16 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   // still names the first side row, as the chip does.
   const localAvailable = React.useMemo(
     () =>
-      (localMenu.allModels ?? localMenu.models)?.filter(
-        (m) => m.available !== false && menuListable(m),
-      ) ?? [],
+      (localMenu.allModels ?? localMenu.models)?.filter((m) => m.available !== false) ?? [],
     [localMenu.allModels, localMenu.models],
   );
-  // The model menu's pick rule: a retired "auto" pick, one the list does not
-  // show, or one without the effort slider counts as no pick.
+  // The model menu's pick rule: a retired "auto" pick, or one the list does
+  // not show, counts as no pick.
   const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
   const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
-  const pickRow = pickSource?.find((m) => m.value === savedModel);
-  const slashPick =
-    menuPickState(savedModel, pickSource?.filter(menuListable), localMenu.side).unlisted ||
-    (!!pickRow && !menuListable(pickRow))
-      ? null
-      : savedModel;
+  const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
+    ? null
+    : savedModel;
   // /model offers what the model menu lists: its featured shortlist (the
   // first 50 when the catalog flags none) and a current pick outside it.
   const slashMenuModels = React.useMemo(() => {
@@ -1801,7 +1799,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   React.useEffect(() => {
     const source: SubagentsSource = {
       items: subagentItems,
-      renderToolCall: (call, ctx) => subagentRenderers.current.renderToolCall(call, ctx),
+      renderToolCall: (call) => subagentRenderers.current.renderToolCall(call),
       isStepCall: (call) => subagentRenderers.current.isStepCall(call),
       stepKind,
       stepLabel: (call) => subagentRenderers.current.stepLabel(call),
@@ -1876,7 +1874,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           const picked = slashModels.find((m) => m.value === value);
           const effort = liveEffort(agent.reasoningEffort);
           if (
-            !picked?.supports_thinking ||
+            !picked ||
+            !supportsEffortSlider(picked) ||
             (effort !== null && !effortsFor(value, slashModels).includes(effort))
           )
             agent.setReasoningEffort(null);

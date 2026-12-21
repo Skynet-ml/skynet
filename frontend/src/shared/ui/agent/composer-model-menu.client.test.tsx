@@ -111,6 +111,8 @@ globalThis.fetch = async (url) =>
         ? {
             supports_fast: /claude-opus-5\.5|gpt-5\.5/.test(String(url)),
             supports_ultrafast: /gpt-5\.5/.test(String(url)),
+            fast_price_range: /claude-opus-5\.5|gpt-5\.5/.test(String(url)) ? [2, 2] : null,
+            ultrafast_price_range: /gpt-5\.5/.test(String(url)) ? [3, 5.5] : ["3", 4],
           }
         : { providers: [], models: WEB_ALL },
     ),
@@ -119,6 +121,7 @@ globalThis.fetch = async (url) =>
     },
   );
 const { ComposerModelMenu } = await import("./composer-model-menu");
+const { getModelFastMode } = await import("@/shared/lib/model-catalog");
 
 interface Calls {
   model: Array<string | null>;
@@ -529,51 +532,28 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
 });
 
 for (const [thinking, levels] of [[false, ["low", "high"]], [true, []], [true, ["none"]]] as const) {
-  void test(`models without a slider are removed from defaults, shortlist and search (${thinking}/${levels})`, async () => {
+  void test(`models without a slider stay listed and name no effort (${thinking}/${levels})`, async () => {
     const unsupported = { ...WEB[0]!, supports_thinking: thinking, reasoning_efforts: [...levels] };
     const m = await mount("high", [unsupported, WEB[1]!], [unsupported, ...WEB.slice(1), SEARCHABLE]);
     try {
-      assert.deepEqual(m.calls.model, [null]);
-      assert.deepEqual(m.calls.effort, [null]);
-      assert.match(m.trigger.textContent ?? "", /GPT-5.4 mini/);
-      assert.ok(document.querySelector('[role="slider"]'));
-      await click(byLabel("Choose a model: GPT-5.4 mini")!);
-      assert.deepEqual(menuRows(), ["GPT-5.4 mini"]);
-      const input = document.querySelector<HTMLInputElement>('input')!;
-      await React.act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "GPT-5.5");
-        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-      });
-      assert.deepEqual(menuRows(), []);
-      assert.match(document.querySelector('[role="status"]')?.textContent ?? "", /No matching models/);
+      assert.deepEqual(m.calls.model, []);
+      assert.deepEqual(m.calls.effort, []);
+      assert.equal(m.trigger.textContent, "GPT-5.5");
+      assert.equal(document.querySelector<HTMLElement>('[role="slider"]')?.hidden, true);
+      await click(byLabel("Choose a model: GPT-5.5")!);
+      assert.deepEqual(menuRows(), ["GPT-5.5", "GPT-5.4 mini"]);
     } finally {
       await m.unmount();
     }
   });
 }
 
-void test("an engine without supported models cannot open an empty slider", async () => {
+void test("a model without effort levels still opens its menu", async () => {
   const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }]);
   try {
-    assert.equal(m.trigger.disabled, true);
-    assert.deepEqual(m.calls.model, [null]);
-    assert.equal(document.querySelector('[role="menu"]'), null);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a menu without models still opens its list to add a provider", async () => {
-  let added = 0;
-  const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }], undefined, () => added++);
-  try {
     assert.equal(m.trigger.disabled, false);
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
-      row.textContent?.includes("Add provider"),
-    );
-    assert.ok(item !== undefined && item.closest("[inert]") === null);
-    await click(item);
-    assert.equal(added, 1);
+    assert.deepEqual(m.calls.model, []);
+    assert.ok(document.querySelector('[role="menu"]'));
   } finally {
     await m.unmount();
   }
@@ -690,29 +670,36 @@ void test("one model under Managed and under the key picks two different ids", a
   }
 });
 
-void test("only a managed row shows model details and an Artificial Analysis link", async () => {
+void test("only a managed row shows model details, and its click opens Artificial Analysis", async () => {
   const m = await mount(null, [CLI_ROW, KEYED_GPT, MANAGED_GPT], undefined, undefined, "local");
   try {
     await openModelList();
     const details = () => document.querySelectorAll('[role="menuitem"] button[aria-label="Model details"]');
-    const aaLinks = () => document.querySelectorAll('[role="menuitem"] a[aria-label="Artificial Analysis"]');
     assert.equal(details().length, 0);
     await click(byLabel("Bring your own key")!);
     assert.equal(details().length, 0);
-    assert.equal(aaLinks().length, 0);
     await click(byLabel("Managed")!);
     assert.equal(details().length, 1);
-    assert.equal(aaLinks()[0]?.getAttribute("href"), MANAGED_GPT.artificial_analysis_url);
-    // A click on the stats picks nothing and keeps the list open.
+    // A click on the details opens the model's page and picks nothing; the list stays open.
+    const opened: unknown[][] = [];
+    const realOpen = dom.window.open;
+    dom.window.open = ((...args: unknown[]) => {
+      opened.push(args);
+      return null;
+    }) as typeof dom.window.open;
     const picks = m.calls.model.length;
-    for (const el of [details()[0]!, aaLinks()[0]!]) {
+    try {
+      const el = details()[0]!;
       await React.act(async () => {
         for (const type of ["pointerdown", "pointerup"]) {
           el.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true }));
         }
         el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
       });
+    } finally {
+      dom.window.open = realOpen;
     }
+    assert.equal(opened[0]?.[0], MANAGED_GPT.artificial_analysis_url);
     assert.equal(m.calls.model.length, picks);
     assert.equal(menuRows().length, 1);
   } finally {
@@ -795,19 +782,25 @@ void test("the lightning button toggles fast mode", async () => {
   }
 });
 
-void test("Ultrafast support adds a toggle that clears fast mode, and fast clears it", async () => {
+void test("one bolt button: a click turns on Fast, a double-click Ultrafast, a click turns it off", async () => {
   const m = await mount();
+  const press = async (detail: number) => {
+    const bolt = byLabel("Fast mode") ?? byLabel("Ultrafast mode");
+    assert.ok(bolt);
+    await React.act(async () => {
+      bolt.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail }));
+    });
+  };
   try {
-    const ultrafast = byLabel("Ultrafast mode")!;
-    assert.equal(ultrafast.getAttribute("aria-pressed"), "false");
-    await click(byLabel("Fast mode")!);
-    await click(ultrafast);
+    await press(1);
+    assert.deepEqual(m.calls.fast, [true]);
+    await press(2);
     assert.deepEqual(m.calls.ultrafast, [true]);
-    assert.deepEqual(m.calls.fast, [true, false]);
-    assert.ok(document.querySelector('[role="img"][aria-label="Ultrafast mode on"]'));
-    await click(byLabel("Fast mode")!);
-    assert.deepEqual(m.calls.fast, [true, false, true]);
+    assert.ok(byLabel("Ultrafast mode"));
+    await press(1);
     assert.deepEqual(m.calls.ultrafast, [true, false]);
+    assert.deepEqual(m.calls.fast, [true, false]);
+    assert.ok(byLabel("Fast mode"));
   } finally {
     await m.unmount();
   }
@@ -907,4 +900,19 @@ void test("Enter from model search keeps the shared slider", async () => {
   } finally {
     await m.unmount();
   }
+});
+
+void test("the fast-mode check carries each tier's live price range and drops a malformed one", async () => {
+  assert.deepEqual(await getModelFastMode("openrouter/openai/gpt-5.5"), {
+    fast: true,
+    ultrafast: true,
+    fastPrice: [2, 2],
+    ultrafastPrice: [3, 5.5],
+  });
+  assert.deepEqual(await getModelFastMode("openrouter/anthropic/claude-opus-5.5"), {
+    fast: true,
+    ultrafast: false,
+    fastPrice: [2, 2],
+    ultrafastPrice: null,
+  });
 });

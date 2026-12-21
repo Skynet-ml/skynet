@@ -56,6 +56,11 @@ _REPLY_TOKENS = 150
 # An endpoint that failed more than 1% of requests over the last day would
 # stall these calls more than its speed saves.
 _MIN_UPTIME_PERCENT = 99.0
+# Priority, fast and ultrafast endpoints bill about 2x-4x the listed price and
+# flex endpoints trade speed for a discount. The picker shows the listed price,
+# so its speed comes from standard endpoints only.
+_STANDARD_TIERS = frozenset({None, "default", "standard"})
+_PRIORITY_TAGS = frozenset({"fast", "ultrafast"})
 _FETCH_TIMEOUT_SECONDS = 6
 _FETCH_WORKERS = 16
 
@@ -127,10 +132,13 @@ def endpoint_speed(endpoints: list[dict]) -> tuple[float, float] | None:
     Returns:
         ``(median tokens per second, median milliseconds to the first token)``
         over the last 30 minutes, or ``None`` when no endpoint has stats and
-        enough uptime.
+        enough uptime. Only standard-tier endpoints count.
     """
     best: tuple[float, float] | None = None
     for endpoint in endpoints:
+        tier, tag = endpoint.get("service_tier"), str(endpoint.get("tag") or "")
+        if tier not in _STANDARD_TIERS or tag.rsplit("/", 1)[-1] in _PRIORITY_TAGS:
+            continue
         latency = endpoint.get("latency_last_30m") or {}
         throughput = endpoint.get("throughput_last_30m") or {}
         uptime = endpoint.get("uptime_last_1d")
@@ -157,6 +165,14 @@ def choose(candidates: list[CatalogModel], times: dict[str, float]) -> str | Non
     measured = [(m, featured_score(m.value) or 0.0, _price(m), times[m.value]) for m in candidates if m.value in times]
 
     def beaten(entry: tuple[CatalogModel, float, float, float]) -> bool:
+        """Tell whether another measured model is as good or better on score, price and time.
+
+        Args:
+            entry: The model, its score, its price and its measured time.
+
+        Returns:
+            True when another model dominates this one.
+        """
         _, score, price, ms = entry
         return any(
             o_score >= score and o_price <= price and o_ms <= ms and (o_score, o_price, o_ms) != (score, price, ms)

@@ -28,7 +28,6 @@ from .model_catalog import (
     agent_model_id,
     get_byok_catalog_cached,
     get_catalog_cached,
-    is_removed_model,
     narrow_models_to_served,
     probe_byok_provider_models,
     require_known_model,
@@ -127,6 +126,9 @@ def effective_reasoning_effort(model: str | None, requested: str | None) -> str 
     entry = next((m for m in models if m.value == model), None)
     if entry is None:
         return requested
+    if not supports_effort_control(entry):
+        # A model without an effort control shows no slider, so a stale pick must not reach it.
+        return None
     if requested:
         return _nearest_effort(requested, entry.reasoning_efforts)
     return unpicked_effort(entry)
@@ -157,8 +159,8 @@ def _nearest_effort(requested: str, ladder: list[str] | None) -> str:
 def _refuse_subscription_model(name: str) -> None:
     """Refuse a removed ``subscription/<cli>/<model>`` id with a 422 (SKY-1208).
 
-    The removed-model pattern also matches valid slugs such as gpt-5.6-terra,
-    so without this check a subscription id would quietly run the default.
+    The check runs before the catalog checks, so a subscription id never
+    quietly runs the default.
 
     Args:
         name: The stripped model name.
@@ -190,7 +192,7 @@ def route_menu_model(model: str | None) -> str | None:
     _refuse_local_managed()
     # Saved prefs and stored conversations may still name a withdrawn model;
     # run the default instead of failing every turn with a 422.
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
+    if name and name != _RETIRED_AUTO_ID:
         require_known_model(name)
         return name
     return default_model_id()
@@ -247,7 +249,7 @@ def route_local_byok_model(
     plain = name.removeprefix(f"{_LOCAL_BYOK_PROVIDER}{_KEYED_PICK_SEPARATOR}")
     on_key = plain != name
     name = plain
-    explicit = bool(name) and name != _RETIRED_AUTO_ID and not is_removed_model(name)
+    explicit = bool(name) and name != _RETIRED_AUTO_ID
     if explicit and not _OPENROUTER_MODEL_ID.fullmatch(name):
         raise DomainError("models.unknown_model", status=422)
     verified = vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER)
@@ -268,7 +270,7 @@ def route_local_byok_model(
         # The key was deleted or failed a new check after the check above.
         raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER) from exc
     known = get_byok_catalog_cached().models
-    if not any(entry.value == name and supports_effort_control(entry) for entry in known):
+    if not any(entry.value == name for entry in known):
         # A provider may list a new model before LiteLLM's registry includes it.
         listing = probe_byok_provider_models(_LOCAL_BYOK_PROVIDER, str(resolved.extra.get("api_key") or ""))
         served = narrow_models_to_served(_LOCAL_BYOK_PROVIDER, known, listing or {}, byok_provider=_LOCAL_BYOK_PROVIDER)

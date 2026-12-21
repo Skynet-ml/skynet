@@ -998,6 +998,14 @@ class BillingProviderKeyModel(Base):
     # SKY-960: the model ids this key serves. ``None`` means every model; a
     # run never sends a model that is not in the list through this key.
     allowed_models: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
+    # SKY-1363, Mac app only: the linked hosted key this key mirrors, a
+    # digest of the key's synced fields at the last sync, and a tag of the
+    # hosted account that holds the pair. A key that changed since then has
+    # another digest, so the sync knows which side changed. The tag keeps a
+    # pair from one account from reading as a delete on another account.
+    hosted_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hosted_sync_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hosted_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         Index("ix_billing_provider_keys_username_provider", "username", "provider"),

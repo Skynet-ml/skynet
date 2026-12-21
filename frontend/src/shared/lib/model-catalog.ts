@@ -5,7 +5,6 @@ import {
   getHostedModels,
   hostedRunsAvailable,
 } from "@/shared/lib/api";
-import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -21,24 +20,37 @@ function isModelCatalogResponse(value: unknown): value is ModelCatalogResponse {
   return Array.isArray(candidate.providers) && Array.isArray(candidate.models);
 }
 
-/** Exclude retired model choices from both fresh responses and old browser caches. */
-function supportedCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
-  return { ...catalog, models: catalog.models.filter(supportsEffortSlider) };
-}
-
 /**
  * The supported catalog without the Mac's custom-endpoint rows. Their ids
  * name their key (`<provider>::<model>`), and only the chat menu runs them;
  * a run refuses them, so the run picker must not offer them.
  */
 function supportedByokCatalog(catalog: ModelCatalogResponse): ModelCatalogResponse {
-  const supported = supportedCatalog(catalog);
   return {
-    ...supported,
-    models: supported.models.filter(
+    ...catalog,
+    models: catalog.models.filter(
       (m) => !m.byok_provider || !m.value.startsWith(`${m.byok_provider}::`),
     ),
   };
+}
+
+// The backend measures model speeds in the background after its first
+// /models request, so the first answer after a backend start has none. One
+// later fetch picks them up; the details tip reads the cache when it opens.
+const SPEED_REFETCH_MS = 8000;
+
+function refetchForSpeeds(catalog: ModelCatalogResponse, refetch: () => Promise<void>): void {
+  const managed = catalog.models.filter((m) => m.value.startsWith("openrouter/"));
+  if (managed.length === 0 || managed.some((m) => m.throughput_tps)) return;
+  setTimeout(() => void refetch().catch(() => undefined), SPEED_REFETCH_MS);
+}
+
+/** The newest cached entry for `value`, from the web catalog first, then the local one. */
+export function latestCatalogModel(value: string): CatalogModel | undefined {
+  return (
+    _hostedCache?.models.find((m) => m.value === value) ??
+    _cache?.models.find((m) => m.value === value)
+  );
 }
 
 // Stale-while-revalidate: serve whatever the last load stored — no TTL. An
@@ -51,7 +63,7 @@ try {
   if (raw) {
     const parsed = JSON.parse(raw) as { ts?: unknown; data?: unknown };
     if (isModelCatalogResponse(parsed.data)) {
-      _cache = supportedCatalog(parsed.data);
+      _cache = parsed.data;
     }
   }
 } catch {
@@ -67,11 +79,20 @@ const _ready: Promise<ModelCatalogResponse> =
           if (!res.ok) throw new Error(`Server error: ${res.status}`);
           const data: unknown = await res.json();
           if (!isModelCatalogResponse(data)) throw new Error("Invalid model catalog response");
-          _cache = supportedCatalog(data);
+          _cache = data;
           try {
             localStorage.setItem(LS_KEY, JSON.stringify({ data, ts: Date.now() }));
           } catch {}
-          return supportedCatalog(data);
+          refetchForSpeeds(_cache, async () => {
+            const again = await fetch(`${apiBase()}/models`);
+            const fresh: unknown = again.ok ? await again.json() : null;
+            if (!isModelCatalogResponse(fresh)) return;
+            _cache = fresh;
+            try {
+              localStorage.setItem(LS_KEY, JSON.stringify({ data: fresh, ts: Date.now() }));
+            } catch {}
+          });
+          return data;
         } catch {
           if (_cache) return _cache;
           _cache = EMPTY_CATALOG;
@@ -79,18 +100,36 @@ const _ready: Promise<ModelCatalogResponse> =
         }
       })();
 
-/** Check live priority and Ultrafast support for the selected OpenRouter model. */
-export async function getModelFastMode(
-  model: string,
-): Promise<{ fast: boolean; ultrafast: boolean }> {
+/** A tier's lowest and highest price, as multiples of the model's standard price. */
+export type PriceRange = readonly [number, number];
+
+export interface ModelFastMode {
+  fast: boolean;
+  ultrafast: boolean;
+  fastPrice: PriceRange | null;
+  ultrafastPrice: PriceRange | null;
+}
+
+const priceRange = (value: unknown): PriceRange | null =>
+  Array.isArray(value) && value.length === 2 && value.every((n) => typeof n === "number" && n > 0)
+    ? [value[0], value[1]]
+    : null;
+
+/** Check live priority and Ultrafast support and prices for the selected OpenRouter model. */
+export async function getModelFastMode(model: string): Promise<ModelFastMode> {
   const res = await fetchWithAuthRetry(
     `${apiBase()}/models/fast-mode?model=${encodeURIComponent(model)}`,
     {},
   );
-  if (!res.ok) return { fast: false, ultrafast: false };
+  if (!res.ok) return { fast: false, ultrafast: false, fastPrice: null, ultrafastPrice: null };
   const data: unknown = await res.json();
   const flags = data && typeof data === "object" ? (data as Record<string, unknown>) : {};
-  return { fast: flags.supports_fast === true, ultrafast: flags.supports_ultrafast === true };
+  return {
+    fast: flags.supports_fast === true,
+    ultrafast: flags.supports_ultrafast === true,
+    fastPrice: priceRange(flags.fast_price_range),
+    ultrafastPrice: priceRange(flags.ultrafast_price_range),
+  };
 }
 
 export function getModelCatalog(): Promise<ModelCatalogResponse> {
@@ -116,8 +155,12 @@ export function getHostedModelCatalog(): Promise<ModelCatalogResponse> {
     try {
       const data: unknown = await getHostedModels();
       if (!isModelCatalogResponse(data)) throw new Error("Invalid hosted catalog response");
-      _hostedCache = supportedCatalog(data);
-      return supportedCatalog(data);
+      _hostedCache = data;
+      refetchForSpeeds(_hostedCache, async () => {
+        const fresh: unknown = await getHostedModels();
+        if (isModelCatalogResponse(fresh)) _hostedCache = fresh;
+      });
+      return data;
     } catch (err) {
       // Reset and reject, so a caller never keeps an empty list as the web's
       // catalog and the next ask can retry after a dropped link.
@@ -198,7 +241,7 @@ export function getHostedByokModelCatalog(): Promise<ModelCatalogResponse> {
     try {
       const data: unknown = await getByokModels("hosted");
       if (!isModelCatalogResponse(data)) throw new Error("Invalid hosted BYOK catalog response");
-      _hostedByokCache = supportedCatalog(data);
+      _hostedByokCache = data;
       return _hostedByokCache;
     } finally {
       _hostedByokReady = null;

@@ -30,6 +30,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, load_only
 
 from ...config import settings
+from ...local import app_terminal
 from ...models import (
     BulkDeleteByIdsRequest,
     BulkDeleteByIdsResponse,
@@ -636,6 +637,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.delete(row)
             session.commit()
         stop_chat_runner(conversation_id)
+        app_terminal.close(conversation_id)
 
     @router.post(
         "/agent/conversations/{conversation_id}/fork",
@@ -802,6 +804,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.commit()
         for conversation_id in deleted:
             stop_chat_runner(conversation_id)
+            app_terminal.close(conversation_id)
         return BulkDeleteByIdsResponse(deleted=deleted, skipped=skipped)
 
     return router

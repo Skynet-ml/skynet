@@ -641,7 +641,7 @@ def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Respons
 
     Args:
         method: The HTTP verb.
-        path: The ``/desktop/v1/...`` path.
+        path: The hosted path.
         token: The desktop access token.
         body: The JSON body, or ``None`` for none.
 
@@ -659,9 +659,19 @@ def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Respons
 
 
 def hosted_request(
-    engine: Engine, username: str, method: str, path: str, body: Any = None, *, absent_code: str | None = None
+    engine: Engine,
+    username: str,
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    absent_code: str | None = None,
+    keep_client_status: bool = False,
 ) -> Any:
-    """Call a hosted ``/desktop/v1`` route with the linked account.
+    """Call a hosted route with the linked account.
+
+    The route is a ``/desktop/v1`` route, or a route that the desktop ``sync``
+    token may call, such as the provider key routes (SKY-1363).
 
     A 401 ``desktop.token_expired`` or ``auth.invalid_token`` refreshes once
     and retries once. An ``auth.invalid_token`` after that refresh means hosted
@@ -675,6 +685,8 @@ def hosted_request(
         body: The JSON body, or ``None`` for none.
         absent_code: A hosted 404 error code that means "nothing there"; that
             answer returns ``None`` instead of raising.
+        keep_client_status: Raise a hosted 4xx answer (not 401) with its own
+            status, so the caller can tell a refusal from an outage.
 
     Returns:
         The JSON body, or ``None`` for an empty 2xx answer or an
@@ -699,6 +711,8 @@ def hosted_request(
     if response.status_code == 401 and (hosted_code in _GONE_CODES or hosted_code == "auth.invalid_token"):
         raise _gone(engine, username)
     logger.warning("Hosted call %s %s failed (status %s, %s)", method, path, response.status_code, hosted_code)
+    if keep_client_status and 400 <= response.status_code < 500 and response.status_code != 401:
+        raise DomainError("hosted_link.failed", status=response.status_code)
     raise DomainError("hosted_link.failed", status=502)
 
 

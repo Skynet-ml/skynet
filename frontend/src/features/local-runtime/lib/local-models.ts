@@ -11,7 +11,7 @@ import {
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { effortsFor } from "@/shared/lib/model-efforts";
 import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
@@ -68,7 +68,6 @@ export function webMenuModels(
   const allModels = (catalog ?? []).filter(
     (row) =>
       row.available &&
-      menuListable(row) &&
       (!openRouterOnly || isOpenRouterModelId(row.value) || isHostCliModelId(row.value)),
   );
   const featured = allModels.filter((row) => row.featured || row.is_default);
@@ -127,18 +126,7 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
   return hostCliProvider(model) !== null;
 }
 
-/**
- * Whether the composer menu lists a row: one that takes the effort slider, a
- * local CLI's, whose CLI may take no effort level, or a custom endpoint's row
- * from customEndpointCatalog, which takes one only when its endpoint declares
- * thinking.
- */
-export function menuListable(row: CatalogModel): boolean {
-  return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
-}
-
-// The rows customEndpointCatalog made. Only these custom-endpoint rows skip
-// the effort rule, so the web account's own custom rows stay as they are.
+// The rows customEndpointCatalog made.
 const customEndpointRows = new WeakSet<CatalogModel>();
 
 // The name of the saved key behind each row the two key catalogs made.
@@ -269,7 +257,7 @@ export function localMenuModels(
   const rows = [...(cli ?? []), ...keyRows, ...managed.models, ...managed.allModels];
   return rows.filter(
     (row, index) =>
-      row.available && menuListable(row) && rows.findIndex((r) => r.value === row.value) === index,
+      row.available && rows.findIndex((r) => r.value === row.value) === index,
   );
 }
 

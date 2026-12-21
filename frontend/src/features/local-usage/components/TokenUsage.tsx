@@ -15,18 +15,14 @@ import { useReducedMotion } from "motion/react";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { modelLogoSlug } from "@/shared/lib/model-provider";
-import {
-  ChartBar,
-  ChartLineUp,
-  Coins,
-  Database,
-  DownloadSimple,
-  UploadSimple,
-  type Icon,
-} from "@/shared/ui/icons";
+import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
-import { SETTINGS_ICON_CLASS, SETTINGS_TITLE_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
+import {
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsHeading,
+} from "@/shared/ui/settings-row";
 import {
   ink,
   linePath,
@@ -422,7 +418,7 @@ function ModelTable({
   const byCost = usage.cost > 0;
   const total = byCost ? usage.cost : usage.tokens;
   return (
-    <table className="w-full text-sm">
+    <table className="no-copy-underline w-full text-sm">
       <caption className="mb-2 text-start text-sm font-medium">
         {msg("localUsage.breakdown.models")}
       </caption>
@@ -539,35 +535,30 @@ export function TokenUsageBlocks({
     key: MessageKey;
     value: number;
     format: (value: number) => string;
-    icon: Icon;
     share: number;
   }> = [
     {
       key: "localUsage.totals.cached",
       value: usage.cached,
       format: tokens,
-      icon: Database,
       share: tokenTotal ? usage.cached / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.uncached",
       value: usage.uncached,
       format: tokens,
-      icon: DownloadSimple,
       share: tokenTotal ? usage.uncached / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.output",
       value: usage.output,
       format: tokens,
-      icon: UploadSimple,
       share: tokenTotal ? usage.output / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.savings",
       value: usage.cacheSavings,
       format: usd,
-      icon: Coins,
       share: fullPrice ? usage.cacheSavings / fullPrice : 0,
     },
   ];
@@ -683,25 +674,35 @@ export function TokenUsageBlocks({
       <section className="flex flex-col gap-3">
         <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
         <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
-          {totals.map(({ key, value, format, icon: TotalIcon, share }, index) => (
+          {totals.map(({ key, value, format, share }, index) => (
+            // The label leads the tile; the figure carries the weight; the meter and its
+            // percent close it, so the bar's share is readable, not only seen.
             <div
               key={key}
-              className="usage-swap flex flex-col gap-3 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
+              className="usage-swap flex min-w-0 flex-col gap-1.5 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
               style={{ animationDelay: `${index * 40}ms` }}
             >
-              <TotalIcon aria-hidden="true" className={SETTINGS_ICON_CLASS} />
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-xs text-muted-foreground">{msg(key)}</dt>
-                <dd className="text-xl font-semibold tracking-tight tabular-nums">
+              <dt className="truncate text-xs font-medium text-muted-foreground">{msg(key)}</dt>
+              {/* A dl group holds only dt and dd, so the meter sits inside the dd. */}
+              <dd className="flex flex-col gap-3">
+                <span className="text-xl font-semibold tracking-tight tabular-nums">
                   <Rolling value={value} format={format} />
-                </dd>
-              </div>
-              <span aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-muted">
-                <span
-                  className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
-                  style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
-                />
-              </span>
+                </span>
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+                  >
+                    <span
+                      className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                      style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
+                    />
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {formatPercent(Math.min(1, share), locale)}
+                  </span>
+                </span>
+              </dd>
             </div>
           ))}
         </dl>

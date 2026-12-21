@@ -179,8 +179,8 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         choice: The user's saved choice, or ``None``.
 
     Returns:
-        ``{id, name, label, kind, binary, installed, enabled, added, login_command, install_url,
-        description}``.
+        ``{id, name, label, kind, binary, installed, enabled, added, login_command, install_command,
+        install_url, description}``.
     """
     if isinstance(provider, acp_registry.RegistryProviderFactory):
         # A version bump must not hide an agent Skynet installed before; its next run installs the new one.
@@ -197,6 +197,7 @@ def _entry(provider: ProviderFactory, choice: provider_choices.ProviderChoice | 
         "enabled": _shows(provider, choice),
         "added": choice is not None,
         "login_command": provider_choices.LOGIN_COMMANDS.get(provider.provider_id),
+        "install_command": provider_choices.INSTALL_COMMANDS.get(provider.provider_id),
         "install_url": acp_registry.website(agent) or provider_choices.INSTALL_URLS.get(provider.provider_id),
         "description": (agent or {}).get("description"),
     }

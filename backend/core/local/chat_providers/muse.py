@@ -78,6 +78,17 @@ _TOOLS_WITH_NATIVE_ROWS = frozenset({"write_todos", "request_user_input", "workf
 _HIDDEN_KINDS = frozenset({"userMessage", "reminderChild"})
 _MAX_FREE_TEXT = 500
 _EOF = object()
+# Muse pushes its plan limits in ``usage/changed``; it has no pull call. The Usage tab reads the last push.
+_last_usage: dict[str, Any] | None = None
+
+
+def last_usage() -> dict[str, Any] | None:
+    """Return the last ``usage/changed`` payload that Muse pushed in this backend process.
+
+    Returns:
+        The payload, or ``None`` before the first push.
+    """
+    return _last_usage
 
 
 class MuseRpcError(RuntimeError):
@@ -660,6 +671,12 @@ class MuseChatSession:
                 await self._send({"jsonrpc": "2.0", "id": message["id"], **reply})
             return
         params = message.get("params") or {}
+        if method == "usage/changed":
+            # The limits belong to the account, not the session, and can arrive between turns.
+            global _last_usage
+            if isinstance(params, dict):
+                _last_usage = params
+            return
         if params.get("sessionId") != self._session_id:
             return
         if method == "session/contextUsage":

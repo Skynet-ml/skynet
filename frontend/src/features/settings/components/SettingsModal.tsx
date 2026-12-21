@@ -46,10 +46,9 @@ import {
 } from "@/shared/ui/primitives/select";
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
 import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
 import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
-import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
+import { LocalCliUsagePanel } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { Input } from "@/shared/ui/primitives/input";
@@ -103,7 +102,6 @@ import {
 } from "@/shared/lib/api";
 
 import { useSettingsModal } from "../hooks/use-settings-modal";
-import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { NotificationsTab } from "./NotificationsTab";
 import { CodeTab } from "./CodeTab";
@@ -116,7 +114,6 @@ import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tab
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -560,8 +557,8 @@ function UsageMeter({ used, budget }: { used: number; budget: number }) {
   );
 }
 
-/** Admin tab: the admin dashboard, compact until the modal is expanded, then storage budgets. */
-function AdminTab({ expanded }: { expanded: boolean }) {
+/** Admin tab: the compact admin dashboard, then storage budgets. */
+function AdminTab() {
   const { data: session } = useSession();
   const isRtl = getActiveDir() === "rtl";
   const [overrides, setOverrides] = React.useState<StorageQuotaOverride[]>([]);
@@ -718,8 +715,8 @@ function AdminTab({ expanded }: { expanded: boolean }) {
         <InlineErrorRow message={msg("settings.admin.storage.auth_missing")} />
       )}
 
-      <AdminDashboard active={Boolean(session?.backendAccessToken)} compact={!expanded} />
-      <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact={!expanded} />
+      <AdminDashboard active={Boolean(session?.backendAccessToken)} compact />
+      <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact />
 
       <SettingsRow
         icon={HardDrive}
@@ -1217,25 +1214,12 @@ const SETTINGS_GROUPS = [
 const SETTINGS_RAIL_ITEM_CLASS =
   "min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
 
-// Tabs dense enough (ledgers, connection lists, admin tables) to earn a
-// toggle that grows the modal to fill the screen.
-const EXPANDABLE_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set(["usage", "admin"]);
-
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === "admin";
-  const isPhone = useIsPhone();
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
-  const [expandedState, setExpanded] = React.useState(false);
-  const expandButton = React.useRef<HTMLButtonElement>(null);
-  const resourceMode = useResourceMode().mode;
-  // The Usage tab follows the Local/Web pick; on this Mac's side it holds only the small CLI panel.
-  const canExpand =
-    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && (activeTab !== "usage" || usageTabExpands(resourceMode));
-  const expanded = canExpand && expandedState;
-  const settingsTabsId = React.useId();
   const selectTab = React.useCallback((tab: SettingsTab) => {
     setActiveTab(tab);
     track(TelemetryEvent.SettingsTabChanged, { tab });
@@ -1278,21 +1262,9 @@ export function SettingsModal() {
         aria-describedby={undefined}
         onOpenAutoFocus={guided ? (e) => e.preventDefault() : undefined}
         onInteractOutside={guided ? (e) => e.preventDefault() : undefined}
-        onEscapeKeyDown={(e) => {
-          if (guided) {
-            e.preventDefault();
-            return;
-          }
-          // Escape leaves full screen before it closes settings.
-          if (expanded) {
-            e.preventDefault();
-            setExpanded(false);
-            expandButton.current?.focus();
-          }
-        }}
+        onEscapeKeyDown={guided ? (e) => e.preventDefault() : undefined}
         className={cn(
-          "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 transition-[max-width] duration-200 ease-out motion-reduce:transition-none",
-          expanded ? "sm:max-w-[96vw]" : "sm:max-w-4xl",
+          "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl",
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
         )}
       >
@@ -1306,11 +1278,7 @@ export function SettingsModal() {
           orientation="vertical"
           value={activeTab}
           onValueChange={(v) => selectTab(v as SettingsTab)}
-          id={settingsTabsId}
-          className={cn(
-            "flex h-[calc(100dvh-5.75rem)] min-h-0 flex-col gap-0 transition-[height] duration-200 ease-out motion-reduce:transition-none md:flex-row",
-            expanded ? "sm:h-[calc(94dvh-5.75rem)]" : "max-h-[680px] sm:h-[min(72dvh,680px)]",
-          )}
+          className="flex h-[calc(100dvh-5.75rem)] max-h-[680px] min-h-0 flex-col gap-0 sm:h-[min(72dvh,680px)] md:flex-row"
         >
           <TabsList
             aria-label={msg("settings.title")}
@@ -1362,16 +1330,6 @@ export function SettingsModal() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: prefersReduced ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] }}
             >
-              {canExpand && (
-                <div className="mb-2 flex justify-end">
-                  <ExpandToggleButton
-                    ref={expandButton}
-                    expanded={expanded}
-                    controls={settingsTabsId}
-                    onToggle={() => setExpanded(!expanded)}
-                  />
-                </div>
-              )}
               <TabsContent value="wizard">
                 <WizardTab />
               </TabsContent>
@@ -1412,7 +1370,7 @@ export function SettingsModal() {
               </TabsContent>
               {isAdmin && (
                 <TabsContent value="admin">
-                  <AdminTab expanded={expanded} />
+                  <AdminTab />
                 </TabsContent>
               )}
             </motion.div>

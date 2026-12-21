@@ -8,6 +8,7 @@ import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
@@ -218,6 +219,7 @@ export function AccountMenu({
         className={cn(COMPACT_POPOVER_PANEL_CLASS, "w-64 max-w-[90vw]")}
         collisionPadding={12}
       >
+        <SlidingHighlight />
         {/* Identity header — who you're signed in as. Deliberately non-interactive:
             account and general settings both live in the items below, so a click
             target here would just duplicate the Settings row. Surfaces the email,

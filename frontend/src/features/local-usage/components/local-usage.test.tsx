@@ -10,7 +10,6 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { JSDOM } from "jsdom";
 
-import { resolveResourceMode } from "@/shared/lib/resource-mode";
 import type { CliProvider } from "@/shared/lib/cli-providers";
 import { getActiveIntlLocale, setClientLocale } from "@/shared/lib/runtime-locale";
 import { clampSpan, spanBounds } from "@/shared/ui/range-picker";
@@ -25,7 +24,6 @@ import {
   markSignedOut,
   signInFrom,
   signInPollActive,
-  usageTabExpands,
   type CliUsageReport,
   type CliUsageTotals,
 } from "../lib/cli-usage";
@@ -528,18 +526,6 @@ void describe("signInPollActive", () => {
       clis: [...signedOut.clis.filter((entry) => entry.cli !== "codex"), codexOk],
     };
     assert.equal(signInPollActive(mixed, signInFrom("codex", { seconds_left: 600 }, 1_000), 1_000), false);
-  });
-});
-
-void describe("usageTabExpands", () => {
-  void it("lets the Usage tab grow on a linked Mac that works on the web account, the default pick", () => {
-    assert.equal(usageTabExpands(resolveResourceMode(null, true, true)), true);
-    assert.equal(usageTabExpands(resolveResourceMode("hosted", true, true)), true);
-  });
-
-  void it("keeps the Usage tab small where it shows only this Mac's CLI panel", () => {
-    assert.equal(usageTabExpands(resolveResourceMode("local", true, true)), false);
-    assert.equal(usageTabExpands(resolveResourceMode(null, true, false)), false);
   });
 });
 

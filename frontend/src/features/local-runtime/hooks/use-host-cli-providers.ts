@@ -17,12 +17,41 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await res.json()) as T;
 }
 
+// The registry's answer to the empty search, which the add-provider dialog shows first.
+let firstRegistryPage: RegistryAgent[] | null = null;
+
 /** Search the ACP registry for agents that run on this Mac; nothing installs. */
 export async function searchRegistryAgents(query: string): Promise<RegistryAgent[]> {
   const body = await call<{ agents: RegistryAgent[] }>(
     `${BASE}/registry?query=${encodeURIComponent(query)}`,
   );
+  if (!query) firstRegistryPage = body.agents;
   return body.agents;
+}
+
+/** The last answer to a search, when the app keeps one; only the empty search is kept. */
+export function cachedRegistryAgents(query: string): RegistryAgent[] | null {
+  return query ? null : firstRegistryPage;
+}
+
+/** Load the registry's first page before the dialog opens, so it opens complete. */
+export function preloadRegistryAgents(): void {
+  void searchRegistryAgents("").catch(() => {});
+}
+
+// The last list this window loaded. A reopen shows it at once and loads a
+// fresh copy behind it, so only the first open waits for the Mac app.
+let lastProviders: HostCliProvider[] | null = null;
+let providersLoad: Promise<HostCliProvider[]> | null = null;
+
+/** Load the provider list; callers that ask while a load runs share it. */
+function loadProviders(): Promise<HostCliProvider[]> {
+  providersLoad ??= call<{ providers: HostCliProvider[] }>(BASE)
+    .then((body) => (lastProviders = body.providers))
+    .finally(() => {
+      providersLoad = null;
+    });
+  return providersLoad;
 }
 
 /**
@@ -37,24 +66,32 @@ export function useHostCliProviders(): {
   remove: (id: string) => Promise<void>;
 } {
   const local = isLocalMode();
-  const [providers, setProviders] = React.useState<HostCliProvider[] | null>(null);
+  const [providers, setRows] = React.useState<HostCliProvider[] | null>(lastProviders);
+  const setProviders = React.useCallback((rows: HostCliProvider[] | null) => {
+    lastProviders = rows;
+    setRows(rows);
+  }, []);
   const [error, setError] = React.useState(false);
   const [tries, setTries] = React.useState(0);
   React.useEffect(() => {
     if (!local) return;
     let active = true;
-    setError(false);
-    call<{ providers: HostCliProvider[] }>(BASE)
-      .then((body) => {
-        if (active) setProviders(body.providers);
+    // The error stays until a load succeeds, so a retry does not flash a loading state.
+    loadProviders()
+      .then((rows) => {
+        if (!active) return;
+        setError(false);
+        setProviders(rows);
       })
       .catch(() => {
-        if (active) setError(true);
+        if (!active) return;
+        setProviders(null);
+        setError(true);
       });
     return () => {
       active = false;
     };
-  }, [local, tries]);
+  }, [local, tries, setProviders]);
   const save = React.useCallback(
     async (id: string, choice: { enabled: boolean; label: string | null }) => {
       const body = await call<{ providers: HostCliProvider[] }>(
@@ -63,14 +100,80 @@ export function useHostCliProviders(): {
       );
       setProviders(body.providers);
     },
-    [],
+    [setProviders],
   );
-  const remove = React.useCallback(async (id: string) => {
-    const body = await call<{ providers: HostCliProvider[] }>(`${BASE}/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-    setProviders(body.providers);
-  }, []);
+  const remove = React.useCallback(
+    async (id: string) => {
+      const body = await call<{ providers: HostCliProvider[] }>(
+        `${BASE}/${encodeURIComponent(id)}`,
+        {
+          method: "DELETE",
+        },
+      );
+      setProviders(body.providers);
+    },
+    [setProviders],
+  );
   const reload = React.useCallback(() => setTries((n) => n + 1), []);
   return { providers, error, reload, save, remove };
+}
+
+/** A sign-in that the Mac app runs in a login shell (or through the agent), as it is now. */
+export type HostLogin = {
+  provider: string;
+  /** A sign-in, or an install that runs in the same terminal. */
+  kind: "login" | "install";
+  mode: "terminal" | "agent";
+  status: "running" | "done" | "failed";
+  method: string | null;
+  url: string | null;
+  user_code: string | null;
+  exit_code: number | null;
+  error: string | null;
+};
+
+/** The sign-in with the shell output after an offset, and the offset to ask for next. */
+export type HostLoginOutput = HostLogin & { data: string; offset: number };
+
+const loginPath = (id: string) => `${BASE}/${encodeURIComponent(id)}/login`;
+
+/** Read the shell output after `since`; the backend waits up to 10 s for new output. */
+export function readHostLoginOutput(id: string, since: number): Promise<HostLoginOutput> {
+  return call<HostLoginOutput>(`${loginPath(id)}/output?since=${since}`);
+}
+
+/** Send keys to the shell, as the terminal gives them. */
+export function sendHostLogin(id: string, data: string): Promise<HostLogin> {
+  return call<HostLogin>(`${loginPath(id)}/input`, {
+    method: "POST",
+    body: JSON.stringify({ data }),
+  });
+}
+
+/** Give the shell the terminal's size in cells. */
+export function resizeHostLogin(id: string, cols: number, rows: number): Promise<HostLogin> {
+  return call<HostLogin>(`${loginPath(id)}/resize`, {
+    method: "POST",
+    body: JSON.stringify({ cols, rows }),
+  });
+}
+
+/** Stop the sign-in. */
+export async function cancelHostLogin(id: string): Promise<void> {
+  await call<{ cancelled: boolean }>(loginPath(id), { method: "DELETE" });
+}
+
+/**
+ * Start the provider's sign-in or install; one that runs already starts again.
+ * A refused start returns its reason, for example `not_installed`.
+ */
+export async function startHostLogin(
+  id: string,
+  kind: HostLogin["kind"] = "login",
+): Promise<HostLogin | { refused: string }> {
+  const path = `${BASE}/${encodeURIComponent(id)}/${kind}`;
+  const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}${path}`, { method: "POST" });
+  if (res.ok) return (await res.json()) as HostLogin;
+  const body = (await res.json().catch(() => null)) as { detail?: unknown } | null;
+  return { refused: typeof body?.detail === "string" ? body.detail : "start_failed" };
 }

@@ -19,6 +19,7 @@ import { InfoRows } from "@/shared/ui/info-rows";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import type { CatalogModel } from "@/shared/types/api";
+import { latestCatalogModel } from "@/shared/lib/model-catalog";
 
 // The model details tip and the Artificial Analysis link, shared by the submit
 // ModelPicker and the composer model menu (SKY-1361).
@@ -37,12 +38,15 @@ export function RowIconTip({
   children,
   className,
   contentClassName = "max-w-72 leading-relaxed",
+  href,
 }: {
   label: string;
   icon: React.ReactNode;
   children: React.ReactNode;
   className?: string;
   contentClassName?: string;
+  /** A mouse click opens this page in a new tab; hover still shows the tip. */
+  href?: string | null;
 }) {
   const [open, setOpen] = React.useState(false);
   // Touch has no hover, so a tap toggles; a mouse click must not close the
@@ -60,6 +64,7 @@ export function RowIconTip({
           onClick={(e) => {
             e.preventDefault();
             if (pointerType.current === "touch") setOpen((v) => !v);
+            else if (href) window.open(href, "_blank", "noopener,noreferrer");
             else setOpen(true);
           }}
           className={cn(
@@ -77,10 +82,13 @@ export function RowIconTip({
   );
 }
 
+// Three significant digits: two decimals would show $0.02475 as $0.02, 19% low.
 const perMillion = (perToken: number | null | undefined) =>
   perToken == null
     ? msg("submit.modelpicker.speed.unknown")
-    : msg("submit.modelpicker.detail.price", { price: formatNumber(perToken * 1e6, 2) });
+    : msg("submit.modelpicker.detail.price", {
+        price: (perToken * 1e6).toLocaleString(undefined, { maximumSignificantDigits: 3 }),
+      });
 
 function retention(model: CatalogModel): string {
   if (model.zero_retention) return msg("settings.model_privacy.zdr.label");
@@ -88,8 +96,26 @@ function retention(model: CatalogModel): string {
   return msg("submit.modelpicker.speed.unknown");
 }
 
-/** One info icon per row; its tooltip holds price, context, vision, retention, score and speed. */
+/**
+ * One info icon per row; its tooltip holds price, context, vision, retention,
+ * score and speed. A click on the icon opens the model's Artificial Analysis page.
+ */
 export function ModelDetailsTip({ model }: { model: CatalogModel }) {
+  return (
+    <RowIconTip
+      label={msg("submit.modelpicker.details_label")}
+      icon={<Info className="size-3.5" aria-hidden="true" />}
+      href={model.artificial_analysis_url}
+    >
+      <ModelDetailsBody model={model} />
+    </RowIconTip>
+  );
+}
+
+/** The tip's rows. It mounts when the tip opens, so it reads speeds a later catalog fetch brought. */
+function ModelDetailsBody({ model: listed }: { model: CatalogModel }) {
+  const latest = latestCatalogModel(listed.value);
+  const model = latest?.throughput_tps ? { ...listed, throughput_tps: latest.throughput_tps, ttft_ms: latest.ttft_ms } : listed;
   const unknown = msg("submit.modelpicker.speed.unknown");
   const rows: Array<[Icon, string, string]> = [
     [ArrowDown, msg("submit.modelpicker.detail.input"), perMillion(model.input_cost_per_token)],
@@ -134,47 +160,16 @@ export function ModelDetailsTip({ model }: { model: CatalogModel }) {
     ],
   ];
   return (
-    <RowIconTip
-      label={msg("submit.modelpicker.details_label")}
-      icon={<Info className="size-3.5" aria-hidden="true" />}
-    >
+    <>
       <span className="mb-1 block text-center font-medium" dir="ltr">
         {model.display_name || model.label}
       </span>
       <InfoRows rows={rows.map(([icon, label, value]) => ({ icon, label, value }))} />
-    </RowIconTip>
-  );
-}
-
-/** Artificial Analysis's own mark, so the link reads as their index at a glance. */
-function AaLogo() {
-  return (
-    <svg viewBox="0 0 16 16" className="size-3.5" fill="#8842fd" aria-hidden="true">
-      <path d="M13.982 16h1.996v-3.997h-3.992V16zM7.984 0 3.992 3.997H0v3.998h5.988L9.98 3.997h2.006V0zM7.984 7.995l-3.992 4.008H0V16h5.988l3.992-3.997h2.006V7.995zM15.978 7.995V3.997h-3.992v3.998h3.992" />
-    </svg>
-  );
-}
-
-/** A link icon beside the details icon that opens the model's Artificial Analysis page; nothing when there is none. */
-export function AaLinkTip({ url }: { url: string | null | undefined }) {
-  if (!url) return null;
-  const label = msg("submit.modelpicker.detail.aa_link");
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={label}
-          className="flex min-h-[44px] w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:size-6"
-        >
-          <AaLogo />
-        </a>
-      </TooltipTrigger>
-      <TooltipContent side="top" className="px-1.5 py-0.5">
-        {label}
-      </TooltipContent>
-    </Tooltip>
+      {model.artificial_analysis_url && (
+        <span className="mt-1 block text-center text-xs text-muted-foreground">
+          {msg("submit.modelpicker.detail.aa_click")}
+        </span>
+      )}
+    </>
   );
 }

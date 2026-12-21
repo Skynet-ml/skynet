@@ -165,17 +165,20 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
             // One line, never the whole text: the reasoning is still moving.
             // The clip box runs against the text's direction, so a line that
             // does not fit keeps its end in view and gets the "…" at its
-            // start. The block spans the full row width from under the icon,
-            // and a line that fits sits at the row's start edge through
-            // match-parent, whatever the line's own direction.
+            // start. The block starts under the label, as the full text does.
+            // A line that fits sits at the row's start edge, whatever the
+            // line's own direction: the physical left/right is set on the
+            // paragraph and inherits into the clip box. Chromium does not
+            // support `text-align: match-parent`, so `start` there resolved
+            // against the clip box's reversed direction.
             <p
               data-live-reasoning
-              className="mb-1.5 text-start text-[0.8125rem] leading-relaxed text-muted-foreground/80"
+              className="mb-1.5 ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 ltr:text-left rtl:text-right"
             >
               <span
                 data-live-clip
                 dir={liveRtl ? "ltr" : "rtl"}
-                className="block overflow-hidden text-ellipsis whitespace-nowrap [text-align:match-parent]"
+                className="block overflow-hidden text-ellipsis whitespace-nowrap"
               >
                 <bdi dir={liveRtl ? "rtl" : "ltr"}>{live}</bdi>
               </span>

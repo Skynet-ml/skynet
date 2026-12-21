@@ -243,6 +243,13 @@ class ModelCatalogResponse(BaseModel):
 
     providers: list[CatalogProvider]
     models: list[CatalogModel]
+    free: list[CatalogModel] = Field(
+        default_factory=list,
+        description=(
+            "OpenRouter's free models. They run only on the user's own OpenRouter key, "
+            "because OpenRouter limits free use per account."
+        ),
+    )
 
 
 def supports_effort_control(model: CatalogModel) -> bool:
@@ -258,49 +265,6 @@ def supports_effort_control(model: CatalogModel) -> bool:
     return model.supports_thinking and (
         model.reasoning_efforts is None
         or any(level in REASONING_EFFORTS and level != "none" for level in model.reasoning_efforts)
-    )
-
-
-def with_effort_controls(catalog: ModelCatalogResponse) -> ModelCatalogResponse:
-    """Keep selectable models without changing the source metadata snapshot.
-
-    Args:
-        catalog: The raw provider catalog.
-
-    Returns:
-        A catalog containing only models with effort controls.
-    """
-    models = [model for model in catalog.models if supports_effort_control(model)]
-    if len(models) == len(catalog.models):
-        return catalog
-    if models and any(model.is_default for model in catalog.models) and not any(model.is_default for model in models):
-        default = min(
-            models,
-            key=lambda model: (
-                not model.featured,
-                model.lab_tier,
-                model.input_cost_per_token / model.intelligence_index
-                if model.input_cost_per_token and model.intelligence_index
-                else float("inf"),
-                model.value,
-            ),
-        )
-        models = [model.model_copy(update={"is_default": model.value == default.value}) for model in models]
-    if (
-        models
-        and any(model.is_strongest for model in catalog.models)
-        and not any(model.is_strongest for model in models)
-    ):
-        strongest = max(models, key=lambda model: model.intelligence_index or 0)
-        models = [model.model_copy(update={"is_strongest": model.value == strongest.value}) for model in models]
-    providers = {(model.provider, model.data_center) for model in models}
-    return catalog.model_copy(
-        update={
-            "models": models,
-            "providers": [
-                provider for provider in catalog.providers if (provider.slug, provider.data_center) in providers
-            ],
-        }
     )
 
 
@@ -566,59 +530,9 @@ _ANY_DATE_SUFFIX_RE = re.compile(r"-(\d{8}|\d{4}-\d{2}-\d{2}|\d{4})$")
 _PARAM_SIZE_RE = re.compile(r"\d+(\.\d+)?[bt]\b")
 _VERSION_RE = re.compile(r"\d+(\.\d+)*")
 _FAMILY_NOISE_RE = re.compile(r"-(preview|latest|exp)\b")
-# Models withdrawn from the product: never offered, whatever the probe lists.
-# OpenRouter's own routers (auto, free, bodybuilder) and third-party routers
-# pick a model per request, which the menu's Auto modes already do.
-_REMOVED_MODEL_RE = re.compile(
-    r"gpt-5\.6-terra|gpt-terra-latest|grok-build"
-    r"|^openrouter/(openrouter/|auto$)|-router$"
-)
 
 
-def is_removed_model(name: str) -> bool:
-    """Return whether a model id was withdrawn from the product.
-
-    Args:
-        name: Catalog model id, e.g. ``openrouter/x-ai/grok-build``.
-
-    Returns:
-        ``True`` when the id matches the removed-model pattern, or names a
-        catalog model without an effort control, which the menus no longer
-        offer.
-    """
-    return bool(_REMOVED_MODEL_RE.search(name)) or is_effortless_model(name)
-
-
-def is_effortless_model(name: str) -> bool:
-    """Return whether a model id is a real catalog model without an effort control.
-
-    The menus offer only models with an effort control. Saved prefs, stored
-    conversations and hardening jobs may still name one of
-    the others; they must not fail validation on every turn.
-
-    Args:
-        name: Catalog model id.
-
-    Returns:
-        ``True`` when the last catalog build listed or hid the id and the
-        model has no usable effort control.
-    """
-    if _cached_response is None:
-        # Before the boot prewarm lands, wait for its build (or start one):
-        # otherwise a stored effortless pick fails validation once with a 422.
-        # Joining the shared refresh thread keeps it to one build at a time.
-        refresh = _kick_background_refresh(only_when_cold=True)
-        if refresh is not None:
-            refresh.join()
-    if name in _hidden_effortless_values:
-        return True
-    snapshot = _cached_response
-    return snapshot is not None and any(
-        model.value == name and not supports_effort_control(model) for model in snapshot.models
-    )
-
-
-# D50: TypeSafe Jev is a router, so the removed-model rule hides it, but its
+# D50: TypeSafe Jev is a router with no price, so the menus never offer it, but its
 # typed labels suit the classification roles (the watch hook and the exploit
 # judge). Only those roles may pick it; every other role keeps it hidden.
 CLASSIFIER_ROLES: frozenset[str] = frozenset({"hook", "judge"})
@@ -674,13 +588,9 @@ _LAB_TIERS: dict[str, int] = {
 
 # Real OpenRouter models the last catalog build left out as impractical. Menus
 # never offer them, but a session or saved pick made before they dropped out
-# keeps running rather than failing validation.
+# keeps running rather than failing validation. Unpriced models (routers that
+# pick a model per request) never qualify: no price means nothing to meter.
 _hidden_model_values: frozenset[str] = frozenset()
-
-# Real models the last build hid as impractical that also lack an effort
-# control. Like the listed models without one, a stored pick of them is
-# treated as withdrawn (see :func:`is_effortless_model`).
-_hidden_effortless_values: frozenset[str] = frozenset()
 
 # Benchmark score of each featured model, from the last catalog build. The
 # interview-model pick ranks on it without the catalog exposing the score.
@@ -1022,7 +932,7 @@ def _practical_candidates(deployed: dict[str, dict]) -> dict[str, dict[str, dict
 
     Usable means a dated, priced, non-expiring ``vendor/model`` that outputs
     only text and calls tools. Free twins (``:free``), aliases (``~latest``),
-    withdrawn ids and media generators that also emit text drop out.
+    unpriced routers and media generators that also emit text drop out.
 
     Args:
         deployed: Probe index of ``vendor/model`` id to raw item.
@@ -1034,7 +944,7 @@ def _practical_candidates(deployed: dict[str, dict]) -> dict[str, dict[str, dict
     for model_id, item in deployed.items():
         if "/" not in model_id or ":" in model_id or model_id.startswith("~"):
             continue
-        if _REMOVED_MODEL_RE.search(f"openrouter/{model_id}") or excluded_from_managed(model_id):
+        if excluded_from_managed(model_id):
             continue
         if not isinstance(item.get("created"), int) or item.get("expiration_date"):
             continue
@@ -1077,33 +987,48 @@ def _scored_lines(items: dict[str, dict]) -> dict[str, tuple[str, dict, float | 
     return latest_by_family
 
 
+def _free_probe_items(deployed: dict[str, dict]) -> dict[str, dict]:
+    """Pick OpenRouter's free chat models that call tools.
+
+    Args:
+        deployed: Probe index of ``vendor/model`` id to raw item.
+
+    Returns:
+        ``{model id: item}`` for each ``vendor/model:free`` id with text-only
+        output and tool calls. Aliases (``~latest``) drop out.
+    """
+    free: dict[str, dict] = {}
+    for model_id, item in deployed.items():
+        if not model_id.endswith(":free") or "/" not in model_id or model_id.startswith("~"):
+            continue
+        params = item.get("supported_parameters")
+        arch = item.get("architecture")
+        outputs = arch.get("output_modalities") if isinstance(arch, dict) else None
+        if isinstance(params, list) and "tools" in params and outputs == ["text"]:
+            free[model_id] = item
+    return free
+
+
 def _practical_probe_ids(deployed: dict[str, dict]) -> set[str] | None:
     """Pick the models worth offering in a menu from a listing.
 
     A model qualifies when it is a usable chat model (see
-    :func:`_practical_candidates`), was released in the last two years, and
-    either carries a benchmark or is the newest release of a benchmarked line.
-    That keeps every lab's real lineup and drops the long tail of hobby
-    fine-tunes, retired snapshots and music or image generators.
+    :func:`_practical_candidates`) released in the last two years. Many
+    current models carry no benchmark, so a benchmark is not required.
 
     Args:
         deployed: Probe index of ``vendor/model`` id to raw item.
 
     Returns:
         The probe ids to offer, or ``None`` when the listing carries no
-        benchmarks to judge by (non-OpenRouter gateways), meaning keep all.
+        release dates to judge by (non-OpenRouter gateways), meaning keep all.
     """
     candidates = _practical_candidates(deployed)
-    dated = [item["created"] for items in candidates.values() for item in items.values()]
+    dated = {m: item["created"] for items in candidates.values() for m, item in items.items()}
     if not dated:
         return None
-    oldest_allowed = max(dated) - _PRACTICAL_WINDOW_SECONDS
-    practical: set[str] = set()
-    for items in candidates.values():
-        practical.update(m for m, item in items.items() if _probe_item_intelligence(item) is not None)
-        practical.update(m for m, _item, score in _scored_lines(items).values() if score is not None)
-    kept = {m for m in practical if deployed[m]["created"] >= oldest_allowed}
-    return kept or None
+    oldest_allowed = max(dated.values()) - _PRACTICAL_WINDOW_SECONDS
+    return {m for m, created in dated.items() if created >= oldest_allowed}
 
 
 def _featured_probe_ids(deployed: dict[str, dict]) -> set[str]:
@@ -1712,7 +1637,7 @@ def get_catalog() -> ModelCatalogResponse:
                 )
             )
 
-    global _hidden_model_values, _hidden_effortless_values, _featured_scores
+    global _hidden_model_values, _featured_scores
     featured_values: set[str] = set()
     practical_by_dc: dict[tuple[str, str | None], set[str]] = {}
     best_value: tuple[str, tuple[int, float]] | None = None
@@ -1720,9 +1645,23 @@ def get_catalog() -> ModelCatalogResponse:
     display_names: dict[str, str] = {}
     scores: dict[str, float] = {}
     indexes: dict[str, float] = {}
+    free_models: list[CatalogModel] = []
     for (probe_slug, dc_label), deployed in deployed_by_dc.items():
         if not deployed:
             continue
+        if probe_slug == "openrouter":
+            free_items = _free_probe_items(deployed)
+            # The same rows as the user's own OpenRouter key, so each listed row can run on it.
+            free_models.extend(
+                m.model_copy(
+                    update={
+                        "available": False,
+                        "display_name": _probe_item_display_name(free_items[m.value.removeprefix("openrouter/")]),
+                        "intelligence_index": _probe_item_intelligence(free_items[m.value.removeprefix("openrouter/")]),
+                    }
+                )
+                for m in narrow_models_to_served(probe_slug, [], free_items, byok_provider="openrouter")
+            )
         for probe_id, item in deployed.items():
             name = _probe_item_display_name(item)
             if name:
@@ -1762,17 +1701,7 @@ def get_catalog() -> ModelCatalogResponse:
         return allowed is None or m.value in allowed
 
     _hidden_model_values = frozenset(
-        m.value
-        for m in models
-        if m.available and supports_effort_control(m) and not _REMOVED_MODEL_RE.search(m.value) and not _practical(m)
-    )
-    _hidden_effortless_values = frozenset(
-        m.value
-        for m in models
-        if m.available
-        and not supports_effort_control(m)
-        and not _REMOVED_MODEL_RE.search(m.value)
-        and not _practical(m)
+        m.value for m in models if m.available and m.input_cost_per_token and not _practical(m)
     )
     models = [m for m in models if _practical(m) and not excluded_from_managed(m.value)]
     models = [
@@ -1793,7 +1722,7 @@ def get_catalog() -> ModelCatalogResponse:
             }
         )
         for m in models
-        if m.available and not _REMOVED_MODEL_RE.search(m.value)
+        if m.available
     ]
     _featured_scores = scores
 
@@ -1805,14 +1734,14 @@ def get_catalog() -> ModelCatalogResponse:
         key=lambda p: (not p.has_env_key, p.slug, p.data_center or ""),
     )
 
-    return ModelCatalogResponse(providers=providers, models=models)
+    free_models.sort(key=lambda m: (-(m.intelligence_index or 0), m.value))
+    return ModelCatalogResponse(providers=providers, models=models, free=free_models)
 
 
 _cached_response: ModelCatalogResponse | None = None
 _cached_at_monotonic: float = 0.0
 _cache_lock = Lock()
 _refresh_in_flight = False
-_refresh_thread: Thread | None = None
 
 
 def catalog_snapshot() -> ModelCatalogResponse | None:
@@ -1821,7 +1750,7 @@ def catalog_snapshot() -> ModelCatalogResponse | None:
     Returns:
         The cached catalog, or ``None`` before the boot prewarm lands.
     """
-    return with_effort_controls(_cached_response) if _cached_response is not None else None
+    return _cached_response
 
 
 def lowest_effort_from_low(entry: CatalogModel) -> str | None:
@@ -1935,30 +1864,14 @@ def _refresh_catalog_in_background() -> None:
         )
 
 
-def _kick_background_refresh(*, only_when_cold: bool = False) -> Thread | None:
-    """Spawn the background refresh thread if one isn't already running.
-
-    Args:
-        only_when_cold: Start no refresh when the cache already holds a
-            catalog. A cold caller checks the cache without the lock, so a
-            refresh can land before it gets here.
-
-    Returns:
-        The current refresh thread, read under the cache lock, so it has
-        started; ``None`` only when no thread was ever recorded.
-    """
-    global _refresh_in_flight, _refresh_thread
+def _kick_background_refresh() -> None:
+    """Spawn the background refresh thread if one isn't already running."""
+    global _refresh_in_flight
     with _cache_lock:
-        if _refresh_in_flight or (only_when_cold and _cached_response is not None):
-            return _refresh_thread
+        if _refresh_in_flight:
+            return
         _refresh_in_flight = True
-        # Set with the flag, so a caller that sees the flag can join this thread.
-        thread = _refresh_thread = Thread(target=_refresh_catalog_in_background, name="catalog-refresh", daemon=True)
-        # Start under the lock: a caller that sees the flag joins this thread,
-        # and joining an unstarted thread raises. The thread takes the lock
-        # only in its finally, so this cannot deadlock.
-        thread.start()
-        return thread
+    Thread(target=_refresh_catalog_in_background, name="catalog-refresh", daemon=True).start()
 
 
 def with_zero_retention(catalog: ModelCatalogResponse) -> ModelCatalogResponse:
@@ -2007,18 +1920,18 @@ def get_catalog_cached() -> ModelCatalogResponse:
     now = time.monotonic()
     fresh = ttl > 0.0 and _cached_response is not None and (now - _cached_at_monotonic) < ttl
     if fresh:
-        return with_effort_controls(_cached_response)  # type: ignore[arg-type]
+        return _cached_response  # type: ignore[return-value]
     if _cached_response is not None:
         # Stale but usable — serve it now, refresh in the background.
         if ttl > 0.0:
             _kick_background_refresh()
-        return with_effort_controls(_cached_response)
+        return _cached_response
 
     with _cache_lock:
         # Re-check under the lock so we don't rebuild twice when callers
         # race in during the first cold-start miss.
         if _cached_response is not None:
-            return with_effort_controls(_cached_response)
+            return _cached_response
         _cached_response = get_catalog()
         _cached_at_monotonic = time.monotonic()
         logger.info(
@@ -2026,7 +1939,7 @@ def get_catalog_cached() -> ModelCatalogResponse:
             len(_cached_response.providers),
             len(_cached_response.models),
         )
-        return with_effort_controls(_cached_response)
+        return _cached_response
 
 
 def prewarm_catalog() -> None:
@@ -2108,7 +2021,6 @@ def get_byok_catalog() -> ModelCatalogResponse:
             )
         )
 
-    models = [m for m in models if not _REMOVED_MODEL_RE.search(m.value)]
     models.sort(key=lambda m: (m.provider, m.value))
     providers = sorted(seen_providers.values(), key=lambda p: p.slug)
     return ModelCatalogResponse(providers=providers, models=models)
@@ -2137,11 +2049,11 @@ def get_byok_catalog_cached() -> ModelCatalogResponse:
         _byok_cached = get_byok_catalog()
     snapshot = _cached_response
     if snapshot is None:
-        return with_effort_controls(_byok_cached)
+        return _byok_cached
     if _byok_enriched is None or _byok_enriched[0] is not snapshot:
         enriched = _byok_cached.model_copy(update={"models": with_platform_reasoning(_byok_cached.models)})
         _byok_enriched = (snapshot, enriched)
-    return with_effort_controls(_byok_enriched[1])
+    return _byok_enriched[1]
 
 
 def probe_byok_provider_models(provider_slug: str, api_key: str) -> dict[str, dict] | None:
@@ -2252,7 +2164,7 @@ def narrow_models_to_served(
             )
         )
     kept.sort(key=lambda m: m.value)
-    return [model for model in with_platform_reasoning(kept) if supports_effort_control(model)]
+    return with_platform_reasoning(kept)
 
 
 def is_hidden_model(name: str) -> bool:
@@ -2287,10 +2199,5 @@ def require_known_model(model: str | None, *, role: str | None = None) -> None:
         return
     if role == AUTO_REVIEW_ROLE and name == AUTO_REVIEW_MODEL:
         return
-    if (
-        name
-        and not is_hidden_model(name)
-        and not is_effortless_model(name)
-        and all(entry.value != name for entry in get_catalog_cached().models)
-    ):
+    if name and not is_hidden_model(name) and all(entry.value != name for entry in get_catalog_cached().models):
         raise DomainError("models.unknown_model", status=422)
