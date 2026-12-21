@@ -587,20 +587,20 @@ _LOCAL_JOB: dict[str, Any] = {
 
 
 def _local_store(
-    monkeypatch: pytest.MonkeyPatch, engine: Engine, records: list[OperationRecord], *step_agents: str
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, records: list[OperationRecord], *steps: tuple[str, str]
 ) -> SimpleNamespace:
-    """Serve the run's operation records and commit one ``model`` step for each given agent."""
+    """Serve the run's operation records and commit one step for each ``(agent_id, kind)`` pair."""
     monkeypatch.setattr(usage_route, "load_records", lambda _engine, _budget_id: records)
     monkeypatch.setattr(usage_route, "billed_cents", lambda _engine, _budget_id: 0)
     with Session(engine) as session, session.begin():
-        for seq, agent_id in enumerate(step_agents):
+        for seq, (agent_id, kind) in enumerate(steps):
             session.add(
                 AgentStepModel(
                     step_id=f"run-1:{agent_id}:{seq}",
                     run_id="run-1",
                     agent_id=agent_id,
                     seq=seq,
-                    kind="model",
+                    kind=kind,
                     execution_generation=1,
                     grant_list_id="grants",
                     pack_key="pack",
@@ -619,19 +619,21 @@ def _loop_records() -> list[OperationRecord]:
 
 
 @pytest.mark.parametrize(
-    ("step_agents", "own_key"),
+    ("steps", "own_key"),
     [
         ((), False),
         # The run agent's model steps are generation checkpoints, not model calls.
-        ((RUN_AGENT_ID,), False),
-        ((ROOT_AGENT_ID,), True),
+        (((RUN_AGENT_ID, "model"),), False),
+        # A CLI proposer works in a box: a command step, not a call to the loop's model.
+        (((ROOT_AGENT_ID, "command"),), False),
+        (((ROOT_AGENT_ID, "model"),), True),
     ],
 )
 def test_engine_loop_run_flags_the_owners_key_only_after_a_model_step(
-    monkeypatch: pytest.MonkeyPatch, engine: Engine, step_agents: tuple[str, ...], own_key: bool
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, steps: tuple[tuple[str, str], ...], own_key: bool
 ) -> None:
     """Read an engine loop run's own-key flag from a committed call to its BYOK model."""
-    store = _local_store(monkeypatch, engine, _loop_records(), *step_agents)
+    store = _local_store(monkeypatch, engine, _loop_records(), *steps)
     assert run_usage(store, _LOCAL_JOB)["own_key"] is own_key
 
 
@@ -639,7 +641,7 @@ def test_engine_loop_model_step_on_a_managed_model_is_no_own_key_call(
     monkeypatch: pytest.MonkeyPatch, engine: Engine
 ) -> None:
     """Leave the flag off when the loop's model runs on Skynet's key."""
-    store = _local_store(monkeypatch, engine, _loop_records(), ROOT_AGENT_ID)
+    store = _local_store(monkeypatch, engine, _loop_records(), (ROOT_AGENT_ID, "model"))
     overview = {**_LOCAL_JOB["payload_overview"], "token_sources_by_model": {"openai/gpt-4o-mini": "managed"}}
     assert run_usage(store, {**_LOCAL_JOB, "payload_overview": overview})["own_key"] is False
 
