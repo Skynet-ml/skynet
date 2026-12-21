@@ -264,6 +264,9 @@ class LmUsageTotals:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
+    reported_cache_read_tokens: int = 0
+    reported_cache_write_tokens: int = 0
+    reported_reasoning_tokens: int = 0
     model_ms: int = 0
 
     def add_split(self, usage: object, split: tuple[int, int]) -> None:
@@ -271,7 +274,8 @@ class LmUsageTotals:
 
         A call whose provider reported its own cost adds that cost and marks its
         tokens as covered; otherwise its cache and reasoning counts are kept so
-        the charge can price them at their own rates.
+        the charge can price them at their own rates. A covered call keeps its
+        cache and reasoning counts too, apart, so the Usage tab can show them.
 
         Args:
             usage: The call's ``usage`` block.
@@ -282,12 +286,15 @@ class LmUsageTotals:
         self.split_found = True
         self.model_ms += _count(_field(usage, "model_ms"))
         cost = _usage_reported_cost(usage)
+        cache_read, cache_write, reasoning = _usage_token_details(usage)
         if cost is not None:
             self.reported_cost_usd += cost
             self.reported_input_tokens += split[0]
             self.reported_output_tokens += split[1]
+            self.reported_cache_read_tokens += cache_read
+            self.reported_cache_write_tokens += cache_write
+            self.reported_reasoning_tokens += reasoning
             return
-        cache_read, cache_write, reasoning = _usage_token_details(usage)
         self.cache_read_tokens += cache_read
         self.cache_write_tokens += cache_write
         self.reasoning_tokens += reasoning
@@ -311,6 +318,9 @@ class LmUsageTotals:
             cache_read_tokens=self.cache_read_tokens,
             cache_write_tokens=self.cache_write_tokens,
             reasoning_tokens=self.reasoning_tokens,
+            reported_cache_read_tokens=self.reported_cache_read_tokens,
+            reported_cache_write_tokens=self.reported_cache_write_tokens,
+            reported_reasoning_tokens=self.reported_reasoning_tokens,
         )
 
 
@@ -799,6 +809,9 @@ _SUMMED_FIELDS = (
     "cache_read_tokens",
     "cache_write_tokens",
     "reasoning_tokens",
+    "reported_cache_read_tokens",
+    "reported_cache_write_tokens",
+    "reported_reasoning_tokens",
 )
 
 
