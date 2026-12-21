@@ -1105,6 +1105,13 @@ def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     assert "fix the cause it names and try again" in prompt
 
 
+def test_system_prompt_keeps_the_workspace_code_out_of_the_chat() -> None:
+    """The update tool accepts both code fields here, so only the prompt keeps the chat off them (SKY-1366)."""
+    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
+    assert "Do NOT patch ``run_code`` or ``metric_code`` here: a repository run has no ``run_code``" in prompt
+    assert "NEVER hand-write ``metric_code``, the scorer, here" in prompt
+
+
 def test_system_prompt_names_only_real_tools() -> None:
     """Each tool-like name in the prompt is a listed tool, or the start of its listed name (SKY-1366)."""
     known = (

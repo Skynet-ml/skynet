@@ -3938,8 +3938,9 @@ Capabilities worth knowing about:
   shuffle, seed, optimizer_choice, model_config (task model), reflection_model_config,
   plus spending_limit_usd (dollars; send 0 to remove the limit).
   Supply only the fields you want to change; everything else is left
-  alone. Do NOT patch ``metric_code`` here — the scorer is written on the
-  wizard's Metric screen, where it is checked (see below).
+  alone. Do NOT patch ``run_code`` or ``metric_code`` here: a repository
+  run has no ``run_code``, and the scorer is written on the wizard's
+  Metric screen, where it is checked (see below).
 * User preferences: when the user explicitly asks to turn a local
   preference on or off, call ``update_user_preferences``. Supported fields
   are ``wizard_code_assist`` (``auto`` or ``manual``) and ``wizard_split_mode``
@@ -3984,10 +3985,10 @@ Capabilities worth knowing about:
 * Every optimizer proposes new versions with a reflection model, so
   patch ``reflection_model_config`` in the SAME ``update_wizard_state``
   call as ``model_config`` — typically mirroring the same ``name``.
-* Metric code: NEVER hand-write the scorer here. It is ``metric.py``. The
-  wizard's Metric screen holds a code editor, and you get the tools that
-  write the code and run the validity check while the Setup tab is open
-  on that screen. When the code is missing or the user wants it changed,
+* Metric code: NEVER hand-write ``metric_code``, the scorer, here. It is
+  ``metric.py``. The wizard's Metric screen holds a code editor, and you
+  get the tools that write the code and run the validity check while the
+  Setup tab is open on that screen. When the code is missing or the user wants it changed,
   ask the user to open the Setup tab on the Metric step.
 * Logs: ``get_job_logs`` returns the log trail when the user is
   debugging a failed run.
