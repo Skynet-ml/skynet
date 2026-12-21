@@ -91,7 +91,11 @@ function lines(value: string): string[] {
 function replacementDiff(oldText: string, newText: string): string {
   const removed = oldText ? oldText.replace(/\n$/, "").split("\n").map((l) => `-${l}`) : [];
   const added = newText ? newText.replace(/\n$/, "").split("\n").map((l) => `+${l}`) : [];
-  return [...removed, ...added].join("\n");
+  if (!removed.length && !added.length) return "";
+  // The hunk header puts every line in a hunk, so a "-- note" or "++i;" line
+  // reads as a changed line, never as a "---" or "+++" file header. The
+  // tool does not say where the text sits, so the line numbers are 1.
+  return [`@@ -1,${removed.length} +1,${added.length} @@`, ...removed, ...added].join("\n");
 }
 
 function editDiff(args: Record<string, unknown>): string {
@@ -103,8 +107,8 @@ function editDiff(args: Record<string, unknown>): string {
       const diff = replacementDiff(text(r.old_string ?? r.old_str ?? r.oldText), text(r.new_string ?? r.new_str ?? r.newText));
       return diff ? [diff] : [];
     })
-    // A muted gap line parts the replacements, as a diff's context does.
-    .join("\n …\n");
+    // Each replacement's own hunk header parts it from the one before.
+    .join("\n");
 }
 
 const LINK_RE = /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g;

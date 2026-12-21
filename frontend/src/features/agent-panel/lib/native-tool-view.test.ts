@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { mcpParts, nativeToolView, parseJsonText, resultText, todoItems, webHits } from "./native-tool-view.ts";
+import { diffLineKinds, diffStat } from "./tool-row-stats.ts";
 
 void test("a file read, edit and write open to their path and text", () => {
   assert.deepEqual(nativeToolView("Read", "file_read", { file_path: "src/a.ts" }, "1→x\n2→y"), {
@@ -11,7 +12,7 @@ void test("a file read, edit and write open to their path and text", () => {
   });
   assert.deepEqual(
     nativeToolView("Edit", "file_change", { file_path: "a.py", old_string: "old\nx", new_string: "new" }, ""),
-    { type: "edit", path: "a.py", diff: "-old\n-x\n+new" },
+    { type: "edit", path: "a.py", diff: "@@ -1,2 +1,1 @@\n-old\n-x\n+new" },
   );
   const multi = nativeToolView(
     "MultiEdit",
@@ -19,12 +20,24 @@ void test("a file read, edit and write open to their path and text", () => {
     { file_path: "a.py", edits: [{ old_string: "a", new_string: "b" }, { old_string: "c", new_string: "d" }] },
     "",
   );
-  assert.equal(multi?.type === "edit" && multi.diff, "-a\n+b\n …\n-c\n+d");
+  assert.equal(multi?.type === "edit" && multi.diff, "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -1,1 +1,1 @@\n-c\n+d");
   assert.deepEqual(nativeToolView("Write", "file_change", { file_path: "n.md", content: "# Hi" }, ""), {
     type: "write",
     path: "n.md",
     content: "# Hi",
   });
+});
+
+void test("an edit's lines that start like file headers still count as changed lines", () => {
+  const view = nativeToolView(
+    "Edit",
+    "file_change",
+    { file_path: "q.sql", old_string: "-- old note\n--- yaml", new_string: "++i;\n+++ x" },
+    "",
+  );
+  assert.ok(view?.type === "edit");
+  assert.deepEqual(diffLineKinds(view.diff), ["hunk", "remove", "remove", "add", "add"]);
+  assert.deepEqual(diffStat([{ path: "q.sql", change: "modify", diff: view.diff }]), { additions: 2, deletions: 2 });
 });
 
 void test("a search opens to its query, its scope and its result lines", () => {

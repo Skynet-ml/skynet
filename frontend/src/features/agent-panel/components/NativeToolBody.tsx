@@ -227,7 +227,7 @@ function Checklist({ items }: { items: readonly TodoItem[] }) {
   );
 }
 
-function ShowMoreButton({ expanded, label, onClick }: { expanded: boolean; label: string; onClick: () => void }) {
+export function ShowMoreButton({ expanded, label, onClick }: { expanded: boolean; label: string; onClick: () => void }) {
   return (
     <button
       type="button"

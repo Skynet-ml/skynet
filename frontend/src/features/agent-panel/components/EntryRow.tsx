@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import { OutcomeChip } from "@/shared/ui/outcome-chip";
 import { msg } from "@/shared/lib/messages";
 
@@ -13,6 +14,7 @@ import {
   hasHebrewLabel,
   isPlainObject,
 } from "../lib/entry-format";
+import { ShowMoreButton } from "./NativeToolBody";
 
 function BooleanChip({ value }: { value: boolean }) {
   return (
@@ -28,8 +30,36 @@ function BooleanChip({ value }: { value: boolean }) {
   );
 }
 
-// A long list shows its first items; the rest is counted.
+// A long list shows its first items until the reader asks for the rest.
 const MAX_ITEMS = 20;
+
+/** One EntryRow for each entry: the first MAX_ITEMS, with a control for the rest. */
+export function FoldedRows({
+  entries,
+  labelClassName,
+}: {
+  entries: Array<[string, unknown]>;
+  labelClassName?: string;
+}) {
+  const [expanded, setExpanded] = React.useState(false);
+  const shown = expanded ? entries : entries.slice(0, MAX_ITEMS);
+  return (
+    <>
+      {shown.map(([k, v]) => (
+        <EntryRow key={k} argKey={k} value={v} labelClassName={labelClassName} />
+      ))}
+      {entries.length > MAX_ITEMS && (
+        <div className="flex">
+          <ShowMoreButton
+            expanded={expanded}
+            label={msg("shared.agent.show_more")}
+            onClick={() => setExpanded((v) => !v)}
+          />
+        </div>
+      )}
+    </>
+  );
+}
 
 /** A labeled, indented sub-list: one EntryRow for each key, at any depth. */
 function NestedRows({
@@ -37,14 +67,12 @@ function NestedRows({
   labelClass,
   labelDir,
   entries,
-  more = 0,
   labelClassName,
 }: {
   label: string;
   labelClass: string;
   labelDir: "ltr" | undefined;
   entries: Array<[string, unknown]>;
-  more?: number;
   labelClassName: string;
 }) {
   return (
@@ -54,15 +82,7 @@ function NestedRows({
       </dt>
       <dd>
         <dl className="ms-2 space-y-1 border-s border-border/40 ps-2">
-          {entries.map(([k, v]) => (
-            <EntryRow key={k} argKey={k} value={v} labelClassName={labelClassName} />
-          ))}
-          {more > 0 && (
-            <div className="text-[0.625rem] italic text-muted-foreground/60">
-              {msg("auto.features.agent.panel.components.toolcallrow.3")}
-              {more}…
-            </div>
-          )}
+          <FoldedRows entries={entries} labelClassName={labelClassName} />
         </dl>
       </dd>
     </div>
@@ -79,7 +99,7 @@ interface EntryRowProps {
 /**
  * One row inside an argument / result list. Handles three shapes:
  * code blocks (fenced <pre> with LTR bypass), nested objects (indented
- * sub-list), and scalar values (inline truncated). Shared by both the
+ * sub-list), and scalar values (inline, wrapped). Shared by both the
  * pending approval card and the completed tool-call disclosure.
  */
 export function EntryRow({
@@ -136,8 +156,7 @@ export function EntryRow({
         label={label}
         labelClass={cn("mb-1", labelBase)}
         labelDir={labelDir}
-        entries={value.slice(0, MAX_ITEMS).map((x, i) => [`${i + 1}`, x] as [string, unknown])}
-        more={value.length - MAX_ITEMS}
+        entries={value.map((x, i) => [`${i + 1}`, x] as [string, unknown])}
         labelClassName={labelClassName}
       />
     );
@@ -170,8 +189,8 @@ export function EntryRow({
       <dd
         className={cn(
           valueClasses,
-          "min-w-0 flex-1",
-          isArray ? "break-words" : "truncate",
+          // A value wraps, never cuts: an approval shows all it asks for.
+          "min-w-0 flex-1 whitespace-pre-wrap break-words",
           useMono && "font-mono",
           isEmpty && "text-muted-foreground/60",
         )}

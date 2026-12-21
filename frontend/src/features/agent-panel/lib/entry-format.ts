@@ -114,10 +114,8 @@ function shortenId(s: string): string {
 }
 
 export function formatValue(v: unknown): string {
-  if (typeof v === "string") {
-    if (v.length > 240) return `${v.slice(0, 237)}…`;
-    return v;
-  }
+  // A string shows in full: its row wraps, and an approval must show all it asks for.
+  if (typeof v === "string") return v;
   if (typeof v === "boolean")
     return v
       ? msg("auto.features.agent.panel.lib.entry.row.literal.50")

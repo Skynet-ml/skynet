@@ -26,7 +26,7 @@ const EXEC_COMMAND_TOOL = "exec_command";
 
 import { FileChangesList, fileChangesOf } from "./CliTurnParts";
 import { CommandBox, parseExecResult } from "./CommandBox";
-import { EntryRow } from "./EntryRow";
+import { EntryRow, FoldedRows } from "./EntryRow";
 import { McpHeader, NativeToolBody } from "./NativeToolBody";
 import { OutputBox } from "./OutputBox";
 
@@ -328,9 +328,25 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     if (!trimmed) {
       return <EmptyPlaceholder />;
     }
-    // An MCP tool's JSON text reads as a key/value table, not as raw JSON.
+    // An MCP tool's JSON text reads as a key/value table, not as raw JSON;
+    // the copy button still gives the raw text.
     const parsed = parseJsonText(trimmed);
-    if (parsed) return <ResultBody result={parsed} isError={isError} />;
+    if (parsed) {
+      return (
+        <div className="group/output relative">
+          <div className="pe-7">
+            <ResultBody result={parsed} isError={isError} />
+          </div>
+          <CopyButton
+            text={trimmed}
+            ariaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.10")}
+            copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
+            stopPropagation
+            className="absolute end-0 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
+          />
+        </div>
+      );
+    }
     if (!isError && looksLikeMarkdown(trimmed)) {
       return (
         <div className="max-h-52 overflow-y-auto rounded-md border border-border/40 bg-background/70 px-2.5 py-2 text-[0.75rem] leading-relaxed text-foreground/90">
@@ -376,15 +392,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        {result.slice(0, 20).map((item, idx) => (
-          <EntryRow key={idx} argKey={`${idx + 1}`} value={item} />
-        ))}
-        {result.length > 20 && (
-          <div className="text-[0.625rem] italic text-muted-foreground/60">
-            {msg("auto.features.agent.panel.components.toolcallrow.3")}
-            {result.length - 20}…
-          </div>
-        )}
+        <FoldedRows entries={result.map((item, idx) => [`${idx + 1}`, item] as [string, unknown])} />
       </dl>
     );
   }

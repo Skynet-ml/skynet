@@ -530,7 +530,12 @@ export function AskQuestions({
                   }}
                   onPointerEnter={() => setHoveredOption(index)}
                   onPointerLeave={() => setHoveredOption(null)}
-                  onClick={() => pick(option.label)}
+                  onClick={(event) => {
+                    // A click does not always focus its button (Safari), and
+                    // Enter sends a multi-select only from inside the rows.
+                    if (question.multiSelect) event.currentTarget.focus();
+                    pick(option.label);
+                  }}
                   className={cn(CARD, checked ? "on-primary" : "border-border bg-background")}
                 >
                   {badge(index + 1, checked)}

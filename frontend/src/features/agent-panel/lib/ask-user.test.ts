@@ -201,6 +201,27 @@ test("answeredQuestion reads several answers and the typed text after them", () 
   );
 });
 
+test("answeredQuestion marks the whole label when one label plus a comma starts another", () => {
+  const overlap = [{ label: "Yes" }, { label: "Yes, add tests too" }];
+  const chat: AgentMessage[] = [
+    asked("done", { question: "Ship it?", options: overlap }),
+    { role: "user", content: "Yes, add tests too" },
+  ];
+  const [only] = answeredQuestion(chat, 1)!.answers;
+  assert.deepEqual([only!.picks, only!.other], [["Yes, add tests too"], ""]);
+  const multi = { question: "Which?", multiSelect: true, options: overlap };
+  const typed = [{ picks: ["Yes"], other: "later" }];
+  const message: AgentMessage = { role: "user", content: answersMessage([multi, multi], [typed[0]!, { picks: ["Yes", "Yes, add tests too"], other: "" }]) };
+  const read = answeredQuestion([asked("done", { questions: [multi, multi] }), message], 1)!.answers;
+  assert.deepEqual(
+    read.map(({ picks, other }) => [picks, other]),
+    [
+      [["Yes"], "later"],
+      [["Yes", "Yes, add tests too"], ""],
+    ],
+  );
+});
+
 test("answeredQuestion skips hidden messages, ignores a typed reply and marks a decline", () => {
   const hidden: AgentMessage = { role: "user", content: "note", hidden: true };
   const shown = asked("done", { question: "Which measure?", options });

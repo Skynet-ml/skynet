@@ -116,14 +116,35 @@ export function withAnswersSoFar(
  * rest, split from the sent text as `answerValues` joined it.
  */
 function answeredItem(question: AskedQuestion, answer: string): AnsweredItem {
-  const picks: string[] = [];
-  let rest = answer;
-  for (const { label } of question.options) {
-    if (rest !== label && !rest.startsWith(`${label}, `)) continue;
-    picks.push(label);
-    rest = rest.slice(label.length + 2);
+  const { picks, other } = splitAnswer(
+    question.options.map((o) => o.label),
+    answer,
+    0,
+  );
+  return { question: question.question, answer, options: question.options, picks, other };
+}
+
+/**
+ * Split `text` into labels from `labels[from:]`, in option order, and the
+ * typed rest. A split that uses all the text wins, since one label plus ", "
+ * can start another ("Yes" and "Yes, add tests too"); else the shortest rest.
+ */
+function splitAnswer(
+  labels: readonly string[],
+  text: string,
+  from: number,
+): { picks: string[]; other: string } {
+  let best = { picks: [] as string[], other: text };
+  for (let i = from; i < labels.length; i++) {
+    const label = labels[i]!;
+    if (text === label) return { picks: [label], other: "" };
+    if (!text.startsWith(`${label}, `)) continue;
+    const tail = splitAnswer(labels, text.slice(label.length + 2), i + 1);
+    const found = { picks: [label, ...tail.picks], other: tail.other };
+    if (!found.other) return found;
+    if (found.other.length < best.other.length) best = found;
   }
-  return { question: question.question, answer, options: question.options, picks, other: rest };
+  return best;
 }
 
 /** Read the answers out of a message built by `answersMessage`, or null when it is not one. */

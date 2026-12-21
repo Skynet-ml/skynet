@@ -58,6 +58,7 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 
 const { createRoot } = await import("react-dom/client");
 const { ToolCallRow } = await import("./ToolCallRow");
+const { EntryRow } = await import("./EntryRow");
 
 after(() => dom.window.close());
 
@@ -117,7 +118,7 @@ void test("an edit opens to its diff, a search to its result list, a web search 
     call("Edit", { kind: "file_change", arguments: { file_path: "a.py", old_string: "old", new_string: "new" } }),
   );
   const lines = [...edit.container.querySelectorAll("pre div")].map((l) => l.textContent);
-  assert.deepEqual(lines, ["-old", "+new"]);
+  assert.deepEqual(lines, ["@@ -1,1 +1,1 @@", "-old", "+new"]);
   await edit.unmount();
 
   const results = Array.from({ length: 10 }, (_, i) => `src/f${i}.ts`).join("\n");
@@ -201,4 +202,34 @@ void test("an MCP tool and an unknown tool show nested arguments and JSON result
   assert.match(other.container.textContent ?? "", /deepab1/);
   noJson(other.container.textContent ?? "");
   await other.unmount();
+});
+
+void test("a JSON text result wraps long values, folds a long list behind Show more and keeps a copy button", async () => {
+  const long = `start ${"word ".repeat(80)}end`;
+  const raw = JSON.stringify({ note: long, items: Array.from({ length: 25 }, (_, i) => ({ row: i + 1 })) });
+  const view = await open(call("mcp__db__query", { kind: "mcp_tool", arguments: {}, result: raw }));
+  const note = [...view.container.querySelectorAll("dd")].find((dd) => dd.textContent?.startsWith("start"));
+  assert.equal(note?.textContent, long, "the whole value shows");
+  assert.doesNotMatch(note.className, /\btruncate\b/);
+  assert.match(note.className, /whitespace-pre-wrap/);
+  assert.ok(view.container.querySelector("button[aria-label=Copy]"), "the raw text keeps a copy button");
+  const ids = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent === "row").length;
+  assert.equal(ids(), 20);
+  await click([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more"));
+  assert.equal(ids(), 25);
+  await view.unmount();
+});
+
+void test("a nested value in an approval row wraps in full, never cuts", async () => {
+  const long = `start ${"word ".repeat(80)}end`;
+  const view = await mount(
+    <dl>
+      <EntryRow argKey="change" value={{ message: long }} />
+    </dl>,
+  );
+  const dd = [...view.container.querySelectorAll("dd")].find((d) => d.textContent === long);
+  assert.ok(dd, view.container.innerHTML);
+  assert.doesNotMatch(dd.className, /\btruncate\b/);
+  assert.match(dd.className, /break-words/);
+  await view.unmount();
 });

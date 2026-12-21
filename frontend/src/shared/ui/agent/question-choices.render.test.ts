@@ -257,6 +257,18 @@ async function renderTests() {
     await view.unmount();
   });
 
+  test("a click that does not focus its checkbox still lets Enter send", async () => {
+    const view = await mount([question("Which ones?", { multiSelect: true })]);
+    // jsdom's click(), like Safari's, does not focus the button.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await view.click(view.all("[role=checkbox]")[0]!);
+    const focused = document.activeElement as HTMLElement;
+    assert.ok(focused.closest("[data-ask-rows]"), "focus moves into the option rows");
+    await view.key(focused, "Enter");
+    assert.deepEqual(view.sent, [[{ picks: ["A"], other: "" }]]);
+    await view.unmount();
+  });
+
   test("Escape declines", async () => {
     const view = await mount([question("First?"), question("Second?")]);
     await view.key(view.all("[data-ask-option]")[0]!, "Escape");
