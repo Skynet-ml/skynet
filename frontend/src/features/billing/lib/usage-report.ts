@@ -8,10 +8,12 @@
  */
 
 import type { ProviderUsage, TokenReport } from "@/features/local-usage";
+// The relative path skips the slice barrel, whose React components the node test runner cannot
+// load. One helper keeps the hour keys the same as the local report's.
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { enumerateDays, enumerateHourStarts } from "../../local-usage/lib/token-usage.ts";
 import type { BillingUsageResponse, BillingUsageSplit } from "@/shared/lib/api";
 
-const DAY_MS = 86_400_000;
-const HOUR_MS = 3_600_000;
 const MICRO_USD = 1_000_000;
 
 /** The period the rollup covers, as the page picked it. */
@@ -45,24 +47,6 @@ function rowTokens(row: BillingUsageSplit): {
     reasoning: Math.min(row.reasoning_tokens ?? 0, output),
     total: input + output,
   };
-}
-
-/** Every calendar day from ``since`` to ``until``, both included. */
-function days(since: string, until: string): string[] {
-  const start = Date.parse(`${since}T00:00:00Z`);
-  const end = Date.parse(`${until}T00:00:00Z`);
-  if (Number.isNaN(start) || Number.isNaN(end)) return [];
-  const keys: string[] = [];
-  for (let cursor = start; cursor <= end; cursor += DAY_MS)
-    keys.push(new Date(cursor).toISOString().slice(0, 10));
-  return keys;
-}
-
-/** The 24 hour starts from ``since``, as the backend keys its hour buckets. */
-function hours(since: string): string[] {
-  const start = Date.parse(since);
-  if (Number.isNaN(start)) return [];
-  return Array.from({ length: 24 }, (_, hour) => new Date(start + hour * HOUR_MS).toISOString());
 }
 
 /**
@@ -147,7 +131,8 @@ export function usageReport(
     (a, b) => b.cost - a.cost || b.tokens - a.tokens || a.model.localeCompare(b.model),
   );
 
-  const keys = hourly && since ? hours(since) : days(period.sinceDay, period.untilDay);
+  const keys =
+    hourly && since ? enumerateHourStarts(since) : enumerateDays(period.sinceDay, period.untilDay);
   const series = new Map(keys.map((key) => [key, { key, cost: 0, tokens: 0 }]));
   const rows = hourly ? (response.by_hour ?? []) : response.by_day;
   for (const row of rows) {
