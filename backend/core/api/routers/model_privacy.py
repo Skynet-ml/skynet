@@ -147,7 +147,7 @@ def create_model_privacy_router(*, job_store) -> APIRouter:
         """
         return routing(user.username)
 
-    # Under /billing/byok/keys, so a desktop sync token cannot reroute a key's spend.
+    # Excluded by name in desktop_auth, so a desktop sync token cannot reroute a key's spend.
     @router.patch(
         "/billing/byok/keys/{key_id}/routing",
         response_model=ByokKeyRouting,

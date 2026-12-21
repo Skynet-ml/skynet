@@ -77,12 +77,18 @@ _SYNC_ROUTE_PREFIXES: tuple[str, ...] = (
 # delete the account. A stolen Mac token must not reach them.
 # ``/billing/embedded-checkout`` stays open: the Mac app shows its card form,
 # and a purchase there only adds credit to the token owner's own wallet.
+# ``/billing/byok/keys`` is open on purpose (Gilad, SKY-1363): the Mac app and
+# the linked account share one provider key store, so the Mac must add,
+# change and delete the account's keys, and reads their secrets from
+# ``/desktop/v1/byok-keys``, which only a desktop token reaches. A stolen Mac
+# token can then read and write those keys; that is the accepted cost of
+# two-way sync. A key's routing mode moves spend, so it stays web only.
 _SYNC_ROUTE_EXCLUDED_PREFIXES: tuple[str, ...] = (
     "/account/byok-routing",
     "/account/delete",
     "/account/export",
     "/agent/protected-settings",
-    "/billing/byok/keys",
+    "/billing/byok/keys/{key_id}/routing",
     "/billing/byok/openrouter",
     "/billing/checkout",
     "/billing/payment-methods",

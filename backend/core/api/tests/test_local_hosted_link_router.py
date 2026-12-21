@@ -22,7 +22,7 @@ from ...connectors import oauth
 from ...connectors.vault import ConnectorVault
 from ...local import hosted_link
 from ...local.tests.fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
-from ...storage.models import UserConnectorModel
+from ...storage.models import BillingProviderKeyModel, UserConnectorModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import local_hosted_link
@@ -62,6 +62,7 @@ def engine() -> Engine:
     """
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
+    BillingProviderKeyModel.metadata.tables[BillingProviderKeyModel.__tablename__].create(eng)
     return eng
 
 
