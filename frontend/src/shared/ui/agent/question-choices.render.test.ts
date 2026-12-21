@@ -166,39 +166,51 @@ async function renderTests() {
     };
   }
 
-  test("one single-select question sends at its pick, with no tabs or review", async () => {
+  test("one single-select question sends at its pick, with no tabs and no submit button", async () => {
     const view = await mount([question("Which?")]);
     assert.equal(view.all("[role=tab]").length, 0);
     assert.equal(view.all("[role=checkbox]").length, 0);
     await view.click(view.byText("button[aria-pressed]", "B"));
     assert.deepEqual(view.sent, [[{ picks: ["B"], other: "" }]]);
+    assert.equal(view.all("button").filter((b) => /Submit|Next/.test(b.textContent!)).length, 0);
     await view.unmount();
   });
 
-  test("several questions show tabs, then the review with the warning and Submit", async () => {
+  test("several questions show tabs; the last open pick sends every answer at once", async () => {
     const view = await mount([question("First?"), question("Second?")], { title: "Setup" });
     const tabs = view.all("[role=tab]");
     assert.deepEqual(
       tabs.map((tab) => tab.textContent),
-      ["First?", "Second", "Submit"],
+      ["First?", "Second"],
     );
     assert.equal(tabs[0]!.getAttribute("aria-selected"), "true");
     await view.click(view.byText("button[aria-pressed]", "A"));
-    // A pick moves on to the next question.
+    // A pick moves on to the next open question.
     assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
     assert.equal(view.sent.length, 0);
-    await view.click(view.all("[role=tab]")[2]!);
-    assert.match(view.host.textContent!, /Review your answers/);
-    assert.match(view.host.textContent!, /You have not answered all questions/);
-    const dd = view.all("dd").map((el) => el.textContent);
-    assert.deepEqual(dd, ["A", "Not answered"]);
-    await view.click(view.byText("button", "Submit answers"));
+    assert.doesNotMatch(view.host.textContent!, /Review your answers|Submit/);
+    await view.click(view.byText("button[aria-pressed]", "B"));
     assert.deepEqual(view.sent, [
       [
         { picks: ["A"], other: "" },
-        { picks: [], other: "" },
+        { picks: ["B"], other: "" },
       ],
     ]);
+    await view.unmount();
+  });
+
+  test("a pick on an earlier question goes back to the open one, then sends", async () => {
+    const view = await mount([question("First?"), question("Second?"), question("Third?")]);
+    await view.click(view.all("[role=tab]")[1]!);
+    await view.click(view.byText("button[aria-pressed]", "B"));
+    // Third is the next open question after Second.
+    assert.equal(view.all("[role=tab]")[2]!.getAttribute("aria-selected"), "true");
+    await view.click(view.byText("button[aria-pressed]", "A"));
+    // First is still open, so the picker wraps around to it.
+    assert.equal(view.all("[role=tab]")[0]!.getAttribute("aria-selected"), "true");
+    assert.equal(view.sent.length, 0);
+    await view.click(view.byText("button[aria-pressed]", "A"));
+    assert.equal(view.sent.length, 1);
     await view.unmount();
   });
 
@@ -210,7 +222,7 @@ async function renderTests() {
     await view.unmount();
   });
 
-  test("multi-select shows checkboxes and Next, and keeps every pick", async () => {
+  test("multi-select shows checkboxes with no Next button; Enter moves on, then sends", async () => {
     const view = await mount([question("Which ones?", { multiSelect: true }), question("Then?")]);
     const boxes = view.all("[role=checkbox]");
     assert.equal(boxes.length, 2);
@@ -220,10 +232,40 @@ async function renderTests() {
       view.all("[role=checkbox]").map((box) => box.getAttribute("aria-checked")),
       ["true", "true"],
     );
-    // A check does not move on; Next does.
+    assert.equal(view.all("button").filter((b) => /Submit|Next/.test(b.textContent!)).length, 0);
+    // A check does not move on; Enter does.
     assert.equal(view.all("[role=tab]")[0]!.getAttribute("aria-selected"), "true");
-    await view.click(view.byText("button", "Next"));
+    await view.key(view.all("[role=checkbox]")[0]!, "Enter");
     assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
+    await view.click(view.byText("button[aria-pressed]", "A"));
+    assert.deepEqual(view.sent, [
+      [
+        { picks: ["A", "B"], other: "" },
+        { picks: ["A"], other: "" },
+      ],
+    ]);
+    await view.unmount();
+  });
+
+  test("a lone multi-select question sends on Enter, and Enter with no check does nothing", async () => {
+    const view = await mount([question("Which ones?", { multiSelect: true })]);
+    await view.key(view.all("[role=checkbox]")[0]!, "Enter");
+    assert.equal(view.sent.length, 0);
+    await view.click(view.all("[role=checkbox]")[1]!);
+    await view.key(view.all("[role=checkbox]")[1]!, "Enter");
+    assert.deepEqual(view.sent, [[{ picks: ["B"], other: "" }]]);
+    await view.unmount();
+  });
+
+  test("a click that does not focus its checkbox still lets Enter send", async () => {
+    const view = await mount([question("Which ones?", { multiSelect: true })]);
+    // jsdom's click(), like Safari's, does not focus the button.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await view.click(view.all("[role=checkbox]")[0]!);
+    const focused = document.activeElement as HTMLElement;
+    assert.ok(focused.closest("[data-ask-rows]"), "focus moves into the option rows");
+    await view.key(focused, "Enter");
+    assert.deepEqual(view.sent, [[{ picks: ["A"], other: "" }]]);
     await view.unmount();
   });
 
@@ -260,7 +302,7 @@ async function renderTests() {
     await lone.unmount();
     const multi = await mount([question("Which ones?", { multiSelect: true })]);
     assert.match(multi.host.textContent!, /Which ones\?/);
-    assert.match(multi.host.textContent!, /Select all that apply/);
+    assert.match(multi.host.textContent!, /Select all that apply, then press Enter/);
     assert.doesNotMatch(multi.host.textContent!, /hint/);
     // Every unchecked option still shows an empty checkbox badge.
     for (const box of multi.all("[role=checkbox]"))
@@ -268,27 +310,23 @@ async function renderTests() {
     await multi.unmount();
   });
 
-  test("Up and Down reach Next; Tab moves questions; Shift+Tab leaves the review", async () => {
+  test("Up and Down wrap through the options; Tab and Shift+Tab move between questions", async () => {
     const view = await mount([question("First?", { multiSelect: true }), question("Second?")]);
     const focused = () => document.activeElement as HTMLElement;
     const rows = view.all("[data-ask-option]");
-    assert.equal(rows.length, 3);
+    assert.equal(rows.length, 2);
     assert.deepEqual(
       rows.map((row) => row.tabIndex),
-      [0, -1, -1],
+      [0, -1],
     );
     await React.act(async () => rows[0]!.focus());
     await view.key(focused(), "ArrowDown");
-    assert.equal(focused().tabIndex, 0);
-    await view.key(focused(), "ArrowDown");
-    assert.match(focused().textContent!, /Next/);
+    assert.equal(focused(), view.all("[data-ask-option]")[1]);
     await view.key(focused(), "ArrowDown");
     assert.equal(focused(), view.all("[data-ask-option]")[0]);
     await view.key(focused(), "Tab");
     assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
     assert.equal(focused(), view.all("[data-ask-option]")[0]);
-    await view.key(focused(), "Tab");
-    assert.match(focused().textContent!, /Submit answers/);
     await React.act(async () => {
       focused().dispatchEvent(
         new dom.window.KeyboardEvent("keydown", {
@@ -299,31 +337,7 @@ async function renderTests() {
         }),
       );
     });
-    assert.equal(view.all("[role=tab]")[1]!.getAttribute("aria-selected"), "true");
-    await view.unmount();
-  });
-
-  test("Down from the last option skips a disabled Submit and wraps to the first option", async () => {
-    const view = await mount([question("Which ones?", { multiSelect: true })]);
-    // A lone question's Next button reads Submit.
-    const next = view.byText("button", "Submit") as HTMLButtonElement;
-    assert.equal(next.disabled, true);
-    const last = view.all("[role=checkbox]")[1]!;
-    await React.act(async () => last.focus());
-    await view.key(last, "ArrowDown");
-    assert.equal(document.activeElement, view.all("[role=checkbox]")[0]);
-    await view.unmount();
-  });
-
-  test("the review focuses Submit and ties it to an announced warning", async () => {
-    const view = await mount([question("First?"), question("Second?")]);
-    await view.click(view.all("[role=tab]")[2]!);
-    const submit = view.byText("button", "Submit answers");
-    assert.equal(document.activeElement, submit);
-    const warning = view.host.querySelector("[role=status]");
-    assert.ok(warning);
-    assert.match(warning.textContent!, /You have not answered all questions/);
-    assert.equal(submit.getAttribute("aria-describedby"), warning.id);
+    assert.equal(view.all("[role=tab]")[0]!.getAttribute("aria-selected"), "true");
     await view.unmount();
   });
 
@@ -359,6 +373,48 @@ async function renderTests() {
     await React.act(async () => option("B").focus());
     assert.equal(region(), null, "an option with no preview shows none");
     await view.unmount();
+  });
+
+  test("the answered card shows every option, marks the picks, and adds the typed text", async () => {
+    const { AnsweredQuestion } = await import("./answered-question");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const options = [
+      { label: "train.csv", description: "Training rows" },
+      { label: "test.csv", description: "" },
+      { label: "notes.md", description: "" },
+    ];
+    await React.act(async () =>
+      root.render(
+        h(AnsweredQuestion, {
+          text: "sent",
+          answers: [
+            {
+              question: "Which files?",
+              answer: "train.csv, notes.md, all of them",
+              options,
+              picks: ["train.csv", "notes.md"],
+              other: "all of them",
+            },
+          ],
+        }),
+      ),
+    );
+    const rows = Array.from(host.querySelectorAll("li"));
+    assert.deepEqual(
+      rows.map((li) => [li.textContent, li.hasAttribute("data-picked")]),
+      [
+        ["train.csvTraining rows", true],
+        ["test.csv", false],
+        ["notes.md", true],
+      ],
+    );
+    assert.equal(rows[1]!.getAttribute("aria-hidden"), "true");
+    assert.match(host.textContent!, /all of them/);
+    assert.doesNotMatch(host.textContent!, /[{}"]/);
+    await React.act(async () => root.unmount());
+    host.remove();
   });
 
   test("Left and Right arrows mirror in RTL", async () => {
