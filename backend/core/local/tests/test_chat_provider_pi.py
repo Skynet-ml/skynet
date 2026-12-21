@@ -1631,22 +1631,21 @@ async def test_subagent_offer_matches_the_remote_schema(tmp_path: Path, fake_pi:
     }
 
 
-async def test_subagents_stop_at_the_turn_limit(tmp_path: Path, fake_pi: Path) -> None:
-    """A turn runs at most eight subagents, as in the remote chat.
+async def test_a_turn_has_no_subagent_limit(tmp_path: Path, fake_pi: Path) -> None:
+    """A turn runs every subagent the model asks for, as in the remote chat (SKY-1348).
 
     Args:
         tmp_path: The test's temporary folder.
         fake_pi: The fake ``pi`` executable.
     """
-    calls = [{"task": f"t{index}"} for index in range(pi.MAX_SUBAGENTS_PER_TURN + 1)]
+    calls = [{"task": f"t{index}"} for index in range(12)]
     session = pi.PiChatSession(str(fake_pi))
     try:
         events = await _run(session, _delegate(tmp_path, "answer", calls))
     finally:
         await session.close()
-    assert len(_starts(tmp_path)) == 1 + pi.MAX_SUBAGENTS_PER_TURN
-    last = [e for e in events if isinstance(e, ToolFinished) and e.call_id == f"s{pi.MAX_SUBAGENTS_PER_TURN}"]
-    assert [(e.output, e.is_error) for e in last] == [("This turn already ran 8 subagents, the limit.", True)]
+    assert len(_starts(tmp_path)) == 1 + 12
+    assert not [e for e in events if isinstance(e, ToolFinished) and e.is_error]
 
 
 def _wait_dead(pid: int) -> None:
@@ -1781,7 +1780,7 @@ async def test_a_subagent_stopped_before_its_dialog_reports_stopped(
     assert await session.stop_subagent("s0") == "cancelled"
     await session._start_subagent("sd0", "s0")
 
-    assert (session._children, session._subagent_count, session._stopped) == ({}, 0, set())
+    assert (session._children, session._stopped) == ({}, set())
     assert [(dialog, json.loads(answer["value"])) for dialog, answer in replies] == [
         ("sd0", {"report": pi.STOPPED_REPORT, "isError": False})
     ]
@@ -1819,7 +1818,7 @@ async def test_a_stop_before_the_subagent_dialog_starts_no_subagent(
 
     await session._start_subagent("sd0", "s0")
 
-    assert (session._children, session._subagent_runs, session._subagent_count) == ({}, set(), 0)
+    assert (session._children, session._subagent_runs) == ({}, set())
     assert [(dialog, json.loads(answer["value"])) for dialog, answer in replies] == [
         ("sd0", {"report": "Subagents are not available in this turn.", "isError": True})
     ]

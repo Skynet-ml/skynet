@@ -124,6 +124,8 @@ def test_live_byok_metadata_checks_stale_and_new_picks(levels: list[str], monkey
     monkeypatch.setattr(model_router.settings, "local_mode", True)
     vault = SimpleNamespace(has_verified_connection=lambda *args: True)
     monkeypatch.setattr(model_router, "ProviderKeyVault", lambda **kwargs: vault)
+    # No account link, so a plain id runs on the key (SKY-1361).
+    monkeypatch.setattr(model_router, "hosted_model_config", lambda *args: None)
     monkeypatch.setattr(model_router, "resolve_byok_model_config", lambda config, **kwargs: config)
     monkeypatch.setattr(model_router, "get_byok_catalog_cached", lambda: ModelCatalogResponse(providers=[], models=[]))
     probe = Mock(

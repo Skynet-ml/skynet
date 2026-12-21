@@ -66,6 +66,9 @@ class ModelUsage:
     remainder is priced per token. ``cache_read_tokens``, ``cache_write_tokens``
     (subsets of the unreported input) and ``reasoning_tokens`` (a subset of the
     unreported output) are priced at their own rates when the model has them.
+    The ``reported_cache_*`` and ``reported_reasoning_tokens`` fields are the
+    same counts for the tokens the reported cost covers: they never change the
+    price, and only split the reported cost by token type for the Usage tab.
     """
 
     model: str
@@ -77,6 +80,27 @@ class ModelUsage:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
+    reported_cache_read_tokens: int = 0
+    reported_cache_write_tokens: int = 0
+    reported_reasoning_tokens: int = 0
+
+
+@dataclass(frozen=True)
+class UsageCostParts:
+    """One usage's provider cost (USD, before markup) split by token type.
+
+    The parts, ``other_usd`` included, sum to :func:`usage_cost_usd`.
+    ``other_usd`` holds a reported cost with no tokens to weigh it. Reasoning is
+    a part of output. ``cache_savings_usd`` is what the cache-read tokens would
+    have cost more at the plain prompt rate.
+    """
+
+    input_usd: float = 0.0
+    cache_read_usd: float = 0.0
+    cache_write_usd: float = 0.0
+    output_usd: float = 0.0
+    cache_savings_usd: float = 0.0
+    other_usd: float = 0.0
 
 
 def _positive(value: object) -> float | None:
@@ -211,6 +235,83 @@ def usage_cost_usd(usage: ModelUsage, prices: TokenPrices | None = None) -> floa
     return cost
 
 
+def _token_type_costs(
+    prices: TokenPrices, input_tokens: int, output_tokens: int, cache_read: int, cache_write: int, reasoning: int
+) -> UsageCostParts:
+    """Price tokens by type, with the same clamps as :func:`usage_cost_usd`.
+
+    Args:
+        prices: The model's per-token prices.
+        input_tokens: All input tokens, cache reads and writes included.
+        output_tokens: All output tokens, reasoning included.
+        cache_read: Cache-read tokens, a part of the input.
+        cache_write: Cache-write tokens, a part of the input.
+        reasoning: Reasoning tokens, a part of the output.
+
+    Returns:
+        The cost of each token type and the cache savings, in USD.
+    """
+    cache_read = min(max(0, cache_read), input_tokens)
+    cache_write = min(max(0, cache_write), input_tokens - cache_read)
+    reasoning = min(max(0, reasoning), output_tokens)
+    read_rate = prices.cache_read if prices.cache_read is not None else prices.prompt
+    write_rate = prices.cache_write if prices.cache_write is not None else prices.prompt
+    reasoning_rate = prices.reasoning if prices.reasoning is not None else prices.completion
+    return UsageCostParts(
+        input_usd=(input_tokens - cache_read - cache_write) * prices.prompt,
+        cache_read_usd=cache_read * read_rate,
+        cache_write_usd=cache_write * write_rate,
+        output_usd=reasoning * reasoning_rate + (output_tokens - reasoning) * prices.completion,
+        cache_savings_usd=cache_read * max(0.0, prices.prompt - read_rate),
+    )
+
+
+def usage_cost_parts_usd(usage: ModelUsage, prices: TokenPrices | None = None) -> UsageCostParts:
+    """Split one model's provider cost (USD, before markup) by token type.
+
+    The tokens no reported cost covers are priced as :func:`usage_cost_usd`
+    prices them. A reported cost is one sum, so it is split in proportion to
+    what its tokens would cost at the model's list prices.
+
+    Args:
+        usage: The model's token usage and any cost the provider reported.
+        prices: Per-token prices the caller already looked up; ``None`` looks them up.
+
+    Returns:
+        The cost of each token type and the cache savings.
+    """
+    unreported_in = max(0, usage.input_tokens - usage.reported_input_tokens)
+    unreported_out = max(0, usage.output_tokens - usage.reported_output_tokens)
+    if prices is None:
+        # A fully reported usage needs list prices only as weights, so it skips the catalog request.
+        prices = (
+            model_token_prices(usage.model)
+            if unreported_in or unreported_out
+            else cached_token_prices(usage.model)
+            or TokenPrices(prompt=FALLBACK_INPUT_COST_PER_TOKEN, completion=FALLBACK_OUTPUT_COST_PER_TOKEN)
+        )
+    own = _token_type_costs(
+        prices, unreported_in, unreported_out, usage.cache_read_tokens, usage.cache_write_tokens, usage.reasoning_tokens
+    )
+    listed = _token_type_costs(
+        prices,
+        max(0, usage.reported_input_tokens),
+        max(0, usage.reported_output_tokens),
+        usage.reported_cache_read_tokens,
+        usage.reported_cache_write_tokens,
+        usage.reported_reasoning_tokens,
+    )
+    weight = listed.input_usd + listed.cache_read_usd + listed.cache_write_usd + listed.output_usd
+    reported = max(0.0, usage.reported_cost_usd)
+    scale = reported / weight if weight > 0 else 0.0
+    return replace(
+        UsageCostParts(
+            **{f.name: getattr(own, f.name) + getattr(listed, f.name) * scale for f in fields(UsageCostParts)}
+        ),
+        other_usd=0.0 if weight > 0 else reported,
+    )
+
+
 def raw_cost_usd(usages: Iterable[ModelUsage]) -> float:
     """Sum the provider cost (USD, before markup) of per-model usage.
 
@@ -291,6 +392,9 @@ def fallback_priced_usages(usages: Iterable[ModelUsage]) -> list[ModelUsage]:
             + usage.output_tokens * FALLBACK_OUTPUT_COST_PER_TOKEN,
             reported_input_tokens=usage.input_tokens,
             reported_output_tokens=usage.output_tokens,
+            reported_cache_read_tokens=usage.cache_read_tokens + usage.reported_cache_read_tokens,
+            reported_cache_write_tokens=usage.cache_write_tokens + usage.reported_cache_write_tokens,
+            reported_reasoning_tokens=usage.reasoning_tokens + usage.reported_reasoning_tokens,
         )
         for usage in usages
         if usage.input_tokens > 0 or usage.output_tokens > 0

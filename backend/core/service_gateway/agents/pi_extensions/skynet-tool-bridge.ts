@@ -9,7 +9,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> };
+type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; concurrent?: boolean };
 type CallReply = { ok: boolean; text?: string; error?: string; terminate?: boolean };
 
 export default async function (pi: ExtensionAPI) {
@@ -26,8 +26,9 @@ export default async function (pi: ExtensionAPI) {
       label: spec.name,
       description: spec.description,
       parameters: Type.Unsafe(spec.parameters),
-      // The backend runs one call at a time, as the old loop did.
-      executionMode: "sequential",
+      // The backend runs one call at a time, except for a concurrent tool (SKY-1348). Pi runs a
+      // reply's calls at the same time only when every one of them is concurrent.
+      executionMode: spec.concurrent ? "parallel" : "sequential",
       async execute(_toolCallId, params) {
         const response = await fetch(`${base}/call`, {
           method: "POST",

@@ -3,7 +3,8 @@
 A remote Pi turn cannot spawn child ``pi`` processes: it runs offline with
 only the relay model. So the backend runs each subagent as a nested Pi turn
 inside the tool call. The nested turn gets the parent's tools without
-``subagent``, so a subagent never spawns another one.
+``subagent``, so a subagent never spawns another one. The ``subagent``
+calls of one model reply run at the same time (SKY-1348).
 
 One catalogue check serves every chat. :func:`build_catalog` turns the
 chat's model catalogue into the allowed models and efforts,
@@ -16,13 +17,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import contextlib
 import copy
 import hashlib
 import logging
 import threading
 import time
 import uuid
-from collections.abc import Callable, Coroutine, Iterable, Mapping
+from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -45,11 +47,8 @@ from .pi_react import run_react_program_on_pi
 logger = logging.getLogger(__name__)
 
 SUBAGENT_TOOL = "subagent"
-# A looping model must not fan out without limit. The parent's tool calls run
-# one at a time, so at most one subagent runs at once, and its own tools
-# leave out ``subagent``, so the depth is one.
-MAX_SUBAGENTS_PER_TURN = 8
 SUBAGENT_MAX_ITERS = 12
+BALANCE_RAN_OUT = "The balance ran out while this subagent ran. Stop and tell the user to add credit."
 _STOP_POLL_SECONDS = 0.5
 # How often a running subagent reads a stop that another API task stored, and how long that
 # task waits for the subagent to take it before it says no subagent runs under the id.
@@ -328,10 +327,101 @@ class SubagentRouting:
             on, with the same routing, credentials and billing source as the
             parent turn. It raises :class:`SubagentPickError` for a pick that
             the parent's route cannot serve.
+        hold: Holds the wallet headroom of one routed subagent while it
+            runs. It raises :class:`SubagentPickError` when the wallet cannot
+            cover one more subagent. It yields a check that the subagent runs
+            before each model call, or ``None`` for no check. The default
+            holds nothing and yields ``None``.
     """
 
     catalog: SubagentCatalog
     route: Callable[[str, str | None], Coroutine[Any, Any, Any]]
+    hold: Callable[[Any], contextlib.AbstractContextManager[Any]] = lambda _config: contextlib.nullcontext()
+
+
+class SubagentHeadroom:
+    """The wallet headroom that the running subagents of one turn hold.
+
+    The turn bills at its end, so a subagent that starts while its siblings
+    run would see none of their spend. Each running subagent holds a fixed
+    headroom instead, and each new one checks the wallet less that headroom.
+    A fixed headroom does not cover a long subagent, so each one also checks
+    the wallet before each of its model calls.
+    """
+
+    def __init__(self, check: Callable[[int], None], cents_each: int) -> None:
+        """Start with no running subagent.
+
+        Args:
+            check: Checks the wallet; it gets the cents that the running
+                subagents hold and raises :class:`SubagentPickError` when the
+                rest cannot cover one more subagent.
+            cents_each: The headroom that one running subagent holds.
+        """
+        self._check = check
+        self._cents_each = cents_each
+        self._held = 0
+        self._lock = threading.Lock()
+
+    @contextlib.contextmanager
+    def hold(self) -> Generator[Callable[[], None]]:
+        """Check the wallet, then hold one subagent's headroom until the block ends.
+
+        Yields:
+            The check for each model call of the subagent. It counts the
+            turn's spend so far, with the siblings' spend, but no held
+            headroom, so a running subagent stops only when the wallet is spent.
+        """
+        # One lock over the check and the hold: two subagents that start at once must not both
+        # pass on the same headroom.
+        with self._lock:
+            self._check(self._held)
+            self._held += self._cents_each
+        try:
+            yield self._check_running
+        finally:
+            with self._lock:
+                self._held -= self._cents_each
+
+    def _check_running(self) -> None:
+        """Check the wallet before a model call of a running subagent.
+
+        Raises:
+            SubagentPickError: When the wallet, less the turn's spend, is below
+                the minimum. Its text tells the model that the balance ran out,
+                not that a new subagent cannot start.
+        """
+        try:
+            self._check(0)
+        except SubagentPickError as error:
+            # The start check's text tells the parent to do the task itself; with the wallet spent, it must stop.
+            raise SubagentPickError(BALANCE_RAN_OUT) from error
+
+
+def _check_before_each_call(lm: Any, check: Callable[[], None]) -> None:
+    """Make the LM run ``check`` before each of its model calls.
+
+    Args:
+        lm: The subagent's LM. Each call goes through its ``forward``.
+        check: Raises to refuse the call.
+    """
+    forward = lm.forward
+
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        """Run the check, then the model call.
+
+        Args:
+            *args: The call's positional arguments.
+            **kwargs: The call's keyword arguments.
+
+        Returns:
+            The model's response.
+        """
+        check()
+        return forward(*args, **kwargs)
+
+    # The turn's usage sink holds this LM object, so the check goes on the object, not on a wrapper.
+    lm.forward = checked
 
 
 def model_efforts(entry: CatalogModel) -> tuple[str, ...]:
@@ -657,22 +747,24 @@ def subagent_tool(
     Returns:
         The tool.
     """
-    started: list[str] = []
-    count_lock = threading.Lock()
     skip = {SUBAGENT_TOOL, SUBMIT_TOOL, *exclude}
 
-    async def run_nested(task: str, config: Any, call_id: str) -> str:
+    async def run_nested(task: str, config: Any, call_id: str, before_call: Callable[[], None] | None) -> str:
         """Run the subagent as a nested Pi turn.
 
         Args:
             task: The task.
             config: The subagent's routed model config.
             call_id: The subagent call's id.
+            before_call: Runs before each model call of the subagent; it
+                raises to stop the subagent. ``None`` runs nothing.
 
         Returns:
             The subagent's report.
         """
         lm = build_lm(config)
+        if before_call is not None:
+            _check_before_each_call(lm, before_call)
         child_tools = [_child_tool(tool, call_id) for tool in tools if getattr(tool, "name", None) not in skip]
         signature = _SubagentSig.with_instructions(subagent_instructions(environment))
         program = AgentProgram(signature, tools=child_tools, max_iters=SUBAGENT_MAX_ITERS)
@@ -713,24 +805,42 @@ def subagent_tool(
 
         Raises:
             SubagentPickError: When the task is blank, the catalogue or the
-                parent's route refuses the pick, or the turn already started
-                its last subagent.
+                parent's route refuses the pick, or the wallet cannot cover
+                one more subagent.
             RuntimeError: When the turn stops while the subagent is routed or runs.
         """
         if not task.strip():
             raise SubagentPickError("Give the subagent its task.")
         picked, picked_effort = resolve_pick(routing.catalog, model, effort)
-        # Route before the count and the row: a refused pick is the model's
-        # mistake to fix, not a used subagent or a failed call on screen.
+        # Route and hold the headroom before the row: a refused pick or an empty wallet
+        # is a result for the model, not a failed call on screen.
         config = _wait_unless_stopped(
             asyncio.run_coroutine_threadsafe(routing.route(picked, picked_effort), outer_loop),
             "The agent turn stopped before the subagent started",
         )
+        with routing.hold(config) as before_call:
+            return run_one(task, picked, picked_effort, config, before_call)
+
+    def run_one(
+        task: str, picked: str, picked_effort: str | None, config: Any, before_call: Callable[[], None] | None
+    ) -> str:
+        """Run one routed subagent, with its row, its stop and its report.
+
+        Args:
+            task: The task.
+            picked: The checked model.
+            picked_effort: The checked effort, or ``None``.
+            config: The subagent's routed model config.
+            before_call: Runs before each model call of the subagent, or ``None``.
+
+        Returns:
+            The subagent's report, or :data:`STOPPED_REPORT` when the user
+            stopped this subagent.
+
+        Raises:
+            RuntimeError: When the turn stops while the subagent runs.
+        """
         call_id = uuid.uuid4().hex[:12]
-        with count_lock:
-            if len(started) >= MAX_SUBAGENTS_PER_TURN:
-                raise SubagentPickError(f"This turn already ran {MAX_SUBAGENTS_PER_TURN} subagents, the limit.")
-            started.append(call_id)
         arguments = {"task": task, "model": picked, **({"effort": picked_effort} if picked_effort else {})}
         # Registered before the row shows, so a Stop from the row always finds the subagent.
         stop = get_subagent_stops().add(call_id, owner) if owner else threading.Event()
@@ -752,7 +862,7 @@ def subagent_tool(
             # The nested turn copies this context, so its tool threads and approval waits see the
             # subagent's own stop through turn_stopped(), as they see a turn stop, and end with it.
             with joined_turn_stop(stop):
-                future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id), outer_loop)
+                future = asyncio.run_coroutine_threadsafe(run_nested(task, config, call_id, before_call), outer_loop)
         except BaseException:
             get_subagent_stops().discard(call_id)
             raise
@@ -818,10 +928,11 @@ def subagent_tool(
 
 
 __all__ = [
-    "MAX_SUBAGENTS_PER_TURN",
+    "BALANCE_RAN_OUT",
     "STOPPED_REPORT",
     "SUBAGENT_TOOL",
     "SubagentCatalog",
+    "SubagentHeadroom",
     "SubagentPickError",
     "SubagentRouting",
     "SubagentStops",

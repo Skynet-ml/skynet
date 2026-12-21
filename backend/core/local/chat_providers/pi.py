@@ -68,7 +68,6 @@ from core.local.chat_providers.base import (
 from core.local.claude_code import find_cli, search_path
 from core.local.cli_probe import cli_env
 from core.service_gateway.agents.subagents import (
-    MAX_SUBAGENTS_PER_TURN,
     STOPPED_REPORT,
     SubagentCatalog,
     SubagentPickError,
@@ -119,8 +118,7 @@ _PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
 _SUBAGENT_DESCRIPTION = (
     "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
     "except the subagent tools and the tools that ask the user or move the chat, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
-    "the task. Pick a model and effort from the lists, or leave them out for your own. At most "
-    f"{MAX_SUBAGENTS_PER_TURN} subagents run in one turn."
+    "the task. Pick a model and effort from the lists, or leave them out for your own."
 )
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
@@ -1123,7 +1121,6 @@ class PiChatSession:
         self._config: SessionConfig | None = None
         self._catalog: SubagentCatalog | None = None
         self._subagent_calls: set[str] = set()
-        self._subagent_count = 0
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._folder: str | None = None
@@ -1719,12 +1716,9 @@ class PiChatSession:
             model, effort = resolve_pick(
                 self._catalog, _text_or_none(args.get("model")), _text_or_none(args.get("effort"))
             )
-            if self._subagent_count >= MAX_SUBAGENTS_PER_TURN:
-                raise SubagentPickError(f"This turn already ran {MAX_SUBAGENTS_PER_TURN} subagents, the limit.")
         except SubagentPickError as exc:
             await self._reply(dialog_id, {"value": json.dumps({"report": str(exc), "isError": True})})
             return
-        self._subagent_count += 1
         # The parent's config, with the picked model and effort: the same mode, gate and folder. The MCP server
         # is the parent's, under the subagent's path: it nests the rows and leaves out the parent-only tools.
         # The instructions are a remote subagent's, which name none of those tools.
@@ -2057,7 +2051,6 @@ class PiChatSession:
                 yield TurnCompleted(self._session_file or config.resume_id, "interrupted")
                 return
             self._config = config
-            self._subagent_count = 0
             self._subagent_calls.clear()
             # A stop for a call whose dialog never came stays here; only a running child still needs its stop.
             self._stopped.intersection_update(self._children)

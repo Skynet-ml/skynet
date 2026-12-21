@@ -102,6 +102,7 @@ from ...service_gateway.agents.steering import (
 )
 from ...service_gateway.agents.subagents import (
     SubagentCatalog,
+    SubagentHeadroom,
     SubagentPickError,
     SubagentRouting,
     build_catalog,
@@ -2315,7 +2316,6 @@ async def _subagent_config(
     parent: ModelConfig,
     parent_standard: ModelConfig,
     catalog: SubagentCatalog,
-    check_balance: Callable[[], None],
     model: str,
     effort: str | None,
 ) -> ModelConfig:
@@ -2327,8 +2327,6 @@ async def _subagent_config(
         parent: The parent turn's model config, at its speed tier.
         parent_standard: The parent turn's model config at the standard tier.
         catalog: The chat's subagent catalogue; it checks the effort.
-        check_balance: Raises ``DomainError`` when the account cannot pay
-            for more managed model calls in this turn.
         model: The subagent's model, from the chat's catalogue.
         effort: The subagent's effort, or ``None`` for the model's default.
 
@@ -2339,8 +2337,7 @@ async def _subagent_config(
         SubagentPickError: When the model runs on a host CLI, when the
             route refuses it, when the catalogue refuses the effort, or
             when it bills under another source than the parent: the turn
-            meters all its calls under one source. Also when a managed
-            pick finds the balance below the turn minimum.
+            meters all its calls under one source.
     """
     if is_host_cli_model(model):
         # A host CLI runs outside the Pi bridge and its metering.
@@ -2362,16 +2359,24 @@ async def _subagent_config(
         raise SubagentPickError(
             f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
         )
-    if metering_token_source(config) == TOKEN_SOURCE_MANAGED:
-        # The turn checks the balance once and bills at its end, so each
-        # managed subagent checks again with the turn's spend so far.
-        try:
-            await asyncio.to_thread(check_balance)
-        except DomainError as error:
-            raise SubagentPickError(
-                "The balance is too low to start another subagent in this turn. Do the task yourself."
-            ) from error
     return config
+
+
+def _subagent_hold(headroom: SubagentHeadroom, config: ModelConfig) -> contextlib.AbstractContextManager[Any]:
+    """Hold a managed subagent's wallet headroom while it runs.
+
+    Args:
+        headroom: The turn's subagent headroom.
+        config: The subagent's routed model config.
+
+    Returns:
+        The hold; it yields the balance check for each model call of the
+        subagent. A BYOK model call bills the user's own key, so it holds
+        nothing and yields no check.
+    """
+    if metering_token_source(config) != TOKEN_SOURCE_MANAGED:
+        return contextlib.nullcontext()
+    return headroom.hold()
 
 
 def _catalog_entry(model_name: str) -> Any:
@@ -3433,10 +3438,28 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
             )
             usage_sink: list = []
 
-            def subagent_balance() -> None:
-                """Refuse a subagent when the balance, less the turn's spend so far, is below the minimum."""
-                enforce_llm_balance(job_store, current_user.username, spent_cents=estimate_run_cents(usage_sink))
+            def subagent_balance(held_cents: int) -> None:
+                """Refuse a subagent when the balance, less the turn's spend and held headroom, is below the minimum.
 
+                Args:
+                    held_cents: The headroom that the turn's running subagents hold.
+
+                Raises:
+                    SubagentPickError: When the rest is below the minimum.
+                """
+                # The turn checks the balance once and bills at its end, so each
+                # managed subagent checks again with the turn's spend so far.
+                try:
+                    enforce_llm_balance(
+                        job_store, current_user.username, spent_cents=estimate_run_cents(usage_sink) + held_cents
+                    )
+                except DomainError as error:
+                    raise SubagentPickError(
+                        "The balance is too low to start another subagent in this turn. Do the task yourself."
+                    ) from error
+
+            # Each running subagent holds the minimum turn balance, as the turn itself needs it to start.
+            headroom = SubagentHeadroom(subagent_balance, max(1, settings.interactive_min_balance_cents))
             subagents = (
                 None
                 if subagent_catalog is None
@@ -3448,8 +3471,8 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                         model_config,
                         standard_config,
                         subagent_catalog,
-                        subagent_balance,
                     ),
+                    hold=partial(_subagent_hold, headroom),
                 )
             )
             if req.media_ids and engine is None:

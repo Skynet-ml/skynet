@@ -1552,25 +1552,37 @@ export function getWallet() {
   return cachedGet<BillingWalletResponse>("/billing/wallet", 0);
 }
 
-/** One day's billed run spend, calls and tokens (the usage dashboard's time series). */
-interface BillingUsageDay {
+/** The token types and billed cost by type of a usage bucket or model. */
+export interface BillingUsageSplit {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** The token types and billed cost by type behind the spend; absent from an older backend.
+   *  The costs are micro-USD. Rows written before the split count as zero. */
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  reasoning_tokens?: number;
+  input_cost_micro_usd?: number;
+  cache_read_cost_micro_usd?: number;
+  cache_write_cost_micro_usd?: number;
+  output_cost_micro_usd?: number;
+  cache_savings_micro_usd?: number;
+}
+
+/** One day's (or hour's) billed run spend, calls and tokens (the usage dashboard's time series). */
+export interface BillingUsageDay extends BillingUsageSplit {
   date: string;
   billed_cents: number;
   // Optional: a backend older than this frontend sends only date and cents.
   runs?: number;
-  input_tokens?: number;
-  output_tokens?: number;
+  /** The hour start (ISO, UTC) of an hour bucket; absent on a day bucket. */
+  hour_start?: string | null;
 }
 
 /** One model's share of run spend over the window. */
-interface BillingUsageModel {
+export interface BillingUsageModel extends BillingUsageSplit {
   model: string | null;
   cents: number;
   runs: number;
-  /** Measured token counts behind the billed runs; absent on the client-side
-   *  ledger fallback, which has no per-row token data. */
-  input_tokens?: number;
-  output_tokens?: number;
 }
 
 /** A date-ranged usage rollup for the Usage dashboard (snake_case mirrors the API). */
@@ -1582,6 +1594,10 @@ export interface BillingUsageResponse {
   by_day: BillingUsageDay[];
   by_model: BillingUsageModel[];
   entries: BillingUsageEntry[];
+  /** "hour" for a window of one day or less; absent from an older backend. */
+  resolution?: "hour" | "day";
+  /** One bucket per hour from ``start`` when ``resolution`` is "hour". */
+  by_hour?: BillingUsageDay[];
 }
 
 /**
@@ -1589,11 +1605,13 @@ export interface BillingUsageResponse {
  * `start`/`end` are ISO-8601; omit both for the backend's default 30-day window.
  * A linked Mac reads the hosted account's usage; otherwise the local backend's.
  */
-/** Usage for a time range: the web account's by default, or this server's own with `source` "local". */
-export function getUsage(start?: string, end?: string, source: ApiSource = "hosted") {
+/** Usage for a time range: the web account's by default, or this server's own with `source` "local".
+ *  `tz` (IANA) picks the calendar days of the per-day series; the backend uses UTC without it. */
+export function getUsage(start?: string, end?: string, source: ApiSource = "hosted", tz?: string) {
   const params = new URLSearchParams();
   if (start) params.set("start", start);
   if (end) params.set("end", end);
+  if (tz) params.set("tz", tz);
   const qs = params.toString();
   const path = `/billing/usage${qs ? `?${qs}` : ""}`;
   return source === "hosted"

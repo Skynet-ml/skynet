@@ -204,10 +204,12 @@ def route_local_byok_model(
 ) -> ModelConfig | None:
     """Route a Mac composer through its saved key or its signed-in Skynet account.
 
-    A verified saved key takes precedence. An explicit pick that is not an
-    OpenRouter id runs on the saved custom-endpoint key that serves it.
-    Without a key, model inference runs on hosted using the linked account;
-    platform credentials never reach the Mac.
+    An explicit pick that is not an OpenRouter id runs on the saved
+    custom-endpoint key that serves it. A keyed ``openrouter::<id>`` pick runs
+    on the saved OpenRouter key. A plain OpenRouter id runs on hosted using the
+    linked account, and on the saved key only when no account is linked. An
+    empty pick runs on the saved key when one is verified, else on hosted.
+    Platform credentials never reach the Mac.
 
     Args:
         model: The pick after the agent engine filled an empty one.
@@ -215,14 +217,14 @@ def route_local_byok_model(
         username: The caller, who owns the key.
 
     Returns:
-        A BYOK config, or a scoped hosted config when no verified key exists.
-        None outside local mode, with no store, or without a saved key or
-        account link.
+        A BYOK config, or a scoped hosted config. None outside local mode,
+        with no store, or without a saved key or account link.
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
             an OpenRouter model id and no saved custom endpoint serves it; 400 ``billing.byok_missing_connection``
-            when the key is deleted after the verified-key check; 400
+            for a keyed pick with no verified key, or when the key is deleted
+            after the verified-key check; 400
             ``billing.byok_model_not_served`` when the saved connection cannot
             route the model; 409 ``billing.byok_key_undecryptable`` when the
             saved key cannot be decrypted; 503 ``billing.byok_not_configured``
@@ -240,17 +242,24 @@ def route_local_byok_model(
         custom = _route_custom_endpoint(name, username=username, vault=vault)
         if custom is not None:
             return custom
-    if not vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
-        if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-            if not _OPENROUTER_MODEL_ID.fullmatch(name):
-                raise DomainError("models.unknown_model", status=422)
-        else:
-            name = ""
-        return hosted_model_config(engine, username, name or None)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        if not _OPENROUTER_MODEL_ID.fullmatch(name):
-            raise DomainError("models.unknown_model", status=422)
-    else:
+    # The menu lists one OpenRouter model twice: under Managed with its plain id
+    # and under the saved key with a keyed id (SKY-1361), so the id says where it runs.
+    plain = name.removeprefix(f"{_LOCAL_BYOK_PROVIDER}{_KEYED_PICK_SEPARATOR}")
+    on_key = plain != name
+    name = plain
+    explicit = bool(name) and name != _RETIRED_AUTO_ID and not is_removed_model(name)
+    if explicit and not _OPENROUTER_MODEL_ID.fullmatch(name):
+        raise DomainError("models.unknown_model", status=422)
+    verified = vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER)
+    if on_key and not verified:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER)
+    if not on_key and (explicit or not verified):
+        # A plain id saved before SKY-1361 also lands here: it runs managed when
+        # the account is linked, else on the saved key as before.
+        hosted = hosted_model_config(engine, username, name if explicit else None)
+        if hosted is not None or not verified:
+            return hosted
+    if not explicit:
         name = default_model_id() or agent_model_id()
     config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=_LOCAL_BYOK_PROVIDER)
     try:
