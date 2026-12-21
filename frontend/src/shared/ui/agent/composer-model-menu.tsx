@@ -133,6 +133,21 @@ export function hiddenPickEffortStale(
   return !current?.supports_thinking || !efforts.includes(effort);
 }
 
+/**
+ * The model that runs with no pick, as the chip names it: a given list's first
+ * listed row, else the first of `available` (the full side list or catalog);
+ * with no list, the catalog's flagged default. The slash commands use it too,
+ * so /model checks the model the chip names.
+ */
+export function menuDefaultModel(
+  models: readonly CatalogModel[] | undefined,
+  available: readonly CatalogModel[],
+  defaultFlag: DefaultModelFlag = "is_default",
+): CatalogModel | null {
+  if (!models) return catalogFallbackModel(available, defaultFlag);
+  return models.find((m) => m.available !== false && menuListable(m)) ?? available[0] ?? null;
+}
+
 /** Open the effort slider first; the model name unfolds the list above it. */
 export function ComposerModelMenu({
   value: rawValue,
@@ -226,9 +241,7 @@ export function ComposerModelMenu({
 
   // No pick runs the catalog's flagged default, so the chip names it and its
   // efforts apply.
-  const catalogDefault = models
-    ? (featured[0] ?? available[0] ?? null)
-    : catalogFallbackModel(available, defaultFlag);
+  const catalogDefault = menuDefaultModel(models, available, defaultFlag);
   const effective = value ?? catalogDefault?.value ?? null;
   const displayName = effective
     ? modelDisplayName(effective, available)

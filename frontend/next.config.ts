@@ -1,9 +1,28 @@
+import { lstatSync, realpathSync } from "node:fs";
+import path from "node:path";
 import type { NextConfig } from "next";
 import { withSentryConfig } from "@sentry/nextjs";
 import { withMotionStudio } from "motion-studio/next";
 
+// Agent worktrees may link frontend/node_modules to another checkout's copy
+// (SKY-1352). Turbopack resolves no file outside its root, so then the root
+// must be a folder that holds both this folder and the link target. A real
+// node_modules folder keeps the root at this folder, as before.
+function buildRoot(): string {
+  const nodeModules = path.join(__dirname, "node_modules");
+  if (!lstatSync(nodeModules).isSymbolicLink()) return __dirname;
+  const target = realpathSync(nodeModules);
+  let root = realpathSync(__dirname);
+  while (path.relative(root, target).startsWith("..")) root = path.dirname(root);
+  return root;
+}
+
+const root = buildRoot();
+
 const nextConfig: NextConfig = {
   output: "standalone",
+  // Next.js requires these two roots to be the same.
+  outputFileTracingRoot: root,
   reactStrictMode: true,
   compress: true,
   poweredByHeader: false,
@@ -60,6 +79,7 @@ const nextConfig: NextConfig = {
     { source: "/docs/:path(.+)\\.md", destination: "/docs-md/:path" },
   ],
   turbopack: {
+    root,
     rules: {
       // The docs content loader imports its Markdown pages as strings.
       "*.md": { condition: { query: "?raw" }, type: "text" },

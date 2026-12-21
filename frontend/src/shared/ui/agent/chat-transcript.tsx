@@ -51,7 +51,7 @@ interface ChatTranscriptProps {
   /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
   editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
-  renderCompaction?: (entry: ChatCompaction, slot: { anchor: number; after: number }) => React.ReactNode;
+  renderCompaction?: (entry: ChatCompaction) => React.ReactNode;
   /** The live row of a compaction that the streaming turn runs before its answer. */
   compacting?: React.ReactNode;
   /** A line drawn before a turn's user message, such as a model change; given the message's index. */
@@ -220,7 +220,7 @@ export function ChatTranscript({
         .get(pair.key)
         ?.filter((row) => row.place === place)
         .map(({ slot }) => (
-          <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry, slot)}</React.Fragment>
+          <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
         ));
 
     const answered = pair.user && !isEditing ? answeredQuestion?.(pair.user.index) : null;
