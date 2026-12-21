@@ -15,6 +15,7 @@ from ....constants import (
     PAYLOAD_OVERVIEW_REFLECTION_MODEL,
     PAYLOAD_OVERVIEW_TASK_MODEL,
     PAYLOAD_OVERVIEW_TOKEN_SOURCE,
+    PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL,
     TOKEN_SOURCE_BYOK,
 )
 from ...auth import AuthenticatedUser, get_authenticated_user
@@ -33,18 +34,28 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
         job_data: The run's job row.
 
     Returns:
-        ``{"rows", "settling", "proposer"}``; a run without a budget is read from its own result,
-        except a BYOK run, whose model usage Skynet does not track (SKY-1362).
+        ``{"rows", "settling", "proposer", "own_key"}``; a run without a budget is read from its
+        own result, except a BYOK run, whose model usage Skynet does not track (SKY-1362).
+        ``own_key`` is whether any model of the run used the owner's key.
     """
     overview = parse_overview(job_data)
     blackbox = overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE) == OPTIMIZATION_TYPE_BLACKBOX
     budget_id = job_data.get("execution_budget_id")
     engine = getattr(job_store, "engine", None)
     records = load_records(engine, budget_id) if budget_id and engine is not None else []
-    result = job_data.get("result") if isinstance(job_data.get("result"), dict) else {}
+    raw_result = job_data.get("result")
+    result: dict[str, Any] = raw_result if isinstance(raw_result, dict) else {}
     rows = aggregate(records, proposer=blackbox)
     byok = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE) == TOKEN_SOURCE_BYOK
-    if not budget_id and not byok:
+    # The run-level source is byok only when every model is, so a mixed run needs the per-model map.
+    sources = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCES_BY_MODEL)
+    own_key = byok or (isinstance(sources, dict) and TOKEN_SOURCE_BYOK in sources.values())
+    if not budget_id and byok:
+        # From 2026-09-27 to 2026-11-03 the end-of-run debit charged budgetless BYOK runs a real
+        # Skynet fee; keep only that stamped charge, without the model usage.
+        details = result.get("details")
+        rows = [*from_result({"details": details}, task_model=None, reflection_model=None, proposer=blackbox), *rows]
+    elif not budget_id:
         rows = [
             *from_result(
                 result,
@@ -62,6 +73,7 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
         "rows": serialize(rows),
         "settling": settling,
         "proposer": blackbox,
+        "own_key": own_key,
     }
 
 
@@ -91,7 +103,7 @@ def register_usage_routes(router: APIRouter, *, job_store) -> None:
             current_user: Authenticated caller resolved from the bearer token.
 
         Returns:
-            ``{"rows": [...], "settling": bool, "proposer": bool}``.
+            ``{"rows": [...], "settling": bool, "proposer": bool, "own_key": bool}``.
 
         Raises:
             DomainError: 404 when the run is unknown or not shared with the caller.

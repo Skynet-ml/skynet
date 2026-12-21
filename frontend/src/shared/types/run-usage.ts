@@ -46,4 +46,6 @@ export interface RunUsage {
   rows: RunUsageRow[];
   settling: boolean;
   proposer: boolean;
+  /** Whether any model of the run used the owner's own key. */
+  own_key: boolean;
 }

@@ -305,14 +305,16 @@ type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "call
  * it applies only to the whole-run view. When the backend priced every call's
  * tokens at API rates, the note also explains the "*" amounts; a run with an
  * unpriced model keeps the plain note, so no partial sum reads as the run's
- * amount. Any other run, and hosted mode, gets no note.
+ * amount. A run where any model used the owner's key gets no note: that key
+ * paid the provider, and Skynet does not track those calls (SKY-1362). Any
+ * other run, and hosted mode, gets no note.
  */
 export function usageCostNoteKey(
   localMode: boolean,
   rows: readonly UsageNoteRow[],
-  view: { final: boolean },
+  view: { final: boolean; ownKey: boolean },
 ): "usage_tab.subscription_note_local" | "usage_tab.subscription_api_rates_note_local" | null {
-  if (!localMode || !view.final) return null;
+  if (!localMode || !view.final || view.ownKey) return null;
   // Local mode refuses managed models (models.managed_unavailable_local), so a
   // local row with no charge is a CLI call on the user's subscription.
   const billed = rows.some((r) => r.charged_cents > 0);

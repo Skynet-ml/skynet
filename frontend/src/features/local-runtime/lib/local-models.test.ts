@@ -69,10 +69,12 @@ test("the local usage note says nothing was billed only for a CLI subscription r
     calls: 12,
     ...patch,
   });
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   const subscription = [row(), row({ calls: 3 })];
   const credits = [row(), row({ calls: 0, charged_cents: 5 })];
   assert.equal(usageCostNoteKey(true, subscription, done), "usage_tab.subscription_note_local");
+  // A mixed run: the owner's key paid for some calls, which leave no usage rows (SKY-1362).
+  assert.equal(usageCostNoteKey(true, subscription, { final: true, ownKey: true }), null);
   assert.equal(usageCostNoteKey(true, credits, done), null);
   assert.equal(usageCostNoteKey(true, [row({ calls: 0 })], done), null);
   assert.equal(usageCostNoteKey(true, [], done), null);
@@ -83,14 +85,18 @@ test("the local usage note says nothing was billed only for a CLI subscription r
 
 test("the local subscription note waits for a final whole-run view", () => {
   const row = { charged_cents: 0, calls: 12 };
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
-  assert.equal(usageCostNoteKey(true, [row], { final: true }), "usage_tab.subscription_note_local");
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
+  assert.equal(
+    usageCostNoteKey(true, [row], { final: true, ownKey: false }),
+    "usage_tab.subscription_note_local",
+  );
 });
 
 test("a final subscription run with an API-rate amount gets the API-rates subscription note", () => {
   const row = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   assert.equal(usageCostNoteKey(true, [row], done), "usage_tab.subscription_api_rates_note_local");
+  assert.equal(usageCostNoteKey(true, [row], { final: true, ownKey: true }), null);
   // A row without calls needs no price.
   assert.equal(
     usageCostNoteKey(true, [row, { ...row, api_rate_cents: null, calls: 0 }], done),
@@ -100,14 +106,14 @@ test("a final subscription run with an API-rate amount gets the API-rates subscr
     usageCostNoteKey(true, [{ ...row, api_rate_cents: null }], done),
     "usage_tab.subscription_note_local",
   );
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
   assert.equal(usageCostNoteKey(false, [row], done), null);
 });
 
 test("a subscription run with an unpriced model shows no partial API-rate amount", () => {
   const priced = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
   const unpriced = { ...priced, api_rate_cents: null, calls: 4 };
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   assert.equal(
     usageCostNoteKey(true, [priced, unpriced], done),
     "usage_tab.subscription_note_local",

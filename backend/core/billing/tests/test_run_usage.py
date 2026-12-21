@@ -21,6 +21,7 @@ from core.billing.pricing import ModelUsage, known_token_prices, usage_cost_usd
 from core.billing.run_usage import (
     BILLING_SKYNET,
     BILLING_SUBSCRIPTION,
+    ROLE_OTHER,
     ROLE_PROPOSER,
     ROLE_REFLECTION,
     ROLE_ROUNDING,
@@ -516,16 +517,48 @@ def test_usage_route_falls_back_to_the_result_when_the_run_has_no_budget() -> No
 
 
 def test_usage_route_shows_no_model_usage_for_a_budgetless_byok_run() -> None:
-    """Skip an older BYOK run's recorded model usage, because Skynet does not track BYOK (SKY-1362)."""
+    """Keep only a budgetless BYOK run's stamped Skynet fee, not its model usage (SKY-1362)."""
     job = {
         "status": "success",
         "execution_budget_id": None,
         "payload_overview": {"model_name": "openrouter/openai/gpt-4.1-nano", "token_source": "byok"},
-        "result": _LEGACY_RESULT,
+        "result": {**_LEGACY_RESULT, "details": {"billing": {"outcome": "billed", "cents": 7}}},
     }
     usage = run_usage(object(), job)
-    assert usage["rows"] == []
+    assert [(row["role"], row["model"], row["billing"]) for row in usage["rows"]] == [
+        (ROLE_OTHER, None, BILLING_SKYNET)
+    ]
+    (row,) = usage["rows"]
+    assert row["charged_cents"] == pytest.approx(7)
+    assert (row["calls"], row["input_tokens"], row["output_tokens"]) == (0, 0, 0)
     assert usage["settling"] is False
+    assert usage["own_key"] is True
+
+
+def test_usage_route_shows_nothing_for_an_unbilled_budgetless_byok_run() -> None:
+    """Show no rows for a budgetless BYOK run that drew no Skynet fee."""
+    job = {
+        "status": "success",
+        "execution_budget_id": None,
+        "payload_overview": {"token_source": "byok"},
+        "result": {**_LEGACY_RESULT, "details": {}},
+    }
+    assert run_usage(object(), job)["rows"] == []
+
+
+@pytest.mark.parametrize(
+    ("overview", "own_key"),
+    [
+        ({"token_source": "managed", "token_sources_by_model": {"a": "managed", "b": "byok"}}, True),
+        ({"token_source": "managed", "token_sources_by_model": {"a": "managed"}}, False),
+        ({"token_source": "byok"}, True),
+        ({}, False),
+    ],
+)
+def test_usage_route_flags_a_run_that_used_the_owners_key(overview: dict[str, Any], own_key: bool) -> None:
+    """Flag a run when any of its models used the owner's key, also when other models did not."""
+    job = {"status": "success", "execution_budget_id": None, "payload_overview": overview, "result": {}}
+    assert run_usage(object(), job)["own_key"] is own_key
 
 
 @pytest.fixture

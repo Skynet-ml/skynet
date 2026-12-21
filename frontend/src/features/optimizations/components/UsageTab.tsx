@@ -439,6 +439,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     usage && groups.length > 0
       ? usageCostNoteKey(isLocalMode(), rows, {
           final: !running && !usage.settling,
+          ownKey: usage.own_key,
         })
       : null;
   // Display only: a settled subscription run's tokens priced at API rates, never billed.
