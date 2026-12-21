@@ -753,12 +753,14 @@ def usage_event(usage: Any, context_window: int | None) -> UsageUpdated | None:
         return None
     uncached = _int(usage, "input")
     cached = _int(usage, "cacheRead")
+    writes = _int(usage, "cacheWrite") or 0
     return UsageUpdated(
         used,
         context_window,
-        None if uncached is None else uncached + (cached or 0) + (_int(usage, "cacheWrite") or 0),
+        None if uncached is None else uncached + (cached or 0) + writes,
         cached,
         _int(usage, "output"),
+        cache_write_tokens=writes,
     )
 
 

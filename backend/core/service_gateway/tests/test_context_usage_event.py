@@ -388,6 +388,30 @@ async def test_a_cli_turn_with_no_reported_cost_sums_the_estimate_of_each_call()
     assert await _turn_cost("cli-test", events) == pytest.approx(expected)
 
 
+def test_the_estimate_prices_cache_writes_as_the_usage_tab_does() -> None:
+    """Cache writes inside the input get the cache-write rate, as ``price_record`` gives them (SKY-1353)."""
+    table = cli_token_pricing.build_rate_table(
+        {
+            "claude-x": {
+                "input_cost_per_token": 3e-06,
+                "output_cost_per_token": 1.5e-05,
+                "cache_read_input_token_cost": 3e-07,
+                "cache_creation_input_token_cost": 3.75e-06,
+            }
+        }
+    )
+    # One call: 1,000 uncached, 20,000 cache writes, 5,000 cache reads, 500 output.
+    estimate = cli_token_pricing.estimate_cost_usd(
+        table, "claude-x", input_tokens=26_000, cached_input_tokens=5_000, output_tokens=500, cache_write_tokens=20_000
+    )
+    rates = cli_token_pricing.lookup_rates(table, "claude-x")
+    assert rates is not None
+    totals = {"uncached": 1_000, "cached": 5_000, "cache_creation": 20_000, "output": 500}
+
+    assert estimate == pytest.approx(cli_token_pricing.price_record(rates, totals).cost_usd)
+    assert estimate == pytest.approx(0.087)
+
+
 @pytest.mark.usefixtures("_priced")
 async def test_a_cli_turn_on_an_unpriced_model_sends_no_cost() -> None:
     """A model with no list price, or a turn with no token counts, sends ``None``, never 0.0 (SKY-1353)."""

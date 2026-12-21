@@ -859,8 +859,12 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "rich"))
     await session.close()
-    assert events[0] == UsageUpdated(used_tokens=116, input_tokens=115, cached_input_tokens=100, output_tokens=1)
-    assert events[1] == UsageUpdated(used_tokens=135, input_tokens=115, cached_input_tokens=100, output_tokens=20)
+    assert events[0] == UsageUpdated(
+        used_tokens=116, input_tokens=115, cached_input_tokens=100, output_tokens=1, cache_write_tokens=5
+    )
+    assert events[1] == UsageUpdated(
+        used_tokens=135, input_tokens=115, cached_input_tokens=100, output_tokens=20, cache_write_tokens=5
+    )
     assert (
         PlanUpdated(
             steps=(
@@ -909,6 +913,7 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
         cached_input_tokens=100,
         output_tokens=20,
         cost_usd=0.25,
+        cache_write_tokens=5,
     )
     assert events[-2] == PromptSuggestions(suggestions=("Run the tests",))
     assert events[-1] == TurnCompleted(resume_id="sess-1")

@@ -893,6 +893,7 @@ def _turn_cost(
             input_tokens=call.input_tokens or 0,
             cached_input_tokens=call.cached_input_tokens or 0,
             output_tokens=call.output_tokens or 0,
+            cache_write_tokens=call.cache_write_tokens,
             speed="fast" if config.options.fast_mode else "standard",
         )
         # A part sum would show a cost lower than the turn's, so one unpriced call makes the total unknown.
