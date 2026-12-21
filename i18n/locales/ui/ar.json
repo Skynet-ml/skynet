@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "الإدخال: {tokens} رمز",
   "shared.agent.context_input_cached": "الإدخال: {tokens} رمز ({cached} مخزّن مؤقتًا)",
   "shared.agent.context_output": "الإخراج: {tokens} رمز",
-  "shared.agent.context_cost": "التكلفة: {cost}",
   "shared.agent.context_aria": "استخدام السياق: {percent}%",
   "shared.agent.model_changed": "تم تغيير النموذج من {from} إلى {to}.",
   "shared.agent.rail_label": "رسائل المستخدم",

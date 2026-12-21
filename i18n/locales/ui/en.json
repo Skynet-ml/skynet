@@ -3783,7 +3783,6 @@
   "shared.agent.context_input": "Input: {tokens} tokens",
   "shared.agent.context_input_cached": "Input: {tokens} tokens ({cached} cached)",
   "shared.agent.context_output": "Output: {tokens} tokens",
-  "shared.agent.context_cost": "Cost: {cost}",
   "shared.agent.context_aria": "Context usage: {percent}%",
   "shared.agent.model_changed": "Model changed from {from} to {to}.",
   "shared.agent.rail_label": "User messages",

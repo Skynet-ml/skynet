@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "Ввод: {tokens} токенов",
   "shared.agent.context_input_cached": "Ввод: {tokens} токенов ({cached} из кэша)",
   "shared.agent.context_output": "Вывод: {tokens} токенов",
-  "shared.agent.context_cost": "Стоимость: {cost}",
   "shared.agent.context_aria": "Использование контекста: {percent}%",
   "shared.agent.model_changed": "Модель изменена: {from} → {to}.",
   "shared.agent.rail_label": "Сообщения пользователя",

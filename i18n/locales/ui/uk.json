@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "Вхід: {tokens} токенів",
   "shared.agent.context_input_cached": "Вхід: {tokens} токенів ({cached} з кешу)",
   "shared.agent.context_output": "Вихід: {tokens} токенів",
-  "shared.agent.context_cost": "Вартість: {cost}",
   "shared.agent.context_aria": "Використання контексту: {percent}%",
   "shared.agent.model_changed": "Модель змінено: {from} → {to}.",
   "shared.agent.rail_label": "Повідомлення користувача",

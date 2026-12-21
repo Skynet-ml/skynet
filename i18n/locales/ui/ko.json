@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "입력: {tokens} 토큰",
   "shared.agent.context_input_cached": "입력: {tokens} 토큰 ({cached} 캐시됨)",
   "shared.agent.context_output": "출력: {tokens} 토큰",
-  "shared.agent.context_cost": "비용: {cost}",
   "shared.agent.context_aria": "컨텍스트 사용량: {percent}%",
   "shared.agent.model_changed": "모델이 {from}에서 {to}(으)로 변경되었습니다.",
   "shared.agent.rail_label": "사용자 메시지",

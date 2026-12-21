@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "輸入：{tokens} 個 token",
   "shared.agent.context_input_cached": "輸入：{tokens} 個 token（{cached} 個來自快取）",
   "shared.agent.context_output": "輸出：{tokens} 個 token",
-  "shared.agent.context_cost": "費用：{cost}",
   "shared.agent.context_aria": "上下文用量：{percent}%",
   "shared.agent.model_changed": "模型由 {from} 轉咗做 {to}。",
   "shared.agent.rail_label": "用戶訊息",

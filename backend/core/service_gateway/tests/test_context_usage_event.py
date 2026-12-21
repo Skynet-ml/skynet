@@ -18,6 +18,7 @@ import pytest
 from litellm import ModelResponse
 
 from core.api import model_catalog
+from core.local import cli_token_pricing
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import (
     ChatMode,
@@ -26,6 +27,7 @@ from core.local.chat_providers.base import (
     SessionConfig,
     TextDelta,
     TurnCompleted,
+    TurnOptions,
     UsageUpdated,
 )
 from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
@@ -280,6 +282,84 @@ def test_a_byok_turn_and_an_unknown_cost_send_no_cost() -> None:
     managed = _usage(priced)
     assert managed is not None
     assert managed[0]["cost_usd"] == pytest.approx(0.02)
+
+
+def _cli_config(model: str, fast_mode: bool = False) -> SessionConfig:
+    """Build a CLI session config for a cost test.
+
+    Args:
+        model: The provider-local model id.
+        fast_mode: Whether the composer's fast mode is on.
+
+    Returns:
+        The config.
+    """
+    return SessionConfig(
+        model=model,
+        cwd=Path.home(),
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint("skynet", "", ""),
+        system_prompt="",
+        options=TurnOptions(fast_mode=fast_mode),
+    )
+
+
+@pytest.fixture
+def _priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve a price table that lists only ``cli-test``.
+
+    Args:
+        monkeypatch: Replaces the price table.
+    """
+    table = cli_token_pricing.build_rate_table(
+        {
+            "cli-test": {
+                "input_cost_per_token": 2e-06,
+                "output_cost_per_token": 1e-05,
+                "cache_read_input_token_cost": 2e-07,
+            }
+        }
+    )
+    monkeypatch.setattr(
+        cli_token_pricing, "rate_table", lambda state_dir: cli_token_pricing.RateTable(table, "fresh", 0)
+    )
+
+
+@pytest.mark.usefixtures("_priced")
+def test_a_cli_turn_keeps_the_cost_the_cli_reports() -> None:
+    """Claude Code's own ``total_cost_usd`` wins over the list-price estimate (SKY-1353)."""
+    usage = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500, cost_usd=0.5)
+
+    assert (
+        cli_turn.context_usage_payload(cli_turn._with_cost(usage, _cli_config("cli-test")))["data"]["cost_usd"] == 0.5
+    )
+
+
+@pytest.mark.usefixtures("_priced")
+def test_a_cli_turn_with_no_reported_cost_sends_the_usage_tab_estimate() -> None:
+    """A CLI with no cost of its own (Codex) gets the local Usage tab's list-price estimate (SKY-1353)."""
+    usage = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=400, output_tokens=500)
+
+    cost = cli_turn.context_usage_payload(cli_turn._with_cost(usage, _cli_config("cli-test")))["data"]["cost_usd"]
+
+    # 600 uncached at $2/M, 400 cached at $0.2/M, 500 output at $10/M.
+    assert cost == pytest.approx(600 * 2e-06 + 400 * 2e-07 + 500 * 1e-05)
+
+
+@pytest.mark.usefixtures("_priced")
+def test_a_cli_turn_on_an_unpriced_model_sends_no_cost() -> None:
+    """A model with no list price, or a usage with no token counts, sends ``None``, never 0.0 (SKY-1353)."""
+    counted = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500)
+    uncounted = UsageUpdated(1_500, 200_000)
+
+    assert (
+        cli_turn.context_usage_payload(cli_turn._with_cost(counted, _cli_config("unknown-model")))["data"]["cost_usd"]
+        is None
+    )
+    assert (
+        cli_turn.context_usage_payload(cli_turn._with_cost(uncounted, _cli_config("cli-test")))["data"]["cost_usd"]
+        is None
+    )
 
 
 def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:

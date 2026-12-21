@@ -474,3 +474,33 @@ def rate_table(state_dir: str) -> RateTable:
         if _table.status == "fresh" and _table.fetched_at_ms is not None and now - _table.fetched_at_ms >= _TTL_MS:
             _table = replace(_table, status="cached")
         return _table
+
+
+def estimate_cost_usd(
+    state_dir: str,
+    model: str,
+    *,
+    input_tokens: int,
+    cached_input_tokens: int,
+    output_tokens: int,
+    speed: str = "standard",
+) -> float | None:
+    """Estimate a CLI chat turn's cost at list price, as the local Usage tab prices it (SKY-1353).
+
+    Args:
+        state_dir: The local state folder that holds the price cache.
+        model: The CLI's model name.
+        input_tokens: Input tokens, the cached ones included.
+        cached_input_tokens: The cached part of ``input_tokens``.
+        output_tokens: Output tokens, reasoning included.
+        speed: ``standard``, ``fast`` or ``ultrafast``.
+
+    Returns:
+        The cost in USD, or ``None`` when the table has no price for ``model``.
+    """
+    rates = lookup_rates(rate_table(state_dir).rates, model)
+    if rates is None:
+        return None
+    cached = min(max(0, cached_input_tokens), max(0, input_tokens))
+    totals = {"uncached": max(0, input_tokens) - cached, "cached": cached, "cache_creation": 0, "output": output_tokens}
+    return price_record(rates, totals, speed=speed).cost_usd

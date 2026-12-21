@@ -4192,7 +4192,6 @@
   "shared.agent.context_input": "Entrée : {tokens} jetons",
   "shared.agent.context_input_cached": "Entrée : {tokens} jetons ({cached} en cache)",
   "shared.agent.context_output": "Sortie : {tokens} jetons",
-  "shared.agent.context_cost": "Coût : {cost}",
   "shared.agent.context_aria": "Utilisation du contexte : {percent} %",
   "shared.agent.model_changed": "Modèle changé de {from} à {to}.",
   "shared.agent.rail_label": "Messages de l’utilisateur",

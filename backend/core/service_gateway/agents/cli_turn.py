@@ -101,6 +101,7 @@ from ...local.chat_providers.base import (
 )
 from ...local.chat_providers.claude import login_generation
 from ...local.cli_login_folders import claude_login_token
+from ...local.cli_token_pricing import estimate_cost_usd
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import path_name
 from .pi_bridge import _TURN_STOP, _LoopbackServer
@@ -839,6 +840,32 @@ def context_usage_payload(usage: UsageUpdated) -> dict[str, Any]:
     return {"event": "context_usage", "data": data}
 
 
+def _with_cost(usage: UsageUpdated, config: SessionConfig) -> UsageUpdated:
+    """Fill in a CLI usage's cost: the CLI's own cost, else the local Usage tab's estimate (SKY-1353).
+
+    It may read the price table from the network, so it runs in a worker thread.
+
+    Args:
+        usage: The usage snapshot the CLI sent.
+        config: The session config, for the model and the fast mode.
+
+    Returns:
+        ``usage`` with ``cost_usd`` set, or unchanged when the CLI reported a
+        cost, reported no token counts, or runs a model with no list price.
+    """
+    if usage.cost_usd is not None or usage.input_tokens is None or usage.output_tokens is None:
+        return usage
+    cost = estimate_cost_usd(
+        settings.local_state_dir,
+        config.model,
+        input_tokens=usage.input_tokens,
+        cached_input_tokens=usage.cached_input_tokens or 0,
+        output_tokens=usage.output_tokens,
+        speed="fast" if config.options.fast_mode else "standard",
+    )
+    return dataclasses.replace(usage, cost_usd=cost)
+
+
 def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """Map a provider event that needs no turn state to its chat stream event.
 
@@ -1230,7 +1257,9 @@ async def _stream_turn(
                 if on_title is not None:
                     await on_title(event.title)
             elif isinstance(event, UsageUpdated):
+                # Keep the counts first: a stop during the price lookup still sends them, with no cost.
                 usage = event
+                usage = await asyncio.to_thread(_with_cost, event, config)
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break

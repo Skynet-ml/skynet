@@ -3783,7 +3783,6 @@
   "shared.agent.context_input": "קלט: {tokens} טוקנים",
   "shared.agent.context_input_cached": "קלט: {tokens} טוקנים ({cached} מהמטמון)",
   "shared.agent.context_output": "פלט: {tokens} טוקנים",
-  "shared.agent.context_cost": "עלות: {cost}",
   "shared.agent.context_aria": "שימוש בהקשר: {percent}%",
   "shared.agent.model_changed": "המודל הוחלף מ-{from} ל-{to}.",
   "shared.agent.rail_label": "הודעות המשתמש",
