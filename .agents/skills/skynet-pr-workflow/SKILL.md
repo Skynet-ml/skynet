@@ -35,8 +35,8 @@ Find the bugs before you push. Follow this order for every PR:
 2. Review the full diff locally. Use two reviewers with fresh context (for
    example, two subagents). Verify each finding with a failing test, then
    fix it. Repeat until a review finds nothing new.
-3. Push once. Let the PR checks and the automated review gate run. The full
-   CI runs later on the batch (section 7).
+3. Push once. Let the automated review gate run. The full CI and the
+   policy checks run later on the batch, locally (section 7).
 4. After the merge reaches staging, the orchestrator runs the acceptance
    checks on staging (section 4).
 
@@ -75,7 +75,7 @@ green (SKY-625, SKY-626).
 - Explain affected users, compatibility, data changes, rollout and rollback
   only when they matter. Link long logs; do not paste them.
 - Keep the description current when the scope changes.
-- Keep the PR draft while its PR checks or local tests fail, or review
+- Keep the PR draft while its local checks or tests fail, or review
   evidence is missing.
 
 ### Description structure
@@ -291,8 +291,8 @@ A manual hold on a change or on a promotion still stops it.
 - The orchestrator may put any PR into the batch (see "PR tests and batch
   CI") without human approval.
   Gates: one current Opus 5.5 medium-effort approval of the current head and
-  base, and the PR's own checks and its local test evidence pass. The full
-  CI runs on the batch, not on the PR.
+  base, and the PR's local checks and test evidence pass. The full CI
+  runs on the batch, not on the PR.
 - Automatic scope: every path. It covers only merges into `staging`. It
   never covers `main`, production or other repositories.
 - Just before a PR goes into the batch, check the full changed-file list
@@ -335,19 +335,50 @@ A manual hold on a change or on a promotion still stops it.
 - CI runs locally with Dagger (the `skynet-ci` module), on each batch head
   and on the `staging` → `main` promotion head. Run every check that
   `dagger check -l` lists under `skynet-ci/`, at most 3 at a time.
+- Three `ci.yml` gates have no Dagger check yet. SKY-1359 (move them into
+  `skynet-ci`) adds them. Until it lands, run two of them by hand on the
+  batch head, with the steps of their `ci.yml` job:
+  - `backend-sandbox-providers`: for each matrix variant, `uv sync --frozen
+    --extra dev <extras>`, then `uv run --no-sync pytest core/sandbox/tests/
+    -q -rs` in `backend/`. No test may skip for an extra that the variant
+    installs.
+  - `docker-pip-path`: `docker build --build-arg PKG_MANAGER=pip` of the
+    backend image, then its `pip check`, import smoke test and node version
+    check.
+  - The shard-coverage step (each collected test runs in exactly one core
+    shard) has no local command. Record it as not run in the batch PR body.
 - The orchestrator runs the policy checks locally on the batch head: `gitleaks
   git --log-opts=origin/staging..HEAD` (no leaks), and the Files-list
   check (each PR's changed files are in its issue's `## Files`).
+- When the batch changes `infra/terraform/**`, also run the static checks of
+  `terraform.yml` locally: `terraform -chdir=infra/terraform fmt -check
+  -recursive`, `init -backend=false` and `validate` in each root, `tflint
+  --recursive --config "$PWD/.tflint.hcl"` in `infra/terraform`, and
+  `checkov --directory infra/terraform --config-file
+  infra/terraform/.checkov.yaml`.
+- The pr kind label only adds labels and gates no merge. It needs no local
+  replacement.
 - Deploy staging after the batch merge, from a clean checkout of the merge
-  commit: `infra/terraform/scripts/build-push.sh staging <sha>`, then
-  `infra/terraform/scripts/deploy.sh staging <sha>`. The deploy runs the
-  migrations. Then check the served commit (`skynet-test-accounts`).
+  commit:
+  1. Sign in (`aws login --profile skynet`) and export `AWS_PROFILE=skynet`.
+     The scripts need Bash 5.1 or newer.
+  2. Export the frontend build values from the `aws-staging` environment:
+     `NEXT_PUBLIC_SENTRY_DSN` and `NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE`
+     (`gh variable get <name> --env aws-staging`). Without them, the image
+     has no Sentry, and its tag cannot be built again.
+  3. Run `infra/terraform/scripts/build-push.sh staging <sha>`, then
+     `infra/terraform/scripts/deploy.sh staging <sha>`. The deploy runs the
+     migrations.
+  4. Check the served commit (`skynet-test-accounts`).
+  5. Run the staging smoke test (gate 5), the same checks as
+     `staging-smoke.yml`: `$API/health` has `.status == "ok"`,
+     `$API/registry` has optimizers, `$API/models` has models, and the app
+     root returns 200. Give each check three tries.
 - An individual PR never merges on its own. The orchestrator merges approved
   PRs into `staging` through one batch PR. GitHub marks each included PR as
   merged when the batch merges.
-- **Only the orchestrator creates `batch/` branches.** The `scope` check
-  passes for any `batch/` branch in this repository, because it trusts the
-  name. Never use the `batch/` prefix for other work.
+- **Only the orchestrator creates `batch/` branches.** Never use the
+  `batch/` prefix for other work.
 - The orchestrator builds each batch:
   1. Create `batch/<date>-<n>` from current `staging`. `<n>` counts the
      batches of that day (1, 2, ...), so each batch has a new name.

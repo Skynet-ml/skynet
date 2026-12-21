@@ -43,7 +43,7 @@ dagger check skynet-ci/backend-gates        # one check; `dagger check 'skynet-c
 - PRs to `staging` run no CI (SKY-570). This local gate is the PR check.
   Run all of it that the change touches before every push, and put the
   commands and results in the PR body.
-- CI jobs call `dagger check skynet-ci/<name>`. The module is in
+- Each CI gate is a `dagger check skynet-ci/<name>`. The module is in
   `.dagger/modules/skynet-ci/`. Add a new CI gate there, not only in `ci.yml`.
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
@@ -96,8 +96,8 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
 - **Never push to `main` or `staging` directly.** Create one branch and one
   worktree per issue from current `origin/staging`. Use a conventional
   commit message. Push the branch and open a **draft** PR against `staging`.
-- The PR may touch only the files in its Linear issue's `## Files` list
-  (`.github/workflows/pr-files-scope.yml` checks this).
+- The PR may touch only the files in its Linear issue's `## Files` list.
+  The orchestrator checks this locally on the batch (`skynet-pr-workflow`).
 - Never bypass branch protection or hooks. Never force-push.
 - The repository is **public**. Never commit secrets, passwords, tokens,
   emails, account data, or screenshots or screen recordings. Secret names
