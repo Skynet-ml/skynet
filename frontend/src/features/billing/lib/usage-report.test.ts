@@ -8,6 +8,7 @@ const WEEK: UsagePeriodWindow = {
   sinceDay: "2026-12-01",
   untilDay: "2026-12-03",
   timeZone: "Asia/Jerusalem",
+  hourly: false,
 };
 
 function response(extra: Partial<BillingUsageResponse> = {}): BillingUsageResponse {
@@ -108,7 +109,7 @@ test("uses the 24 hour buckets of an hourly response", () => {
         },
       ],
     }),
-    { ...WEEK, days: 1, sinceDay: "2026-12-02" },
+    { ...WEEK, days: 1, sinceDay: "2026-12-02", hourly: true },
     "Sandbox",
   );
   assert.equal(report.resolution, "hour");
@@ -116,6 +117,32 @@ test("uses the 24 hour buckets of an hourly response", () => {
   assert.equal(usage?.series.length, 24);
   assert.deepEqual(usage?.series[2], { key: "2026-12-02T12:30:00.000Z", cost: 1.5, tokens: 15 });
   assert.equal(usage?.series[0].key, start);
+});
+
+test("a custom one-day range stays daily, as on local, also when the backend answers hourly", () => {
+  const day = { ...WEEK, days: 1, sinceDay: "2026-12-02", untilDay: "2026-12-02" };
+  const { report, usage } = usageReport(
+    response({
+      start: "2026-12-01T22:00:00.000Z",
+      end: "2026-12-02T21:59:59.999Z",
+      resolution: "hour",
+      by_hour: [
+        {
+          date: "2026-12-02",
+          hour_start: "2026-12-02T12:00:00.000Z",
+          billed_cents: 150,
+          runs: 3,
+          input_tokens: 10,
+          output_tokens: 5,
+        },
+      ],
+    }),
+    day,
+    "Sandbox",
+  );
+  assert.equal(report.resolution, "day");
+  assert.equal(report.since, undefined);
+  assert.deepEqual(usage?.series, [{ key: "2026-12-02", cost: 1.5, tokens: 1200 }]);
 });
 
 test("an empty period has no sums, so the blocks show their empty text", () => {

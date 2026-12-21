@@ -24,6 +24,8 @@ export interface UsagePeriodWindow {
   sinceDay: string;
   untilDay: string;
   timeZone: string;
+  /** True only for the "past 24 hours" preset: as on local, a custom range is always daily. */
+  hourly: boolean;
 }
 
 /** The token sums of one rollup row; a missing field counts as zero. */
@@ -66,7 +68,8 @@ export function usageReport(
   period: UsagePeriodWindow,
   unknownModel: string,
 ): { report: TokenReport; usage: ProviderUsage | null } {
-  const hourly = response.resolution === "hour";
+  // The backend also answers hourly for a custom range of one day; the local tab draws that daily.
+  const hourly = period.hourly && response.resolution === "hour";
   const since = hourly ? new Date(response.start).toISOString() : undefined;
   const report: TokenReport = {
     days: period.days,

@@ -76,7 +76,7 @@ function periodBounds(
   return {
     startIso: start.toISOString(),
     endIso: end.toISOString(),
-    window: { days, sinceDay, untilDay, timeZone: zone },
+    window: { days, sinceDay, untilDay, timeZone: zone, hourly: period === 1 },
   };
 }
 
@@ -105,7 +105,7 @@ function deriveUsage(
     const spent = -entry.cents;
     billed += spent;
     runs += 1;
-    const day = entry.at.slice(0, 10);
+    const day = localDay(new Date(entry.at));
     const dayTotal = perDay.get(day) ?? { cents: 0, runs: 0 };
     dayTotal.cents += spent;
     dayTotal.runs += 1;
