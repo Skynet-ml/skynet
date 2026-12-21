@@ -6,7 +6,7 @@ import asyncio
 import json
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -1374,6 +1374,7 @@ def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it
         "messages_estimate": compaction.context_tokens([], "next", None),
         "summary": None,
         "turn_model": stored["turn_model"],
+        "reported_tokens": 45_000,
     }
     assert isinstance(stored["turn_model"], str)
     assert stored["turn_model"]
@@ -1391,8 +1392,12 @@ def test_the_context_state_is_stored_not_sent_and_the_next_turn_compacts_from_it
     assert not compaction.should_compact(compaction.context_tokens(history, "go on", None, 5_000), 60_000, 4_096)
     resp = client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
 
+    # The compared estimate decides the compaction; the entry shows the ring's last total (SKY-1355).
+    assert compaction.should_compact(
+        compaction.compared_tokens(history, "go on", None, overhead=5_000, last=last), 60_000, 4_096
+    )
     entry = dict(_events(resp.text))["compaction"]
-    assert entry["tokens_before"] == compaction.compared_tokens(history, "go on", None, overhead=5_000, last=last)
+    assert entry["tokens_before"] == 45_000
     assert received[-1] is None
 
 
@@ -1674,3 +1679,144 @@ def test_a_slow_byok_catalog_does_not_hold_the_turn(monkeypatch: pytest.MonkeyPa
     while ("alice", "openai/gpt-test") not in cache and time.monotonic() < deadline:
         time.sleep(0.01)
     assert agent_mod._turn_limits(engine, "alice", listed) == (60_000, 4_096)
+
+
+def _reporting_stream(
+    report: dict[str, Any] | None, compaction_env: dict[str, Any]
+) -> Callable[..., AsyncIterator[dict[str, Any]]]:
+    """Build an agent stub that reports ``report`` as its ``context_usage``, or no report.
+
+    Args:
+        report: The ``context_usage`` data, or ``None`` for a route that reports none.
+        compaction_env: The compaction fixture; its ``seen`` gets the agent's history.
+
+    Returns:
+        The ``run_generalist_agent`` stub.
+    """
+
+    async def stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Report the context, store a measure, and finish the turn.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            ``context_usage`` when there is a report, then ``context_state`` and ``done``.
+        """
+        compaction_env["seen"]["history"] = kwargs["chat_history"]
+        if report is not None:
+            yield {"event": "context_usage", "data": report}
+        yield {"event": "context_state", "data": {"system_and_tools": 5_000, "parts": {}, "fingerprint": "f"}}
+        yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
+
+    return stream
+
+
+def _saved_before(engine: Engine, cid: str) -> int:
+    """Read ``tokens_before`` of the chat's saved compaction entry, as a reload reads it.
+
+    Args:
+        engine: The test database.
+        cid: The conversation id.
+
+    Returns:
+        The saved entry's ``tokens_before``.
+    """
+    with Session(engine) as session:
+        rows = session.query(AgentMessageModel).filter_by(conversation_id=cid).all()
+        (entry,) = [meta["compaction"] for row in rows if (meta := row.router_metadata or {}).get("compaction")]
+        return entry["tokens_before"]
+
+
+# The rows sum to more than the total, so the ring shows the rows' sum (``contextPanel``).
+_REPORT = {
+    "used_tokens": 30_000,
+    "rows": [{"id": "system_prompt", "tokens": 6_000}, {"id": "messages", "tokens": 25_000}],
+}
+
+
+@pytest.mark.parametrize(("report", "reported"), [(_REPORT, 31_000), (None, None)])
+def test_threshold_compaction_saves_the_rings_total_as_tokens_before(
+    compaction_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    report: dict[str, Any] | None,
+    reported: int | None,
+) -> None:
+    """The saved entry shows the ring's last total, so a reload shows the live number (SKY-1355).
+
+    A route that reports no context usage keeps the router's estimate.
+    """
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", _reporting_stream(report, compaction_env))
+    client = compaction_env["client"]
+    chat = _long_chat(24)
+    cid = _saved_chat(compaction_env, chat)
+    # The latest reply, which stores the report, comes after the saved rows.
+    client.post("/optimizations/generalist-agent", json=_turn([], cid), headers=_auth())
+    last = agent_mod._last_context_state(SimpleNamespace(engine=compaction_env["engine"]), cid)
+    history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = client.post("/optimizations/generalist-agent", json=_turn(chat, cid, message="go on"), headers=_auth())
+
+    estimate = compaction.compared_tokens(history, "go on", None, overhead=5_000, last=last)
+    expected = estimate if reported is None else reported
+    # The two cases differ only when the estimate differs from the ring's total.
+    assert estimate != 31_000
+    events = dict(_events(resp.text))
+    assert events["compaction_start"]["tokens_before"] == expected
+    assert events["compaction"]["tokens_before"] == expected
+    assert _saved_before(compaction_env["engine"], cid) == expected
+
+
+@pytest.mark.parametrize(("report", "reported"), [(_REPORT, 31_000), (None, None)])
+def test_manual_compact_saves_the_rings_total_as_tokens_before(
+    compaction_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    report: dict[str, Any] | None,
+    reported: int | None,
+) -> None:
+    """``/compact`` saves the ring's last total; with no report it keeps the estimate (SKY-1355)."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", _reporting_stream(report, compaction_env))
+    client = compaction_env["client"]
+    first = _events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text)
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    chat = _long_chat(8)
+    history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = client.post(
+        "/optimizations/generalist-agent/compact",
+        json={"chat_history": chat, "conversation_id": cid},
+        headers=_auth(),
+    )
+
+    cleared = compaction.clear_tool_results(history, "", None, 40_000, overhead=5_000, max_output=4_096)
+    estimate = compaction.context_tokens(cleared, "", None, 5_000)
+    entry = dict(_events(resp.text))["compaction"]
+    assert estimate != 31_000
+    assert entry["tokens_before"] == (estimate if reported is None else reported)
+
+
+def test_manual_compact_after_a_new_summary_keeps_the_estimate(
+    compaction_env: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report counted under an older summary does not apply; the live ring hides it after a compact too."""
+    monkeypatch.setattr(agent_mod, "_context_window", lambda _name: 40_000)
+    monkeypatch.setattr(agent_mod, "_max_output_tokens", lambda _name: 4_096)
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", _reporting_stream(_REPORT, compaction_env))
+    client = compaction_env["client"]
+    first = _events(client.post("/optimizations/generalist-agent", json=_turn([]), headers=_auth()).text)
+    cid = dict(first)["conversation_meta"]["conversation_id"]
+    chat = _long_chat(8)
+    history = agent_mod.history_for_agent([agent_mod.ChatTurn(**t) for t in chat])
+
+    resp = client.post(
+        "/optimizations/generalist-agent/compact",
+        json={"chat_history": chat, "conversation_id": cid, "compaction_summary": "older"},
+        headers=_auth(),
+    )
+
+    cleared = compaction.clear_tool_results(history, "", "older", 40_000, overhead=5_000, max_output=4_096)
+    entry = dict(_events(resp.text))["compaction"]
+    assert entry["tokens_before"] == compaction.context_tokens(cleared, "", "older", 5_000)
