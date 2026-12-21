@@ -4000,13 +4000,13 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
 
     @asynccontextmanager
     async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
-        """Yield an empty fake session in place of a Streamable-HTTP client.
+        """Yield a fake session with the terminal tools in place of a Streamable-HTTP client.
 
         Args:
             mcp_url: Ignored.
             auth_header: Ignored.
         """
-        yield _FakeSession([])
+        yield _FakeSession(["terminal_run", "terminal_write", "terminal_read", "terminal_stop"])
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
     lm = _ScriptedLM(
@@ -4039,7 +4039,10 @@ async def test_a_mac_chat_with_no_folder_gets_the_folder_tools_and_a_shell_only_
     prompt = str(lm.requests[0]["messages"])
     assert "call request_folder" in prompt
     assert ("Folder: this chat has no folder of the user" in prompt) is scratch_shell
-    assert ("Commands: this chat has no shell" in prompt) is not scratch_shell
+    assert ("Commands: exec_command is not listed until" in prompt) is not scratch_shell
+    assert "* The user's terminal: a real login shell" in prompt.replace("\\'", "'")
+    assert "no shell" not in prompt
+    assert "no files" not in prompt
     assert (tmp_path / "chat-workspaces" / "c1" / "shell").is_dir() is scratch_shell
 
 
@@ -4067,6 +4070,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         yield _FakeSession([])
 
     monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    lm = _ScriptedLM([("submit", {"assistant_message": "Hi."})])
     events: list[dict] = []
     await generalist_module._drive_generalist_agent(
         mcp_url="http://unused/mcp/",
@@ -4076,7 +4080,7 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
         trust_mode="supervised",
         registry=ApprovalRegistry(),
         emit=events.append,
-        lm=_ScriptedLM([("submit", {"assistant_message": "Hi."})]),
+        lm=lm,
         reply_language="English",
         feedback_target=FeedbackTarget(engine=engine, username="bob", conversation_id="c1", user_message_id=1),
         change_environment=lambda raw: {"workspace": raw},
@@ -4085,6 +4089,10 @@ async def test_a_mac_chat_on_a_picked_folder_can_move_to_a_new_folder_by_path(
     allowed = set(events[0]["data"]["allowed_tools"])
     assert {"use_folder", "set_environment"} <= allowed
     assert "request_folder" not in allowed
+    prompt = str(lm.requests[0]["messages"])
+    assert "Shell: exec_command runs a command on" in prompt
+    assert "no shell" not in prompt
+    assert "no files" not in prompt
 
 
 async def test_use_folder_asks_in_ask_mode_then_records_and_binds_the_folder(

@@ -92,8 +92,7 @@ _PASSED_ENV = (
 )
 
 HOST_SHELL_PROMPT = """\
-Shell: this chat has a shell, so the rule that you have no shell does not \
-apply. exec_command runs a command on the user's Mac, in the chat's folder, \
+Shell: exec_command runs a command on the user's Mac, in the chat's folder, \
 with the user's own shell setup, network and tools (git, gcloud, npm and \
 others). Its commands can change the user's files and accounts, so run what \
 the request needs and nothing more. The user may have to approve a command \
@@ -410,9 +409,10 @@ one short line that asks them to pick it."""
 )
 
 NO_FOLDER_SHELL_PROMPT = """\
-Commands: this chat has no shell until it has a folder of the user's. When \
-the request needs a command (git, npm, a script), ask for the folder as \
-above."""
+Commands: exec_command is not listed until this chat has a folder of the \
+user's. When you need to run a command yourself (git, npm, a script), ask for \
+the folder as above. The Terminal tab, when its tools are listed, is for a \
+step that needs the user's hands."""
 
 
 class HostCommandRunner(LocalCommandRunner):
