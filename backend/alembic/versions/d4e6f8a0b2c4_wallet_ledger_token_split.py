@@ -1,7 +1,7 @@
 """Add the token and cost split to wallet_ledger run rows (SKY-1360).
 
 Revision ID: d4e6f8a0b2c4
-Revises: b1d3f5a7c9e2
+Revises: e1ebef2ce641
 Create Date: 2026-12-20 12:00:00.000000
 
 SKY-1360: the web Usage tab shows the same blocks as the local Usage tab. A
@@ -21,7 +21,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d4e6f8a0b2c4"
-down_revision: str | None = "b1d3f5a7c9e2"
+down_revision: str | None = "e1ebef2ce641"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
