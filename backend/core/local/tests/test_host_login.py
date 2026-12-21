@@ -1,0 +1,430 @@
+"""Tests for the host CLI sign-in terminal, with a fake login script in place of a real CLI."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+import textwrap
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from core.local import host_login
+from core.local.chat_providers import registry
+
+_FAKE_LOGIN = textwrap.dedent(
+    """
+    import sys
+    print("\\x1b[1mSign in\\x1b[0m")
+    print("Open https://example.test/device?flow=" + "x" * 150)
+    print("Code: ABCD-EFGH")
+    print("Type yes:", end=" ", flush=True)
+    answer = sys.stdin.readline().strip()
+    print("got " + answer, flush=True)
+    sys.exit(0 if answer == "yes" else 3)
+    """
+)
+
+
+@pytest.fixture
+def fake_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
+    """Point the ``muse`` sign-in at a fake script.
+
+    Args:
+        tmp_path: A temp folder.
+        monkeypatch: The patcher.
+
+    Returns:
+        The provider id.
+    """
+    script = tmp_path / "fake_login.py"
+    script.write_text(_FAKE_LOGIN)
+    monkeypatch.setitem(host_login.COMMANDS, "muse", (sys.executable, [str(script)]))
+    monkeypatch.setattr(host_login, "find_cli", lambda name: name)
+    monkeypatch.setitem(registry.PROVIDERS, "muse", object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    yield "muse"
+    host_login.cancel("muse")
+
+
+async def _wait(provider_id: str, check: Any, seconds: float = 10.0) -> dict[str, Any]:
+    """Poll the sign-in until ``check`` holds.
+
+    Args:
+        provider_id: The provider.
+        check: A test on the state.
+        seconds: How long to wait.
+
+    Returns:
+        The state.
+    """
+    for _ in range(int(seconds / 0.05)):
+        found = host_login.state(provider_id)
+        if found and check(found):
+            return found
+        await asyncio.sleep(0.05)
+    raise AssertionError(host_login.state(provider_id))
+
+
+def _shown(provider_id: str, text: str) -> bool:
+    """Tell whether the terminal shows a text.
+
+    Args:
+        provider_id: The provider.
+        text: The text.
+
+    Returns:
+        Whether the cleaned output has it.
+    """
+    return text in host_login._SESSIONS[provider_id].raw
+
+
+async def test_shell_runs_typed_command_then_ends_with_its_code(fake_cli: str) -> None:
+    """The login shell runs the typed command; output streams raw; its exit ends the shell."""
+    await host_login.start(fake_cli)
+    found = await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    assert found["status"] == "running"
+    assert found["url"] == "https://example.test/device?flow=" + "x" * 150
+    assert found["user_code"] == "ABCD-EFGH"
+    streamed = await host_login.output(fake_cli, 0, 0.0)
+    assert streamed is not None
+    assert "\x1b[1mSign in\x1b[0m" in streamed["data"]
+    assert "fake_login.py" in streamed["data"]
+    later = await host_login.output(fake_cli, streamed["offset"], 0.0)
+    assert later is not None
+    assert (later["data"], later["offset"]) == ("", streamed["offset"])
+
+    host_login.write(fake_cli, "yes\r")
+    found = await _wait(fake_cli, lambda s: s["status"] != "running")
+    assert (found["status"], found["exit_code"]) == ("done", 0)
+    assert _shown(fake_cli, "got yes")
+
+
+async def test_resize_reaches_the_command(fake_cli: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A resize sets the terminal size that the command reads."""
+    script = tmp_path / "size.py"
+    script.write_text(
+        "import os, sys\n"
+        "print('size', os.get_terminal_size(), flush=True)\n"
+        "sys.stdin.readline()\n"
+        "print('size', os.get_terminal_size(), flush=True)\n"
+    )
+    monkeypatch.setitem(host_login.COMMANDS, "muse", (sys.executable, [str(script)]))
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "columns=100, lines=30"))
+    host_login.resize(fake_cli, 120, 40)
+    host_login.write(fake_cli, "\r")
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "columns=120, lines=40"))
+
+
+async def test_failed_exit_is_failed(fake_cli: str) -> None:
+    """A non-zero exit is a failed sign-in."""
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    host_login.write(fake_cli, "no\r")
+    found = await _wait(fake_cli, lambda s: s["status"] != "running")
+    assert (found["status"], found["exit_code"]) == ("failed", 3)
+
+
+async def test_cancel_stops_the_command(fake_cli: str) -> None:
+    """Cancel kills the command and forgets the sign-in."""
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    proc = host_login._SESSIONS[fake_cli].proc
+    host_login.cancel(fake_cli)
+    assert host_login.state(fake_cli) is None
+    assert proc is not None
+    assert proc.poll() is not None
+
+
+async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two starts at once for one provider leave only the tracked sign-in's shell running."""
+    made: list[Any] = []
+
+    class Recorded(host_login._Session):
+        """A sign-in that the test can find after ``start`` replaces it."""
+
+        def __init__(self, *args: Any) -> None:
+            """Record the new sign-in.
+
+            Args:
+                *args: The sign-in's arguments.
+            """
+            super().__init__(*args)
+            made.append(self)
+
+    monkeypatch.setattr(host_login, "_Session", Recorded)
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    await asyncio.gather(host_login.start(fake_cli), host_login.start(fake_cli))
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    tracked = host_login._SESSIONS[fake_cli]
+    others = [session for session in made if session is not tracked]
+    assert len(others) == 2
+    for _ in range(100):
+        if all(session.proc is None or session.proc.poll() is not None for session in others):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("a replaced sign-in shell still runs")
+
+
+async def test_a_visible_sign_in_has_its_task(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``cancel`` that finds a sign-in can always cancel its task too."""
+
+    class Checked(dict):
+        """The sign-ins, refusing one that has no task yet."""
+
+        def __setitem__(self, key: str, value: Any) -> None:
+            """Store a sign-in only when its task is attached.
+
+            Args:
+                key: The provider.
+                value: The sign-in.
+            """
+            assert value.task is not None, "a cancel in this gap would leave the task running"
+            super().__setitem__(key, value)
+
+    monkeypatch.setattr(host_login, "_SESSIONS", Checked())
+    await host_login.start(fake_cli)
+    host_login.cancel(fake_cli)
+
+
+async def test_missing_binary_and_unknown_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing CLI fails with ``not_installed``; a provider with no sign-in is refused."""
+    monkeypatch.setattr(host_login, "find_cli", lambda name: None)
+    monkeypatch.setitem(registry.PROVIDERS, "fx", object())
+    found = await host_login.start("fx")
+    found = await _wait("fx", lambda s: s["status"] != "running")
+    assert (found["status"], found["error"]) == ("failed", "not_installed")
+    host_login.cancel("fx")
+
+    async def no_refresh() -> None:
+        """Skip the registry refresh."""
+
+    monkeypatch.setattr(registry, "_refresh", no_refresh)
+    with pytest.raises(host_login.LoginError, match="unknown_provider"):
+        await host_login.start("nope")
+
+
+def test_terminal_method_forms() -> None:
+    """The spec ``terminal`` method and Zed's legacy meta form both resolve; others do not."""
+    spec = [
+        {"id": "agent", "name": "Agent"},
+        {"id": "t", "name": "Terminal", "type": "terminal", "args": ["--login"], "env": {"A": 1}},
+    ]
+    assert host_login._terminal_method(spec) == {
+        "name": "Terminal",
+        "command": None,
+        "args": ["--login"],
+        "env": {"A": "1"},
+    }
+    legacy = [
+        {"id": "x", "name": "X", "_meta": {"terminal-auth": {"command": "tool", "args": ["auth"], "label": "Log in"}}}
+    ]
+    assert host_login._terminal_method(legacy) == {"name": "Log in", "command": "tool", "args": ["auth"], "env": {}}
+    assert host_login._terminal_method([{"id": "k", "type": "env_var"}]) is None
+    assert host_login._agent_method(spec) == spec[0]
+    assert host_login._agent_method([{"id": "k", "type": "env_var"}]) is None
+
+
+class _FakeAgentSession:
+    """Stands in for a registry agent's ACP session: it records what the probe sends."""
+
+    seen: dict[str, Any] = {}
+    methods: list[dict[str, Any]] = []
+    script = ""
+    auth_method: str | None = "should-be-cleared"
+
+    def client_capabilities(self) -> dict[str, Any]:
+        """Return the agent's base capabilities.
+
+        Returns:
+            The capabilities.
+        """
+        return {"fs": {"readTextFile": True}, "_meta": {"other": 1}}
+
+    async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+        """Record the capabilities and answer ``initialize``.
+
+        Args:
+            cwd: The folder.
+            env: Extra environment.
+        """
+        self.seen.update(capabilities=self.client_capabilities(), auth_method=self.auth_method)
+        self._init = {"authMethods": self.methods}
+        self._binary = sys.executable
+
+    def launch_args(self) -> list[str]:
+        """Return the agent's launch args (here the fake login script).
+
+        Returns:
+            The args.
+        """
+        return [self.script]
+
+    def launch_env(self) -> dict[str, str]:
+        """Return the agent's launch environment.
+
+        Returns:
+            The environment.
+        """
+        return {"PATH": "/usr/bin:/bin"}
+
+    async def _request(self, method: str, params: dict[str, Any], wait: float | None = None) -> Any:
+        """Record an ACP request.
+
+        Args:
+            method: The method.
+            params: The params.
+            wait: The time limit.
+
+        Returns:
+            An empty result.
+        """
+        self.seen["request"] = (method, params)
+        return {}
+
+    async def close(self) -> None:
+        """Record the close."""
+        self.seen["closed"] = True
+
+
+class _FakeFactory:
+    """A registry agent factory with the fake session class."""
+
+    _session_class = _FakeAgentSession
+
+
+async def test_acp_terminal_method_runs_agent_command_with_method_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The probe asks for terminal auth, then the shell runs the agent's command plus the method's args."""
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    script = tmp_path / "fake_login.py"
+    script.write_text(_FAKE_LOGIN)
+    _FakeAgentSession.seen = {}
+    _FakeAgentSession.script = str(script)
+    _FakeAgentSession.methods = [{"id": "login", "name": "Log in", "type": "terminal", "args": [], "env": {"X": "1"}}]
+    session = host_login._Session("acp:fake")
+    try:
+        await host_login._start_acp(session, cast(Any, _FakeFactory()))
+        caps = _FakeAgentSession.seen["capabilities"]
+        assert caps["auth"] == {"terminal": True}
+        assert caps["_meta"] == {"other": 1, "terminal-auth": True}
+        assert _FakeAgentSession.seen["auth_method"] is None
+        assert _FakeAgentSession.seen["closed"] is True
+        assert session.method == "Log in"
+        for _ in range(200):
+            if session.raw.count("ABCD-EFGH"):
+                break
+            await asyncio.sleep(0.05)
+        assert session.state()["user_code"] == "ABCD-EFGH"
+    finally:
+        session.kill()
+
+
+async def test_acp_agent_method_authenticates_without_terminal() -> None:
+    """With only an ``agent`` method, the probe calls ``authenticate`` and the sign-in is done."""
+    _FakeAgentSession.seen = {}
+    _FakeAgentSession.methods = [{"id": "oauth", "name": "Sign in with browser"}]
+    session = host_login._Session("acp:fake")
+    await host_login._start_acp(session, cast(Any, _FakeFactory()))
+    assert _FakeAgentSession.seen["request"] == ("authenticate", {"methodId": "oauth"})
+    assert (session.mode, session.status, session.method) == ("agent", "done", "Sign in with browser")
+    assert session.output == ""
+
+
+async def test_acp_with_no_sign_in_is_refused() -> None:
+    """An agent with only an env-var method has no sign-in here."""
+    _FakeAgentSession.methods = [{"id": "key", "type": "env_var"}]
+    with pytest.raises(host_login.LoginError, match="no_sign_in"):
+        await host_login._start_acp(host_login._Session("acp:fake"), cast(Any, _FakeFactory()))
+
+
+class _FakeCli:
+    """A built-in CLI provider with only a binary name."""
+
+    binary = "fakecli"
+
+
+async def test_install_runs_vendor_command_then_checks_binary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The install types the vendor command; it is done only when the binary is then found."""
+    script = tmp_path / "fake_install.py"
+    script.write_text("print('installing fakecli', flush=True)\n")
+    command = f"{sys.executable} {script}"
+    monkeypatch.setitem(host_login.provider_choices.INSTALL_COMMANDS, "muse", command)
+    monkeypatch.setitem(registry.PROVIDERS, "muse", _FakeCli())
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    found_binary: list[str | None] = ["/usr/local/bin/fakecli"]
+    monkeypatch.setattr(host_login, "find_cli", lambda name: found_binary[0] if name == "fakecli" else None)
+    try:
+        started = await host_login.start("muse", "install")
+        assert started["kind"] == "install"
+        found = await _wait("muse", lambda s: s["status"] != "running")
+        assert (found["status"], found["exit_code"], found["error"]) == ("done", 0, None)
+        assert _shown("muse", "installing fakecli")
+
+        found_binary[0] = None
+        await host_login.start("muse", "install")
+        found = await _wait("muse", lambda s: s["status"] != "running")
+        assert (found["status"], found["error"]) == ("failed", "install_failed")
+    finally:
+        host_login.cancel("muse")
+
+
+async def test_install_of_provider_without_command_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A built-in provider with no install command has no install here."""
+    monkeypatch.setitem(registry.PROVIDERS, "nocmd", _FakeCli())
+    with pytest.raises(host_login.LoginError, match="unknown_provider"):
+        await host_login.start("nocmd", "install")
+
+
+class _FakeCatalog:
+    """A registry catalog whose install succeeds or fails on demand."""
+
+    def __init__(self, error: Exception | None) -> None:
+        """Set up the catalog.
+
+        Args:
+            error: The error the install raises, or ``None`` for a good install.
+        """
+        self.error = error
+        self.resolved: list[str] = []
+
+    async def resolve(self, agent_id: str) -> tuple[str, list[str], dict[str, str], str | None]:
+        """Record the install, then fail or return a launch.
+
+        Args:
+            agent_id: The registry id.
+
+        Returns:
+            A fake launch.
+
+        Raises:
+            Exception: The configured error.
+        """
+        self.resolved.append(agent_id)
+        if self.error:
+            raise self.error
+        return "/bin/true", [], {}, None
+
+
+async def test_install_agent_uses_catalog_and_reports_in_terminal() -> None:
+    """A registry agent installs through the catalog; its result shows as terminal lines."""
+    provider = host_login.RegistryProviderFactory.__new__(host_login.RegistryProviderFactory)
+    catalog = _FakeCatalog(None)
+    provider._catalog, provider._agent_id, provider.label = cast(Any, catalog), "gemini", "Gemini"
+    session = host_login._Session("acp:gemini", "install")
+    await host_login._install_agent(session, provider)
+    assert catalog.resolved == ["gemini"]
+    assert session.status == "done"
+    assert "Gemini is installed." in session.raw
+
+    provider._catalog = cast(Any, _FakeCatalog(host_login.RegistryError("download_failed", "no archive")))
+    failed = host_login._Session("acp:gemini", "install")
+    with pytest.raises(host_login.LoginError, match="install_failed"):
+        await host_login._install_agent(failed, provider)
+    assert "no archive" in failed.raw

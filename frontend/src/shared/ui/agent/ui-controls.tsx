@@ -24,6 +24,8 @@ export interface UiActions {
   busy: boolean;
   /** Names the chat's own sandbox domain for its charts. */
   conversationId?: string | null;
+  /** Type a one-line shell command into the chat's Terminal tab: the Run button on a bash fence. Only the Mac app sets it. */
+  runCommand?: (command: string) => void;
 }
 
 export const UiActionsContext = React.createContext<UiActions | null>(null);

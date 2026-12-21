@@ -5,7 +5,6 @@ import { Collapsible } from "radix-ui";
 import {
   MENU_GROUP_LABELS,
   isHostCliModelId,
-  menuListable,
   menuModelGroup,
   menuPickState,
   ownKeyName,
@@ -16,27 +15,31 @@ import {
   Check,
   CaretUp,
   Coins,
+  Gift,
   Key,
-  Lightning,
   MagnifyingGlass,
   Plus,
-  RocketLaunch,
   SealCheck,
+  SignIn,
   SquaresFour,
   TerminalWindow,
   X,
 } from "@/shared/ui/icons";
-import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
+import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
 
-import { cachedCatalog, getModelCatalog, getModelFastMode } from "@/shared/lib/model-catalog";
+import { toast } from "react-toastify";
+import { startOpenRouterOAuth } from "@/shared/lib/api";
+import { userErrorMessage } from "@/shared/lib/user-error";
+import { Spinner } from "@/shared/ui/spinner";
+import { cachedCatalog, getModelCatalog, getModelFastMode, type ModelFastMode } from "@/shared/lib/model-catalog";
 import { liveEffort } from "@/shared/lib/effort-slider";
-import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
+import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
-import { AaLinkTip, ModelDetailsTip } from "@/shared/ui/model-details-tip";
+import { ModelDetailsTip } from "@/shared/ui/model-details-tip";
 import {
   catalogFallbackModel,
   modelDisplayName,
@@ -102,7 +105,7 @@ type ModelSource = "cli" | "byok" | "managed";
  * The menu's sections (SKY-1361). The Local side lists one per source; the
  * Web side lists Suggested, All and the account's own keys.
  */
-type ModelSection = "suggested" | "all" | ModelSource;
+type ModelSection = "suggested" | "all" | "free" | ModelSource;
 
 function modelSource(model: CatalogModel): ModelSource {
   if (isHostCliModelId(model.value)) return "cli";
@@ -151,7 +154,7 @@ export function menuDefaultModel(
   defaultFlag: DefaultModelFlag = "is_default",
 ): CatalogModel | null {
   if (!models) return catalogFallbackModel(available, defaultFlag);
-  return models.find((m) => m.available !== false && menuListable(m)) ?? available[0] ?? null;
+  return models.find((m) => m.available !== false) ?? available[0] ?? null;
 }
 
 /** Open the effort slider first; the model name unfolds the list above it. */
@@ -205,32 +208,29 @@ export function ComposerModelMenu({
   }, []);
 
   const available = React.useMemo(
-    () => (allModels ?? models)?.filter((m) => m.available !== false && menuListable(m)) ??
-      (catalog?.models ?? []).filter((m) => m.available && menuListable(m)),
+    () => (allModels ?? models)?.filter((m) => m.available !== false) ??
+      (catalog?.models ?? []).filter((m) => m.available),
     [allModels, models, catalog],
   );
   const sourceModels = allModels ?? models ?? catalog?.models;
-  const listed = sourceModels?.filter(menuListable);
-  const savedModel = sourceModels?.find((m) => m.value === savedValue);
-  const unsupported = !!savedModel && !menuListable(savedModel);
   // A saved pick the live catalog no longer lists (a withdrawn model) would
   // name a dead id on the chip. Only judged against a loaded, non-empty
   // catalog so a gateway outage never wipes a valid pick. A pick from the
   // other side is no pick here, but it stays saved for that side.
-  const { unlisted, stale } = menuPickState(savedValue, listed, side);
-  const value = savedValue && !unlisted && !unsupported ? savedValue : null;
+  const { unlisted, stale } = menuPickState(savedValue, sourceModels, side);
+  const value = savedValue && !unlisted ? savedValue : null;
   React.useEffect(() => {
-    if (stale || unsupported) {
+    if (stale) {
       onChange(null);
       onEffortChange(null);
     }
-  }, [stale, unsupported, onChange, onEffortChange]);
+  }, [stale, onChange, onEffortChange]);
 
   // The backend flags each leading lab's newest models from provider
   // metadata. A gateway that flags none falls back to the plain list rather
   // than an empty menu.
   const featured = React.useMemo(() => {
-    if (models) return models.filter((m) => m.available !== false && menuListable(m));
+    if (models) return models.filter((m) => m.available !== false);
     const rows = available.filter((m) => m.featured);
     return rows.length ? rows : available.slice(0, FALLBACK_LIST_CAP);
   }, [models, available]);
@@ -250,9 +250,11 @@ export function ComposerModelMenu({
     : msg("agent.model_menu.effort_default");
   const current = available.find((m) => m.value === effective);
   const ownKey = !!current && modelSource(current) === "byok";
-  const efforts = effortsFor(effective, available).filter(
-    (level) => level !== "none",
-  );
+  // A model with no effort control gets no slider track, only its name line.
+  const efforts =
+    current && !supportsEffortSlider(current)
+      ? []
+      : effortsFor(effective, available).filter((level) => level !== "none");
   const effortStale = hiddenPickEffortStale(
     !!savedValue && unlisted && !stale,
     effort,
@@ -261,7 +263,7 @@ export function ComposerModelMenu({
   );
   const shownEffort = effortStale ? null : effort;
   const [fastCheck, setFastCheck] = React.useState<
-    { model: string; supported: boolean; ultrafast: boolean } | null
+    ({ model: string } & ModelFastMode) | null
   >(null);
   const hasFastControl = !!onFastChange || !!onUltrafastChange;
   React.useEffect(() => {
@@ -269,11 +271,11 @@ export function ComposerModelMenu({
     let cancelled = false;
     getModelFastMode(effective)
       .then((tiers) => {
-        if (!cancelled)
-          setFastCheck({ model: effective, supported: tiers.fast, ultrafast: tiers.ultrafast });
+        if (!cancelled) setFastCheck({ model: effective, ...tiers });
       })
       .catch(() => {
-        if (!cancelled) setFastCheck({ model: effective, supported: false, ultrafast: false });
+        if (!cancelled)
+          setFastCheck({ model: effective, fast: false, ultrafast: false, fastPrice: null, ultrafastPrice: null });
       });
     return () => {
       cancelled = true;
@@ -283,9 +285,9 @@ export function ComposerModelMenu({
   const fastShown =
     !!onFastChange &&
     ((isHostCliModelId(effective) && current?.supports_fast === true) ||
-      (fastCheck?.model === effective && fastCheck.supported));
+      (fastCheck?.model === effective && fastCheck.fast));
   // OpenRouter rows carry no fast flag; the async check decides once it answers for this model.
-  const fastRefused = fastCheck?.model === effective && !fastCheck.supported;
+  const fastRefused = fastCheck?.model === effective && !fastCheck.fast;
   React.useEffect(() => {
     if (fast && fastRefused) onFastChange?.(false);
   }, [fast, fastRefused, onFastChange]);
@@ -329,14 +331,15 @@ export function ComposerModelMenu({
     // provider speaks its own vocabulary — carrying a level the new model
     // doesn't support would send a dead or rejected parameter.
     const target = model ?? catalogDefault?.value ?? null;
+    const targetRow = available.find((m) => m.value === target);
     if (
       !target ||
-      !available.find((m) => m.value === target)?.supports_thinking ||
+      !targetRow ||
+      !supportsEffortSlider(targetRow) ||
       (effort !== null && !effortsFor(target, available).includes(effort))
     ) {
       onEffortChange(null);
     }
-    const targetRow = available.find((m) => m.value === target);
     const keepsFast =
       isHostCliModelId(target) && targetRow?.supports_fast === true;
     if (fast && !target?.startsWith("openrouter/") && !keepsFast)
@@ -358,6 +361,18 @@ export function ComposerModelMenu({
     [available],
   );
   const query = search.trim().toLocaleLowerCase();
+  const ownFree = available.filter((m) => modelSource(m) === "byok" && m.value.endsWith(":free"));
+  const [connecting, setConnecting] = React.useState(false);
+  const connectOpenRouter = async () => {
+    setConnecting(true);
+    try {
+      const { authorize_url } = await startOpenRouterOAuth();
+      window.location.assign(authorize_url);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("agent.model_menu.free_connect_failed")));
+      setConnecting(false);
+    }
+  };
   const terms = query.split(/\s+/);
   // Each row shows in one section, so Managed and a key can list one model
   // under two ids. An empty section does not show.
@@ -372,6 +387,8 @@ export function ComposerModelMenu({
     // A suggested list that holds every model shows once, as All.
     if (suggested.length && suggested.length < hosted.length) sectionRows.suggested = suggested;
     sectionRows.all = hosted;
+    // OpenRouter limits free use per account, so free models run only on the user's own key.
+    if (!models) sectionRows.free = ownFree.length ? ownFree : (catalog?.free ?? []);
     sectionRows.byok = available.filter((m) => modelSource(m) === "byok");
   }
   const sectionKeys = (Object.keys(sectionRows) as ModelSection[]).filter(
@@ -389,6 +406,8 @@ export function ComposerModelMenu({
     : (activeSection && sectionRows[activeSection]) || [];
   // Own-key rows group under one header per key, the other rows per lab.
   const sections = modelSections(visibleModels);
+  // Without an OpenRouter key the Free tab only names the models; a pick connects OpenRouter first.
+  const freeConnect = !query && activeSection === "free" && !ownFree.length;
   // A pick outside the shortlist keeps its checkmarked row atop Suggested.
   const visibleExtra = !query && activeSection === "suggested" ? currentExtra : null;
   const resultsRef = React.useRef<HTMLDivElement>(null);
@@ -427,6 +446,11 @@ export function ComposerModelMenu({
       icon: <Key aria-hidden className="size-4 shrink-0" />,
       tip: msg("agent.model_menu.source_byok_tip"),
     },
+    free: {
+      label: msg("agent.model_menu.tab_free"),
+      icon: <Gift aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.tab_free_tip"),
+    },
     managed: {
       label: msg("agent.model_menu.source_managed"),
       icon: <Coins aria-hidden className="size-4 shrink-0" />,
@@ -438,11 +462,12 @@ export function ComposerModelMenu({
       ref={listRef}
       className="model-search-list flex min-h-0 flex-col overflow-hidden"
       onPointerMoveCapture={(e) => {
-        // Hovering a result must not steal focus while the user types.
-        if (document.activeElement === searchRef.current) e.stopPropagation();
+        // Hovering a result must not steal focus while the user types. A row's info tips still get
+        // the move, since their tooltips open on it; the tip wrapper stops it before the row.
+        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
       }}
       onPointerOutCapture={(e) => {
-        if (document.activeElement === searchRef.current) e.stopPropagation();
+        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
       }}
       onKeyDownCapture={(e) => {
         const first = listRef.current?.querySelector('[role="menuitem"]');
@@ -539,6 +564,22 @@ export function ComposerModelMenu({
               onSelect={() => choose(visibleExtra.value)}
             />
           )}
+          {freeConnect && (
+            <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1">{msg("agent.model_menu.free_connect_hint")}</span>
+              <button
+                type="button"
+                disabled={connecting}
+                aria-busy={connecting}
+                onClick={() => void connectOpenRouter()}
+                onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary transition-colors duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:opacity-60 motion-reduce:transition-none"
+              >
+                {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
+                {msg("agent.model_menu.free_connect")}
+              </button>
+            </div>
+          )}
           {sections.map(({ key, rows }) => {
             const ownKey = modelSource(rows[0]!) === "byok";
             // A key's header names the key, so it shows even alone.
@@ -557,7 +598,7 @@ export function ComposerModelMenu({
                 // Only a managed row has catalog stats and an Artificial Analysis page.
                 details={modelSource(m) === "managed" ? m : undefined}
                 keepOpen
-                onSelect={() => choose(m.value)}
+                onSelect={() => (freeConnect ? void connectOpenRouter() : choose(m.value))}
               />
             ));
             if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
@@ -624,6 +665,7 @@ export function ComposerModelMenu({
         fastShown
           ? {
               on: fast,
+              price: fastCheck?.model === effective ? fastCheck.fastPrice : null,
               onChange: (on) => {
                 onFastChange!(on);
                 if (on && ultrafast) onUltrafastChange?.(false);
@@ -635,6 +677,7 @@ export function ComposerModelMenu({
         ultrafastShown
           ? {
               on: ultrafast,
+              price: fastCheck?.model === effective ? fastCheck.ultrafastPrice : null,
               onChange: (on) => {
                 onUltrafastChange!(on);
                 if (on && fast) onFastChange?.(false);
@@ -677,23 +720,19 @@ export function ComposerModelMenu({
           </span>
           {/* Codex-style chip: the effort reads as a lighter suffix after the
               model name ("gpt-5 High"), not a separated fragment. */}
-          {/* With no model shown the request still sends the effort, so the chip names it too. */}
-          {shownEffort && (
+          {/* With no model shown the request still sends the effort, so the chip names it too.
+              A shown model with no effort control names none. */}
+          {shownEffort && !(current && !supportsEffortSlider(current)) && (
             <span className="shrink-0 text-muted-foreground">{effortLabel(shownEffort)}</span>
           )}
-          {ultrafastShown && ultrafast && (
-            <RocketLaunch
+          {((ultrafastShown && ultrafast) || (fastShown && fast)) && (
+            <span
               role="img"
-              aria-label={msg("agent.model_menu.ultrafast_on")}
-              className="size-4 shrink-0 text-primary"
-            />
-          )}
-          {fastShown && fast && (
-            <Lightning
-              role="img"
-              aria-label={msg("agent.model_menu.fast_on")}
-              className="size-4 shrink-0 text-primary"
-            />
+              aria-label={msg(ultrafast ? "agent.model_menu.ultrafast_on" : "agent.model_menu.fast_on")}
+              className="shrink-0 text-primary"
+            >
+              <SpeedBolts ultrafast={ultrafastShown && ultrafast} filled />
+            </span>
           )}
           <CaretUp
             className={cn(
@@ -708,6 +747,7 @@ export function ComposerModelMenu({
         align="end"
         side="top"
         sideOffset={6}
+        classic
         className="model-panel w-80 gap-0 overflow-visible p-0"
         onEscapeKeyDown={(e) => {
           if (!modelsOpen) return;
@@ -766,6 +806,9 @@ function sectionHeader(first: CatalogModel): { label: string; slug: string } {
 }
 
 // A click or key on the row's stats must not pick the row or close the menu.
+const isRowTip = (target: EventTarget) =>
+  target instanceof Element && target.closest("[data-row-tip]") !== null;
+
 const stopRowEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 
 function MenuItem({
@@ -795,7 +838,7 @@ function MenuItem({
         onSelect();
       }}
       data-current={selected || undefined}
-      className="rounded-none px-3 hover:bg-accent duration-150 motion-reduce:transition-none"
+      className="rounded-none px-3 transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
@@ -812,10 +855,12 @@ function MenuItem({
           onClick={stopRowEvent}
           onPointerDown={stopRowEvent}
           onPointerUp={stopRowEvent}
+          onPointerMove={stopRowEvent}
+          onPointerOut={stopRowEvent}
           onKeyDown={stopRowEvent}
+          data-row-tip=""
         >
           <ModelDetailsTip model={details} />
-          <AaLinkTip url={details.artificial_analysis_url} />
         </span>
       )}
       <Check className={cn("size-4 shrink-0 text-primary", !selected && "invisible")} />

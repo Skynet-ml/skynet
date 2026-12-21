@@ -33,6 +33,7 @@ from ...billing.openrouter_quotes import fetch_endpoint_prices, price_text_reque
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
 from ...config import settings
+from ...local.chat_providers import acp_registry
 from ...service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS
 from ...service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
 from ...service_gateway.optimization.blackbox.sandbox_runtime import COVERAGE_SLICE_SECONDS
@@ -47,7 +48,7 @@ from ..model_catalog import (
     get_catalog_cached,
     with_zero_retention,
 )
-from ..model_fast_mode import fast_providers, ultrafast_providers
+from ..model_fast_mode import fast_providers, tier_price_ranges, ultrafast_providers
 from ..response_limits import AGENT_MAX_LIST, AGENT_MAX_TEXT, cap_list, truncate_text
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -463,7 +464,8 @@ def create_models_router(
         """Serve a lab's icon from the LobeHub icon set, one file for both themes.
 
         Args:
-            slug: The frontend provider slug, for example ``stepfun``.
+            slug: The frontend provider slug, for example ``stepfun``, or ``acp:<id>``
+                for an ACP registry agent.
 
         Returns:
             The SVG icon, cached by the browser for a day.
@@ -474,9 +476,15 @@ def create_models_router(
         """
         # The route needs no sign-in, so it fetches only for labs the catalog
         # knows. Any other slug would cost a CDN call and a cache entry.
-        catalog = get_catalog_cached()
-        known = {lab_slug(m.value) for m in catalog.models} | {p.slug for p in catalog.providers}
-        logo = logos.get(slug) if slug in known else None
+        if slug.startswith(acp_registry.PROVIDER_ID_PREFIX):
+            # Only agents in the registry index on this Mac; elsewhere there is none.
+            registry = acp_registry.default_catalog()
+            agent = registry.agent(slug.removeprefix(acp_registry.PROVIDER_ID_PREFIX)) if registry else None
+            logo = logos.agent_icon(agent["id"], agent.get("icon")) if agent else None
+        else:
+            catalog = get_catalog_cached()
+            known = {lab_slug(m.value) for m in catalog.models} | {p.slug for p in catalog.providers}
+            logo = logos.get(slug) if slug in known else None
         if logo is None:
             raise HTTPException(status_code=404, detail="No logo for this provider")
         return Response(
@@ -495,7 +503,7 @@ def create_models_router(
         )
 
     @router.get("/models/fast-mode", summary="Check priority endpoint availability")
-    def model_fast_mode(model: str, current_user: AuthenticatedUserDep) -> dict[str, bool]:
+    def model_fast_mode(model: str, current_user: AuthenticatedUserDep) -> dict[str, Any]:
         """Report whether the selected OpenRouter model offers priority or Ultrafast routing.
 
         Only catalog models reach OpenRouter, so a caller cannot make the
@@ -507,14 +515,18 @@ def create_models_router(
 
         Returns:
             Whether public endpoint metadata lists an available priority tier
-            and an available Ultrafast tier.
+            and an available Ultrafast tier, and each tier's price range as
+            multiples of the standard price.
         """
         known = any(entry.value == model for entry in get_catalog_cached().models) or any(
             entry.value == model for entry in get_byok_catalog_cached().models
         )
+        prices = tier_price_ranges(model) if known else {"fast": None, "ultrafast": None}
         return {
             "supports_fast": known and bool(fast_providers(model)),
             "supports_ultrafast": known and bool(ultrafast_providers(model)),
+            "fast_price_range": prices["fast"],
+            "ultrafast_price_range": prices["ultrafast"],
         }
 
     @router.get(

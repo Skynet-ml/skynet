@@ -26,7 +26,20 @@ _write_lock = threading.Lock()
 # T3 offers a terminal sign-in only for Claude Code and Codex (resolveOnboardingProviderLoginCommand).
 LOGIN_COMMANDS = {"claude-code": "claude auth login", "codex-cli": "codex login"}
 
-# Where to get each built-in CLI; Skynet never installs one, so Add provider links here instead.
+# Each vendor's own macOS install command; Add provider runs it in a terminal when the user presses Enter.
+INSTALL_COMMANDS = {
+    "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
+    "codex-cli": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+    "antigravity": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    "copilot": "curl -fsSL https://gh.io/copilot-install | bash",
+    "opencode": "curl -fsSL https://opencode.ai/v2/install | bash",
+    "kiro": "curl -fsSL https://cli.kiro.dev/install | bash",
+    "pi": "curl -fsSL https://pi.dev/install.sh | sh",
+    "muse": "curl -fsSL https://dev.meta.ai/install.sh | bash",
+    "fx": "curl -fsSL https://fx.sh/setup.sh | bash",
+}
+
+# Each built-in CLI's docs, linked from Add provider.
 INSTALL_URLS = {
     "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup",
     "codex-cli": "https://github.com/openai/codex",

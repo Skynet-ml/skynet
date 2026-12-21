@@ -7,6 +7,7 @@ from unittest.mock import patch
 import pytest
 
 from core.api.app import create_app
+from core.config import settings
 from core.registry.core import ServiceRegistry
 from core.service_gateway.agents.artifact_manage import DELETE_ARTIFACTS_TOOL
 from core.service_gateway.agents.connector_tools import DATASET_IMPORT_TOOLS
@@ -67,7 +68,12 @@ def agent_tool_names() -> set[str]:
     Returns:
         The set of tool names the generalist's MCP session can list.
     """
-    with patch("core.api.app.get_job_store"), patch("core.api.app.get_worker"):
+    # Local mode lists the Mac app's terminal routes too, so their tool names are checked as well.
+    with (
+        patch("core.api.app.get_job_store"),
+        patch("core.api.app.get_worker"),
+        patch.object(settings, "local_mode", True),
+    ):
         app = create_app(registry=ServiceRegistry())
     names: set[str] = set()
     for operations in app.openapi()["paths"].values():

@@ -453,7 +453,7 @@ def test_export_lists_and_delete_removes_the_chat_media(
 def test_delete_stops_only_the_account_chat_sandboxes(
     harness: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Deleting an account stops each of its chats' file sandboxes and leaves other accounts' sandboxes.
+    """Deleting an account stops each of its chats' file sandboxes and Mac terminals, and no other account's.
 
     Args:
         harness: The test client and its engine.
@@ -461,6 +461,8 @@ def test_delete_stops_only_the_account_chat_sandboxes(
     """
     stopped: list[str] = []
     monkeypatch.setattr(account_data_mod, "stop_chat_runner", stopped.append)
+    closed: list[str] = []
+    monkeypatch.setattr(account_data_mod.app_terminal, "close", closed.append)
     with Session(harness.engine) as session:
         for owner in (_EMAIL, _EMAIL, _OTHER):
             session.add(AgentConversationModel(id=str(uuid4()), username=owner, title="t"))
@@ -474,6 +476,7 @@ def test_delete_stops_only_the_account_chat_sandboxes(
 
     assert resp.status_code == 200
     assert sorted(stopped) == owned
+    assert sorted(closed) == owned
 
 
 def test_delete_answers_503_and_keeps_the_account_when_the_tree_purge_fails(harness: SimpleNamespace) -> None:

@@ -62,6 +62,15 @@ export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
   return body.outcome ?? "error";
 }
 
+/** Let the app read a provider's stored key for its plan use; true when the backend stored the allow. */
+export async function postProviderAllow(id: string): Promise<boolean> {
+  const res = await fetchWithAuthRetry(
+    `${getRuntimeEnv().apiUrl}/local/cli-usage/providers/${encodeURIComponent(id)}/allow`,
+    { method: "POST" },
+  );
+  return res.ok;
+}
+
 /** A sign-in answer, with the Codex device code that the login-folder sign-in adds. */
 export type FolderLoginResult = CliLoginResult & { user_code?: string | null };
 

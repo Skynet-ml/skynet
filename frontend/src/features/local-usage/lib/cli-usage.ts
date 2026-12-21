@@ -1,5 +1,4 @@
 import type { CliProvider } from "@/features/billing";
-import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
@@ -15,9 +14,14 @@ export type CliUsageWindow = "5h" | "7d";
 
 export const CLI_USAGE_WINDOWS: readonly CliUsageWindow[] = ["5h", "7d"];
 
+/** A limit window: the run totals use 5h and 7d; a provider's plan can also have a month window. */
+export type CliQuotaWindowKey = CliUsageWindow | "month";
+
+export const CLI_QUOTA_WINDOWS: readonly CliQuotaWindowKey[] = ["5h", "7d", "month"];
+
 /** How much of one subscription window the whole account used, as the CLI reports it. */
 export interface CliQuotaWindow {
-  window: CliUsageWindow;
+  window: CliQuotaWindowKey;
   used_percent: number;
   resets_at: string | null;
 }
@@ -92,11 +96,6 @@ export function markSignedOut(
   };
 }
 
-/** Whether Settings' Usage tab can grow to full screen: only the web ledger needs the room. */
-export function usageTabExpands(mode: ApiSource): boolean {
-  return mode !== "local";
-}
-
 /**
  * What the CLI answered when the user used a limit reset; `error` means no
  * clear answer. `unsupported`: the CLI has no reset Skynet can use. Only
@@ -144,11 +143,32 @@ export interface CliUsageEntry {
   quota: CliQuota;
 }
 
+/**
+ * The plan use of a provider the user added. `none`: no plan limit to read.
+ * `needs_access`: the app reads the provider's stored key only after the user allows it.
+ */
+export interface ProviderQuota {
+  status: "ok" | "none" | "needs_access" | "unavailable";
+  windows: CliQuotaWindow[];
+  models?: CliModelLimit[];
+}
+
+/** A provider the user added, with its plan use; `usage_key` names its rows in the token report. */
+export interface ProviderUsageEntry {
+  id: string;
+  name: string;
+  usage_key: string | null;
+  needs_access: boolean;
+  quota: ProviderQuota;
+}
+
 /** The read-only report of the CLI calls the user's Skynet runs made. */
 export interface CliUsageReport {
   generated_at: string;
   windows: CliUsageWindow[];
   clis: CliUsageEntry[];
+  /** Absent in a report stored before the app listed added providers. */
+  providers?: ProviderUsageEntry[];
 }
 
 /** Keep the shown quota of a CLI whose first backend read still runs, marked as refreshing. */

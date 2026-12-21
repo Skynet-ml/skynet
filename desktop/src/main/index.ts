@@ -467,7 +467,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   step("api");
   const apiArgs = sourceMode
-    ? ["run", "--frozen", "uvicorn", "main:app", "--reload", "--host", "127.0.0.1", "--port", String(ports.api)]
+    ? // A reload drops every open chat stream, so test edits must not trigger one.
+      ["run", "--frozen", "uvicorn", "main:app", "--reload", "--reload-exclude", "tests/*", "--reload-exclude", "test_*.py", "--host", "127.0.0.1", "--port", String(ports.api)]
     : ["run", "--frozen", "python", "main.py"];
   api = new ManagedProcess("api", uvBin, apiArgs, {
     env: uvEnv,

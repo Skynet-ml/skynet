@@ -13,12 +13,12 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
-from ...local import git_access
+from ...local import git_access, host_login
 from ...local.chat_providers import registry
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
@@ -34,6 +34,17 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 class HostCliProviderChoice(BaseModel):
     enabled: bool = True
     label: str | None = None
+
+
+# Keys the sign-in terminal sends, as xterm.js gives them.
+class HostLoginInput(BaseModel):
+    data: str = Field(max_length=8000)
+
+
+# The sign-in terminal's size in cells.
+class HostLoginSize(BaseModel):
+    cols: int = Field(ge=2, le=500)
+    rows: int = Field(ge=2, le=300)
 
 
 def require_local_mode() -> None:
@@ -193,6 +204,173 @@ def create_local_runtime_router() -> APIRouter:
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
         return {"providers": await registry.provider_list()}
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_host_login(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Start the provider's own sign-in command in a terminal on this Mac.
+
+        Args:
+            provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state: ``{provider, mode, status, method, url, user_code, exit_code, error}``.
+
+        Raises:
+            HTTPException: 404 for a provider with no sign-in here.
+        """
+        try:
+            return await host_login.start(provider_id)
+        except host_login.LoginError as error:
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/install",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_host_install(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Start the provider's install in the sign-in terminal on this Mac.
+
+        The install shares the sign-in's terminal, so the ``login`` state, input, output and
+        cancel routes serve it too.
+
+        Args:
+            provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+            user: The signed-in local user.
+
+        Returns:
+            The install state, with ``kind`` ``install``.
+
+        Raises:
+            HTTPException: 404 for a provider with no install here.
+        """
+        try:
+            return await host_login.start(provider_id, "install")
+        except host_login.LoginError as error:
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_state(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Return the provider's sign-in terminal.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.state(provider_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login/input",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_input(provider_id: str, body: HostLoginInput, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Send keys to the provider's sign-in terminal.
+
+        Args:
+            provider_id: The provider.
+            body: The keys.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.write(provider_id, body.data)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login/resize",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_resize(provider_id: str, body: HostLoginSize, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Give the provider's sign-in shell the terminal's new size.
+
+        Args:
+            provider_id: The provider.
+            body: The width and height in cells.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.resize(provider_id, body.cols, body.rows)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login/output",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_output(
+        provider_id: str,
+        user: AuthenticatedUserDep,
+        since: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        """Return the sign-in terminal's output after an offset; waits up to 10 s for new output.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+            since: The offset the terminal has.
+
+        Returns:
+            The sign-in state with ``data`` and the next ``offset``.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = await host_login.output(provider_id, since, 10.0)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.delete(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def cancel_host_login(provider_id: str, user: AuthenticatedUserDep) -> dict[str, bool]:
+        """Stop the provider's sign-in.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+
+        Returns:
+            ``{cancelled: true}``.
+        """
+        # ``cancel`` waits for the shell to stop, so it runs off the event loop.
+        await asyncio.to_thread(host_login.cancel, provider_id)
+        return {"cancelled": True}
 
     @router.get("/local/git-access/repos", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_repositories(

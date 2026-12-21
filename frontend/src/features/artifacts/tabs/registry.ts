@@ -23,7 +23,8 @@ export type TabKind =
   | "data"
   | "file"
   | "subagents"
-  | "optimizations";
+  | "optimizations"
+  | "terminal";
 
 export const TAB_KINDS: readonly TabKind[] = [
   "changes",
@@ -35,6 +36,7 @@ export const TAB_KINDS: readonly TabKind[] = [
   "file",
   "subagents",
   "optimizations",
+  "terminal",
 ];
 
 /** The kinds whose selection the artifact pane holds; saves before closable tabs left them out of the row. */
@@ -92,11 +94,16 @@ export const PANE_TAB_OPEN_EVENT = "skynet:pane-tab-open";
 /** Sent by `requestSetupLaunch`; the Setup tab starts the run that the agent queued. */
 export const SETUP_LAUNCH_EVENT = "skynet:setup-launch";
 
-// The tools whose results carry a tab or the launch action (SKY-1149).
+// The tools whose results carry a tab or the launch action (SKY-1149). The terminal
+// tools open the Terminal tab, so the user watches each key the agent types.
 const TAB_TOOLS: ReadonlySet<string> = new Set([
   "open_tab",
   "start_optimization",
   "launch_optimization",
+  "terminal_run",
+  "terminal_write",
+  "terminal_read",
+  "terminal_stop",
 ]);
 
 // Each connector the backend gives a `<provider>_import` chat tool (SKY-1151). The

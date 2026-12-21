@@ -4,6 +4,7 @@ import * as React from "react";
 
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 import type { SidebarRowStatus } from "@/shared/ui/sidebar-row-status";
@@ -18,6 +19,7 @@ import {
   AgentRobot,
   SlidersHorizontal,
   Table,
+  Terminal,
   X,
 } from "@/shared/ui/icons";
 
@@ -63,6 +65,7 @@ import { setupTab } from "../tabs/setup-tab";
 import { subagentCounts, subagentsTab, useSubagents } from "../tabs/subagents-tab";
 import { optimizationsTab } from "../tabs/optimizations-tab";
 import { tasksTab } from "../tabs/tasks-tab";
+import { terminalTab } from "../tabs/terminal-tab";
 
 // The record type makes every tab kind register a view.
 const TAB_VIEWS: Record<TabKind, TabView> = {
@@ -75,6 +78,7 @@ const TAB_VIEWS: Record<TabKind, TabView> = {
   file: fileTab,
   subagents: subagentsTab,
   optimizations: optimizationsTab,
+  terminal: terminalTab,
 };
 
 // The artifact pane state names the fixed tabs with its own keys.
@@ -84,9 +88,14 @@ const PANE_KEYS: Partial<Record<TabKind, string>> = {
   library: LIBRARY_TAB,
 };
 
-// Setup, Data, File, Subagents and Optimizations tabs keep their selection in the opened tabs; the artifact pane holds the rest.
+// Setup, Data, File, Subagents, Optimizations and Terminal tabs keep their selection in the opened tabs; the artifact pane holds the rest.
 const ownKind = (kind: TabKind) =>
-  kind === "setup" || kind === "data" || kind === "file" || kind === "subagents" || kind === "optimizations";
+  kind === "setup" ||
+  kind === "data" ||
+  kind === "file" ||
+  kind === "subagents" ||
+  kind === "optimizations" ||
+  kind === "terminal";
 // An extra Files, Tasks, Library or Data tab also keeps its selection in the opened tabs.
 const ownTab = (tab: OpenTab) => ownKind(tab.kind) || isInstance(tab.id);
 // The Changes pane draws the Changes tab and every File tab, so one mounted pane serves them all.
@@ -112,6 +121,7 @@ const LAUNCH_TILES: ReadonlyArray<{ kind: TabKind; Icon: typeof X; label: () => 
   { kind: "data", Icon: Table, label: () => msg("artifacts.data_tab") },
   { kind: "setup", Icon: SlidersHorizontal, label: () => msg("artifacts.setup_tab") },
   { kind: "subagents", Icon: AgentRobot, label: () => msg("agent.subagents.tab") },
+  { kind: "terminal", Icon: Terminal, label: () => msg("agent.terminal.tab") },
 ];
 
 // An artifact tab's row id follows its slot, which a draft's takeover keeps.
@@ -839,7 +849,9 @@ export function PaneHost({
         {current === "new" && (
           // Laid out as Claude's activity panel: one row per pane with its status.
           <div data-new-tab className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2">
-            {LAUNCH_TILES.filter((t) => hasFiles || t.kind !== "changes").map(
+            {LAUNCH_TILES.filter(
+              (t) => (hasFiles || t.kind !== "changes") && (t.kind !== "terminal" || isLocalMode()),
+            ).map(
               ({ kind, Icon, label }) => {
                 const status = overviewStatus(kind);
                 return (

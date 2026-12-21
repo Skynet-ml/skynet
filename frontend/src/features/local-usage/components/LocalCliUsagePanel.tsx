@@ -9,6 +9,7 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { CliLogo } from "@/shared/ui/cli-logo";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import {
@@ -37,6 +38,7 @@ import {
   loadLoginFolders,
   postCliLogout,
   postCliReset,
+  postProviderAllow,
   readSetups,
   subscribeSetups,
   useLocalCliUsage,
@@ -44,7 +46,7 @@ import {
   setUpClis,
 } from "../hooks/use-local-cli-usage";
 import {
-  CLI_USAGE_WINDOWS,
+  CLI_QUOTA_WINDOWS,
   RESET_RESULT_KEYS,
   formatCount,
   formatCredits,
@@ -62,7 +64,8 @@ import {
   type CliSignIn,
   type CliUsageEntry,
   type CliUsageReport,
-  type CliUsageWindow,
+  type CliQuotaWindowKey,
+  type ProviderUsageEntry,
   type CliResetOutcome,
 } from "../lib/cli-usage";
 import {
@@ -99,9 +102,10 @@ function byLogOnlyOrder(a: string, b: string): number {
   return rank(a) - rank(b) || a.localeCompare(b);
 }
 
-const WINDOW_KEYS: Record<CliUsageWindow, MessageKey> = {
+const WINDOW_KEYS: Record<CliQuotaWindowKey, MessageKey> = {
   "5h": "localUsage.window.5h",
   "7d": "localUsage.window.7d",
+  month: "localUsage.window.month",
 };
 
 // The backend refreshes an expired sign-in itself; this command is only for a CLI that is signed out.
@@ -437,7 +441,7 @@ function CliQuota({
 }) {
   const name = cliLabel(entry.cli);
   const { quota } = entry;
-  const windows = CLI_USAGE_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
   const models = quota.models ?? [];
   const credits = entry.cli === "codex" ? (quota.credits ?? null) : null;
   return (
@@ -473,6 +477,62 @@ function CliQuota({
     </div>
   );
 }
+/**
+ * The plan use of a provider the user added: its limit bars, a button that allows the read of
+ * its stored key, or a note that it has no plan use to show.
+ */
+function ProviderQuotaView({
+  entry,
+  locale,
+  onAllow,
+}: {
+  entry: ProviderUsageEntry;
+  locale: string;
+  onAllow?: (id: string) => Promise<boolean>;
+}) {
+  const [pending, setPending] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const { quota, name } = entry;
+  const windows = CLI_QUOTA_WINDOWS.flatMap((window) => quota.windows.filter((item) => item.window === window));
+  const models = quota.models ?? [];
+  const allow = async () => {
+    if (!onAllow) return;
+    setPending(true);
+    setFailed(false);
+    const ok = await onAllow(entry.id).catch(() => false);
+    setFailed(!ok);
+    setPending(false);
+  };
+  return (
+    <div className="flex flex-col gap-4">
+      {quota.status === "needs_access" && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 text-sm text-muted-foreground">
+            {msg("localUsage.allowAccessNote", { cli: name })}
+          </p>
+          {onAllow && (
+            <Button size="sm" variant="outline" onClick={() => void allow()} disabled={pending}>
+              {msg("localUsage.allowAccess")}
+            </Button>
+          )}
+        </div>
+      )}
+      {failed && <InlineErrorRow message={msg("localUsage.allowFailed")} />}
+      {quota.status === "none" && <p className="text-sm text-muted-foreground">{msg("localUsage.noData")}</p>}
+      {quota.status === "unavailable" && <InlineErrorRow message={msg("localUsage.unavailable", { cli: name })} />}
+      {quota.status === "ok" && windows.length === 0 && models.length === 0 && (
+        <p className="text-sm text-muted-foreground">{msg("localUsage.noWindows", { cli: name })}</p>
+      )}
+      {quota.status === "ok" &&
+        windows.map((item) => (
+          <QuotaRow key={item.window} label={msg(WINDOW_KEYS[item.window])} quota={item} locale={locale} />
+        ))}
+      {quota.status === "ok" &&
+        models.map((model) => <QuotaRow key={model.name} label={model.name} quota={model} locale={locale} />)}
+    </div>
+  );
+}
+
 type CliState = "busy" | "ok" | "off" | null;
 
 /** The short state of one CLI for its section header: a setup that runs, signed in, or in need of a connect. */
@@ -567,10 +627,13 @@ export interface TokenUsageState {
 /** The period calendar and the cost and token blocks of the selected CLI. */
 function TokenParts({
   provider,
+  name,
   tokens,
   locale,
 }: {
   provider: string;
+  /** The added provider's own name; absent uses the token report's name for `provider`. */
+  name?: string;
   tokens: TokenUsageState;
   locale: string;
 }) {
@@ -615,7 +678,7 @@ function TokenParts({
           usage={providerUsage(report, provider)}
           report={report}
           color={providerColor(provider)}
-          name={providerName(provider)}
+          name={name ?? providerName(provider)}
           locale={locale}
           loading={tokens.loading}
         />
@@ -638,6 +701,7 @@ export function LocalCliUsageView({
   onSignOut,
   connect = false,
   autoConnect = false,
+  onAllowUsage,
 }: {
   report: CliUsageReport | null;
   loading: boolean;
@@ -653,6 +717,8 @@ export function LocalCliUsageView({
   connect?: boolean;
   /** Start the sign-in of a signed-out CLI as soon as its tab shows. */
   autoConnect?: boolean;
+  /** Allow the read of an added provider's stored key, then read the usage again; absent hides the button. */
+  onAllowUsage?: (id: string) => Promise<boolean>;
 }) {
   const locale = getActiveIntlLocale();
   const reduce = useReducedMotion();
@@ -665,15 +731,20 @@ export function LocalCliUsageView({
     setShownRunning(running);
     if (connect && running) setSelected(running);
   }
-  // A CLI that Skynet reads only from its local logs has no sign-in and no limits, only cost and tokens.
+  // Every provider the user added gets a tab: its plan use where a reader exists, and its cost and tokens.
+  const providers = report?.providers ?? [];
+  const covered = new Set(providers.flatMap((item) => (item.usage_key ? [item.usage_key] : [])));
+  // A CLI that Skynet reads only from its local logs, and that no added provider covers, shows only cost and tokens.
   const extra = tokens?.report
     ? [...new Set(tokens.report.buckets.map((bucket) => bucket.provider))]
-        .filter((provider) => !isCli(provider))
+        .filter((provider) => !isCli(provider) && !covered.has(provider))
         .sort(byLogOnlyOrder)
     : [];
-  // A log-only CLI that the new period no longer has falls back, so the screen is never empty.
-  const shown = isCli(selected) || extra.includes(selected) ? selected : defaultCli;
+  // A tab that the new read or period no longer has falls back, so the screen is never empty.
+  const providerEntry = providers.find((item) => item.id === selected) ?? null;
+  const shown = isCli(selected) || extra.includes(selected) || providerEntry ? selected : defaultCli;
   const cli = isCli(shown) ? shown : null;
+  const added = cli ? null : providerEntry;
   const entryOf = (each: CliProvider) => report?.clis.find((item) => item.cli === each);
   const entry = cli ? entryOf(cli) : undefined;
   const terminal = cli !== null && connect && report !== null && showsConnect(setups[cli], entry);
@@ -691,6 +762,7 @@ export function LocalCliUsageView({
     terminal &&
     !access.pending &&
     extra.length === 0 &&
+    providers.length === 0 &&
     CLI_ORDER.every((each) => showsConnect(setups[each], entryOf(each)));
   return (
     <div className="flex flex-col gap-4">
@@ -714,6 +786,12 @@ export function LocalCliUsageView({
                   tip: status ? `${cliLabel(value)} · ${status}` : cliLabel(value),
                 };
               }),
+              ...providers.map((item) => ({
+                value: item.id,
+                label: item.name,
+                icon: <ProviderLogo slug={item.id} size={16} />,
+                tip: item.name,
+              })),
               ...extra.map((provider) => ({
                 value: provider,
                 label: providerName(provider),
@@ -799,7 +877,22 @@ export function LocalCliUsageView({
             </motion.div>
           </ComposerLoader>
         )}
-        {tokens && !bare && <TokenParts provider={shown} tokens={tokens} locale={locale} />}
+        {added && (
+          <div
+            key={`provider-${added.id}`}
+            className="rounded-lg border border-border p-4 animate-in fade-in duration-150 motion-reduce:animate-none"
+          >
+            <ProviderQuotaView entry={added} locale={locale} onAllow={onAllowUsage} />
+          </div>
+        )}
+        {tokens && !bare && (
+          <TokenParts
+            provider={added ? (added.usage_key ?? added.id) : shown}
+            name={added?.name}
+            tokens={tokens}
+            locale={locale}
+          />
+        )}
       </div>
     </div>
   );
@@ -863,6 +956,11 @@ export function LocalCliUsagePanel() {
     reload();
     return outcome;
   };
+  const onAllowUsage = async (id: string) => {
+    const ok = await postProviderAllow(id);
+    if (ok) reload();
+    return ok;
+  };
   const onSignOut = async (cli: CliProvider) => {
     // Show the sign-out on the click: the CLI's logout command can take seconds. When the logout
     // fails, the overlay goes and the panel shows the last read, which has the CLI signed in.
@@ -897,6 +995,7 @@ export function LocalCliUsagePanel() {
         failed={failed}
         onCodexReset={onCodexReset}
         onSignOut={onSignOut}
+        onAllowUsage={onAllowUsage}
         connect
       />
     </div>

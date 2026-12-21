@@ -3,15 +3,10 @@
 import * as React from "react";
 import {
   ArrowClockwise,
-  CaretDown,
-  Check,
   FloppyDisk,
   Key,
-  Lock,
   Plus,
-  ShieldCheck,
   SignIn,
-  Target,
   Trash,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -147,12 +142,6 @@ function useOpenRouterFinishFragment(): boolean {
 
 const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "exclusive"];
 
-const KEY_MODE_ICONS: Record<ByokKeyMode, React.ComponentType<{ className?: string }>> = {
-  prefer: Target,
-  required: ShieldCheck,
-  exclusive: Lock,
-};
-
 interface ByokRoutingValue {
   routing: ByokRouting | null;
   changeKey: (id: string, changes: ByokKeyRoutingChanges) => Promise<void>;
@@ -212,7 +201,6 @@ function KeyRoutingControls({
   };
 
   const label = `${msg("settings.keys.routing")}: ${msg(`settings.keys.mode.${keyRouting.mode}`)}`;
-  const CurrentIcon = KEY_MODE_ICONS[keyRouting.mode];
 
   return (
     <DropdownMenu>
@@ -224,14 +212,11 @@ function KeyRoutingControls({
           aria-label={label}
           aria-describedby={nameId}
         >
-          <CurrentIcon className="size-3.5 text-muted-foreground" aria-hidden />
           {msg(`settings.keys.mode.${keyRouting.mode}`)}
-          <CaretDown className="size-3 text-muted-foreground" aria-hidden />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {KEY_MODES.map((mode) => {
-          const ModeIcon = KEY_MODE_ICONS[mode];
           const selected = mode === keyRouting.mode;
           return (
             <DropdownMenuItem
@@ -240,9 +225,7 @@ function KeyRoutingControls({
               aria-checked={selected}
               onSelect={() => void handleMode(mode)}
             >
-              <ModeIcon aria-hidden />
-              <span className="flex-1">{msg(`settings.keys.mode.${mode}`)}</span>
-              <Check className={cn("text-primary", !selected && "invisible")} aria-hidden />
+              <span className={cn("flex-1", selected && "font-medium text-foreground")}>{msg(`settings.keys.mode.${mode}`)}</span>
             </DropdownMenuItem>
           );
         })}

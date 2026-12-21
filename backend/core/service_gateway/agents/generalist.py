@@ -355,6 +355,9 @@ _SAFE_MUTATIONS: frozenset[str] = frozenset(
 # Deleting or re-hosting a saved secret asks in Supervised and Auto-accept edits, and goes to the
 # auto-review in Auto.
 SET_ENVIRONMENT_TOOL = "set_environment"
+# The Mac app's terminal tools type into the user's login shell, so they ask as ``exec_command`` does.
+TERMINAL_RUN_TOOL = "terminal_run"
+TERMINAL_WRITE_TOOL = "terminal_write"
 _ASK_FILE_TOOLS: frozenset[str] = frozenset(
     {
         WRITE_FILE_TOOL,
@@ -367,6 +370,8 @@ _ASK_FILE_TOOLS: frozenset[str] = frozenset(
         SAVE_SECRET_FROM_COMMAND_TOOL,
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # Auto-accept edits still asks for these: each runs a command on the Mac or changes a saved secret.
@@ -377,13 +382,21 @@ _COMMAND_TOOLS: frozenset[str] = frozenset(
         SAVE_SECRET_FROM_COMMAND_TOOL,
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # Auto runs these only after the auto-review allows them. A turn with no review (BYOK, CLI or the
 # Mac app) asks for them instead: a saved secret's change cannot be undone. A Mac host shell adds its
 # own command tools for its turn (``_TurnAuthoringFlag.ask_without_review``).
 _ASK_WITHOUT_REVIEW_TOOLS: frozenset[str] = frozenset(
-    {SAVE_SECRET_FROM_COMMAND_TOOL, DELETE_SAVED_SECRET_TOOL, SET_SECRET_HOSTS_TOOL}
+    {
+        SAVE_SECRET_FROM_COMMAND_TOOL,
+        DELETE_SAVED_SECRET_TOOL,
+        SET_SECRET_HOSTS_TOOL,
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
+    }
 )
 
 # "Allow for this chat" never covers these (SKY-706). Each call starts a paid
@@ -404,6 +417,9 @@ _NO_CHAT_RULE_TOOLS: frozenset[str] = frozenset(
         # Each delete or host change names a different secret, so each one asks on its own.
         DELETE_SAVED_SECRET_TOOL,
         SET_SECRET_HOSTS_TOOL,
+        # One "allow for this chat" must not run every later line in the user's shell with no prompt.
+        TERMINAL_RUN_TOOL,
+        TERMINAL_WRITE_TOOL,
     }
 )
 # The client sends its chat rules with each turn; a bound keeps the list small.
@@ -1995,35 +2011,43 @@ _POST_SUBMIT_TOOLS = frozenset(
 # The chat's tab tools (SKY-1149). Each names the chat whose tabs and setup
 # draft it acts on, so they bind the chat the way the artifact tools do.
 _CHAT_TAB_TOOLS = frozenset({"open_tab", "start_optimization", "launch_optimization"})
+# The Mac app's shared terminal: the agent types into the chat's own shell, so they bind the chat too.
+_TERMINAL_TOOLS = frozenset({TERMINAL_RUN_TOOL, TERMINAL_WRITE_TOOL, "terminal_read", "terminal_stop"})
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
 # them (SKY-1047).
-_ARTIFACT_TOOLS = _CHAT_TAB_TOOLS | frozenset(
-    {
-        "create_artifact",
-        "rewrite_artifact",
-        "update_artifact",
-        "get_artifact",
-        "list_artifacts",
-        "delete_artifact",
-        # The background jobs of an artifact (SKY-1053).
-        "job_start",
-        "job_stop",
-        "job_list",
-        "job_output",
-        "job_message",
-        # The user's UI library (SKY-1057).
-        "ui_library_list",
-        "ui_library_open",
-        "ui_library_save",
-        "ui_library_update",
-        # A page binds only a library dataset, so a file attached in the chat is saved first.
-        SAVE_ATTACHED_DATASET_TOOL,
-    }
+_ARTIFACT_TOOLS = (
+    _CHAT_TAB_TOOLS
+    | _TERMINAL_TOOLS
+    | frozenset(
+        {
+            "create_artifact",
+            "rewrite_artifact",
+            "update_artifact",
+            "get_artifact",
+            "list_artifacts",
+            "delete_artifact",
+            # The background jobs of an artifact (SKY-1053).
+            "job_start",
+            "job_stop",
+            "job_list",
+            "job_output",
+            "job_message",
+            # The user's UI library (SKY-1057).
+            "ui_library_list",
+            "ui_library_open",
+            "ui_library_save",
+            "ui_library_update",
+            # A page binds only a library dataset, so a file attached in the chat is saved first.
+            SAVE_ATTACHED_DATASET_TOOL,
+        }
+    )
 )
 # The artifact tools whose route names the chat; the turn fills it in. A job
 # start names the chat that gets the job's notice, which can be another chat
 # than the artifact's.
-_CHAT_ARTIFACT_TOOLS = _CHAT_TAB_TOOLS | frozenset({"create_artifact", "ui_library_open", "job_start"})
+_CHAT_ARTIFACT_TOOLS = (
+    _CHAT_TAB_TOOLS | _TERMINAL_TOOLS | frozenset({"create_artifact", "ui_library_open", "job_start"})
+)
 # The agent knows neither the chat id nor the id of the message it writes.
 _RUNTIME_ARTIFACT_ARGS = frozenset({"conversation_id", "message_id"})
 # ``_strip_schema_noise`` in ``mcp_mount`` drops every schema key named
@@ -2141,6 +2165,8 @@ def tools_for(state: WizardState) -> set[str]:
         The set of MCP tool names allowed for this wizard state.
     """
     allowed = set(_ALWAYS_TOOLS) | set(_POST_SUBMIT_TOOLS) | _ARTIFACT_TOOLS
+    if not settings.local_mode:
+        allowed -= _TERMINAL_TOOLS
     if _dataset_ready(state):
         allowed |= _DATASET_READY_TOOLS
     # A repository run often has no dataset, and the static code check reads
@@ -4449,6 +4475,16 @@ _LOCAL_NO_MODELS = (
     "Keys, or choose Remote under 'Where should this run?' on the Task screen, which runs on the web with "
     "the linked web account's models."
 )
+# Only a turn that offers ``terminal_run`` gets this rule.
+_LOCAL_TERMINAL = (
+    "* The user's terminal: a real login shell on this Mac, shown in the Terminal tab beside the chat. "
+    "When a step needs the user's hands (a sign-in such as ``aws login``, a browser approval, a password "
+    "prompt, a server that must keep running), do not ask the user to run a command: run it with "
+    "``terminal_run``, which types one command line, presses Enter and opens the tab. Then tell the user "
+    "what to finish there, and check the result with ``terminal_read`` (``wait_for_output_ms`` while it "
+    "runs). Use ``terminal_write`` only for keys a running program waits for (end a line with \\r). Stop a "
+    "command you started with ``terminal_stop``. Never type passwords, keys or codes: the user types them."
+)
 _LOCAL_MODEL_SCREENS = frozenset({"plan", "models"})
 # The GitHub read tools come only with a linked GitHub token, so this rule is its own and leaves with them.
 _GITHUB_READ_RULE = (
@@ -4609,6 +4645,8 @@ def chat_instructions(tool_names: Collection[str]) -> str:
     if settings.local_mode:
         # The full prompt still names the Connect GitHub flow; the Mac links no host (SKY-1265).
         instructions = f"{instructions}\n\n{_LOCAL_REPO_HOSTS}\n{_LOCAL_NO_MODELS}"
+        if "terminal_run" in tool_names:
+            instructions = f"{instructions}\n{_LOCAL_TERMINAL}"
     return instructions
 
 

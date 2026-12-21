@@ -139,6 +139,7 @@ from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_mcp import create_local_mcp_router
 from .routers.local_notifications import create_local_notifications_router
 from .routers.local_runtime import create_local_runtime_router
+from .routers.local_terminal import create_local_terminal_router
 from .routers.local_workspace import create_local_workspace_router
 from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
@@ -1428,6 +1429,7 @@ def create_app(
     )
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
+    app.include_router(create_local_terminal_router(job_store=job_store))
     app.include_router(create_local_workspace_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])

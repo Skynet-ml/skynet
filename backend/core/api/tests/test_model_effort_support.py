@@ -9,7 +9,6 @@ import pytest
 
 from ...local.cli_catalog import CLI_MODELS, cli_model_arg
 from .. import interview_model, model_catalog, model_router
-from ..errors import DomainError
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 
 
@@ -61,43 +60,39 @@ def test_effort_eligibility(thinking: bool, levels: list[str] | None, expected: 
     )
 
 
-def test_filtered_defaults_and_raw_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Replace an excluded default while preserving its raw metadata for enrichment.
+def test_catalog_keeps_models_without_effort_control(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a model without effort control, and its default flags, in the served catalog.
 
     Args:
         monkeypatch: Replace the provider cache.
     """
-    removed = _model("openrouter/acme/fixed", reasoning_efforts=[], is_default=True, is_strongest=True)
+    plain = _model("openrouter/acme/fixed", reasoning_efforts=[], is_default=True, is_strongest=True)
     kept = _model()
-    raw = ModelCatalogResponse(providers=[], models=[removed, kept])
+    raw = ModelCatalogResponse(providers=[], models=[plain, kept])
     monkeypatch.setattr(model_catalog, "_cached_response", raw)
     shown = model_catalog.catalog_snapshot()
     assert shown is not None
-    assert len(shown.models) == 1
-    assert shown.models[0].is_default
-    assert shown.models[0].is_strongest
-    assert model_catalog.agent_model_id() == kept.value
-    assert raw.models == [removed, kept]
-    assert not kept.is_default
+    assert [model.value for model in shown.models] == [plain.value, kept.value]
+    assert model_catalog.agent_model_id() == plain.value
     twin = _model("acme/fixed", reasoning_efforts=None)
     assert model_catalog.with_platform_reasoning([twin])[0].reasoning_efforts == []
 
 
-def test_stale_managed_pick_runs_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run the default for a saved selection the filtered menus no longer offer.
+def test_managed_pick_without_effort_runs_as_picked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run a saved managed pick that has no effort control as it is.
 
     Args:
-        monkeypatch: Supply a raw catalog with a model without a usable effort ladder.
+        monkeypatch: Supply a catalog with a model without a usable effort ladder.
     """
-    old = _model(reasoning_efforts=[])
+    plain = _model(reasoning_efforts=[])
     kept = _model("openrouter/acme/current", is_default=True)
-    shown = ModelCatalogResponse(providers=[], models=[kept])
-    monkeypatch.setattr(model_catalog, "_cached_response", ModelCatalogResponse(providers=[], models=[old, kept]))
+    shown = ModelCatalogResponse(providers=[], models=[plain, kept])
+    monkeypatch.setattr(model_catalog, "_cached_response", shown)
     monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: shown)
     monkeypatch.setattr(model_router, "get_catalog_cached", lambda: shown)
     monkeypatch.setattr(model_catalog, "_hidden_model_values", frozenset())
     monkeypatch.setattr(model_router.settings, "local_mode", False)
-    assert model_router.route_menu_model(old.value) == kept.value
+    assert model_router.route_menu_model(plain.value) == plain.value
 
 
 @pytest.mark.parametrize("slug", ["anthropic/claude-haiku-4.5", "anthropic/claude-sonnet-4.5"])
@@ -114,7 +109,7 @@ def test_removed_cli_model_runs_the_cli_default(slug: str) -> None:
 
 @pytest.mark.parametrize("levels", [[], ["none"], ["low", "high"]])
 def test_live_byok_metadata_checks_stale_and_new_picks(levels: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
-    """Validate a model discovered after the bundled registry without running a model.
+    """Route a model discovered after the bundled registry, with or without effort levels.
 
     Args:
         levels: Live provider effort levels.
@@ -138,14 +133,9 @@ def test_live_byok_metadata_checks_stale_and_new_picks(levels: list[str], monkey
         }
     )
     monkeypatch.setattr(model_router, "probe_byok_provider_models", probe)
-    if levels == ["low", "high"]:
-        assert (
-            model_router.route_local_byok_model(name, job_store=SimpleNamespace(engine=object()), username="test").name
-            == name
-        )
-    else:
-        with pytest.raises(DomainError):
-            model_router.route_local_byok_model(name, job_store=SimpleNamespace(engine=object()), username="test")
+    routed = model_router.route_local_byok_model(name, job_store=SimpleNamespace(engine=object()), username="test")
+    assert routed is not None
+    assert routed.name == name
     probe.assert_called_once()
 
 
@@ -164,26 +154,3 @@ def test_interview_drops_stale_no_effort_pick(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(interview_model, "agent_model_id", lambda configured: "fallback")
     assert interview_model.small_candidates(catalog) == []
     assert interview_model.interview_model_id() == "fallback"
-
-
-def test_replacement_default_keeps_score_per_input_dollar_policy() -> None:
-    """Choose the eligible replacement by the existing input-price ranking."""
-    removed = _model("openrouter/acme/fixed", reasoning_efforts=[], is_default=True)
-    best_input_value = _model(
-        "openrouter/acme/value",
-        featured=True,
-        intelligence_index=10,
-        input_cost_per_token=1,
-        output_cost_per_token=100,
-    )
-    expensive_input = _model(
-        "openrouter/acme/expensive",
-        featured=True,
-        intelligence_index=10,
-        input_cost_per_token=2,
-        output_cost_per_token=0.01,
-    )
-    result = model_catalog.with_effort_controls(
-        ModelCatalogResponse(providers=[], models=[removed, best_input_value, expensive_input])
-    )
-    assert next(model.value for model in result.models if model.is_default) == best_input_value.value

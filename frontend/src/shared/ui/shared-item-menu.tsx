@@ -22,6 +22,7 @@ import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { canLowerToViewer } from "@/shared/lib/shared-with-me";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
@@ -223,6 +224,7 @@ export function SharedItemMenu({
             className={COMPACT_POPOVER_PANEL_CLASS}
             onClick={(e) => e.stopPropagation()}
           >
+            <SlidingHighlight />
             <SharedItemMenuItems actions={actions} />
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>
