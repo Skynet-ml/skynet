@@ -19,6 +19,7 @@ import {
   isLocalModelRefusal,
   keyRetryDelayMs,
   localMenuModels,
+  localRequestModel,
   openRouterKeyCatalog,
   replacedPickEffort,
   webAgentModel,
@@ -104,9 +105,7 @@ export async function localAgentModel(
   if (web) return webAgentModel(model, catalog?.models, openRouterOnly);
   const keys = customRows ?? (await loadCustomEndpointModels().catch(() => []));
   const cli = hostCliRows ?? (await loadHostCliModels().catch(() => []));
-  const rows = localMenuModels(cli, keys, catalog?.models, model);
-  if (model && rows.some((row) => row.value === model)) return model;
-  return rows[0]?.value ?? null;
+  return localRequestModel(model, localMenuModels(cli, keys, catalog?.models, model));
 }
 
 /**

@@ -241,8 +241,8 @@ export function openRouterKeyCatalog(
  * first row runs with no pick.
  *
  * A plain OpenRouter `pick` saved before SKY-1361 that Managed does not list
- * names the key's row under that plain id, so the pick stays. The backend
- * runs a plain id managed on a linked account, else on the key as before.
+ * names the key's row under that plain id, so the pick stays. The request
+ * sends its keyed id (localRequestModel), so it runs on the key.
  */
 export function localMenuModels(
   cli: CatalogModel[] | null | undefined,
@@ -271,6 +271,19 @@ export function localMenuModels(
     (row, index) =>
       row.available && menuListable(row) && rows.findIndex((r) => r.value === row.value) === index,
   );
+}
+
+/**
+ * The model id a Local agent request sends for `pick` among the menu `rows`
+ * (localMenuModels): the listed pick, else the first row. A key row listed
+ * under a plain id sends its keyed id, so it runs on the key the menu shows
+ * and never on managed credits.
+ */
+export function localRequestModel(pick: string | null, rows: CatalogModel[]): string | null {
+  const row = (pick ? rows.find((r) => r.value === pick) : undefined) ?? rows[0];
+  if (!row) return null;
+  const keyed = openRouterKeyRows.has(row) && !row.value.startsWith(`${OPENROUTER_KEY}::`);
+  return keyed ? `${OPENROUTER_KEY}::${row.value}` : row.value;
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */

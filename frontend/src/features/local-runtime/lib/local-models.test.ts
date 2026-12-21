@@ -38,6 +38,7 @@ const {
   isHostCliModelId,
   isOpenRouterModelId,
   localMenuModels,
+  localRequestModel,
   openRouterKeyCatalog,
   ownKeyName,
   replacedPickEffort,
@@ -745,6 +746,11 @@ test("the Local menu lists CLIs, then keys, then Managed, with one model under t
   assert.deepEqual(values(legacy), ["claude-code/opus", SONNET]);
   assert.equal(ownKeyName(legacy[1]), "OpenRouter");
   assert.deepEqual(menuPickState(SONNET, legacy, "local"), { unlisted: false, stale: false });
+  // It still runs on the key: the request sends the keyed id.
+  assert.equal(localRequestModel(SONNET, legacy), `openrouter::${SONNET}`);
+  assert.equal(localRequestModel("claude-code/opus", legacy), "claude-code/opus");
+  assert.equal(localRequestModel("gone/model", legacy), "claude-code/opus");
+  assert.equal(localRequestModel(null, []), null);
   // Managed lists it, so the plain pick runs managed and the key row keeps its keyed id.
   assert.deepEqual(values(localMenuModels(cli, keys, hosted, SONNET)), values(rows));
 });
