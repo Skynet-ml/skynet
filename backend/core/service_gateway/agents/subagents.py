@@ -921,7 +921,9 @@ def subagent_tool(
             "Hand a self-contained task to a subagent and get its report. The subagent has your tools, "
             "except this one"
             + (f" and these: {', '.join(sorted(exclude))}" if exclude else "")
-            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use your own."
+            + ". It sees only the task. Pick a model and an effort from the lists, or leave them out to use your own. "
+            "When you have several independent tasks for subagents, put all their calls in the same reply: "
+            "they run at the same time."
         ),
         args=tool_parameters(routing.catalog),
     )

@@ -2338,3 +2338,31 @@ async def test_parallel_subagents_stop_with_no_credit_once_their_model_calls_spe
     assert all(BALANCE_RAN_OUT in error or "balance is too low to start" in error for error in errors), errors
     # Each running subagent makes at most one call after the balance falls below the minimum.
     assert spent[0] <= 100 - 20 + 5 * 10, spent
+
+
+def test_chat_prompt_lets_one_reply_hold_several_subagent_calls() -> None:
+    """Keep the chat prompt from forbidding parallel subagent calls (SKY-1364).
+
+    The prompt's "call one tool at a time" rule made the model send each
+    ``subagent`` call in its own reply, so subagents never ran at the same time.
+    The prompt names no tool for the exception, because a setup turn has no
+    ``subagent`` tool; the tool's own description asks for the shared reply.
+    """
+    prompt = " ".join(generalist.GENERALIST_SYSTEM_PROMPT.split())
+    assert "Call one tool at a time" in prompt
+    assert "The one exception is a tool whose description says that several of its calls go in the same reply" in prompt
+    loop = asyncio.new_event_loop()
+    try:
+        tool = subagent_tool(
+            routing=SubagentRouting(
+                catalog=build_catalog(_ENTRIES, "openrouter/a/parent", "medium"), route=_Turn().route
+            ),
+            tools=[],
+            build_lm=lambda config: None,
+            emit=lambda event: None,
+            outer_loop=loop,
+            binary="pi",
+        )
+    finally:
+        loop.close()
+    assert "put all their calls in the same reply: they run at the same time" in (tool.desc or "")
