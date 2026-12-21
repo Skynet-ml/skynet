@@ -3703,7 +3703,10 @@ How a turn works:
   A greeting, or a question that needs no other tool, is a single
   ``submit`` call. A turn without ``submit`` renders as a blank bubble.
 * Call one tool at a time and read its result before the next call or
-  the ``submit``; never describe a result you have not seen.
+  the ``submit``; never describe a result you have not seen. The one
+  exception is ``subagent``: when you have several independent tasks for
+  subagents, put all their ``subagent`` calls in the same reply, and they
+  run at the same time.
 * When a turn will call any tool other than ``submit``, call
   ``share_plan`` first, once: one or two short sentences in
   ``reply_language`` on what you will do this turn. A turn that only
