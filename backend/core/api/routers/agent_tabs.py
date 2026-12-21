@@ -528,8 +528,9 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
     Mirrors the start slider's checks: an objective, a repository (or a local
-    folder), a reflection model and a metric, plus a dataset for a run on input
-    and output pairs. The name is optional there, so it is not listed. The
+    folder), a reflection model and a metric, plus a dataset when the task
+    needs data and runs on input and output pairs. A task that needs no data
+    ignores its inputs. The name is optional there, so it is not listed. The
     draft holds only the ``ascent.toml`` it changes: a metric command in the
     repository's own file is not seen here, and ``metric_code`` is listed.
 
@@ -553,8 +554,10 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
             missing.append("repo_path")
     elif not _text(repo.get("repository")):
         missing.append("repository")
-    if inputs.get("mode") == "pairs" and not (
-        inputs.get("stagedDatasetId") or inputs.get("sourceDatasetId") or inputs.get("cases")
+    if (
+        task.get("needsData")
+        and inputs.get("mode") == "pairs"
+        and not (inputs.get("stagedDatasetId") or inputs.get("sourceDatasetId") or inputs.get("cases"))
     ):
         missing.append("dataset")
     if not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):

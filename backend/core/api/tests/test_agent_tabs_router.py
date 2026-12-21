@@ -454,13 +454,25 @@ def test_cloned_state_stops_following_defaults_and_keeps_the_limit() -> None:
 
 
 def test_missing_launch_fields_checks_local_folder_and_pairs_dataset() -> None:
-    """A local folder replaces the repository, and a pairs run needs a dataset."""
+    """A local folder replaces the repository, and a pairs run that needs data needs a dataset."""
     state = cloned_wizard_state(_STORED_RUN, "Run")
+    state["task"]["needsData"] = True
     state["task"]["repo"] = {"localPath": ""}
     state["inputs"]["mode"] = "pairs"
     assert missing_launch_fields(state) == ["repo_path", "dataset"]
     state["task"]["repo"] = {"localPath": "/work/bot"}
     state["inputs"]["sourceDatasetId"] = "ds-1"
+    assert missing_launch_fields(state) == []
+
+
+@pytest.mark.parametrize("needs_data", [None, False])
+def test_missing_launch_fields_ignores_inputs_the_task_does_not_need(needs_data: bool | None) -> None:
+    """The start slider ignores the inputs of a task that needs no data, so the launch does too (SKY-1367)."""
+    state = cloned_wizard_state(_STORED_RUN, "Run")
+    state["task"].pop("needsData", None)
+    if needs_data is not None:
+        state["task"]["needsData"] = needs_data
+    state["inputs"] = {"mode": "pairs", "cases": []}
     assert missing_launch_fields(state) == []
 
 
