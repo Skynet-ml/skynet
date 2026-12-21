@@ -2014,7 +2014,7 @@ _CHAT_TAB_TOOLS = frozenset({"open_tab", "start_optimization", "launch_optimizat
 # The Mac app's shared terminal: the agent types into the chat's own shell, so they bind the chat too.
 _TERMINAL_TOOLS = frozenset({TERMINAL_RUN_TOOL, TERMINAL_WRITE_TOOL, "terminal_read", "terminal_stop"})
 # The artifact routes of SKY-1046. Only the chat with no wizard screen gets
-# them (SKY-1047).
+# them (SKY-1047); the Overview screen gets only ``launch_optimization`` (SKY-1367).
 _ARTIFACT_TOOLS = (
     _CHAT_TAB_TOOLS
     | _TERMINAL_TOOLS
