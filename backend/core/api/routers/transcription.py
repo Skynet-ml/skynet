@@ -3,10 +3,11 @@
 ``POST /transcribe`` — accept one recorded clip (multipart ``audio`` plus an
 optional ``language`` hint from the UI locale) and return its transcript.
 
-Whisper large-v3-turbo through OpenRouter is the platform's sole dictation
-provider: a clip returns in about a second, and running one leg keeps the
-failure surface honest — no key configured answers a typed 503 whose
-message the composer shows as the reason, a provider error answers 502.
+Dictation has two providers. Whisper large-v3-turbo through OpenRouter
+transcribes recorded clips here and is the fallback: a clip returns in about
+a second. With no key it answers a typed 503 whose message the composer shows
+as the reason; a provider error answers 502.
+
 ``POST /transcribe/live`` — issue a single-use Soniox key, so the browser streams
 its microphone straight to Soniox and gets text while the user talks. The audio
 does not pass through this server, which keeps the extra hop out of the delay.
@@ -16,8 +17,8 @@ forwarded: Whisper treats the param as a directive, and the UI locale isn't
 necessarily the spoken language.
 
 Dictation is free for every signed-in account and paid from the platform's
-OpenRouter transcription key, not from user balances. A caller with a verified
-OpenRouter BYOK key is transcribed on that key instead. Dictation has no quota and no spend limit.
+keys (OpenRouter for clips, Soniox for live text), not from user balances.
+A caller with a verified OpenRouter BYOK key is transcribed on that key instead. Dictation has no quota and no spend limit.
 
 The Mac app ships no provider key. Its local backend sends both calls to the
 linked hosted account when it has no key of its own.

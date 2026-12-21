@@ -267,8 +267,8 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "OpenRouter API key for dictation speech-to-text (Whisper large-v3-turbo "
-            "through OpenRouter) — the platform's sole STT provider. Unset disables "
-            "dictation with a typed 503."
+            "through OpenRouter) for recorded clips and the live fallback. Unset makes "
+            "the clip path answer a typed 503; live dictation uses SONIOX_API_KEY."
         ),
     )
     soniox_api_key: SecretStr | None = Field(
