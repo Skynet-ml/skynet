@@ -306,40 +306,26 @@ export function usageChargedKey(
   return localMode ? "usage_tab.charged_local" : "usage_tab.charged";
 }
 
-type UsageNoteRow = Pick<
-  RunUsageRow,
-  "billing" | "charged_cents" | "provider_cents" | "api_rate_cents" | "calls" | "unpriced_calls"
->;
+type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "calls">;
 
 /**
- * The note above the local usage table, or null for none. Own-key amounts in
- * the provider column are at API rates and the provider bills the user's key,
- * so that column gets an asterisk and this note. A run whose model calls drew
- * no charge and no provider spend ran on the subscription, so nothing was
- * billed. That claim is final, so it waits until the run stops and its ledger
- * settles, and it applies only to the whole-run view. When the backend priced
- * every call's tokens at API rates, the note also explains the "*" amounts; a
- * run with an unpriced model keeps the plain note, so no partial sum reads as
- * the run's amount. Any other run, and hosted mode, gets no note.
+ * The note above the local usage table, or null for none. A run whose model
+ * calls drew no charge ran on the subscription, so nothing was billed. That
+ * claim is final, so it waits until the run stops and its ledger settles, and
+ * it applies only to the whole-run view. When the backend priced every call's
+ * tokens at API rates, the note also explains the "*" amounts; a run with an
+ * unpriced model keeps the plain note, so no partial sum reads as the run's
+ * amount. Any other run, and hosted mode, gets no note.
  */
 export function usageCostNoteKey(
   localMode: boolean,
   rows: readonly UsageNoteRow[],
   view: { final: boolean },
-):
-  | "usage_tab.api_rates_note_local"
-  | "usage_tab.subscription_note_local"
-  | "usage_tab.subscription_api_rates_note_local"
-  | null {
-  if (!localMode) return null;
-  if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
-  if (!view.final) return null;
+): "usage_tab.subscription_note_local" | "usage_tab.subscription_api_rates_note_local" | null {
+  if (!localMode || !view.final) return null;
   // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no direct provider billing is a CLI call on the
-  // user's subscription.
-  const billed = rows.some(
-    (r) => r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "direct",
-  );
+  // local row with no charge is a CLI call on the user's subscription.
+  const billed = rows.some((r) => r.charged_cents > 0);
   const calls = rows.reduce((n, r) => n + r.calls, 0);
   if (calls === 0 || billed) return null;
   return rows.every((r) => r.calls === 0 || r.api_rate_cents != null)

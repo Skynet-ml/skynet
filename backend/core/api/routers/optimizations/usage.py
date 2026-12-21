@@ -42,13 +42,7 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
     engine = getattr(job_store, "engine", None)
     records = load_records(engine, budget_id) if budget_id and engine is not None else []
     result = job_data.get("result") if isinstance(job_data.get("result"), dict) else {}
-    metadata = result.get("optimization_metadata") if isinstance(result.get("optimization_metadata"), dict) else {}
-    direct = metadata.get("direct_proposer_usage")
-    rows = aggregate(
-        records,
-        proposer=blackbox,
-        direct_usage=direct if isinstance(direct, list) else (),
-    )
+    rows = aggregate(records, proposer=blackbox)
     byok = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE) == TOKEN_SOURCE_BYOK
     if not budget_id and not byok:
         rows = [

@@ -36,7 +36,6 @@ ROLE_OTHER = "other"
 ROLE_ROUNDING = "rounding"
 
 BILLING_SKYNET = "skynet"
-BILLING_DIRECT = "direct"
 BILLING_SUBSCRIPTION = "subscription"
 
 _CALL_STATES = ("dispatched", "pending", "settled")
@@ -54,7 +53,6 @@ class UsageRow:
     billing: str
     kind: str | None = None
     charged_units: int = 0
-    provider_cents: Decimal | None = None
     api_rate_cents: Decimal | None = None
     calls: int = 0
     input_tokens: int = 0
@@ -64,7 +62,6 @@ class UsageRow:
     cache_savings_cents: Decimal | None = None
     latency_ms_total: int = 0
     latency_calls: int = 0
-    unpriced_calls: int = 0
     pending_calls: int = 0
 
 
@@ -250,18 +247,12 @@ def _cents(usd: float) -> Decimal:
     return Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
 
 
-def aggregate(
-    records: Iterable[OperationRecord],
-    *,
-    proposer: bool,
-    direct_usage: Iterable[Mapping[str, Any]] = (),
-) -> list[UsageRow]:
+def aggregate(records: Iterable[OperationRecord], *, proposer: bool) -> list[UsageRow]:
     """Group a run's operations into usage rows.
 
     Args:
         records: The run budget's operations.
         proposer: Whether the run's optimization model is a proposer agent.
-        direct_usage: Proposer usage paid on the owner's own key, which has no operation.
 
     Returns:
         Rows in first-seen order.
@@ -276,13 +267,19 @@ def aggregate(
         return rows[key]
 
     for record in records:
-        tags = record.evidence.get("tags") if isinstance(record.evidence.get("tags"), Mapping) else {}
-        # The owner's key pays for a BYOK call, so the app does not track it (SKY-1362).
-        if record.policy.get("kind") == "byok_model":
-            continue
+        raw_tags = record.evidence.get("tags")
+        tags: Mapping[str, Any] = raw_tags if isinstance(raw_tags, Mapping) else {}
         model_call = record.cost_kind == "model"
         subscription = record.policy.get("kind") == "subscription_model"
         model = (str(record.evidence.get("model") or record.quoted_model or "") or None) if model_call else None
+        # The owner's key pays for a BYOK call, so the app does not track its usage (SKY-1362).
+        # BYOK calls from 2026-09-04 to 2026-11-03 still charged a Skynet fee to the wallet; it
+        # stays a Skynet charge, so it does not turn into a rounding row.
+        if record.policy.get("kind") == "byok_model":
+            if record.wallet_units:
+                row = row_for(_role(record, proposer=proposer), model, tags, BILLING_SKYNET)
+                row.charged_units += record.wallet_units
+            continue
         billing = BILLING_SUBSCRIPTION if subscription else BILLING_SKYNET
         row = row_for(_role(record, proposer=proposer), model, tags, billing)
         row.charged_units += record.wallet_units
@@ -325,32 +322,6 @@ def aggregate(
         if isinstance(latency, int) and latency >= 0:
             row.latency_ms_total += latency
             row.latency_calls += 1
-    for usage in direct_usage:
-        model = str(usage.get("model") or "") or None
-        row = row_for(ROLE_PROPOSER, model, {}, BILLING_DIRECT)
-        row.calls += _int(usage.get("calls"))
-        cache_read, cache_write = (
-            _int(usage.get("cache_read_input_tokens")),
-            _int(usage.get("cache_creation_input_tokens")),
-        )
-        prompt, completion = (
-            _int(usage.get("prompt_tokens")) + cache_read + cache_write,
-            _int(usage.get("completion_tokens")),
-        )
-        row.input_tokens += prompt
-        row.output_tokens += completion
-        if cache_read or cache_write:
-            row.cached_input_tokens = (row.cached_input_tokens or 0) + cache_read
-            row.cache_write_tokens = (row.cache_write_tokens or 0) + cache_write
-            prices = cached_token_prices(model) if model is not None else None
-            savings = _cache_priced_usd(prices, prompt, completion, (cache_read, cache_write, 0))[1] if prices else None
-            if savings is not None:
-                row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
-        if model is not None:
-            usd = usage_cost_usd(
-                ModelUsage(model, prompt, completion, cache_read_tokens=cache_read, cache_write_tokens=cache_write)
-            )
-            row.provider_cents = (row.provider_cents or Decimal(0)) + Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
     return list(rows.values())
 
 
@@ -624,8 +595,6 @@ def serialize(rows: Iterable[UsageRow]) -> list[dict[str, Any]]:
     for row in rows:
         document = asdict(row)
         document["charged_cents"] = float(round(cents_from_units(document.pop("charged_units")), 4))
-        provider = document.pop("provider_cents")
-        document["provider_cents"] = None if provider is None else float(round(provider, 4))
         api_rate = document.pop("api_rate_cents")
         document["api_rate_cents"] = None if api_rate is None else float(round(api_rate, 4))
         savings = document.pop("cache_savings_cents")

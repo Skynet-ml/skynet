@@ -19,7 +19,6 @@ from core.billing.budget_amounts import cent_units
 from core.billing.openrouter_prices import TokenPrices
 from core.billing.pricing import ModelUsage, known_token_prices, usage_cost_usd
 from core.billing.run_usage import (
-    BILLING_DIRECT,
     BILLING_SKYNET,
     BILLING_SUBSCRIPTION,
     ROLE_PROPOSER,
@@ -130,18 +129,35 @@ def test_batched_calls_count_without_a_response_time() -> None:
 
 def test_byok_model_calls_are_not_tracked() -> None:
     """Leave BYOK model calls out of the rows, and keep a BYOK run's sandbox charge (SKY-1362)."""
-    historical = {"kind": "byok_model", "byok_fee_fraction": "0.05"}
     rows = aggregate(
         [
             _op(policy=_BYOK, cents="0", evidence={**_call(), "usage": {"cost": "0.10", "prompt_tokens": 3}}),
-            _op(policy=historical, cents="1", evidence={}),
             _op(role="runtime", cost_kind="sandbox", policy={"kind": "sandbox"}, cents="2", evidence={}),
         ],
         proposer=False,
     )
     (row,) = rows
     assert (row.role, row.billing, row.charged_units, row.calls) == (ROLE_SANDBOX, BILLING_SKYNET, cent_units("2"), 0)
-    assert row.provider_cents is None
+
+
+def test_historical_byok_fee_stays_a_skynet_charge_and_not_rounding() -> None:
+    """Show the fee an older BYOK call charged as a Skynet charge, with no usage and no rounding row (SKY-1362)."""
+    historical = {"kind": "byok_model", "byok_fee_fraction": "0.28"}
+    rows = aggregate(
+        [
+            _op(policy=historical, cents="150", evidence=_call()),
+            _op(role="runtime", cost_kind="sandbox", policy={"kind": "sandbox"}, cents="2", evidence={}),
+        ],
+        proposer=False,
+    )
+    rounded = with_rounding(rows, 152)
+    assert [(row.role, row.model, row.billing, row.charged_units) for row in rounded] == [
+        (ROLE_TASK, "openai/gpt-4o-mini", BILLING_SKYNET, cent_units("150")),
+        (ROLE_SANDBOX, None, BILLING_SKYNET, cent_units("2")),
+    ]
+    fee = rounded[0]
+    assert (fee.calls, fee.input_tokens, fee.output_tokens, fee.latency_calls) == (0, 0, 0, 0)
+    assert (fee.api_rate_cents, fee.cache_savings_cents, fee.cached_input_tokens) == (None, None, None)
 
 
 def test_subscription_calls_show_their_api_rate_without_a_charge() -> None:
@@ -155,18 +171,17 @@ def test_subscription_calls_show_their_api_rate_without_a_charge() -> None:
         proposer=False,
     )
     (row,) = rows
-    assert (row.billing, row.calls, row.charged_units, row.provider_cents) == (BILLING_SUBSCRIPTION, 2, 0, None)
+    assert (row.billing, row.calls, row.charged_units) == (BILLING_SUBSCRIPTION, 2, 0)
     expected = Decimal(str(usage_cost_usd(ModelUsage("openai/gpt-4o-mini", 100, 20)))) / Decimal("0.01")
     assert row.api_rate_cents == 2 * expected
     assert row.api_rate_cents > 0
-    assert row.unpriced_calls == 0
     assert with_rounding(rows, 0) == rows
 
 
 def test_subscription_call_on_a_model_without_an_api_price_gets_no_amount() -> None:
     """Show no API-rate amount, and not the fallback rate, for a model no price table knows."""
     (row,) = aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=_call("acme/no-such-model-xyz"))], proposer=False)
-    assert (row.billing, row.calls, row.api_rate_cents, row.unpriced_calls) == (BILLING_SUBSCRIPTION, 1, None, 0)
+    assert (row.billing, row.calls, row.api_rate_cents) == (BILLING_SUBSCRIPTION, 1, None)
 
 
 def _subscription_call(model: str = "openai/gpt-4o-mini", cost: Any = None) -> dict[str, Any]:
@@ -407,38 +422,6 @@ def test_anthropic_usage_counts_cached_input() -> None:
     assert (row.input_tokens, row.output_tokens) == (105, 7)
 
 
-def test_direct_proposer_usage_is_a_row_with_an_estimate_and_no_charge() -> None:
-    """Show calls paid on the owner's own Anthropic key, estimated, with nothing charged by Skynet."""
-    usage = {"model": "claude-sonnet-4-5", "calls": 4, "prompt_tokens": 1000, "completion_tokens": 200}
-    (row,) = aggregate([], proposer=True, direct_usage=[usage])
-    assert (row.role, row.billing, row.calls, row.charged_units) == (ROLE_PROPOSER, BILLING_DIRECT, 4, 0)
-    assert row.provider_cents is not None
-    assert row.provider_cents > 0
-    assert (row.cached_input_tokens, row.cache_write_tokens, row.cache_savings_cents) == (None, None, None)
-
-
-def test_direct_proposer_usage_keeps_its_cache_split(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Show the cached input, cache writes and net savings of proposer calls on the owner's own key."""
-    prices = TokenPrices(prompt=4e-6, completion=10e-6, cache_read=1e-6)
-    monkeypatch.setattr(run_usage_module, "cached_token_prices", lambda _model: prices)
-    monkeypatch.setattr(pricing, "model_token_prices", lambda _model: prices)
-    usage = {
-        "model": "claude-sonnet-4-5",
-        "calls": 2,
-        "prompt_tokens": 300,
-        "completion_tokens": 50,
-        "cache_read_input_tokens": 600,
-        "cache_creation_input_tokens": 100,
-    }
-    (row,) = aggregate([], proposer=True, direct_usage=[usage])
-    assert (row.input_tokens, row.cached_input_tokens, row.cache_write_tokens) == (1000, 600, 100)
-    assert row.cache_savings_cents == pytest.approx(Decimal(str(600 * 3e-6)) / Decimal("0.01"))
-    uncached = Decimal(str(1000 * 4e-6 + 50 * 10e-6)) / Decimal("0.01")
-    assert row.provider_cents is not None
-    assert row.cache_savings_cents == pytest.approx(uncached - row.provider_cents)
-    assert row.charged_units == 0
-
-
 def test_rounding_row_brings_the_rows_up_to_the_billed_charge() -> None:
     """Add the gap to whole billed cents as its own row, so the rows equal the charge."""
     rows = aggregate(
@@ -460,7 +443,8 @@ def test_serialize_renders_cents() -> None:
     """Render units as cents for JSON."""
     (document,) = serialize(aggregate([_op(cents="1.23456789", evidence=_call())], proposer=False))
     assert document["charged_cents"] == 1.2346
-    assert document["provider_cents"] is None
+    assert "provider_cents" not in document
+    assert "unpriced_calls" not in document
     assert document["api_rate_cents"] is None
     assert document["billing"] == BILLING_SKYNET
     (subscription,) = serialize(aggregate([_op(policy=_SUBSCRIPTION, cents="0", evidence=_call())], proposer=False))

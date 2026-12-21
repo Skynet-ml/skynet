@@ -11,10 +11,10 @@ type UsageRole =
   | "other";
 
 /**
- * How a row was paid: through Skynet, straight to the provider, or by the owner's CLI subscription
- * (local build). The app does not track BYOK usage (SKY-1362).
+ * How a row was paid: through Skynet, or by the owner's CLI subscription (local build). The app
+ * does not track usage paid on the owner's own key (SKY-1362).
  */
-type UsageBilling = "skynet" | "direct" | "subscription";
+type UsageBilling = "skynet" | "subscription";
 
 /** One row of `GET /optimizations/{id}/usage`. */
 export interface RunUsageRow {
@@ -26,7 +26,6 @@ export interface RunUsageRow {
   kind?: string | null;
   billing: UsageBilling | string;
   charged_cents: number;
-  provider_cents: number | null;
   // What a subscription row's tokens would cost at API rates; display only, never billed.
   api_rate_cents?: number | null;
   calls: number;
@@ -40,7 +39,6 @@ export interface RunUsageRow {
   cache_savings_cents?: number | null;
   latency_ms_total: number;
   latency_calls: number;
-  unpriced_calls: number;
   pending_calls: number;
 }
 
