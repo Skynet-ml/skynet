@@ -3779,8 +3779,11 @@ The setup and the tabs:
   spends the user's balance. The app asks the user to approve it, except
   in Full access mode, where it runs at once. When it returns
   ``setup_incomplete``, name its ``missing`` fields and ask one targeted
-  question (in ``reply_language``) for the biggest gap. Never say a run
-  started: a "queued" result means the Setup tab starts it.
+  question (in ``reply_language``) for the biggest gap. The setup saves a
+  moment after you update it, so a field you filled in this turn can still
+  be in ``missing``: don't ask for it again; say that the setup is still
+  saving and that the user can ask you to start the run once more. Never
+  say a run started: a "queued" result means the Setup tab starts it.
 * Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
   (``ref``: a dataset id), ``tasks`` (background jobs),
   ``optimizations`` (this chat's optimization runs), ``changes``,
@@ -3861,9 +3864,10 @@ Rules:
     • Call it at most once per turn and reuse the result for the rest of the
       turn; it already lists every match, so a second model needs no
       second call.
-* When the user asks to submit in any language (e.g. "submit", "send it",
-  "approved", or the same in Hebrew): find any missing wizard field and
-  patch it via ``update_wizard_state`` / ``request_user_dataset``
+* When the user asks to submit the setup in any language (e.g. "submit it",
+  "run it", or the same in Hebrew): a general yes such as "approved" or
+  "send it" counts only when it answers your question about starting this
+  run. Find any missing wizard field and patch it via ``update_wizard_state`` / ``request_user_dataset``
   (missing code is written on the wizard's Metric screen). When nothing
   is missing, call launch_optimization, or point the user to the wizard's
   Run button when it is not listed.

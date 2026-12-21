@@ -1093,6 +1093,8 @@ def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     """The chat launches a run with its tool, and fixes an error it can fix (SKY-1366)."""
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
     assert "only when the user asks to run it, call launch_optimization" in prompt
+    # The page saves the draft on a timer, and the launch check reads the saved draft.
+    assert "a field you filled in this turn can still be in ``missing``: don't ask for it again" in prompt
     # Full access mode shows no approval card, so the prompt must not promise one.
     assert "asks the user first" not in prompt
     assert "except in Full access mode, where it runs at once" in prompt
@@ -1110,6 +1112,15 @@ def test_system_prompt_keeps_the_workspace_code_out_of_the_chat() -> None:
     prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
     assert "Do NOT patch ``run_code`` or ``metric_code`` here: a repository run has no ``run_code``" in prompt
     assert "NEVER hand-write ``metric_code``, the scorer, here" in prompt
+
+
+def test_system_prompt_does_not_launch_on_a_general_yes() -> None:
+    """A loose "approved" must not start a paid run: Full access mode shows no card (SKY-1366)."""
+    prompt = " ".join((GENERALIST_SYSTEM_PROMPT or "").split())
+    assert (
+        'a general yes such as "approved" or "send it" counts only when it answers your question about '
+        "starting this run"
+    ) in prompt
 
 
 def test_system_prompt_names_only_real_tools() -> None:
@@ -1153,7 +1164,7 @@ def test_a_chat_without_the_tab_tools_keeps_the_setup_and_job_rules() -> None:
     assert "Wizard order mirrors the manual wizard" in prompt
     assert "Get the repository and the objective from the user; never invent them" in prompt
     assert "When it is not listed, the user starts the run with the wizard's Run button" in prompt
-    assert "When the user asks to submit in any language" in prompt
+    assert "When the user asks to submit the setup in any language" in prompt
     assert "discarded — confirm the user wants that" in prompt
 
 
