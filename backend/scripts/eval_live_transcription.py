@@ -71,12 +71,12 @@ async def whisper(client: httpx.AsyncClient, clip: Path, key: str) -> dict[str, 
         key: OpenRouter key.
 
     Returns:
-        The text, the wait after the speech ends and the cost in dollars.
+        The text and the wait after the speech ends.
     """
     audio = ffmpeg(clip, "-c:a", "libopus", "-b:a", "32k", "-f", "webm")
     start = time.perf_counter()
-    text, cost = await _openrouter_transcribe(client, audio, "take.webm", key)
-    return {"text": text, "stop_to_text_s": time.perf_counter() - start, "cost": cost}
+    text = await _openrouter_transcribe(client, audio, "take.webm", key)
+    return {"text": text, "stop_to_text_s": time.perf_counter() - start}
 
 
 async def soniox(client: httpx.AsyncClient, clip: Path, key: str, hints: list[str]) -> dict[str, Any]:

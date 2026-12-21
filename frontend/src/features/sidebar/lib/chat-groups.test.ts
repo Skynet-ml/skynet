@@ -6,6 +6,8 @@ import {
   CHAT_ENVIRONMENT_ORDER,
   CHAT_STATUS_ORDER,
   chatStatus,
+  DEFAULT_CHAT_VIEW,
+  isDefaultChatView,
 } from "./chat-groups.ts";
 
 const activity = { waiting: new Set(["w", "wb"]), busy: new Set(["b", "wb", "bu"]) };
@@ -44,4 +46,10 @@ test("bucketChats groups by environment with this computer first", () => {
       ["cloud", ["a"]],
     ],
   );
+});
+
+test("isDefaultChatView is false while any group keeps its own filter", () => {
+  assert.equal(isDefaultChatView(DEFAULT_CHAT_VIEW, new Set()), true);
+  assert.equal(isDefaultChatView(DEFAULT_CHAT_VIEW, new Set(["status:done"])), false);
+  assert.equal(isDefaultChatView({ ...DEFAULT_CHAT_VIEW, sort: "name" }, new Set()), false);
 });

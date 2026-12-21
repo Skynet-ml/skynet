@@ -14,6 +14,35 @@ export const CHAT_GROUP_BYS: readonly ChatGroupBy[] = [
   "none",
 ];
 
+export type ChatSort = "updatedAt" | "createdAt" | "name" | "manual";
+export type ChatFilter = "all" | "unread";
+/** How the Chats view shows its list; the browser keeps it between visits. */
+export interface ChatView {
+  sort: ChatSort;
+  filter: ChatFilter;
+  groupBy: ChatGroupBy;
+}
+export const DEFAULT_CHAT_VIEW: ChatView = { sort: "updatedAt", filter: "all", groupBy: "date" };
+
+/**
+ * Tell whether the Chats view has nothing for "Reset to defaults" to reset.
+ *
+ * Args:
+ *   view: The Chats view now.
+ *   unreadGroups: The keys of the groups that show only unread chats.
+ *
+ * Returns:
+ *   True when the view is the default and no group has its own filter.
+ */
+export function isDefaultChatView(view: ChatView, unreadGroups: ReadonlySet<string>): boolean {
+  return (
+    view.groupBy === DEFAULT_CHAT_VIEW.groupBy &&
+    view.sort === DEFAULT_CHAT_VIEW.sort &&
+    view.filter === DEFAULT_CHAT_VIEW.filter &&
+    unreadGroups.size === 0
+  );
+}
+
 /** A chat's state: it waits for the user, has an unread answer, works, or is done. */
 export type ChatStatus = "waiting" | "unread" | "working" | "done";
 

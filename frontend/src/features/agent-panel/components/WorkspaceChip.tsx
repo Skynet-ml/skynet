@@ -13,14 +13,11 @@ import {
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
   Check,
-  Cube,
-  Folder,
+  Desktop,
   FolderOpen,
   GitBranch,
   GithubLogo,
-  Laptop,
   MagnifyingGlass,
-  MinusCircle,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -35,6 +32,7 @@ import {
   workspaceShortName,
   type ChatWorkspace,
 } from "../lib/chat-workspace";
+import { NO_WORKSPACE_ICON, WORKSPACE_ICONS } from "../lib/workspace-icons";
 import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const RECENT_LIMIT = 5;
@@ -148,6 +146,7 @@ export function WorkspaceChip({
   const localRecent = recent.filter((w) => w.provider === "local");
   const repoRecent = recent.filter((w) => w.provider !== "local");
   const currentKey = value ? workspaceKey(value) : null;
+  const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : NO_WORKSPACE_ICON;
 
   const sectionLabel = (text: string) => (
     <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
@@ -155,7 +154,7 @@ export function WorkspaceChip({
     </div>
   );
   const recentItem = (workspace: ChatWorkspace) => {
-    const RecentIcon = workspace.provider === "local" ? Folder : GithubLogo;
+    const RecentIcon = WORKSPACE_ICONS[workspace.provider];
     const current = workspaceKey(workspace) === currentKey;
     return (
       <button
@@ -192,11 +191,7 @@ export function WorkspaceChip({
                 aria-label={msg("agent.workspace.menu_label")}
                 className={cn(CHIP_CLASS, menuOpen && "bg-accent/60 text-foreground")}
               >
-                {value ? (
-                  <Cube className="size-3.5 shrink-0" aria-hidden="true" />
-                ) : (
-                  <Folder className="size-3.5 shrink-0" aria-hidden="true" />
-                )}
+                <ChipIcon className="size-3.5 shrink-0" aria-hidden="true" />
                 <span className="min-w-0 max-w-40 truncate" dir="auto">
                   {value ? workspaceShortName(value) : msg("agent.workspace.none")}
                 </span>
@@ -222,7 +217,7 @@ export function WorkspaceChip({
                 }}
                 className={COMPACT_POPOVER_ITEM_CLASS}
               >
-                <MinusCircle className={COMPACT_POPOVER_ICON_CLASS} />
+                <NO_WORKSPACE_ICON className={COMPACT_POPOVER_ICON_CLASS} />
                 <span className="min-w-0 flex-1 truncate">{msg("agent.workspace.no_environment")}</span>
                 {!value && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
               </button>
@@ -259,7 +254,7 @@ export function WorkspaceChip({
         </PopoverPrimitive.Root>
         {allowFolder && (
           <span className="inline-flex h-9 shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground md:h-auto">
-            <Laptop className="size-3.5 shrink-0" aria-hidden="true" />
+            <Desktop className="size-3.5 shrink-0" aria-hidden="true" />
             {msg("submit.v2.run_place.local")}
           </span>
         )}

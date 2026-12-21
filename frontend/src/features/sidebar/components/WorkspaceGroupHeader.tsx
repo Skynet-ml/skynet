@@ -1,16 +1,18 @@
 "use client";
 
 import type * as React from "react";
-import { workspaceFullName, workspaceShortName, type ChatWorkspace } from "@/features/agent-panel";
+import {
+  NO_WORKSPACE_ICON,
+  WORKSPACE_ICONS,
+  workspaceFullName,
+  workspaceShortName,
+  type ChatWorkspace,
+} from "@/features/agent-panel";
 import {
   CaretRight,
-  ChatsCircle,
   Check,
   Envelope,
-  Folder,
   FunnelSimple,
-  GithubLogo,
-  GitlabLogo,
   ListBullets,
   NotePencil,
 } from "@/shared/ui/icons";
@@ -22,15 +24,6 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-
-const PROVIDER_ICONS: Record<
-  ChatWorkspace["provider"],
-  React.ComponentType<{ className?: string }>
-> = {
-  github: GithubLogo,
-  gitlab: GitlabLogo,
-  local: Folder,
-};
 
 /** Which of a group's chats the group shows. */
 export type GroupFilter = "all" | "unread";
@@ -180,7 +173,7 @@ export function WorkspaceGroupHeader({
   const showActions = Boolean(onFilterChange || onNew);
   return (
     <SidebarGroupHeader
-      icon={workspace ? PROVIDER_ICONS[workspace.provider] : ChatsCircle}
+      icon={workspace ? WORKSPACE_ICONS[workspace.provider] : NO_WORKSPACE_ICON}
       label={workspace ? workspaceShortName(workspace) : msg("agent.workspace.none")}
       title={workspace ? workspaceFullName(workspace) : undefined}
       open={open}

@@ -78,9 +78,14 @@ import {
   CHAT_GROUP_BYS,
   CHAT_STATUS_ORDER,
   chatStatus,
+  DEFAULT_CHAT_VIEW,
+  isDefaultChatView,
   type ChatEnvironment,
+  type ChatFilter,
   type ChatGroupBy,
+  type ChatSort,
   type ChatStatus,
+  type ChatView,
 } from "../lib/chat-groups";
 import { groupByWorkspace } from "../lib/workspace-groups";
 import {
@@ -98,15 +103,6 @@ const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
 const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
 
-type ChatSort = "updatedAt" | "createdAt" | "name" | "manual";
-type ChatFilter = "all" | "unread";
-/** How the Chats view shows its list; the browser keeps it between visits. */
-interface ChatView {
-  sort: ChatSort;
-  filter: ChatFilter;
-  groupBy: ChatGroupBy;
-}
-const DEFAULT_CHAT_VIEW: ChatView = { sort: "updatedAt", filter: "all", groupBy: "date" };
 const CHAT_VIEW_KEY = "app.sidebar.chats.view";
 // The manual order has its own key and stays in this browser, as the Codex chat list keeps it.
 const CHAT_ORDER_KEY = "app.sidebar.chats.order";
@@ -409,6 +405,14 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
       return next;
     });
   }, []);
+  const clearGroupFilters = React.useCallback(() => {
+    setUnreadGroups(NO_IDS);
+    try {
+      window.localStorage.removeItem(CHAT_GROUP_FILTERS_KEY);
+    } catch {
+      // A blocked storage keeps the stored filters; this visit shows none.
+    }
+  }, []);
 
   const reorder = React.useCallback(
     (movedIds: string[]) => {
@@ -508,10 +512,7 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
     local: msg("sidebar.chats.env_local"),
     cloud: msg("sidebar.chats.env_cloud"),
   };
-  const isDefaultView =
-    view.groupBy === DEFAULT_CHAT_VIEW.groupBy &&
-    view.sort === DEFAULT_CHAT_VIEW.sort &&
-    view.filter === DEFAULT_CHAT_VIEW.filter;
+  const isDefaultView = isDefaultChatView(view, unreadGroups);
 
   /**
    * Render the "Group and sort" options. The heading menu and the right-click
@@ -569,7 +570,10 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
         <Item
           className="text-[0.8125rem]"
           disabled={isDefaultView}
-          onSelect={() => changeView(DEFAULT_CHAT_VIEW)}
+          onSelect={() => {
+            changeView(DEFAULT_CHAT_VIEW);
+            clearGroupFilters();
+          }}
         >
           <ArrowCounterClockwise className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {msg("sidebar.chats.reset_defaults")}
