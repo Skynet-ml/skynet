@@ -20,6 +20,7 @@ import {
 import {
   ArrowCounterClockwise,
   CalendarBlank,
+  CalendarDots,
   CaretRight,
   ChartLineUp,
   ChatsCircle,
@@ -31,10 +32,12 @@ import {
   ClockCounterClockwise,
   Cloud,
   Desktop,
+  Devices,
   DotsSixVertical,
   Envelope,
   Folder,
   Hourglass,
+  Kanban,
   ListBullets,
   NotePencil,
   Rows,
@@ -486,10 +489,10 @@ export function SidebarChats({ active, onNavigate }: { active: boolean; onNaviga
   const groupAndSortLabel = msg("sidebar.chats.group_and_sort");
   const unreadOnly = view.filter === "unread";
   const groupBys: ReadonlyArray<{ value: ChatGroupBy; label: string; icon: Icon }> = [
-    { value: "date", label: msg("sidebar.chats.group_date"), icon: CalendarBlank },
-    { value: "status", label: msg("sidebar.chats.group_status"), icon: CheckCircle },
+    { value: "date", label: msg("sidebar.chats.group_date"), icon: CalendarDots },
+    { value: "status", label: msg("sidebar.chats.group_status"), icon: Kanban },
     { value: "folder", label: msg("sidebar.chats.group_folder"), icon: Folder },
-    { value: "environment", label: msg("sidebar.chats.group_environment"), icon: Desktop },
+    { value: "environment", label: msg("sidebar.chats.group_environment"), icon: Devices },
     { value: "none", label: msg("sidebar.chats.group_none"), icon: Rows },
   ];
   const sorts: ReadonlyArray<{ value: ChatSort; label: string; icon: Icon }> = [

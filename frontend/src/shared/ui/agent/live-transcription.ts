@@ -27,8 +27,8 @@ export interface LiveTranscription {
 // Speech models accept any rate, and 16 kHz is what they use inside.
 const SAMPLE_RATE = 16_000;
 const FINISH_TIMEOUT_MS = 5_000;
-// A dead network leaves the socket open while audio piles up in it. This is 10 s of audio.
-const STALLED_BYTES = SAMPLE_RATE * 2 * 10;
+// A dead network leaves the socket open while audio piles up in it.
+const STALLED_SECONDS = 10;
 // The languages both the app and the speech model know. An unknown hint is refused.
 const HINT_LANGUAGES = new Set("ar de en es fa fr he hi it ja ko pt ru tr uk zh".split(" "));
 
@@ -151,7 +151,8 @@ export function openLiveTranscription({
       return;
     }
     socket.send(audio);
-    if (socket.bufferedAmount > STALLED_BYTES) lose();
+    // 16-bit audio at the context's own rate, which Firefox keeps at the mic's rate.
+    if (socket.bufferedAmount > (context?.sampleRate ?? SAMPLE_RATE) * 2 * STALLED_SECONDS) lose();
   };
 
   const captureMic = async (): Promise<number> => {
