@@ -61,7 +61,14 @@ void test("a web lookup opens to its target and the titles of its hits", () => {
     type: "web",
     target: "x",
     hits: [{ title: "Docs", url: "https://a.test/d" }],
-    text: "",
+    text: "More text",
+  });
+  const answer = "The command is `pip install foo`. See the [docs](https://a.test/docs).";
+  assert.deepEqual(nativeToolView("WebFetch", "web_search", { url: "https://a.test", prompt: "how?" }, answer), {
+    type: "web",
+    target: "https://a.test",
+    hits: [{ title: "docs", url: "https://a.test/docs" }],
+    text: answer,
   });
   assert.deepEqual(webHits("See [One](https://one.test) and [Two](http://two.test/p)."), [
     { title: "One", url: "https://one.test" },

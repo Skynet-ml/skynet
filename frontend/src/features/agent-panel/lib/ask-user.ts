@@ -133,17 +133,30 @@ function splitAnswer(
   labels: readonly string[],
   text: string,
   from: number,
+  // The model writes the labels, so many can share a start. Each (from, rest) pair is
+  // split once, which keeps the search polynomial.
+  seen = new Map<string, { picks: string[]; other: string }>(),
 ): { picks: string[]; other: string } {
+  const key = `${from}:${text.length}`;
+  const known = seen.get(key);
+  if (known) return known;
   let best = { picks: [] as string[], other: text };
   for (let i = from; i < labels.length; i++) {
     const label = labels[i]!;
-    if (text === label) return { picks: [label], other: "" };
+    if (text === label) {
+      best = { picks: [label], other: "" };
+      break;
+    }
     if (!text.startsWith(`${label}, `)) continue;
-    const tail = splitAnswer(labels, text.slice(label.length + 2), i + 1);
+    const tail = splitAnswer(labels, text.slice(label.length + 2), i + 1, seen);
     const found = { picks: [label, ...tail.picks], other: tail.other };
-    if (!found.other) return found;
+    if (!found.other) {
+      best = found;
+      break;
+    }
     if (found.other.length < best.other.length) best = found;
   }
+  seen.set(key, best);
   return best;
 }
 

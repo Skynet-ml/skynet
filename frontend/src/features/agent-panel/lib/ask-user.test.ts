@@ -248,3 +248,16 @@ test("answeredQuestion keeps a reply with an attachment as a normal message", ()
   ];
   assert.equal(answeredQuestion(chat, 1), null);
 });
+
+test("answeredQuestion splits an answer fast when many labels share a start", { timeout: 2000 }, () => {
+  const many = Array.from({ length: 40 }, (_, i) => ({ label: Array(i + 1).fill("x").join(", "), description: "" }));
+  const text = `${Array(40).fill("x").join(", ")}, y`;
+  const question: AskedQuestion = { question: "Which?", header: "", options: many, multiSelect: true };
+  const chat: AgentMessage[] = [
+    asked("done", { questions: [question] }),
+    { role: "user", content: answersMessage([question], [{ picks: [], other: text }]) },
+  ];
+  const [item] = answeredQuestion(chat, 1)?.answers ?? [];
+  assert.equal(item?.other, "y");
+  assert.equal(item?.picks.join(", "), Array(40).fill("x").join(", "));
+});

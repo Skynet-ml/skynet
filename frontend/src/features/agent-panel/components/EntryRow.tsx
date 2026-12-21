@@ -189,8 +189,8 @@ export function EntryRow({
       <dd
         className={cn(
           valueClasses,
-          // A value wraps, never cuts: an approval shows all it asks for.
-          "min-w-0 flex-1 whitespace-pre-wrap break-words",
+          // A value wraps, never cuts: an approval shows all it asks for. A long one scrolls.
+          "min-w-0 flex-1 whitespace-pre-wrap break-words max-h-36 overflow-y-auto",
           useMono && "font-mono",
           isEmpty && "text-muted-foreground/60",
         )}

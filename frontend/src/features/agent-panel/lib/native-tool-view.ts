@@ -217,7 +217,15 @@ export function nativeToolView(
     const target = firstText(args, ["url", "query", "q", "prompt"]);
     if (!target) return null;
     const hits = webHits(result);
-    return { type: "web", target, hits, text: hits.length ? "" : resultText(result).trim() };
+    // A hit list carries no prose. Text keeps the answer around its links: only
+    // Claude's "Links: [...]" block and the header that repeats the query go.
+    const text = Array.isArray(result)
+      ? ""
+      : resultText(result)
+          .replace(/^Web search results for query: "[^"\n]*"\s*/, "")
+          .replace(/Links:\s*\[\s*\{[\s\S]*?\}\s*\]/, "")
+          .trim();
+    return { type: "web", target, hits, text };
   }
   return null;
 }
