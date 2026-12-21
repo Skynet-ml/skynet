@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import json
 import os
 import re
@@ -608,14 +609,15 @@ def _runs_node(first_line: bytes) -> bool:
         first_line: The script's first line.
 
     Returns:
-        ``True`` for ``#!/path/node`` and ``#!/usr/bin/env [-S] node``, else ``False``.
+        ``True`` for ``#!/path/node`` and ``#!/usr/bin/env [-S] node``, else ``False``. A shebang that
+        gives ``node`` flags counts as ``False``, so ``pi`` keeps its own launch and the flags.
     """
     if not first_line.startswith(b"#!"):
         return False
     words = first_line[2:].split()
     if words and Path(words[0].decode(errors="replace")).name == "env":
-        words = [word for word in words[1:] if not word.startswith(b"-")]
-    return bool(words) and Path(words[0].decode(errors="replace")).name == "node"
+        words = list(itertools.dropwhile(lambda word: word.startswith(b"-"), words[1:]))
+    return len(words) == 1 and Path(words[0].decode(errors="replace")).name == "node"
 
 
 def _pi_command(binary: str) -> list[str]:

@@ -2269,8 +2269,10 @@ def test_pi_starts_with_a_supported_node(tmp_path: Path, monkeypatch: pytest.Mon
     ("first_line", "runs_node"),
     [
         (b"#!/usr/bin/env node\n", True),
-        (b"#!/usr/bin/env -S node --no-warnings\n", True),
+        (b"#!/usr/bin/env -S node\n", True),
+        (b"#!/usr/bin/env -S node --no-warnings\n", False),
         (b"#!/opt/node/bin/node\n", True),
+        (b"#!/opt/node/bin/node --flag\n", False),
         (b"#!/home/node/.venv/bin/python\n", False),
         (b"#!/usr/bin/env python3\n", False),
         (b"\xcf\xfa\xed\xfe", False),
