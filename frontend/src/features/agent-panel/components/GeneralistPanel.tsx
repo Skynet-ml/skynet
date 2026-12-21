@@ -311,6 +311,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       ...(issue ? { screen_issue: issue } : {}),
       ...(back ? { return_screen: back } : {}),
       ...(next ? { next_screen: next } : {}),
+      ...(wizardCtx?.wizardInPane ? { setup_tab: true } : {}),
     };
   })();
   // The setup has one agent and one chat, which lives as long as the draft:
