@@ -65,7 +65,7 @@ green (SKY-625, SKY-626).
 - Add a table with the columns **Scope**, **Check or exact command**,
   **Result** and **Evidence**.
 - Keep passed, failed, skipped and not run apart. Give counts when the runner
-  reports them. Link the CI run or saved output.
+  reports them. Link the saved output.
 - State material coverage gaps and the reason for any skipped required check.
   Never invent a result or evidence.
 - Run checks that fit the change, locally. The full CI runs on the batch
@@ -138,9 +138,9 @@ for review until the evidence is there.
   permits a production deploy.
 - For a PR the automation cannot control, record the failed gate. Do not
   call it ready to merge.
-- **A red `staging` run is never a "known failure".** This covers the batch
-  CI run (`ci` by `workflow_dispatch`), the `ci` run on the promotion PR and
-  the `staging deploy` run (`staging-deploy.yml`). For a failed staging
+- **A red `staging` run is never a "known failure".** This covers the local
+  Dagger run on the batch, the local Dagger run on the promotion PR and
+  the staging deploy. For a failed staging
   deploy or a staging smoke failure, gate 5 applies. The reviewer or
   implementation agent that sees a red run names the failing check and the
   commit where it started, in its report. When a PR in the current batch
@@ -328,10 +328,20 @@ A manual hold on a change or on a promotion still stops it.
 - No CI workflow (`ci`, `i18n`, `desktop`) runs on a pull request to
   `staging`. Before every push, run the local gate in `AGENTS.md`
   ("Verification"). Put the exact commands and their results in the PR body.
-- The policy checks still run on every PR: gitleaks, pr files scope
-  (`scope`), pr kind label and terraform.
-- CI runs on each batch (dispatch), on the `staging` → `main` promotion PR
-  and on the push to `main`.
+- **GitHub Actions is off on purpose** (Gilad, 2026-12-21: its budget costs
+  too much). No workflow runs: not CI, not the policy checks (gitleaks,
+  `scope`, pr kind label, terraform), not the staging deploy. Never dispatch
+  a workflow, and never ask to turn Actions back on.
+- CI runs locally with Dagger (the `skynet-ci` module), on each batch head
+  and on the `staging` → `main` promotion head. Run every check that
+  `dagger check -l` lists under `skynet-ci/`, at most 3 at a time.
+- The orchestrator runs the policy checks locally on the batch head: `gitleaks
+  git --log-opts=origin/staging..HEAD` (no leaks), and the Files-list
+  check (each PR's changed files are in its issue's `## Files`).
+- Deploy staging after the batch merge, from a clean checkout of the merge
+  commit: `infra/terraform/scripts/build-push.sh staging <sha>`, then
+  `infra/terraform/scripts/deploy.sh staging <sha>`. The deploy runs the
+  migrations. Then check the served commit (`skynet-test-accounts`).
 - An individual PR never merges on its own. The orchestrator merges approved
   PRs into `staging` through one batch PR. GitHub marks each included PR as
   merged when the batch merges.
@@ -343,15 +353,16 @@ A manual hold on a change or on a promotion still stops it.
      batches of that day (1, 2, ...), so each batch has a new name.
   2. Merge the approved head of each PR branch into it with a merge commit.
      Never force-push.
-  3. Run `gh workflow run ci.yml --ref batch/<date>-<n>` and `gh workflow
-     run i18n.yml --ref batch/<date>-<n>`. Wait for both runs to pass.
+  3. Run the local Dagger checks and the local policy checks on the batch
+     head. Wait for all of them to pass.
   4. Open one PR from `batch/<date>-<n>` to `staging`. List the included PRs
-     and their merged heads, and link the CI run.
+     and their merged heads. Add a table with the batch head SHA and the
+     result of each check.
   5. Merge it with a merge commit (`gh pr merge <pr> --merge --delete-branch
      --match-head-commit <sha>`).
-- The `staging merge gates` ruleset requires only `scope`. So the
-  orchestrator must check the green batch run itself before the merge. A new
-  batch commit needs a new dispatched run.
+- The `staging merge gates` ruleset requires no status check. So the
+  orchestrator must check the green local run itself before the merge. A new
+  batch commit needs a new local run.
 - **No unreviewed code on the batch branch.**
   - Some PRs cause a problem: a conflict the orchestrator cannot resolve, a
     CI failure, or a bug. Remove each such PR from the batch, as "Merging

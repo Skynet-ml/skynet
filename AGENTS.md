@@ -34,7 +34,7 @@ cd frontend && npm run build                                   # production buil
 # i18n: catalog drift.
 just check-i18n
 
-# The same CI checks in Docker, as GitHub Actions runs them (Dagger v1.0.0-beta.25).
+# The CI checks in Docker (Dagger v1.0.0-beta.25). Batch and promotion CI run them locally.
 dagger generate -y                          # after a module change; commit sdk/, clients/, uv.lock
 dagger check -l                             # list the checks
 dagger check skynet-ci/backend-gates        # one check; `dagger check 'skynet-ci/*'` runs all
@@ -127,6 +127,9 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   `staging` → `main` when the staging checks pass. A manual hold stops it.
   Steps, gates and Linear flow: the `skynet-pr-workflow` skill.
 - **CI runs only per batch and on the promotion PR** (`staging` → `main`).
+  GitHub Actions is off on purpose (Gilad, 2026-12-21: its budget costs too
+  much). The orchestrator runs every `skynet-ci/*` Dagger check locally on
+  the batch head or the promotion head. Never dispatch `ci.yml`.
   A red batch run or a red promotion run blocks the promotion. A red batch
   run that no PR in the batch causes gets its fix in a new PR. A red
   promotion run does the same. That PR goes through the next batch. A PR
