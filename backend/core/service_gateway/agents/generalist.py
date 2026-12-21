@@ -4459,16 +4459,15 @@ _LOCAL_REPO_HOSTS = (
     "* This is the Mac app. It does not link GitHub or GitLab and has no Connect button for them. "
     "This overrides every rule above that says to connect or link a host: never tell the user to do that, and "
     "never ask for a token. The run reads a private GitHub repository with this Mac's git sign-in: tell them to run "
-    "``gh auth login``, or set up git credentials or an SSH key for github.com, and to check the method under "
-    "Settings, Connectors, Git on this Mac. A private GitLab repository cannot run from the Mac "
-    "app; offer a local folder or the web app."
+    "``gh auth login``, or set up git credentials or an SSH key for github.com. The app then finds the sign-in "
+    "by itself. A private GitLab repository cannot run from the Mac app; offer a local folder or the web app."
 )
 # A Mac with no saved OpenRouter key lists no models; the agent asked for the list again and again.
 _LOCAL_NO_MODELS = (
     "* This is the Mac app. A run on this Mac uses only the models of the OpenRouter key saved in Settings, "
-    "Keys. When the model list comes back empty, this Mac has no such key: do not ask for the list again and "
+    "Providers. When the model list comes back empty, this Mac has no such key: do not ask for the list again and "
     "do not offer a retry. Ask the user in one question card to choose: save an OpenRouter key in Settings, "
-    "Keys, or choose Remote under 'Where should this run?' on the Task screen, which runs on the web with "
+    "Providers, or choose Remote under 'Where should this run?' on the Task screen, which runs on the web with "
     "the linked web account's models."
 )
 # Only a turn that offers ``terminal_run`` gets this rule.

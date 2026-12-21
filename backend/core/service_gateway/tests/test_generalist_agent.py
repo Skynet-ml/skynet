@@ -6405,3 +6405,19 @@ def test_repository_screen_sends_only_mac_users_to_their_git_sign_in(
     instructions = screen_signature("artifact").instructions
     assert ("gh auth login" in instructions) is local
     assert "gh auth login" not in screen_signature("brief").instructions
+
+
+def test_mac_prompt_names_only_settings_the_mac_app_has(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Send Mac users to the Providers tab, not to the removed git card or a Keys tab.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    chat = " ".join(chat_instructions(set()).split())
+    assert "Settings, Providers" in chat
+    artifact = " ".join(screen_signature("artifact").instructions.split())
+    for prompt in (chat, artifact):
+        assert "gh auth login" in prompt
+        assert "Git on this Mac" not in prompt
+        assert "Settings, Keys" not in prompt
