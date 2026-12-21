@@ -335,11 +335,10 @@ export function usageCostNoteKey(
   if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
   if (!view.final) return null;
   // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no own-key billing is a CLI call on the
+  // local row with no charge and no direct provider billing is a CLI call on the
   // user's subscription.
   const billed = rows.some(
-    (r) =>
-      r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "byok" || r.billing === "direct",
+    (r) => r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "direct",
   );
   const calls = rows.reduce((n, r) => n + r.calls, 0);
   if (calls === 0 || billed) return null;

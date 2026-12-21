@@ -80,14 +80,14 @@ test("the local usage note says nothing was billed only for a CLI subscription r
   });
   const done = { final: true };
   const subscription = [row(), row({ calls: 3 })];
-  const ownKey = [row({ billing: "byok", charged_cents: 1, provider_cents: 14 })];
+  const ownKey = [row({ billing: "direct", charged_cents: 1, provider_cents: 14 })];
   const mixed = [row(), ...ownKey];
   const credits = [row(), row({ calls: 0, charged_cents: 5 })];
   assert.equal(usageCostNoteKey(true, subscription, done), "usage_tab.subscription_note_local");
   assert.equal(usageCostNoteKey(true, ownKey, done), "usage_tab.api_rates_note_local");
   assert.equal(usageCostNoteKey(true, mixed, done), "usage_tab.api_rates_note_local");
   assert.equal(usageCostNoteKey(true, credits, done), null);
-  assert.equal(usageCostNoteKey(true, [row({ billing: "byok", unpriced_calls: 12 })], done), null);
+  assert.equal(usageCostNoteKey(true, [row({ billing: "direct", unpriced_calls: 12 })], done), null);
   assert.equal(usageCostNoteKey(true, [row({ calls: 0 })], done), null);
   assert.equal(usageCostNoteKey(true, [], done), null);
   for (const rows of [subscription, ownKey, mixed, credits]) {
@@ -104,7 +104,7 @@ test("the local subscription note waits for a final whole-run view", () => {
     unpriced_calls: 0,
   };
   assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
-  const ownKey = { ...row, billing: "byok", provider_cents: 14 };
+  const ownKey = { ...row, billing: "direct", provider_cents: 14 };
   assert.equal(
     usageCostNoteKey(true, [ownKey], { final: false }),
     "usage_tab.api_rates_note_local",

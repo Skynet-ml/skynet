@@ -531,6 +531,19 @@ def test_usage_route_falls_back_to_the_result_when_the_run_has_no_budget() -> No
     assert usage["settling"] is False
 
 
+def test_usage_route_shows_no_model_usage_for_a_budgetless_byok_run() -> None:
+    """Skip an older BYOK run's recorded model usage, because Skynet does not track BYOK (SKY-1362)."""
+    job = {
+        "status": "success",
+        "execution_budget_id": None,
+        "payload_overview": {"model_name": "openrouter/openai/gpt-4.1-nano", "token_source": "byok"},
+        "result": _LEGACY_RESULT,
+    }
+    usage = run_usage(object(), job)
+    assert usage["rows"] == []
+    assert usage["settling"] is False
+
+
 @pytest.fixture
 def engine(tmp_path: Path) -> Iterator[Engine]:
     """Create a private billing database."""

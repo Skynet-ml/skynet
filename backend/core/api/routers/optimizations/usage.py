@@ -14,6 +14,8 @@ from ....constants import (
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_REFLECTION_MODEL,
     PAYLOAD_OVERVIEW_TASK_MODEL,
+    PAYLOAD_OVERVIEW_TOKEN_SOURCE,
+    TOKEN_SOURCE_BYOK,
 )
 from ...auth import AuthenticatedUser, get_authenticated_user
 from ...converters import parse_overview
@@ -31,7 +33,8 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
         job_data: The run's job row.
 
     Returns:
-        ``{"rows", "settling", "proposer"}``; a run without a budget is read from its own result.
+        ``{"rows", "settling", "proposer"}``; a run without a budget is read from its own result,
+        except a BYOK run, whose model usage Skynet does not track (SKY-1362).
     """
     overview = parse_overview(job_data)
     blackbox = overview.get(PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE) == OPTIMIZATION_TYPE_BLACKBOX
@@ -46,7 +49,8 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
         proposer=blackbox,
         direct_usage=direct if isinstance(direct, list) else (),
     )
-    if not budget_id:
+    byok = overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE) == TOKEN_SOURCE_BYOK
+    if not budget_id and not byok:
         rows = [
             *from_result(
                 result,
