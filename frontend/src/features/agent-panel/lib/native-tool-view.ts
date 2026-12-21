@@ -203,7 +203,9 @@ export function nativeToolView(
     if (diff) return { type: "edit", path, diff };
   }
   if (WRITE_TOOLS.has(name) && path) {
-    return { type: "write", path, content: firstText(args, ["content", "file_text", "text"]) };
+    // Untrimmed: the file's first line keeps its indentation.
+    const content = ["content", "file_text", "text"].map((k) => text(args[k])).find((v) => v.trim()) ?? "";
+    return { type: "write", path, content };
   }
   if (READ_TOOLS.has(name) && path) {
     return { type: "read", path, excerpt: resultText(result) };

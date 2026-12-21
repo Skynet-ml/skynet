@@ -21,6 +21,8 @@ void test("a file read, edit and write open to their path and text", () => {
     "",
   );
   assert.equal(multi?.type === "edit" && multi.diff, "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -1,1 +1,1 @@\n-c\n+d");
+  const indented = nativeToolView("Write", "file_change", { file_path: "a.md", content: "    code\nnext\n" }, "");
+  assert.equal(indented?.type === "write" && indented.content, "    code\nnext\n");
   assert.deepEqual(nativeToolView("Write", "file_change", { file_path: "n.md", content: "# Hi" }, ""), {
     type: "write",
     path: "n.md",

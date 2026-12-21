@@ -138,9 +138,13 @@ void test("an edit opens to its diff, a search to its result list, a web search 
     call("WebSearch", {
       kind: "web_search",
       arguments: { query: "skynet" },
-      result: 'Links: [{"title":"Skynet docs","url":"https://docs.example.test/a"}]',
+      result: 'Links: [{"title":"Skynet docs","url":"https://docs.example.test/a"}]\n\nThe answer is here.',
     }),
   );
+  const answer = web.container.querySelector("[data-testid=tool-native-web] pre");
+  assert.equal(answer?.textContent, "The answer is here.");
+  assert.equal(answer?.getAttribute("dir"), "auto", "an answer follows its own language direction");
+  assert.match(answer?.className ?? "", /whitespace-pre-wrap/);
   const link = web.container.querySelector("[data-testid=tool-native-web] a");
   assert.equal(link?.textContent, "Skynet docs");
   assert.equal(link?.getAttribute("rel"), "noopener noreferrer");
@@ -217,6 +221,16 @@ void test("a JSON text result wraps long values, folds a long list behind Show m
   assert.equal(ids(), 20);
   await click([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more"));
   assert.equal(ids(), 25);
+  await view.unmount();
+});
+
+void test("a JSON object result with many keys folds behind Show more", async () => {
+  const raw = JSON.stringify(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`key${i + 1}`, i + 1])));
+  const view = await open(call("mcp__gh__issue", { kind: "mcp_tool", arguments: {}, result: raw }));
+  const keys = () => [...view.container.querySelectorAll("dt")].filter((dt) => dt.textContent?.startsWith("key")).length;
+  assert.equal(keys(), 20);
+  await click([...view.container.querySelectorAll("button")].find((b) => b.textContent === "Show more"));
+  assert.equal(keys(), 25);
   await view.unmount();
 });
 
