@@ -65,6 +65,7 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { accountDeletionConfirmed } from "../lib/account-delete-confirmation";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /** Localize a data-action failure: semantic backend codes when present. */
 function describeError(err: unknown, fallback: string): string {
@@ -389,6 +390,7 @@ export function PrivacyTab() {
                 sideOffset={6}
                 className={COMPACT_POPOVER_PANEL_CLASS}
               >
+                <SlidingHighlight />
                 {ACCOUNT_EXPORT_FORMATS.map(({ format, label, ext, Icon }) => (
                   <div key={format}>
                     {format === "parquet" && (

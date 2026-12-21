@@ -482,18 +482,6 @@ def test_own_key_run_is_accepted_in_local_mode(monkeypatch: pytest.MonkeyPatch) 
     assert set(overview["token_sources_by_model"].values()) == {"byok"}
 
 
-def test_local_mode_skips_the_global_spend_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The platform-wide ceiling never reads the ledger in local mode.
-
-    Args:
-        monkeypatch: Pytest fixture used to set local mode and the ceiling.
-    """
-    monkeypatch.setattr(_sub_mod.settings, "local_mode", True)
-    monkeypatch.setattr(_sub_mod.settings, "global_daily_spend_ceiling_cents", 1)
-
-    _sub_mod._enforce_global_daily_spend_ceiling(SimpleNamespace(engine=object()))
-
-
 def test_local_mode_grants_the_local_credit(monkeypatch: pytest.MonkeyPatch) -> None:
     """A new local account gets ``local_grant_cents`` instead of the hosted grant.
 

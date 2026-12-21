@@ -19,7 +19,7 @@ import {
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowCounterClockwise, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ArrowsClockwise, SlackLogo, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
@@ -221,7 +221,7 @@ export function SlackConnectionSection({
               {connecting ? (
                 <Spinner />
               ) : (
-                <ArrowCounterClockwise className="size-4" aria-hidden="true" />
+                <ArrowsClockwise className="size-4" aria-hidden="true" />
               )}
             </Button>
           </TooltipButton>

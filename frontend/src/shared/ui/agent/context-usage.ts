@@ -16,32 +16,6 @@ export interface ContextBreakdown {
   costUsd: number | null;
 }
 
-/**
- * The tooltip's breakdown lines, as T3 Code's context tooltip: the input
- * tokens (with the cached part only when some are cached) and the output
- * tokens. A count the CLI did not report gives no line. The main chat's meter
- * shows no cost (SKY-1353).
- */
-export function breakdownLines(
-  b: ContextBreakdown | null | undefined,
-): Array<
-  | { line: "input"; tokens: number }
-  | { line: "input_cached"; tokens: number; cached: number }
-  | { line: "output"; tokens: number }
-> {
-  if (!b) return [];
-  const out: ReturnType<typeof breakdownLines> = [];
-  if (b.inputTokens != null) {
-    out.push(
-      b.cachedInputTokens != null && b.cachedInputTokens > 0
-        ? { line: "input_cached", tokens: b.inputTokens, cached: b.cachedInputTokens }
-        : { line: "input", tokens: b.inputTokens },
-    );
-  }
-  if (b.outputTokens != null) out.push({ line: "output", tokens: b.outputTokens });
-  return out;
-}
-
 /** One context row as the backend reports it: a category id and its tokens. */
 export interface ContextRowReport {
   id: string;

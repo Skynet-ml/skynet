@@ -13,7 +13,7 @@ Stored black-box repository runs stay readable.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NoReturn, cast
 from uuid import uuid4
 
@@ -489,55 +489,15 @@ def _enforce_balance(job_store, username: str, token_source: str) -> int | None:
     return spendable
 
 
-def _enforce_global_daily_spend_ceiling(job_store) -> None:
-    """Refuse a submission once platform-wide 24h spend hits the configured ceiling.
-
-    A cost backstop that sits above the per-user balance gate: it caps the whole
-    platform's trailing-24h run spend, so a spike in traffic (or an abusive
-    fleet of funded accounts) cannot run the shared provider float dry. No-op
-    when the ceiling is unset (``0``) or the store has no SQL engine. Tripping
-    it logs at ERROR, which the alert log handler forwards to operators, so the
-    refusal is never silent. Local mode has no shared provider float, so the
-    check is off there.
-
-    Args:
-        job_store: Job-store instance whose ORM engine backs the billing tables.
-
-    Raises:
-        DomainError: 503 ``submission.capacity_reached`` when the trailing-window
-            spend is at or above the ceiling. The message is deliberately generic
-            so internal budget figures are not leaked to callers.
-    """
-    ceiling = settings.global_daily_spend_ceiling_cents
-    if ceiling <= 0 or settings.local_mode:
-        return
-    engine = getattr(job_store, "engine", None)
-    if engine is None:
-        return
-    service = StripeBillingService(engine=engine)
-    spent = service.cents_spent_since(datetime.now(UTC) - timedelta(hours=24))
-    if spent >= ceiling:
-        # ERROR (not WARNING) so AlertLogHandler pages an operator: every new
-        # submission is refused until spend ages out or the ceiling is raised.
-        logger.error(
-            "Global daily spend ceiling reached: %d cents spent in 24h (ceiling %d); refusing new submissions",
-            spent,
-            ceiling,
-        )
-        raise DomainError("submission.capacity_reached", status=503)
-
-
 def _enforce_submission_admission(job_store, username: str) -> None:
     """Gate a submission on the global kill-switches and the per-user concurrency cap.
 
     Runs before any dataset materialization or payload validation so an
     over-cap or globally-paused submission is rejected cheaply, and after the
     idempotency short-circuit so a retry of an already-accepted run is never
-    blocked. Four controls, in order: a per-user request-rate cap (the
+    blocked. Three controls, in order: a per-user request-rate cap (the
     cross-replica limiter that stops a runaway script), a manual global pause
-    (an operator emergency brake), the automatic platform-wide daily spend
-    ceiling (:func:`_enforce_global_daily_spend_ceiling`), and a per-user cap on
-    concurrently active runs. Each is a no-op when its setting is unset/zero.
+    (an operator emergency brake), and a per-user cap on concurrently active runs. Each is a no-op when its setting is unset/zero.
 
     Args:
         job_store: Job-store instance whose ORM engine backs jobs and billing.
@@ -546,13 +506,11 @@ def _enforce_submission_admission(job_store, username: str) -> None:
     Raises:
         DomainError: 429 ``rate_limit.exceeded`` when the user exceeds the
             per-minute submission rate; 503 ``submission.capacity_reached`` when
-            submissions are paused or the daily spend ceiling is reached; 429
-            ``quota.concurrent_reached`` when the user is at their active-run cap.
+            submissions are paused; 429 ``quota.concurrent_reached`` when the user is at their active-run cap.
     """
     enforce_submission_rate(username)
     if settings.submissions_paused:
         raise DomainError("submission.capacity_reached", status=503)
-    _enforce_global_daily_spend_ceiling(job_store)
     limit = settings.max_concurrent_jobs_per_user
     if limit <= 0:
         return

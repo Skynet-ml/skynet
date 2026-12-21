@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
-import { ensurePrivateDir, LEGACY_SECRETS_FILE, loadOrCreateSecrets, SECRETS_FILE, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
+import { DEV_SECRETS_FILE, ensurePrivateDir, LEGACY_SECRETS_FILE, loadDevSecrets, loadOrCreateSecrets, SECRETS_FILE, STACK_SECRETS_FILE, writeStackSecrets } from "../src/main/secrets";
 import { buildChildEnv } from "../src/main/shell-env";
 import { PG_PASSWORD_VAR, PG_VOLUME, pgContainer, pgVolume, setPasswordArgs, usePostgresNames } from "../src/main/postgres";
 
@@ -150,6 +150,14 @@ describe("pgVolume", () => {
     for (const bad of ["/etc", "./data", "../x", "a/b", "-v"]) {
       expect(() => pgVolume({ SKYNET_DESKTOP_PG_VOLUME: bad })).toThrow(/not a Docker volume name/);
     }
+  });
+});
+
+describe("loadDevSecrets", () => {
+  it("reads only the dictation key, and nothing without the file", () => {
+    expect(loadDevSecrets(dir)).toEqual({});
+    fs.writeFileSync(path.join(dir, DEV_SECRETS_FILE), JSON.stringify({ SONIOX_API_KEY: "dev-key", REMOTE_DB_URL: "other" }));
+    expect(loadDevSecrets(dir)).toEqual({ SONIOX_API_KEY: "dev-key" });
   });
 });
 

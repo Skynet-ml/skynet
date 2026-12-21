@@ -13,12 +13,13 @@ import {
   ShareNetwork,
   PencilSimple,
   PushPin,
+  PushPinSlash,
   Repeat,
   Pause,
-  Copy,
-  ArrowCounterClockwise,
+  GitFork,
+  ArrowClockwise,
   Play,
-  XCircle,
+  Square,
 } from "@/shared/ui/icons";
 import {
   SIDEBAR_RUNS_LAYOUT_KEY,
@@ -126,6 +127,7 @@ import {
 } from "../lib/collapsed-groups";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const NAV_ITEMS = perLocale(() =>
   APP_PAGES.filter((page) => page.sidebar).map((page) => ({
@@ -1277,6 +1279,7 @@ function JobRow({
                 className={COMPACT_POPOVER_PANEL_CLASS}
                 onClick={(e) => e.stopPropagation()}
               >
+                <SlidingHighlight />
                 {!isShared && (
                   <PopoverPrimitive.Close asChild>
                     <button
@@ -1317,7 +1320,7 @@ function JobRow({
                     onClick={handleClone}
                     className={COMPACT_POPOVER_ITEM_CLASS}
                   >
-                    <Copy className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                    <GitFork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                     <span className="flex-1 text-start">
                       {msg("auto.features.sidebar.components.sidebar.9")}
                     </span>
@@ -1349,7 +1352,7 @@ function JobRow({
                         onClick={handleRetry}
                         className={COMPACT_POPOVER_ITEM_CLASS}
                       >
-                        <ArrowCounterClockwise
+                        <ArrowClockwise
                           className={COMPACT_POPOVER_ICON_CLASS}
                           aria-hidden="true"
                         />
@@ -1380,7 +1383,7 @@ function JobRow({
                         "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
                       )}
                     >
-                      <XCircle
+                      <Square
                         className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")}
                         aria-hidden="true"
                       />
@@ -1400,13 +1403,11 @@ function JobRow({
                         onClick={handlePin}
                         className={COMPACT_POPOVER_ITEM_CLASS}
                       >
-                        <PushPin
-                          className={cn(
-                            COMPACT_POPOVER_ICON_CLASS,
-                            job.pinned && "text-foreground",
-                          )}
-                          aria-hidden="true"
-                        />
+                        {job.pinned ? (
+                          <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                        ) : (
+                          <PushPin className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                        )}
                         <span className="flex-1 text-start">
                           {job.pinned
                             ? msg("auto.features.sidebar.components.sidebar.literal.13")

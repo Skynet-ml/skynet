@@ -2,7 +2,7 @@
 
 import { CountBadge } from "@/shared/ui/count-badge";
 import * as React from "react";
-import { Funnel, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
+import { FunnelSimple, FunnelX, Globe, User, Users, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
@@ -224,7 +224,7 @@ export function SearchBar({
           aria-expanded={filtersOpen}
           className="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2.5 text-[13px] text-foreground/70 transition-[background-color,color] hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
         >
-          <Funnel className="size-4" aria-hidden="true" />
+          <FunnelSimple className="size-4" aria-hidden="true" />
           {filtersCount > 0 && <CountBadge dir="ltr">{filtersCount}</CountBadge>}
         </button>
         {suggestOpen && (

@@ -253,7 +253,9 @@ void test("the popover shows the header, the auto-compact line and no compact bu
     compact: controls(),
   });
   assert.equal(q("context-percent")?.textContent, "25%");
-  assert.equal(q("context-total")?.textContent, "50K / 200K tokens");
+  assert.equal(q("context-input")?.textContent, "Input50K");
+  // No output count reported: no output line.
+  assert.equal(q("context-output"), null);
   assert.equal(q("context-autocompact")?.textContent, "120K until auto-compact");
   assert.equal(q("context-compact"), null);
   await cleanup();
@@ -319,7 +321,7 @@ void test("total-only and unknown window: one row, tokens only, no percent", asy
   )!;
   const { q, cleanup } = await renderPopover({ panel });
   assert.equal(q("context-percent"), null);
-  assert.equal(q("context-total")?.textContent, "50K tokens");
+  assert.equal(q("context-input")?.textContent, "Input50K");
   assert.equal(q("context-row")?.textContent?.includes("Messages and CLI context"), true);
   await cleanup();
 });
@@ -329,7 +331,7 @@ void test("only the numbers sit in a <bdi>, so the words keep the page's directi
   const { q, cleanup } = await renderPopover({ panel });
   const bdis = (id: string) =>
     [...(q(id)?.querySelectorAll("bdi") ?? [])].map((b) => b.textContent);
-  assert.deepEqual(bdis("context-total"), ["210K", "200K"]);
+  assert.deepEqual(bdis("context-input"), ["210K"]);
   assert.deepEqual(bdis("context-over"), ["10K"]);
   await cleanup();
   const far = await renderPopover({ panel: contextPanel(report())! });
@@ -339,4 +341,27 @@ void test("only the numbers sit in a <bdi>, so the words keep the page's directi
   );
   assert.equal(far.q("context-autocompact")?.textContent, "120K until auto-compact");
   await far.cleanup();
+});
+
+void test("the input bar holds only the used rows; the output bar shows the output count; no tooltips", async () => {
+  const { q, cleanup } = await renderPopover({
+    panel: contextPanel(report())!,
+    breakdown: {
+      inputTokens: 49_000,
+      cachedInputTokens: 40_000,
+      outputTokens: 4_800,
+      costUsd: 0.05,
+    },
+  });
+  const segs = (id: string) =>
+    [...(q(id)?.nextElementSibling?.querySelectorAll("[data-testid=context-segment]") ?? [])].map(
+      (s) => s.getAttribute("data-row"),
+    );
+  assert.deepEqual(segs("context-input"), ["messages", "builtin_tools", "system_prompt"]);
+  assert.deepEqual(segs("context-output"), ["output"]);
+  assert.equal(q("context-output")?.textContent, "Output4.8K");
+  const popover = q("context-popover")!;
+  assert.equal(popover.querySelector("button[data-state]"), null, "no segment tooltip triggers");
+  assert.ok(!popover.textContent?.includes("tokens"), "no token-count text lines");
+  await cleanup();
 });

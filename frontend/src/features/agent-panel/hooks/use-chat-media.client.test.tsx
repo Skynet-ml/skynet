@@ -134,7 +134,7 @@ void test("Undo at the file limit shows the limit error and adds no extra tile",
 
   assert.equal(draft().tiles.length, MAX_MEDIA_PER_MESSAGE);
   assert.equal(errors.length, 1);
-  assert.match(String(errors[0]), /10/);
+  assert.match(String(errors[0]), new RegExp(`${MAX_MEDIA_PER_MESSAGE}`));
   assert.deepEqual(deleted, [removed.id]);
   await React.act(async () => root.unmount());
 });

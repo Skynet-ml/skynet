@@ -9,14 +9,15 @@ import { useParams, usePathname, useRouter, useSearchParams } from "next/navigat
 import { useSession } from "next-auth/react";
 import {
   XCircle,
+  Square,
   Clock,
   Hash,
   TextAlignLeft,
   Code,
   TrendUp,
-  Copy,
+  GitFork,
   Gear,
-  ArrowCounterClockwise,
+  ArrowClockwise,
   Play,
   Pause,
   HardDrive,
@@ -467,7 +468,7 @@ export function CancelRunButton({
         onClick={handleCancel}
         aria-label={msg("auto.app.optimizations.id.page.literal.5")}
       >
-        <XCircle className="size-4" />
+        <Square className="size-4" />
       </Button>
     </TooltipButton>
   );
@@ -1017,7 +1018,7 @@ export function OptimizationDetailView({
                       onClick={() => router.push(`/submit?clone=${job.optimization_id}`)}
                       aria-label={msg("auto.app.optimizations.id.page.literal.4")}
                     >
-                      <Copy className="size-4" />
+                      <GitFork className="size-4" />
                     </Button>
                   </TooltipButton>
                 )}
@@ -1047,7 +1048,7 @@ export function OptimizationDetailView({
                       onClick={handleRetry}
                       aria-label={msg("optimization.configure_new.label")}
                     >
-                      <ArrowCounterClockwise className="size-4" />
+                      <ArrowClockwise className="size-4" />
                     </Button>
                   </TooltipButton>
                 )}
@@ -1090,7 +1091,7 @@ export function OptimizationDetailView({
                     }
                     aria-label={msg("share.clone")}
                   >
-                    <Copy className="size-4" />
+                    <GitFork className="size-4" />
                   </Button>
                 </TooltipButton>
               </div>

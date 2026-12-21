@@ -39,7 +39,9 @@ export {
   workspaceShortName,
   type ChatWorkspace,
 } from "./lib/chat-workspace";
+export { NO_WORKSPACE_ICON, WORKSPACE_ICONS } from "./lib/workspace-icons";
 export { useConversationStore } from "./hooks/use-conversation-store";
+export { newChatHref } from "./hooks/use-chat-deep-links";
 export { queueAgentPrompt } from "./lib/prompt-queue";
 export { dispatchGeneralistEvent } from "./lib/stream-events";
 export type { GeneralistAgentHandlers } from "./lib/stream";

@@ -1,5 +1,5 @@
 /**
- * The sidebar's "By repository or folder" view: one group for each repository or folder,
+ * The sidebar's "By project" view: one group for each repository or folder,
  * as the Codex "By project" sidebar shows it. This file is import-free so node:test can load it.
  */
 

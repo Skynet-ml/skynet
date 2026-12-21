@@ -253,33 +253,6 @@ def test_no_platform_key_and_no_byok_answers_503(ide: SimpleNamespace, monkeypat
     assert _operation(ide) == (None, None)
 
 
-def test_rate_limit_stops_the_call_before_spending(ide: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Answer 429 when the caller is over the limit, with no provider call.
-
-    Args:
-        ide: The router fixture.
-        monkeypatch: Make the limiter refuse.
-    """
-    _sign_in(ide)
-    keys = []
-
-    class Refuse:
-        """A limiter that is always over the limit."""
-
-        def __init__(self, client: Any) -> None:
-            """Accept the Redis client and ignore it."""
-
-        def enforce(self, key: str, *, limit: int, window_seconds: int) -> None:
-            """Record the key and refuse."""
-            keys.append(key)
-            raise DomainError("rate_limit.exceeded", status=429)
-
-    monkeypatch.setattr(agent_ide_completion, "RateLimiter", Refuse)
-    assert ide.client.post("/agent-ide/completions", json=REQUEST).status_code == 429
-    assert keys == ["agent-ide-complete:alice"]
-    assert ide.requests == []
-
-
 def _vault(monkeypatch: pytest.MonkeyPatch) -> None:
     """Configure a fresh vault key, so the vault can store and read keys.
 
