@@ -855,6 +855,30 @@ class WalletLedgerModel(Base):
     # debt). Kept so revenue lost to the balance floor is queryable instead of
     # only living in a log line. None/0 when the full amount was collected.
     uncollected_cents: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    # SKY-1360: the token types and the cost split behind a run row's charge,
+    # for the web Usage tab. Only managed model usage counts. The costs are
+    # integer micro-USD of the charged cents, so SQL sums stay exact and a
+    # sub-cent part keeps its value. None on rows written before this split.
+    cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    input_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_read_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_write_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    output_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_savings_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
     stripe_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # The PaymentIntent behind a top-up (``pi_…``), the join key a refund or
     # dispute webhook uses to find the account and the cents to claw back —

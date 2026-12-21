@@ -151,9 +151,12 @@ def _usage_summary(usages: list[ModelUsage]) -> str:
 def _raw_usages(lms: list) -> list[ModelUsage]:
     """Read bare per-model token counts from LMs without any rekeying or pricing.
 
-    The recovery source when :func:`_harvest_usages` itself raised: it uses the
-    simplest aggregate the LMs expose, so a fault in the richer harvest still
-    leaves token counts to charge at the fallback rate. Never raises.
+    The recovery source when :func:`_harvest_usages` itself raised. It reads
+    the per-model rows without the rekeying step first, so the fallback charge
+    keeps the cache and reasoning split for the Usage tab. If that read fails
+    too, it uses the simplest aggregate the LMs expose, so a fault in the
+    richer harvest still leaves token counts to charge at the fallback rate.
+    Never raises.
 
     Args:
         lms: The run's LM objects.
@@ -161,6 +164,12 @@ def _raw_usages(lms: list) -> list[ModelUsage]:
     Returns:
         One usage row per model, or ``[]`` when nothing could be read.
     """
+    try:
+        rows = model_usages_from_history(*lms)
+        if rows:
+            return rows
+    except Exception:
+        logger.exception("could not read LLM usage rows for fallback billing; reading bare token counts")
     try:
         breakdown = usage_by_model_from_history(*lms) or {}
         return usages_from_breakdown(breakdown)

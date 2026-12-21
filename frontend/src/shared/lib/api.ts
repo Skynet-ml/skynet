@@ -1552,25 +1552,37 @@ export function getWallet() {
   return cachedGet<BillingWalletResponse>("/billing/wallet", 0);
 }
 
-/** One day's billed run spend, calls and tokens (the usage dashboard's time series). */
-interface BillingUsageDay {
+/** The token types and billed cost by type of a usage bucket or model. */
+export interface BillingUsageSplit {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** The token types and billed cost by type behind the spend; absent from an older backend.
+   *  The costs are micro-USD. Rows written before the split count as zero. */
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  reasoning_tokens?: number;
+  input_cost_micro_usd?: number;
+  cache_read_cost_micro_usd?: number;
+  cache_write_cost_micro_usd?: number;
+  output_cost_micro_usd?: number;
+  cache_savings_micro_usd?: number;
+}
+
+/** One day's (or hour's) billed run spend, calls and tokens (the usage dashboard's time series). */
+export interface BillingUsageDay extends BillingUsageSplit {
   date: string;
   billed_cents: number;
   // Optional: a backend older than this frontend sends only date and cents.
   runs?: number;
-  input_tokens?: number;
-  output_tokens?: number;
+  /** The hour start (ISO, UTC) of an hour bucket; absent on a day bucket. */
+  hour_start?: string | null;
 }
 
 /** One model's share of run spend over the window. */
-interface BillingUsageModel {
+export interface BillingUsageModel extends BillingUsageSplit {
   model: string | null;
   cents: number;
   runs: number;
-  /** Measured token counts behind the billed runs; absent on the client-side
-   *  ledger fallback, which has no per-row token data. */
-  input_tokens?: number;
-  output_tokens?: number;
 }
 
 /** A date-ranged usage rollup for the Usage dashboard (snake_case mirrors the API). */
@@ -1582,6 +1594,10 @@ export interface BillingUsageResponse {
   by_day: BillingUsageDay[];
   by_model: BillingUsageModel[];
   entries: BillingUsageEntry[];
+  /** "hour" for a window of one day or less; absent from an older backend. */
+  resolution?: "hour" | "day";
+  /** One bucket per hour from ``start`` when ``resolution`` is "hour". */
+  by_hour?: BillingUsageDay[];
 }
 
 /**
@@ -1589,11 +1605,13 @@ export interface BillingUsageResponse {
  * `start`/`end` are ISO-8601; omit both for the backend's default 30-day window.
  * A linked Mac reads the hosted account's usage; otherwise the local backend's.
  */
-/** Usage for a time range: the web account's by default, or this server's own with `source` "local". */
-export function getUsage(start?: string, end?: string, source: ApiSource = "hosted") {
+/** Usage for a time range: the web account's by default, or this server's own with `source` "local".
+ *  `tz` (IANA) picks the calendar days of the per-day series; the backend uses UTC without it. */
+export function getUsage(start?: string, end?: string, source: ApiSource = "hosted", tz?: string) {
   const params = new URLSearchParams();
   if (start) params.set("start", start);
   if (end) params.set("end", end);
+  if (tz) params.set("tz", tz);
   const qs = params.toString();
   const path = `/billing/usage${qs ? `?${qs}` : ""}`;
   return source === "hosted"
@@ -1877,7 +1895,9 @@ export function updateProviderKey(id: string, changes: UpdateProviderKeyChanges)
 
 /** Re-run the verify probe against one stored BYOK key (by id) and return the fresh verdict. */
 export function verifyProviderKey(id: string) {
-  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, { method: "POST" });
+  return request<ProviderKeyResponse>(`/billing/byok/keys/${encodeURIComponent(id)}/verify`, {
+    method: "POST",
+  });
 }
 
 /**
@@ -1893,7 +1913,9 @@ export function startOpenRouterOAuth() {
 
 /** Forget one stored BYOK key (by id); returns the remaining masked keys. */
 export function removeProviderKey(id: string) {
-  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, { method: "DELETE" });
+  return request<ProviderKeysResponse>(`/billing/byok/keys/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }
 
 /** One outside-service account link (a "connector") for the caller, never carrying the secret. */
@@ -1995,7 +2017,13 @@ export async function deleteSavedSecret(id: string): Promise<void> {
 }
 
 /** How reading a local folder's root `.env` file went; only `found` carries names. */
-export type LocalEnvStatus = "found" | "missing" | "unsafe" | "too_large" | "unreadable" | "not_picked";
+export type LocalEnvStatus =
+  | "found"
+  | "missing"
+  | "unsafe"
+  | "too_large"
+  | "unreadable"
+  | "not_picked";
 
 /** A `.env` line the import does not use; `name` is null when it could be part of a value. */
 export interface LocalEnvSkipped {
@@ -2023,7 +2051,9 @@ export interface LocalEnvImport {
 
 /** List the names in a local folder's root `.env` file (desktop app only, SKY-994). */
 export function previewLocalEnvSecrets(path: string, signal?: AbortSignal) {
-  return request<LocalEnvPreview>(`/secrets/local-env?path=${encodeURIComponent(path)}`, { signal });
+  return request<LocalEnvPreview>(`/secrets/local-env?path=${encodeURIComponent(path)}`, {
+    signal,
+  });
 }
 
 /**
@@ -2096,12 +2126,7 @@ export function importHuggingFaceDataset(body: {
 }
 
 /** Every connector the backend knows, in the order ``GET /connectors`` lists them. */
-export type ConnectorProvider =
-  | "huggingface"
-  | "github"
-  | "gitlab"
-  | "langfuse"
-  | "notion";
+export type ConnectorProvider = "huggingface" | "github" | "gitlab" | "langfuse" | "notion";
 
 /** A host that Skynet can read, clone and publish a repository on. */
 export type RepoHost = "github" | "gitlab";
@@ -2178,9 +2203,7 @@ export interface GithubRepository {
  */
 export async function listGithubRepositories(search: string, host: RepoHost = "github") {
   const params = new URLSearchParams({ search });
-  return request<{ repositories: GithubRepository[] }>(
-    `${pickerPath("repos", host)}?${params}`,
-  );
+  return request<{ repositories: GithubRepository[] }>(`${pickerPath("repos", host)}?${params}`);
 }
 
 /** What a new repository is seeded with: the task as README.md, plus the scorer and cases when given. */
@@ -2435,12 +2458,7 @@ export function getDashboardAnalytics(params?: {
   if (params?.access) q.set("access", params.access);
   if (params?.job_type) q.set("job_type", params.job_type);
   if (params?.module) q.set("module", params.module);
-  for (const key of [
-    "improvement_min",
-    "improvement_max",
-    "runtime_min",
-    "runtime_max",
-  ] as const) {
+  for (const key of ["improvement_min", "improvement_max", "runtime_min", "runtime_max"] as const) {
     const value = params?.[key];
     if (value != null) q.set(key, String(value));
   }
@@ -3101,7 +3119,9 @@ export function deleteDataset(datasetId: string) {
 
 /** List the runs the caller can see that were submitted from a dataset. */
 export function listDatasetOptimizations(datasetId: string) {
-  return request<DatasetOptimizationsResponse>(`/datasets/library/${encodeURIComponent(datasetId)}/optimizations`);
+  return request<DatasetOptimizationsResponse>(
+    `/datasets/library/${encodeURIComponent(datasetId)}/optimizations`,
+  );
 }
 
 /** Fetch the current sharing config (general access + members) for a dataset. */
@@ -3114,10 +3134,13 @@ export function putDatasetSharing(
   datasetId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<DatasetSharingState>(
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing`,
+    {
+      method: "PUT",
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 /** Invite a user to a dataset (add or replace a member grant). */
@@ -3125,10 +3148,13 @@ export function addDatasetShareMember(
   datasetId: string,
   body: { username: string; role: MemberRole },
 ) {
-  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<DatasetSharingState>(
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/members`,
+    {
+      method: "POST",
+      body: JSON.stringify(body),
+    },
+  );
 }
 
 /** Change an existing dataset member's tier role. */
@@ -3153,10 +3179,13 @@ export function removeDatasetShareMember(datasetId: string, username: string) {
 
 /** Transfer dataset ownership to an existing member (owner-only). */
 export function transferDatasetOwnership(datasetId: string, username: string) {
-  return request<DatasetSharingState>(`/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+  return request<DatasetSharingState>(
+    `/datasets/library/${encodeURIComponent(datasetId)}/sharing/transfer`,
+    {
+      method: "POST",
+      body: JSON.stringify({ username }),
+    },
+  );
 }
 
 /** The owner's view of an agent chat's sharing, from ``/agent/conversations/{id}/sharing``. */
@@ -3180,14 +3209,21 @@ export function putChatSharing(
   });
 }
 
-export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
+export function addChatShareMember(
+  conversationId: string,
+  body: { username: string; role: MemberRole },
+) {
   return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
     method: "POST",
     body: JSON.stringify(body),
   });
 }
 
-export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+export function updateChatShareMember(
+  conversationId: string,
+  username: string,
+  body: { role: MemberRole },
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "PATCH", body: JSON.stringify(body) },
