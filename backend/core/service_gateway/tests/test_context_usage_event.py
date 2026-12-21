@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import threading
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager, suppress
@@ -18,14 +20,17 @@ import pytest
 from litellm import ModelResponse
 
 from core.api import model_catalog
+from core.local import cli_token_pricing
 from core.local.chat_providers import claude
 from core.local.chat_providers.base import (
+    ApprovalRequested,
     ChatMode,
     McpEndpoint,
     ProviderEvent,
     SessionConfig,
     TextDelta,
     TurnCompleted,
+    TurnOptions,
     UsageUpdated,
 )
 from core.service_gateway.agents import cli_turn, compaction, generalist, pi_bridge
@@ -217,6 +222,360 @@ def test_a_real_dspy_history_entry_is_recorded_and_measured(monkeypatch: pytest.
     assert (data["used_tokens"], data["output_tokens"]) == (4_000, 50)
     assert 0 < state["system_and_tools"] < 4_000
     assert _rows(data)["builtin_tools"] > 0
+
+
+def test_the_cost_is_the_provider_reported_cost_not_litellms_estimate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiteLLM prices an unknown model at 0.0; the event sends OpenRouter's ``usage.cost`` instead (SKY-1353).
+
+    Args:
+        monkeypatch: Replaces LiteLLM's completion call, so no model runs.
+    """
+    costs = iter([0.004, 0.006, None])
+
+    def completion(request: dict[str, Any], num_retries: int, cache: Any = None) -> ModelResponse:
+        """Answer like LiteLLM on OpenRouter: the provider's cost in ``usage``, LiteLLM's own 0.0 beside it.
+
+        Args:
+            request: Unused.
+            num_retries: Unused.
+            cache: Unused.
+
+        Returns:
+            One assistant message with 4,000 input and 50 output tokens.
+        """
+        usage: dict[str, Any] = {"prompt_tokens": 4_000, "completion_tokens": 50}
+        if (cost := next(costs)) is not None:
+            usage["cost"] = cost
+        response = ModelResponse(
+            model="openrouter/openai/m1", choices=[{"message": {"role": "assistant", "content": "hi"}}], usage=usage
+        )
+        response._hidden_params["response_cost"] = 0.0
+        return response
+
+    monkeypatch.setattr(dspy_lm, "litellm_completion", completion)
+    lm = dspy.LM("openrouter/openai/m1", cache=False)
+    calls = generalist._record_model_calls(lm)
+    messages = [{"role": "system", "content": "s" * 4_000}, {"role": "user", "content": "u" * 4_000}]
+    lm(messages=messages)
+    lm(messages=messages)
+
+    assert [call["cost"] for call in calls] == [0.004, 0.006]
+    report = _usage(calls)
+    assert report is not None
+    assert report[0]["cost_usd"] == pytest.approx(0.01)
+
+    lm(messages=messages)
+    assert calls[-1]["cost"] is None
+    unknown = _usage(calls)
+    assert unknown is not None
+    assert unknown[0]["cost_usd"] is None
+
+
+def test_a_byok_turn_and_an_unknown_cost_send_no_cost() -> None:
+    """A BYOK turn sends ``None`` even with a reported cost; a call with no cost makes the total ``None``, not 0.0."""
+    priced = [_call(1_000, system="s" * 1_000, chat="u" * 1_000, cost=0.02)]
+    byok = _usage(priced, byok=True)
+    assert byok is not None
+    assert byok[0]["cost_usd"] is None
+
+    unknown = _usage([_call(1_000, system="s" * 1_000, chat="u" * 1_000)])
+    assert unknown is not None
+    assert unknown[0]["cost_usd"] is None
+
+    managed = _usage(priced)
+    assert managed is not None
+    assert managed[0]["cost_usd"] == pytest.approx(0.02)
+
+
+def _cli_config(model: str, fast_mode: bool = False) -> SessionConfig:
+    """Build a CLI session config for a cost test.
+
+    Args:
+        model: The provider-local model id.
+        fast_mode: Whether the composer's fast mode is on.
+
+    Returns:
+        The config.
+    """
+    return SessionConfig(
+        model=model,
+        cwd=Path.home(),
+        mode=ChatMode.AUTO,
+        mcp=McpEndpoint("skynet", "", ""),
+        system_prompt="",
+        options=TurnOptions(fast_mode=fast_mode),
+    )
+
+
+_CLI_TABLE = cli_token_pricing.build_rate_table(
+    {
+        "cli-test": {
+            "input_cost_per_token": 2e-06,
+            "output_cost_per_token": 1e-05,
+            "cache_read_input_token_cost": 2e-07,
+        }
+    }
+)
+
+
+@pytest.fixture
+def _priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve a price table that lists only ``cli-test``.
+
+    Args:
+        monkeypatch: Replaces the price table.
+    """
+    monkeypatch.setattr(cli_turn, "rate_table", lambda state_dir: cli_token_pricing.RateTable(_CLI_TABLE, "fresh", 0))
+
+
+def _call_cost(input_tokens: int, cached: int, output: int) -> float:
+    """Price one call of ``cli-test`` by hand.
+
+    Args:
+        input_tokens: Input tokens, the cached ones included.
+        cached: The cached part.
+        output: Output tokens.
+
+    Returns:
+        The cost in USD.
+    """
+    return (input_tokens - cached) * 2e-06 + cached * 2e-07 + output * 1e-05
+
+
+async def _turn_cost(model: str, events: list[ProviderEvent]) -> Any:
+    """Run one CLI turn over fixed events and return the cost its context_usage event sends.
+
+    Args:
+        model: The provider-local model id.
+        events: The provider's events.
+
+    Returns:
+        The event's ``cost_usd``.
+    """
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider(events)
+    await cli_turn._stream_turn(provider, _cli_config(model), "hi", set(), out.append, _never)
+    [cost] = [event["data"]["cost_usd"] for event in out if event["event"] == "context_usage"]
+    return cost
+
+
+@pytest.mark.usefixtures("_priced")
+async def test_a_cli_turn_keeps_the_cost_the_cli_reports() -> None:
+    """Claude Code's own ``total_cost_usd`` wins over the list-price estimate (SKY-1353)."""
+    events: list[ProviderEvent] = [
+        UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500),
+        UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500, cost_usd=0.5),
+    ]
+
+    assert await _turn_cost("cli-test", events) == 0.5
+
+
+@pytest.mark.usefixtures("_priced")
+async def test_a_cli_turn_with_no_reported_cost_sums_the_estimate_of_each_call() -> None:
+    """A CLI with no cost of its own (Codex) sends the Usage tab's estimate, summed over the turn's calls (SKY-1353).
+
+    A call that the CLI reports again (Claude Code's start and output, Muse's context fill) counts once.
+    """
+    events: list[ProviderEvent] = [
+        UsageUpdated(1_000, 200_000, input_tokens=1_000, cached_input_tokens=0, output_tokens=0),
+        UsageUpdated(1_200, 200_000, input_tokens=1_000, cached_input_tokens=0, output_tokens=200),
+        UsageUpdated(1_200, 200_000),
+        UsageUpdated(2_500, 200_000, input_tokens=2_000, cached_input_tokens=900, output_tokens=500),
+        UsageUpdated(3_100, 200_000, input_tokens=3_000, cached_input_tokens=1_900, output_tokens=100),
+    ]
+
+    expected = _call_cost(1_000, 0, 200) + _call_cost(2_000, 900, 500) + _call_cost(3_000, 1_900, 100)
+    assert await _turn_cost("cli-test", events) == pytest.approx(expected)
+
+
+def test_the_estimate_prices_cache_writes_as_the_usage_tab_does() -> None:
+    """Cache writes inside the input get the cache-write rate, as ``price_record`` gives them (SKY-1353)."""
+    table = cli_token_pricing.build_rate_table(
+        {
+            "claude-x": {
+                "input_cost_per_token": 3e-06,
+                "output_cost_per_token": 1.5e-05,
+                "cache_read_input_token_cost": 3e-07,
+                "cache_creation_input_token_cost": 3.75e-06,
+            }
+        }
+    )
+    # One call: 1,000 uncached, 20,000 cache writes, 5,000 cache reads, 500 output.
+    estimate = cli_token_pricing.estimate_cost_usd(
+        table, "claude-x", input_tokens=26_000, cached_input_tokens=5_000, output_tokens=500, cache_write_tokens=20_000
+    )
+    rates = cli_token_pricing.lookup_rates(table, "claude-x")
+    assert rates is not None
+    totals = {"uncached": 1_000, "cached": 5_000, "cache_creation": 20_000, "output": 500}
+
+    assert estimate == pytest.approx(cli_token_pricing.price_record(rates, totals).cost_usd)
+    assert estimate == pytest.approx(0.087)
+
+
+async def test_a_cli_turn_prices_each_calls_cache_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn's estimate gives cache writes the cache-write rate, as ``price_record`` does (SKY-1353).
+
+    Args:
+        monkeypatch: Replaces the price table.
+    """
+    table = cli_token_pricing.build_rate_table(
+        {
+            "cli-cache": {
+                "input_cost_per_token": 3e-06,
+                "output_cost_per_token": 1.5e-05,
+                "cache_read_input_token_cost": 3e-07,
+                "cache_creation_input_token_cost": 3.75e-06,
+            }
+        }
+    )
+    monkeypatch.setattr(cli_turn, "rate_table", lambda state_dir: cli_token_pricing.RateTable(table, "fresh", 0))
+    events: list[ProviderEvent] = [
+        # One call, reported at its start and again with its output: 1,000 uncached, 20,000 writes, 5,000 reads.
+        UsageUpdated(
+            26_001, input_tokens=26_000, cached_input_tokens=5_000, output_tokens=1, cache_write_tokens=20_000
+        ),
+        UsageUpdated(
+            26_500, input_tokens=26_000, cached_input_tokens=5_000, output_tokens=500, cache_write_tokens=20_000
+        ),
+        # A second call: 2,000 uncached, 4,000 writes, 25,000 reads.
+        UsageUpdated(
+            31_300, input_tokens=31_000, cached_input_tokens=25_000, output_tokens=300, cache_write_tokens=4_000
+        ),
+    ]
+    rates = cli_token_pricing.lookup_rates(table, "cli-cache")
+    assert rates is not None
+    expected = sum(
+        cli_token_pricing.price_record(rates, totals).cost_usd
+        for totals in (
+            {"uncached": 1_000, "cached": 5_000, "cache_creation": 20_000, "output": 500},
+            {"uncached": 2_000, "cached": 25_000, "cache_creation": 4_000, "output": 300},
+        )
+    )
+
+    assert await _turn_cost("cli-cache", events) == pytest.approx(expected)
+
+
+@pytest.mark.usefixtures("_priced")
+async def test_a_cli_turn_on_an_unpriced_model_sends_no_cost() -> None:
+    """A model with no list price, or a turn with no token counts, sends ``None``, never 0.0 (SKY-1353)."""
+    counted = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500)
+
+    assert await _turn_cost("unknown-model", [counted]) is None
+    assert await _turn_cost("cli-test", [UsageUpdated(1_500, 200_000)]) is None
+
+
+@pytest.mark.usefixtures("_priced")
+async def test_a_cli_turn_with_one_total_for_all_its_calls_sends_no_estimate() -> None:
+    """One total for many calls (agy, GLM) could cross a long-context tier, so it gets no estimate (SKY-1353)."""
+    total = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500, turn_total=True)
+    reported = dataclasses.replace(total, cost_usd=0.25)
+
+    assert await _turn_cost("cli-test", [total]) is None
+    assert await _turn_cost("cli-test", [reported]) == 0.25
+
+
+async def test_a_stop_while_the_turn_waits_for_prices_still_cleans_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stop during the end-of-turn price wait still sends the report and the expired card, and leaks no task.
+
+    Args:
+        monkeypatch: Replaces the price table and the approval card.
+    """
+    release = threading.Event()
+    waiting = asyncio.Event()
+
+    def slow(state_dir: str) -> cli_token_pricing.RateTable:
+        """Block like a download until the test ends.
+
+        Args:
+            state_dir: Unused.
+
+        Returns:
+            The table.
+        """
+        release.wait(5)
+        return cli_token_pricing.RateTable(_CLI_TABLE, "fresh", 0)
+
+    async def never_answered(_pending: dict[str, Any]) -> tuple[bool, str]:
+        """Wait for an answer that never comes.
+
+        Args:
+            _pending: Unused.
+
+        Returns:
+            Never.
+        """
+        await asyncio.Event().wait()
+        return False, ""
+
+    real_wait = asyncio.wait
+
+    async def wait(*args: Any, **kwargs: Any) -> Any:
+        """Signal the price wait, then wait as asyncio does.
+
+        Args:
+            *args: Passed on.
+            **kwargs: Passed on.
+
+        Returns:
+            What ``asyncio.wait`` returns.
+        """
+        waiting.set()
+        return await real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(cli_turn, "rate_table", slow)
+    monkeypatch.setattr(cli_turn.asyncio, "wait", wait)
+    events: list[ProviderEvent] = [
+        ApprovalRequested("r1", "command", "rm", "", {}),
+        UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500),
+        TurnCompleted(None),
+    ]
+    out: list[dict[str, Any]] = []
+    provider: Any = _Provider(events)
+    before = asyncio.all_tasks()
+    try:
+        turn = asyncio.create_task(
+            cli_turn._stream_turn(provider, _cli_config("cli-test"), "hi", set(), out.append, never_answered)
+        )
+        await asyncio.wait_for(waiting.wait(), 2)
+        turn.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn
+    finally:
+        release.set()
+    assert [event["event"] for event in out if event["event"] in ("context_usage", "approval_expired")] == [
+        "context_usage",
+        "approval_expired",
+    ]
+    assert asyncio.all_tasks() - before - {asyncio.current_task()} == set()
+
+
+async def test_a_cli_turn_never_waits_on_a_slow_price_table(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A price table that is still downloading sends no cost and holds the turn only for the short wait (SKY-1353).
+
+    Args:
+        monkeypatch: Replaces the price table and shortens the wait.
+    """
+    release = threading.Event()
+
+    def slow(state_dir: str) -> cli_token_pricing.RateTable:
+        """Block like a download until the test ends.
+
+        Args:
+            state_dir: Unused.
+
+        Returns:
+            The table.
+        """
+        release.wait(5)
+        return cli_token_pricing.RateTable(_CLI_TABLE, "fresh", 0)
+
+    monkeypatch.setattr(cli_turn, "rate_table", slow)
+    monkeypatch.setattr(cli_turn, "_PRICE_WAIT_SECONDS", 0.05)
+    try:
+        counted = UsageUpdated(1_500, input_tokens=1_000, cached_input_tokens=0, output_tokens=500)
+        assert await asyncio.wait_for(_turn_cost("cli-test", [counted]), 2) is None
+    finally:
+        release.set()
 
 
 def test_only_the_first_measured_call_keeps_its_prompt(monkeypatch: pytest.MonkeyPatch) -> None:

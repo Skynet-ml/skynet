@@ -4,7 +4,6 @@ import {
   availableGroupings,
   formatCachedInput,
   groupUsage,
-  hasProviderSpend,
   showsCache,
   UNATTRIBUTED,
   usageTotal,
@@ -18,13 +17,11 @@ const row = (over: Partial<RunUsageRow>): RunUsageRow => ({
   candidate: null,
   billing: "skynet",
   charged_cents: 0,
-  provider_cents: null,
   calls: 0,
   input_tokens: 0,
   output_tokens: 0,
   latency_ms_total: 0,
   latency_calls: 0,
-  unpriced_calls: 0,
   pending_calls: 0,
   ...over,
 });
@@ -84,23 +81,6 @@ describe("groupUsage", () => {
     assert.equal(proposer.avgLatencyMs, 150);
     const scorer = groupUsage(rows, "role").find((g) => g.key === "scorer");
     assert.equal(scorer?.avgLatencyMs, null);
-  });
-
-  it("marks a group unpriced only when every call lacked a price", () => {
-    const groups = groupUsage(
-      [row({ calls: 2, unpriced_calls: 2 }), row({ model: "x/y", calls: 2, unpriced_calls: 1 })],
-      "model",
-    );
-    assert.equal(groups.find((g) => g.key === "openai/gpt-5")?.unpriced, true);
-    assert.equal(groups.find((g) => g.key === "x/y")?.unpriced, false);
-  });
-
-  it("sums provider charges and leaves them null when no row has one", () => {
-    const withByok = [row({ billing: "byok", provider_cents: 3 }), row({ billing: "byok", provider_cents: 4 })];
-    assert.equal(groupUsage(withByok, "role")[0].providerCents, 7);
-    assert.equal(groupUsage(rows, "role")[0].providerCents, null);
-    assert.equal(hasProviderSpend(withByok), true);
-    assert.equal(hasProviderSpend(rows), false);
   });
 });
 

@@ -859,8 +859,12 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
     session = claude.PROVIDER.create()
     events = await _collect(session, _config(tmp_path, "rich"))
     await session.close()
-    assert events[0] == UsageUpdated(used_tokens=116, input_tokens=115, cached_input_tokens=100, output_tokens=1)
-    assert events[1] == UsageUpdated(used_tokens=135, input_tokens=115, cached_input_tokens=100, output_tokens=20)
+    assert events[0] == UsageUpdated(
+        used_tokens=116, input_tokens=115, cached_input_tokens=100, output_tokens=1, cache_write_tokens=5
+    )
+    assert events[1] == UsageUpdated(
+        used_tokens=135, input_tokens=115, cached_input_tokens=100, output_tokens=20, cache_write_tokens=5
+    )
     assert (
         PlanUpdated(
             steps=(
@@ -909,6 +913,7 @@ async def test_rich_events(fake_cli: Path, tmp_path: Path) -> None:
         cached_input_tokens=100,
         output_tokens=20,
         cost_usd=0.25,
+        cache_write_tokens=5,
     )
     assert events[-2] == PromptSuggestions(suggestions=("Run the tests",))
     assert events[-1] == TurnCompleted(resume_id="sess-1")
@@ -1356,6 +1361,21 @@ async def test_the_cli_context_report_after_the_result_becomes_the_last_usage(fa
     assert (usage.used_tokens, usage.context_window, usage.auto_compact_threshold) == (1200, 200000, 167000)
     assert usage.rows == (("messages", 1200),)
     assert events[-1] == TurnCompleted(resume_id="sess-1", stop_reason="end_turn")
+
+
+async def test_the_context_report_keeps_the_last_calls_cache_writes(fake_cli: Path, tmp_path: Path) -> None:
+    """The ``get_context_usage`` snapshot keeps the cache writes of the turn's last call (SKY-1353).
+
+    Args:
+        fake_cli: Installs the fake ``claude``.
+        tmp_path: The test's temporary folder.
+    """
+    session = claude.PROVIDER.create()
+    config = _config(tmp_path, "rich", env={"FAKE_SCENARIO": "rich", "FAKE_CONTEXT_REPORT": "1"})
+    events = await _collect(session, config)
+    await session.close()
+    usage = [event for event in events if isinstance(event, UsageUpdated)][-1]
+    assert (usage.used_tokens, usage.input_tokens, usage.cache_write_tokens) == (1200, 115, 5)
 
 
 def test_title_input_keeps_2000_utf16_units() -> None:

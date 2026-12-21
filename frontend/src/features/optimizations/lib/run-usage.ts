@@ -19,8 +19,6 @@ export interface UsageGroup {
   /** True for sandbox compute, setup and rounding rows, which carry no model activity. */
   nonModel: boolean;
   chargedCents: number;
-  /** Provider charge behind owner-key rows; null when no row in the group has one. */
-  providerCents: number | null;
   /** Subscription calls priced at API rates, never billed; null when no row in the group has one. */
   apiRateCents: number | null;
   calls: number;
@@ -32,15 +30,12 @@ export interface UsageGroup {
   cacheSavingsCents: number | null;
   /** Mean response time, or null when no call recorded one. */
   avgLatencyMs: number | null;
-  /** Every call in the group lacked a price. */
-  unpriced: boolean;
   pendingCalls: number;
 }
 
-interface Accumulator extends Omit<UsageGroup, "avgLatencyMs" | "unpriced"> {
+interface Accumulator extends Omit<UsageGroup, "avgLatencyMs"> {
   latencyTotal: number;
   latencyCalls: number;
-  unpricedCalls: number;
 }
 
 // A call's kind is more specific than its stage, so it names the stage group when present.
@@ -56,11 +51,10 @@ function keyOf(row: RunUsageRow, grouping: UsageGrouping): { key: string; nonMod
 }
 
 function finish(acc: Accumulator): UsageGroup {
-  const { latencyTotal, latencyCalls, unpricedCalls, ...rest } = acc;
+  const { latencyTotal, latencyCalls, ...rest } = acc;
   return {
     ...rest,
     avgLatencyMs: latencyCalls > 0 ? latencyTotal / latencyCalls : null,
-    unpriced: rest.calls > 0 && unpricedCalls >= rest.calls,
   };
 }
 
@@ -69,7 +63,6 @@ function empty(key: string, nonModel: boolean): Accumulator {
     key,
     nonModel,
     chargedCents: 0,
-    providerCents: null,
     apiRateCents: null,
     calls: 0,
     inputTokens: 0,
@@ -79,13 +72,11 @@ function empty(key: string, nonModel: boolean): Accumulator {
     pendingCalls: 0,
     latencyTotal: 0,
     latencyCalls: 0,
-    unpricedCalls: 0,
   };
 }
 
 function add(acc: Accumulator, row: RunUsageRow): void {
   acc.chargedCents += row.charged_cents;
-  if (row.provider_cents != null) acc.providerCents = (acc.providerCents ?? 0) + row.provider_cents;
   if (row.api_rate_cents != null) acc.apiRateCents = (acc.apiRateCents ?? 0) + row.api_rate_cents;
   acc.calls += row.calls;
   acc.inputTokens += row.input_tokens;
@@ -96,7 +87,6 @@ function add(acc: Accumulator, row: RunUsageRow): void {
   acc.pendingCalls += row.pending_calls;
   acc.latencyTotal += row.latency_ms_total;
   acc.latencyCalls += row.latency_calls;
-  acc.unpricedCalls += row.unpriced_calls;
 }
 
 /**
@@ -156,9 +146,4 @@ export function availableGroupings(rows: readonly RunUsageRow[]): UsageGrouping[
       (g === "stage" && has(stageOf)) ||
       (g === "candidate" && has((r) => r.candidate)),
   );
-}
-
-/** True when any row was paid through the owner's own key, so cost splits into two amounts. */
-export function hasProviderSpend(rows: readonly RunUsageRow[]): boolean {
-  return rows.some((r) => r.provider_cents != null);
 }

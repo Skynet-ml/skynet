@@ -713,7 +713,7 @@ async def test_rich_items_usage_compaction_and_notices(tmp_path: Path, fake_pi: 
     finally:
         await session.close()
     assert events == [
-        UsageUpdated(20, 1000, 16, 5, 4),
+        UsageUpdated(20, 1000, 16, 5, 4, cache_write_tokens=1),
         ToolStarted("b1", "bash", "bash", {"command": "make"}, "command"),
         ToolOutputDelta("b1", "one"),
         ToolOutputDelta("b1", "\ntwo"),

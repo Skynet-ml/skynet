@@ -358,6 +358,10 @@ class UsageUpdated:
     buffer_tokens: int | None = None
     # ``(row id, tokens)`` pairs; empty when the CLI gives only a total.
     rows: tuple[tuple[str, int], ...] = ()
+    # The cache writes inside ``input_tokens``; they cost more than plain input (SKY-1353).
+    cache_write_tokens: int = 0
+    # The counts are one total for all of the turn's model calls, not one call's (SKY-1353).
+    turn_total: bool = False
     type: Literal["usage_updated"] = "usage_updated"
 
 

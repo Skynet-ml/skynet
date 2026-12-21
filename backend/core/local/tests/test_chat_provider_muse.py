@@ -120,6 +120,9 @@ _FAKE = textwrap.dedent(
                  subject={"kind": "shell", "command": "rm x"})
         elif scenario == "resumefail":
             done()
+        elif scenario == "contextfirst":
+            note("session/contextUsage", usedTokens=120, windowTokens=1000)
+            done()
         elif scenario == "kinds":
             for approval_id, subject in (("r", {"kind": "fileAccess", "access": "read", "path": "a"}),
                                          ("w", {"kind": "fileAccess", "access": "write", "path": "b"}),
@@ -657,6 +660,25 @@ async def test_question_round_trip(
     assert [c["userInputId"] for c in call] == ["u1"]
     if sent is not None:
         assert call[0]["answers"] == sent
+
+
+async def test_a_context_fill_before_the_turns_token_report_sends_no_old_counts(
+    tmp_path: Path, fake_muse: Path
+) -> None:
+    """The last turn's token counts do not come back as this turn's first model call (SKY-1353).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        session._context = (100, 1000)
+        session._tokens = (10, 4, 3, 1)
+        events = await _run(session, _config(tmp_path, "contextfirst"))
+    finally:
+        await session.close()
+    assert events[0] == UsageUpdated(120, 1000)
 
 
 async def test_rich_items_usage_todos_and_notices(tmp_path: Path, fake_muse: Path) -> None:

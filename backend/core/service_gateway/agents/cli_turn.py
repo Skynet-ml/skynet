@@ -101,6 +101,7 @@ from ...local.chat_providers.base import (
 )
 from ...local.chat_providers.claude import login_generation
 from ...local.cli_login_folders import claude_login_token
+from ...local.cli_token_pricing import RateTable, estimate_cost_usd, rate_table
 from .agent_program import SUBMIT_TOOL, AgentProgram
 from .attachment_sandbox import path_name
 from .pi_bridge import _TURN_STOP, _LoopbackServer
@@ -138,6 +139,8 @@ _CHAT_TURN_LOCKS: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakV
 _TEXT_FLUSH_SECONDS = 0.05
 # How long a stopped turn waits for the CLI to end before it is closed.
 _INTERRUPT_GRACE_SECONDS = 3.0
+# A turn that ends waits this long for a price table that is still downloading, then sends no cost.
+_PRICE_WAIT_SECONDS = 1.0
 # How often a steerable turn looks for the user's new messages.
 _STEER_POLL_SECONDS = 0.5
 # The stop route waits a little longer than the provider's own two-second wait for the outcome.
@@ -839,6 +842,67 @@ def context_usage_payload(usage: UsageUpdated) -> dict[str, Any]:
     return {"event": "context_usage", "data": data}
 
 
+def _same_call(previous: UsageUpdated, usage: UsageUpdated) -> bool:
+    """Tell whether a usage snapshot reports the same model call as the one before it.
+
+    Claude Code reports a call at its start and again with its output, and Muse
+    again with each context fill. Each new call sends a longer prompt, so equal
+    prompt counts mean the same call.
+
+    Args:
+        previous: The last counted snapshot of the turn.
+        usage: The new snapshot.
+
+    Returns:
+        Whether ``usage`` replaces ``previous`` instead of adding a call.
+    """
+    return previous.input_tokens == usage.input_tokens and previous.cached_input_tokens == usage.cached_input_tokens
+
+
+def _turn_cost(
+    reported: float | None,
+    calls: list[UsageUpdated],
+    prices: asyncio.Future[RateTable],
+    config: SessionConfig,
+) -> float | None:
+    """Return a CLI turn's cost: the CLI's own cost, else the local Usage tab's estimate (SKY-1353).
+
+    Args:
+        reported: The last cost the CLI reported in the turn, or ``None``.
+        calls: One counted snapshot for each model call of the turn.
+        prices: The price table lookup that the turn started.
+        config: The session config, for the model and the fast mode.
+
+    Returns:
+        The cost in USD, or ``None`` when the turn has no counted call, the
+        price table is not ready, a call's model has no list price, or the CLI
+        gave only one total for the turn's calls.
+    """
+    if reported is not None:
+        return reported
+    if not calls or not prices.done() or prices.cancelled() or prices.exception() is not None:
+        return None
+    total = 0.0
+    for call in calls:
+        # One total for many calls could cross a long-context price tier that no single call reached.
+        if call.turn_total:
+            return None
+        cost = estimate_cost_usd(
+            prices.result().rates,
+            config.model,
+            input_tokens=call.input_tokens or 0,
+            cached_input_tokens=call.cached_input_tokens or 0,
+            output_tokens=call.output_tokens or 0,
+            cache_write_tokens=call.cache_write_tokens,
+            speed="fast" if config.options.fast_mode else "standard",
+        )
+        # A part sum would show a cost lower than the turn's, so one unpriced call makes the total unknown.
+        if cost is None:
+            return None
+        total += cost
+    return total
+
+
 def _event_payload(event: ProviderEvent) -> dict[str, Any] | None:
     """Map a provider event that needs no turn state to its chat stream event.
 
@@ -1116,6 +1180,10 @@ async def _stream_turn(
     text = _TextCoalescer(emit)
     queue: asyncio.Queue[ProviderEvent | None] = asyncio.Queue()
     pump = asyncio.create_task(_pump(provider, config, prompt, queue))
+    reported: float | None = None
+    calls: list[UsageUpdated] = []
+    # The table may download, so it loads beside the stream and never delays the CLI's text.
+    prices = asyncio.ensure_future(asyncio.to_thread(rate_table, settings.local_state_dir))
 
     def start(job: Awaitable[None]) -> asyncio.Task[None]:
         """Run a helper next to the stream until the turn ends.
@@ -1231,6 +1299,13 @@ async def _stream_turn(
                     await on_title(event.title)
             elif isinstance(event, UsageUpdated):
                 usage = event
+                if event.cost_usd is not None:
+                    reported = event.cost_usd
+                if event.input_tokens is not None and event.output_tokens is not None:
+                    if calls and _same_call(calls[-1], event):
+                        calls[-1] = event
+                    else:
+                        calls.append(event)
             elif isinstance(event, TurnCompleted):
                 completed = event
                 break
@@ -1244,19 +1319,28 @@ async def _stream_turn(
         text.flush()
         # A stopped turn sends the last report the CLI gave, as the Pi path does, before the interrupt waits.
         if usage is not None:
-            emit(context_usage_payload(usage))
+            cost = _turn_cost(reported, calls, prices, config)
+            emit(context_usage_payload(dataclasses.replace(usage, cost_usd=cost)))
             usage = None
         await _interrupt(provider, pump)
         raise
     finally:
+        stopped: asyncio.CancelledError | None = None
         # A turn that ends or fails still filled the context, so the chat gets the CLI's last report. A failed
         # resume runs the turn again in a new session, and only that attempt reports.
         if usage is not None and not (completed is not None and completed.resume_failed):
-            emit(context_usage_payload(usage))
+            try:
+                await asyncio.wait({prices}, timeout=_PRICE_WAIT_SECONDS)
+            except asyncio.CancelledError as error:
+                # A stop during the wait still sends the report and runs the cleanup below, then stops the turn.
+                stopped = error
+            cost = _turn_cost(reported, calls, prices, config)
+            emit(context_usage_payload(dataclasses.replace(usage, cost_usd=cost)))
         pump.cancel()
+        prices.cancel()
         for task in list(helpers):
             task.cancel()
-        for outcome in await asyncio.gather(pump, *helpers, return_exceptions=True):
+        for outcome in await asyncio.gather(pump, prices, *helpers, return_exceptions=True):
             if isinstance(outcome, Exception):
                 # An approval or question helper that fails leaves the CLI's request with no answer.
                 logger.error("A CLI turn helper failed", exc_info=outcome)
@@ -1265,6 +1349,8 @@ async def _stream_turn(
         # T3 marks a request the provider can no longer answer as not resumable.
         for card_id in sorted(waiting):
             emit({"event": "approval_expired", "data": {"id": card_id}})
+        if stopped is not None:
+            raise stopped
     # A plan-mode turn may end with the plan and no other text.
     return "".join(reply) or plan, completed
 

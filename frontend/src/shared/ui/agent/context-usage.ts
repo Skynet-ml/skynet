@@ -18,8 +18,9 @@ export interface ContextBreakdown {
 
 /**
  * The tooltip's breakdown lines, as T3 Code's context tooltip: the input
- * tokens (with the cached part only when some are cached), the output tokens,
- * and the cost. A count the CLI did not report gives no line.
+ * tokens (with the cached part only when some are cached) and the output
+ * tokens. A count the CLI did not report gives no line. The main chat's meter
+ * shows no cost (SKY-1353).
  */
 export function breakdownLines(
   b: ContextBreakdown | null | undefined,
@@ -27,7 +28,6 @@ export function breakdownLines(
   | { line: "input"; tokens: number }
   | { line: "input_cached"; tokens: number; cached: number }
   | { line: "output"; tokens: number }
-  | { line: "cost"; usd: number }
 > {
   if (!b) return [];
   const out: ReturnType<typeof breakdownLines> = [];
@@ -39,7 +39,6 @@ export function breakdownLines(
     );
   }
   if (b.outputTokens != null) out.push({ line: "output", tokens: b.outputTokens });
-  if (b.costUsd != null) out.push({ line: "cost", usd: b.costUsd });
   return out;
 }
 

@@ -24,7 +24,7 @@ import { ACTIVE_STATUSES } from "@/shared/constants/job-status";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { getRunUsage } from "@/shared/lib/api";
 import { formatBudgetUsd, formatCentsUsd } from "@/features/billing";
-import { usageChargedKey, usageCostNoteKey } from "@/features/local-runtime";
+import { usageCostNoteKey } from "@/features/local-runtime";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import type { OptimizationStatusResponse } from "@/shared/types/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -33,7 +33,6 @@ import {
   availableGroupings,
   formatCachedInput,
   groupUsage,
-  hasProviderSpend,
   showsCache,
   UNATTRIBUTED,
   usageTotal,
@@ -156,14 +155,10 @@ function useRunUsage(job: OptimizationStatusResponse): {
 export function Summary({
   job,
   usage,
-  splitCost,
-  apiRatesNote,
   source,
 }: {
   job: OptimizationStatusResponse;
   usage: RunUsage;
-  splitCost: boolean;
-  apiRatesNote: boolean;
   source?: ApiSource;
 }) {
   const locale = getActiveIntlLocale();
@@ -190,13 +185,6 @@ export function Summary({
     // the limit counts them at API value.
     const spent = mode.apiValue ? (total.apiRateCents ?? 0) : total.chargedCents;
     items.push([msg("usage_tab.summary.spent_so_far"), formatCentsUsd(spent, locale)]);
-  }
-  if (money && splitCost && total.providerCents != null) {
-    items.push([
-      `${msg("usage_tab.provider")}${apiRatesNote ? "*" : ""}`,
-      formatCentsUsd(total.providerCents, locale),
-      tip("usage_tab.provider"),
-    ]);
   }
   if (budget) {
     items.push([
@@ -238,7 +226,6 @@ interface UsageShape {
   groupings: UsageGrouping[];
   grouping: UsageGrouping;
   rows: number;
-  splitCost: boolean;
   /** Row index that carries the "not a model" caption (model grouping only), or -1. */
   notModelAt: number;
   /** The run had a money budget, which adds the limit, reserved and available tiles. */
@@ -259,7 +246,6 @@ const COLD_USAGE_SHAPE: UsageShape = {
   groupings: ["role", "model"],
   grouping: "role",
   rows: 3,
-  splitCost: false,
   notModelAt: -1,
 };
 
@@ -286,11 +272,7 @@ export function UsageTabSkeleton({
     <div className="space-y-4" aria-hidden="true">
       {summary && (
         <div className={SUMMARY_GRID_CLASS}>
-          {Array.from({
-            length:
-              (budgeted ? 6 : 3) +
-              (money && s.splitCost ? 1 : 0),
-          }).map((_, i) => (
+          {Array.from({ length: budgeted ? 6 : 3 }).map((_, i) => (
             <div key={i} className="min-w-0 space-y-1">
               <div className="flex h-4 items-center">
                 <Skeleton width="60%" height={10} containerClassName="block w-full" />
@@ -314,11 +296,6 @@ export function UsageTabSkeleton({
                   <Skeleton width={56} height={12} inline />
                 </TableHead>
                 {money && <TableHead className="text-end">{bone}</TableHead>}
-                {money && s.splitCost && (
-                  <TableHead className="text-end" collapse="sm">
-                    {bone}
-                  </TableHead>
-                )}
                 {money && s.apiRate && (
                   <TableHead className="text-end" collapse="sm">
                     {bone}
@@ -381,11 +358,6 @@ export function UsageTabSkeleton({
                       )}
                     </TableCell>
                     {money && <TableCell className="text-end">{bone}</TableCell>}
-                    {money && s.splitCost && (
-                      <TableCell className="text-end" collapse="sm">
-                        {bone}
-                      </TableCell>
-                    )}
                     {money && s.apiRate && (
                       <TableCell className="text-end" collapse="sm">
                         {bone}
@@ -457,21 +429,19 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
   const budgetMode = runBudgetMode(job, isLocalMode(), source);
   // A This Mac run with no limit shows no money columns in its table.
   const money = budgetMode.kind === "money";
-  const splitCost = money && hasProviderSpend(rows);
   const showSavings = money && showCache;
   const budgeted = money && !!runBudget;
   const noLimit = budgetMode.kind === "no_limit";
   const layoutKey = usageLayoutKey(job.optimization_id);
   const shapeHint = useLayoutHint<UsageShape>(layoutKey);
   const offeredKey = offered.join(",");
-  const noteKey =
+  const costNoteKey =
     usage && groups.length > 0
       ? usageCostNoteKey(isLocalMode(), rows, {
           final: !running && !usage.settling,
+          ownKey: usage.own_key,
         })
       : null;
-  // The API-rates note explains the provider column's "*", which a This Mac run hides.
-  const costNoteKey = !money && noteKey === "usage_tab.api_rates_note_local" ? null : noteKey;
   // Display only: a settled subscription run's tokens priced at API rates, never billed.
   const showApiRate = money && costNoteKey === "usage_tab.subscription_api_rates_note_local";
   useEffect(() => {
@@ -480,7 +450,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
       groupings: offeredKey.split(",") as UsageGrouping[],
       grouping: activeGrouping,
       rows: groups.length,
-      splitCost,
       notModelAt: -1,
       budgeted,
       noLimit,
@@ -494,7 +463,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     offeredKey,
     activeGrouping,
     groups.length,
-    splitCost,
     firstNonModel,
     budgeted,
     noLimit,
@@ -516,14 +484,7 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
     );
   }
 
-  const cost = (g: UsageGroup) =>
-    g.unpriced && g.chargedCents === 0 ? (
-      <HelpTip text={tip("usage_tab.not_priced")}>{msg("usage_tab.not_priced")}</HelpTip>
-    ) : (
-      formatCentsUsd(g.chargedCents, locale)
-    );
-  const provider = (g: UsageGroup) =>
-    g.providerCents == null ? empty : formatCentsUsd(g.providerCents, locale);
+  const cost = (g: UsageGroup) => formatCentsUsd(g.chargedCents, locale);
   const apiRate = (g: UsageGroup) =>
     g.apiRateCents == null ? empty : formatCentsUsd(g.apiRateCents, locale);
   const empty = <span className="text-muted-foreground/50">{msg("common.empty")}</span>;
@@ -531,7 +492,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
   const cached = (g: UsageGroup) => formatCachedInput(g, locale);
   const savings = (g: UsageGroup) =>
     g.cacheSavingsCents == null ? empty : formatCentsUsd(g.cacheSavingsCents, locale);
-  const costKey = splitCost ? usageChargedKey(isLocalMode()) : "usage_tab.col.cost";
 
   return (
     <FadeIn>
@@ -541,8 +501,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
           <Summary
             job={job}
             usage={usage}
-            splitCost={splitCost}
-            apiRatesNote={costNoteKey === "usage_tab.api_rates_note_local"}
             source={source}
           />
         )}
@@ -558,7 +516,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
               columns: [
                 "name",
                 ...(money ? ["charged_usd"] : []),
-                ...(splitCost ? ["provider_usd_estimate"] : []),
                 ...(showApiRate ? ["api_rate_usd_estimate"] : []),
                 "calls",
                 "input_tokens",
@@ -570,7 +527,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
               rows: groups.map((g) => ({
                 name: groupLabel(g, activeGrouping),
                 charged_usd: g.chargedCents / 100,
-                provider_usd_estimate: g.providerCents == null ? "" : g.providerCents / 100,
                 api_rate_usd_estimate: g.apiRateCents == null ? "" : g.apiRateCents / 100,
                 calls: g.calls,
                 input_tokens: g.inputTokens,
@@ -600,14 +556,8 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                     </TableHead>
                     {money && (
                       <TableHead className="text-end">
-                        <HelpTip text={tip(costKey)}>{msg(costKey)}</HelpTip>
-                      </TableHead>
-                    )}
-                    {splitCost && (
-                      <TableHead className="text-end" collapse="sm">
-                        <HelpTip text={tip("usage_tab.provider")}>
-                          {msg("usage_tab.provider")}
-                          {costNoteKey === "usage_tab.api_rates_note_local" && "*"}
+                        <HelpTip text={tip("usage_tab.col.cost")}>
+                          {msg("usage_tab.col.cost")}
                         </HelpTip>
                       </TableHead>
                     )}
@@ -677,11 +627,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                             {cost(g)}
                           </TableCell>
                         )}
-                        {splitCost && (
-                          <TableCell className="text-end tabular-nums" dir="ltr" collapse="sm">
-                            {provider(g)}
-                          </TableCell>
-                        )}
                         {showApiRate && (
                           <TableCell className="text-end tabular-nums" dir="ltr" collapse="sm">
                             {apiRate(g)}
@@ -724,11 +669,6 @@ export function UsageTab({ job, source }: { job: OptimizationStatusResponse; sou
                     {money && (
                       <TableCell className="text-end tabular-nums" dir="ltr">
                         {formatCentsUsd(total.chargedCents, locale)}
-                      </TableCell>
-                    )}
-                    {splitCost && (
-                      <TableCell className="text-end tabular-nums" dir="ltr" collapse="sm">
-                        {provider(total)}
                       </TableCell>
                     )}
                     {showApiRate && (
