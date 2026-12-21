@@ -184,6 +184,8 @@ def test_local_byok_reports_a_key_gone_after_the_check(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         mr, "ProviderKeyVault", lambda **kwargs: SimpleNamespace(has_verified_connection=has_verified_connection)
     )
+    # No account link, so a plain id runs on the key (SKY-1361).
+    monkeypatch.setattr(mr, "hosted_model_config", lambda *args: None)
 
     with pytest.raises(DomainError) as raised:
         mr.route_local_byok_model("openrouter/acme/thinker", job_store=SimpleNamespace(engine=object()), username="u")

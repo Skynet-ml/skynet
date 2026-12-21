@@ -13,16 +13,16 @@ import { supportsEffortSlider } from "@/shared/lib/model-efforts";
 import type { CatalogModel } from "@/shared/types/api";
 import {
   customEndpointCatalog,
-  customFallbackModel,
   type HostCliModel,
   hostCliCapabilityMap,
   hostCliCatalog,
   isLocalModelRefusal,
   keyRetryDelayMs,
+  localMenuModels,
+  openRouterKeyCatalog,
   replacedPickEffort,
   webAgentModel,
   webMenuModels,
-  withCustomEndpointRows,
   type MenuSide,
 } from "../lib/local-models";
 import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
@@ -31,7 +31,8 @@ import { PROVIDERS_CHANGED_EVENT } from "../lib/add-provider";
 // so that it resolves a pick against the rows the menu shows.
 let hostCliRows: CatalogModel[] | null = null;
 let hostCliCaps = new Map<string, ReadonlySet<string>>();
-// The last custom-endpoint rows the local backend gave, for the same reason.
+// The last rows of the keys saved on this Mac (custom endpoints, then the
+// OpenRouter key) the local backend gave, for the same reason.
 let customRows: CatalogModel[] | null = null;
 // Counts the saved-key changes, so a list requested before a change is not kept.
 let customKeyChanges = 0;
@@ -58,10 +59,13 @@ async function loadHostCliModels(): Promise<CatalogModel[]> {
   return hostCliRows;
 }
 
-/** Load the models of the custom endpoints saved on this Mac; empty when there are none. */
+/** Load the models of the keys saved on this Mac; empty when there are none. */
 async function loadCustomEndpointModels(): Promise<CatalogModel[]> {
   const changes = customKeyChanges;
-  const rows = customEndpointCatalog(await getByokModels("local"));
+  const catalog = await getByokModels("local");
+  // An OpenRouter key with its own base URL is a custom endpoint too, so its
+  // keyed rows can repeat; localMenuModels keeps the first.
+  const rows = [...customEndpointCatalog(catalog), ...openRouterKeyCatalog(catalog)];
   if (changes !== customKeyChanges) return loadCustomEndpointModels();
   customRows = rows;
   return rows;
@@ -85,11 +89,10 @@ export function hostCliTurnModel(pick: string | null): string | null {
 
 /**
  * The model id an agent request sends: the model the composer chip shows.
- * The Web side resolves the pick against the linked web account's catalog.
- * The Local side (`web` false) uses the signed-in host CLI's models, else the
- * catalog's OpenRouter rows, which the Mac's own backend runs, and a pick
- * of a saved custom endpoint's model as is; `openRouterOnly` narrows the Web
- * side the same way. Hosted builds send the composer's choice unchanged.
+ * The Web side resolves the pick against the linked web account's catalog;
+ * `openRouterOnly` keeps its OpenRouter rows. The Local side (`web` false)
+ * resolves it against the rows its menu lists (localMenuModels). Hosted
+ * builds send the composer's choice unchanged.
  */
 export async function localAgentModel(
   model: string | null,
@@ -97,15 +100,13 @@ export async function localAgentModel(
   openRouterOnly = false,
 ): Promise<string | null> {
   if (!isLocalMode()) return model;
-  if (!web) {
-    const custom = customRows ?? (await loadCustomEndpointModels().catch(() => []));
-    if (model && custom.some((row) => row.value === model)) return model;
-    const cli = hostCliRows ?? (await loadHostCliModels().catch(() => []));
-    if (cli.length) return webAgentModel(model, cli);
-  }
   const catalog = await getHostedModelCatalog().catch(() => null);
-  const sent = webAgentModel(model, catalog?.models, openRouterOnly || !web);
-  return sent ?? (web ? null : customFallbackModel(model, customRows));
+  if (web) return webAgentModel(model, catalog?.models, openRouterOnly);
+  const keys = customRows ?? (await loadCustomEndpointModels().catch(() => []));
+  const cli = hostCliRows ?? (await loadHostCliModels().catch(() => []));
+  const rows = localMenuModels(cli, keys, catalog?.models, model);
+  if (model && rows.some((row) => row.value === model)) return model;
+  return rows[0]?.value ?? null;
 }
 
 /**
@@ -128,16 +129,17 @@ export function localAgentEffort(
   return replacedPickEffort(effort, pick, sent, [
     ...(cachedHostedCatalog()?.models ?? []),
     ...(hostCliRows ?? []),
+    ...(customRows ?? []),
   ]);
 }
 
 /**
  * The composer menu's models in the local build, for the side the turn runs
  * on. The Web side (`web`) lists the web account's catalog: Skynet credits and
- * the account's own keys. The Local side lists the signed-in host CLI's
- * models, else the catalog's OpenRouter rows, and then the models of the
- * custom endpoints saved on this Mac. `pick` is
- * the saved model, which keeps a listed pick in the shortlist. Hosted builds
+ * the account's own keys. The Local side lists the signed-in host CLIs'
+ * models, the models of the keys saved on this Mac, and Managed
+ * (localMenuModels). `pick` is the saved model, which keeps a listed pick in
+ * the Web shortlist. Hosted builds
  * get undefined and keep the catalog. `capabilities` maps each host CLI model
  * to what its CLI can do in a chat turn; only the Local side gets it, and it
  * changes when the list loads, so the gates it drives render again.
@@ -211,13 +213,9 @@ export function useLocalAgentMenuModels(
   }, [local, hostedTries]);
   return React.useMemo(() => {
     if (!local) return { models: undefined, allModels: undefined, side: undefined };
-    const cli = !web && cliModels?.length ? cliModels : null;
-    const menu = webMenuModels(cli ?? hostedModels, pick, openRouterOnly || !web);
-    return {
-      ...(web ? menu : withCustomEndpointRows(menu, customModels)),
-      side: web ? "web" : "local",
-      ...(web ? {} : { capabilities: cliCaps }),
-    };
+    if (web) return { ...webMenuModels(hostedModels, pick, openRouterOnly), side: "web" };
+    const rows = localMenuModels(cliModels, customModels, hostedModels, pick);
+    return { models: rows, allModels: rows, side: "local", capabilities: cliCaps };
   }, [local, web, hostedModels, cliModels, cliCaps, customModels, pick, openRouterOnly]);
 }
 

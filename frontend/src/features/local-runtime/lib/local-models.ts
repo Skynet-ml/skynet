@@ -1,10 +1,9 @@
 /**
  * Pure helpers for the Mac app's chat model menu and the local usage labels.
- * Both chat sides list models from the linked web account: the Web side its
- * whole catalog, the Local side its OpenRouter rows, which the Mac's own
- * backend runs. When the Mac's own `claude` CLI is signed in, the Local side
- * lists its models instead (SKY-1286). The Local side also lists the models of
- * the custom endpoints saved on this Mac.
+ * The Web side lists the linked web account's whole catalog. The Local side
+ * lists three sources (SKY-1361): the Mac's own signed-in CLIs (SKY-1286),
+ * the keys saved on this Mac (the OpenRouter key and custom endpoints), and
+ * Managed, the web account's OpenRouter rows that run on Skynet credits.
  */
 import {
   SUBSCRIPTION_CLIS,
@@ -13,6 +12,7 @@ import {
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
 import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
   BlackboxProposer,
@@ -98,17 +98,6 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
-/**
- * The model a Local-side request sends when no CLI or hosted row resolves: the
- * first custom-endpoint row, which the chip names when no pick applies here.
- */
-export function customFallbackModel(
-  pick: string | null,
-  custom: CatalogModel[] | null,
-): string | null {
-  return pick && !otherSidePick(pick, "local") ? null : (custom?.[0]?.value ?? null);
-}
-
 // The Mac's own agent CLIs that the local backend can chat through
 // (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
 // The backend also lists each public ACP registry agent as `acp:<id>`; those
@@ -152,6 +141,23 @@ export function menuListable(row: CatalogModel): boolean {
 // the effort rule, so the web account's own custom rows stay as they are.
 const customEndpointRows = new WeakSet<CatalogModel>();
 
+// The name of the saved key behind each row the two key catalogs made.
+const keyNames = new WeakMap<CatalogModel, string>();
+
+/**
+ * The name of the saved key a BYOK row runs on, for its menu header
+ * (SKY-1361): a custom endpoint's own name, else its provider's name.
+ */
+export function ownKeyName(row: CatalogModel): string {
+  const slug = row.byok_provider ?? row.provider;
+  // modelLabName names model labs, and OpenRouter is no lab.
+  return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
+}
+
+// The OpenRouter key's rows that openRouterKeyCatalog made. Like the custom-endpoint
+// rows they load on their own, so they alone never judge a saved pick.
+const openRouterKeyRows = new WeakSet<CatalogModel>();
+
 /** Whether a row is a custom endpoint's: the backend keys its id as `<provider>::<model>`. */
 function isKeyedCustomRow(model: CatalogModel): boolean {
   return !!model.byok_provider && model.value.startsWith(`${model.byok_provider}::`);
@@ -194,23 +200,77 @@ export function customEndpointCatalog(
       is_default: false,
     };
     customEndpointRows.add(row);
+    if (name) keyNames.set(row, name);
     return row;
   });
 }
 
+const OPENROUTER_KEY = "openrouter";
+
 /**
- * A Local-side menu with the custom-endpoint rows added after its own rows.
- * A row the menu already lists keeps its place.
+ * The models of the OpenRouter key saved on this Mac, from the local
+ * `/billing/byok/models` list. Managed lists the same OpenRouter ids, so each
+ * row gets the keyed id `openrouter::<id>`: the backend runs a keyed pick on
+ * the key and a plain one on Skynet credits (SKY-1361).
  */
-export function withCustomEndpointRows(
-  menu: { models: CatalogModel[]; allModels: CatalogModel[] },
-  custom: CatalogModel[] | null | undefined,
-): { models: CatalogModel[]; allModels: CatalogModel[] } {
-  const added = (custom ?? []).filter(
-    (row) => !menu.allModels.some((model) => model.value === row.value),
+export function openRouterKeyCatalog(
+  catalog: ModelCatalogResponse | null | undefined,
+): CatalogModel[] {
+  const name =
+    catalog?.providers?.find((provider) => provider.slug === OPENROUTER_KEY)?.label ?? "OpenRouter";
+  return (catalog?.models ?? [])
+    .filter(
+      (model) =>
+        model.available &&
+        model.byok_provider === OPENROUTER_KEY &&
+        isOpenRouterModelId(model.value),
+    )
+    .map((model) => {
+      const row = { ...model, value: `${OPENROUTER_KEY}::${model.value}`, is_default: false };
+      openRouterKeyRows.add(row);
+      keyNames.set(row, name);
+      return row;
+    });
+}
+
+/**
+ * The Local side's rows in section order: the signed-in CLIs, the keys saved
+ * on this Mac, then Managed. Managed is the web account's OpenRouter rows that
+ * run on Skynet credits, its suggested rows first and then the rest, each
+ * once. With no linked account `hosted` is empty and Managed has no rows. The
+ * first row runs with no pick.
+ *
+ * A plain OpenRouter `pick` saved before SKY-1361 that Managed does not list
+ * names the key's row under that plain id, so the pick stays. The backend
+ * runs a plain id managed on a linked account, else on the key as before.
+ */
+export function localMenuModels(
+  cli: CatalogModel[] | null | undefined,
+  keys: CatalogModel[] | null | undefined,
+  hosted: CatalogModel[] | null | undefined,
+  pick: string | null = null,
+): CatalogModel[] {
+  const managed = webMenuModels(
+    hosted?.filter((row) => !row.byok_provider),
+    null,
+    true,
   );
-  if (!added.length) return menu;
-  return { models: [...menu.models, ...added], allModels: [...menu.allModels, ...added] };
+  const legacy =
+    pick && isOpenRouterModelId(pick) && !managed.allModels.some((row) => row.value === pick)
+      ? `${OPENROUTER_KEY}::${pick}`
+      : null;
+  const keyRows = (keys ?? []).map((row) => {
+    if (row.value !== legacy || !openRouterKeyRows.has(row)) return row;
+    const plain = { ...row, value: pick! };
+    openRouterKeyRows.add(plain);
+    keyNames.set(plain, ownKeyName(row));
+    return plain;
+  });
+  const rows = [...(cli ?? []), ...keyRows, ...managed.models, ...managed.allModels];
+  return rows.filter(
+    (row, index) =>
+      row.available && menuListable(row) && rows.findIndex((r) => r.value === row.value) === index,
+  );
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
@@ -334,9 +394,9 @@ export function usageCostNoteKey(
   if (!localMode) return null;
   if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
   if (!view.final) return null;
-  // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no own-key billing is a CLI call on the
-  // user's subscription.
+  // A managed call on the linked account bills the web account, not this
+  // Mac, so a local row with no charge and no own-key billing is a CLI call
+  // on the user's subscription.
   const billed = rows.some(
     (r) =>
       r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "byok" || r.billing === "direct",
@@ -458,22 +518,22 @@ export function menuModelGroup(model: CatalogModel): MenuModelGroup {
 export type MenuSide = "local" | "web";
 
 /**
- * Whether a saved pick belongs to the other side: a host CLI model in
- * the Web menu, or any other non-OpenRouter model in the Local menu. Both
- * sides share one saved pick, so the menu hides such a pick but keeps it for
- * when the user switches back.
+ * Whether a saved pick belongs to the other side: a host CLI model or a key
+ * saved on this Mac (a `<provider>::<model>` id) in the Web menu, or any other
+ * non-OpenRouter model in the Local menu. Both sides share one saved pick, so
+ * the menu hides such a pick but keeps it for when the user switches back.
  */
 export function otherSidePick(pick: string | null, side: MenuSide | undefined): boolean {
   if (!pick || !side || pick === RETIRED_AUTO_MODEL) return false;
-  if (side === "web") return isHostCliModelId(pick);
+  if (side === "web") return isHostCliModelId(pick) || pick.includes("::");
   return !isOpenRouterModelId(pick) && !isHostCliModelId(pick);
 }
 
 /**
  * Whether the composer menu lists a saved pick, and whether the pick is stale
  * (the menu clears it). Only a non-empty list judges a pick, so a list that
- * still loads or failed never clears one. Custom-endpoint rows load on their
- * own, so they alone do not judge a pick. A pick from the other side is
+ * still loads or failed never clears one. Custom-endpoint and OpenRouter key
+ * rows load on their own, so they alone do not judge a pick. A pick from the other side is
  * unlisted but not stale, unless the list holds it (a Local-side custom
  * endpoint's row).
  */
@@ -483,7 +543,10 @@ export function menuPickState(
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
   const held = !!pick && !!listed?.some((model) => model.value === pick);
-  const omitted = !!pick && !!listed?.some((model) => !customEndpointRows.has(model)) && !held;
+  const omitted =
+    !!pick &&
+    !!listed?.some((model) => !customEndpointRows.has(model) && !openRouterKeyRows.has(model)) &&
+    !held;
   const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
 }
