@@ -20,6 +20,12 @@ PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
 POSTGRES_IMAGE = "postgres:16-alpine"
 CORE_SHARD_COUNT = 6
+# xdist workers per core shard. All six shards share one engine VM (11 CPUs,
+# 18 GB on the CI Mac). A worker grows to about 1 GB. "auto" started one worker
+# per VM CPU in each shard, so the VM ran out of memory and killed workers
+# (SKY-1351). Four and two per shard still did. One per shard keeps the six
+# shards parallel with memory to spare.
+CORE_SHARD_WORKERS = 1
 
 SOURCE_EXCLUDE = [
     "**/.git",
@@ -156,7 +162,16 @@ class SkynetCi:
             # source change returns it again. Change a file in backend/ or run
             # `dagger -c 'engine | local-cache | prune'` to run the shard again.
             .with_exec(
-                ["uv", "run", "pytest", "core/", "-q", "-rfEs", "-n", "auto"],
+                [
+                    "uv",
+                    "run",
+                    "pytest",
+                    "core/",
+                    "-q",
+                    "-rfEs",
+                    "-n",
+                    str(CORE_SHARD_WORKERS),
+                ],
                 expect=ReturnType.ANY,
             )
         )

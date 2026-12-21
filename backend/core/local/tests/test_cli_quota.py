@@ -995,6 +995,21 @@ def _login_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: CliProvi
     return settings, home
 
 
+def _wait_until(done: Callable[[], bool]) -> None:
+    """Wait up to 30 s for a background step, such as a read's VM removal, to end.
+
+    A read removes its VM in a background task after it returns, so a busy CI
+    machine can run that task after the read's caller checks it (SKY-1351).
+
+    Args:
+        done: Return ``True`` once the step ended.
+    """
+    deadline = time.monotonic() + 30
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def test_claude_usage_runs_in_a_helper_vm_with_the_token_only_in_its_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1006,7 +1021,7 @@ def test_claude_usage_runs_in_a_helper_vm_with_the_token_only_in_its_environment
     quota = cli_quota.read_claude_quota(settings)
     assert quota["status"] == "ok"
     [vm] = FakeVm.instances
-    assert vm.stopped
+    _wait_until(lambda: vm.stopped)
     assert vm.spec.allowed_hosts == cli_login_folders.VENDORS["claude"].login_hosts
     assert [(mount.host_path, mount.guest_path) for mount in vm.spec.mounts] == [
         (str(home), cli_login_folders.GUEST_HOME)
