@@ -324,8 +324,8 @@ class SubagentRouting:
     Attributes:
         catalog: The allowed models and efforts.
         route: Resolves a checked pick to the model config the subagent runs
-            on, with the same routing, credentials and billing source as the
-            parent turn. It raises :class:`SubagentPickError` for a pick that
+            on, with the same routing and credentials as the parent turn; on
+            the server also with its billing source. It raises :class:`SubagentPickError` for a pick that
             the parent's route cannot serve.
         hold: Holds the wallet headroom of one routed subagent while it
             runs. It raises :class:`SubagentPickError` when the wallet cannot

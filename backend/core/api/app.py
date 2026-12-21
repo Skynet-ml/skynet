@@ -81,6 +81,7 @@ from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from .directory_client import build_directory_client
 from .errors import DomainError
+from .local_model_menu import local_menu_models
 from .mcp_mount import mount_mcp_on_app
 from .model_catalog import prewarm_catalog
 from .observability import (
@@ -1393,7 +1394,10 @@ def create_app(
     # the only request-reachable handle to the store (routers otherwise get it
     # via closure, which a module-level dependency can't reach).
     app.state.job_store = job_store
-    app.include_router(create_models_router(), tags=["Models"])
+    app.include_router(
+        create_models_router(local_menu=partial(local_menu_models, getattr(job_store, "engine", None))),
+        tags=["Models"],
+    )
     app.include_router(create_managed_inference_router(job_store=job_store), tags=["Models"])
     app.include_router(
         create_admin_router(job_store=job_store, directory_client=build_directory_client()),

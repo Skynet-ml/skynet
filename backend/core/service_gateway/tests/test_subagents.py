@@ -12,7 +12,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import dspy
 import httpx
@@ -23,7 +23,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from core.api import model_router
+from core.api import local_model_menu, model_router
 from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.errors import DomainError
 from core.api.model_catalog import REASONING_EFFORTS, CatalogModel
@@ -283,7 +283,7 @@ def test_hosted_and_mac_chats_get_the_same_catalogue(monkeypatch: pytest.MonkeyP
     """
     monkeypatch.setattr(router_module, "get_catalog_cached", lambda: SimpleNamespace(models=_ENTRIES))
     monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=list(_ENTRIES)))
-    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_ENTRIES))
+    _mac_menu(monkeypatch, keyed=_ENTRIES, registry=_ENTRIES, linked=False)
     config = ModelConfig(name=parent, extra={"reasoning_effort": "medium"})
     monkeypatch.setattr(settings, "local_mode", False)
     hosted = router_module._subagent_catalog(config, None, "u")
@@ -309,6 +309,23 @@ _KEYED = [_entry("openrouter/a/parent", ["low", "medium", "high"]), _entry("open
 _REGISTRY = [*_KEYED, _entry("fireworks_ai/f", ["low"], provider="fireworks_ai")]
 
 
+def _mac_menu(
+    monkeypatch: pytest.MonkeyPatch, *, keyed: list[CatalogModel], registry: list[CatalogModel], linked: bool
+) -> None:
+    """Fake the Mac app menu's sources: the saved keys' models, the registry and the account link.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        keyed: The rows the saved keys serve.
+        registry: The BYOK registry rows, which Managed also lists.
+        linked: Whether a Skynet account is linked.
+    """
+    monkeypatch.setattr(local_model_menu, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=keyed))
+    monkeypatch.setattr(local_model_menu, "get_byok_catalog_cached", lambda: SimpleNamespace(models=registry))
+    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=registry))
+    monkeypatch.setattr(local_model_menu.hosted_link, "link_status", lambda engine, user: object() if linked else None)
+
+
 def test_hosted_subagents_list_only_models_a_route_serves(monkeypatch: pytest.MonkeyPatch) -> None:
     """The hosted catalogue lists a model only when the platform has a route for it.
 
@@ -331,8 +348,7 @@ def test_mac_subagents_list_only_models_with_a_saved_key(monkeypatch: pytest.Mon
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
-    monkeypatch.setattr(router_module, "byok_catalog_for_user", lambda vault, user: SimpleNamespace(models=_KEYED))
+    _mac_menu(monkeypatch, keyed=_KEYED, registry=_REGISTRY, linked=False)
     parent = ModelConfig(
         name="openrouter/a/parent", token_source=TOKEN_SOURCE_BYOK, extra={"reasoning_effort": "medium"}
     )
@@ -345,38 +361,51 @@ def test_mac_subagents_list_only_models_with_a_saved_key(monkeypatch: pytest.Mon
         resolve_pick(catalog, "fireworks_ai/f", None)
 
 
-def test_mac_managed_subagents_skip_keyed_models_of_another_billing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Mac chat on the linked account lists no model that runs on a saved key, which bills another way.
+@pytest.mark.parametrize("parent_source", [None, TOKEN_SOURCE_BYOK])
+def test_mac_subagents_list_the_menus_keyed_and_managed_models_for_any_parent(
+    monkeypatch: pytest.MonkeyPatch, parent_source: Literal["managed", "byok"] | None
+) -> None:
+    """A Mac chat on Skynet credits or on a saved key offers both the saved keys' and Managed models.
 
-    A saved key cannot serve a managed chat's subagent, so a pick of a keyed
-    model never asks for a key, and the turn reads no saved key.
+    The composer menu shows both groups whatever the chat's own model is, so
+    the subagent catalogue does too. An OpenRouter key's rows carry the keyed
+    id, so a pick of one runs on the key and a plain pick runs on Skynet credits.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        parent_source: The parent turn's billing source.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    keyed = [row.model_copy(update={"byok_provider": "openrouter"}) for row in _KEYED] + [
+        _entry("anthropic/claude-k", ["low"], provider="anthropic")
+    ]
+    _mac_menu(monkeypatch, keyed=keyed, registry=_ENTRIES, linked=True)
+    parent = ModelConfig(name="openrouter/a/parent", token_source=parent_source)
+
+    catalog = router_module._subagent_catalog(parent, cast(Any, object()), "u")
+
+    assert set(catalog.efforts) == {
+        "openrouter::openrouter/a/parent",
+        "openrouter::openrouter/b/wide",
+        "anthropic/claude-k",
+        *(entry.value for entry in _ENTRIES),
+    }
+
+
+def test_mac_subagents_with_no_link_and_no_key_offer_only_the_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """With no account link and no saved key, the Mac app's menu has no Skynet model, so neither has the tool.
 
     Args:
         monkeypatch: Pytest's monkeypatch fixture.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(router_module, "get_byok_catalog_cached", lambda: SimpleNamespace(models=_REGISTRY))
-
-    def no_key_read(vault: Any, user: str) -> Any:
-        """Fail: a managed chat's catalogue needs no saved key.
-
-        Args:
-            vault: Ignored.
-            user: Ignored.
-
-        Raises:
-            AssertionError: Always.
-        """
-        raise AssertionError("read the saved keys")
-
-    monkeypatch.setattr(router_module, "byok_catalog_for_user", no_key_read)
+    _mac_menu(monkeypatch, keyed=[], registry=_ENTRIES, linked=False)
 
     catalog = router_module._subagent_catalog(ModelConfig(name="openrouter/a/parent"), cast(Any, object()), "u")
 
-    assert set(catalog.efforts) == {"openrouter/a/parent", "openrouter/b/wide"}
-    assert catalog.missing_keys == {}
-    with pytest.raises(SubagentPickError, match="not in this chat's model catalogue"):
-        resolve_pick(catalog, "fireworks_ai/f", None)
+    assert set(catalog.efforts) == {"openrouter/a/parent"}
+    with pytest.raises(SubagentPickError):
+        resolve_pick(catalog, "openrouter/b/wide", None)
 
 
 def test_a_turn_with_no_subagent_tool_builds_no_catalogue(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1834,7 +1863,9 @@ def test_a_turns_subagent_check_counts_the_spend_in_its_usage_sink(
     monkeypatch.setattr(router_module, "effective_reasoning_effort", lambda _name, _effort: "medium")
     monkeypatch.setattr(router_module, "_context_window", lambda _name: 200_000)
     monkeypatch.setattr(
-        router_module, "_subagent_catalog", lambda config, _vault, _user: build_catalog(_ENTRIES, config.name, "medium")
+        router_module,
+        "_subagent_catalog",
+        lambda config, _engine, _user: build_catalog(_ENTRIES, config.name, "medium"),
     )
     monkeypatch.setattr(router_module, "run_generalist_agent", turn)
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
@@ -1879,12 +1910,45 @@ async def test_subagent_config_turns_a_route_refusal_into_a_pick_error() -> None
     assert route.calls == [("openrouter/b/wide", None, False)]
 
 
-async def test_subagent_config_refuses_another_billing_source() -> None:
-    """A model that bills under another source than the parent is refused: the turn meters under one source."""
+async def test_subagent_config_refuses_another_billing_source(monkeypatch: pytest.MonkeyPatch) -> None:
+    """On the server, a model that bills under another source than the parent is refused.
+
+    A server turn meters all its calls under one source.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
     route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=TOKEN_SOURCE_BYOK))
     catalog = build_catalog(_ENTRIES, _PARENT.name, "medium")
     with pytest.raises(SubagentPickError, match="bills another way"):
         await router_module._subagent_config(route, _PARENT, _PARENT, catalog, "openrouter/b/wide", "high")
+
+
+@pytest.mark.parametrize(("parent_source", "pick_source"), [(None, TOKEN_SOURCE_BYOK), (TOKEN_SOURCE_BYOK, None)])
+async def test_mac_subagent_config_routes_another_billing_source(
+    monkeypatch: pytest.MonkeyPatch,
+    parent_source: Literal["managed", "byok"] | None,
+    pick_source: Literal["managed", "byok"] | None,
+) -> None:
+    """The Mac app routes a saved-key pick under a managed chat, and a managed pick under a keyed chat.
+
+    Each subagent LM is metered under its own source, so the pick keeps the
+    source its route gives it.
+
+    Args:
+        monkeypatch: Pytest's monkeypatch fixture.
+        parent_source: The parent's billing source.
+        pick_source: The picked model's billing source.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    parent = ModelConfig(name=_PARENT.name, token_source=parent_source)
+    route = _TurnConfig(ModelConfig(name="openrouter/b/wide", token_source=pick_source))
+    catalog = build_catalog(_ENTRIES, parent.name, "medium")
+
+    config = await router_module._subagent_config(route, parent, parent, catalog, "openrouter/b/wide", "high")
+
+    assert config.token_source == pick_source
 
 
 async def test_subagent_config_routes_another_model_at_the_standard_tier() -> None:
