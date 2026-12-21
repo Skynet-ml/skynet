@@ -39,7 +39,16 @@ from core.billing.run_usage import (
     serialize,
     with_rounding,
 )
-from core.storage.models import Base, ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
+from core.storage.models import (
+    AgentStepModel,
+    Base,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    ExecutionUsageEvidenceModel,
+)
+from core.storage.shard_map import ShardMap
+from core.worker.actors import LEASE_COST_KIND, RUN_AGENT_ID
+from core.worker.engine_loop import ROOT_AGENT_ID
 
 _MANAGED = {"kind": "managed_model", "byok_fee_fraction": "0.05"}
 _BYOK = {"kind": "byok_model", "byok_fee_fraction": "0"}
@@ -563,29 +572,88 @@ def test_usage_route_flags_a_run_that_used_the_owners_key(overview: dict[str, An
     assert run_usage(object(), job)["own_key"] is own_key
 
 
-@pytest.mark.parametrize(
-    ("policies", "own_key"),
-    [
-        ([_SUBSCRIPTION], False),
-        ([_SUBSCRIPTION, _BYOK], True),
-    ],
-)
-def test_budgeted_run_flags_the_owners_key_only_when_it_made_a_byok_call(
-    monkeypatch: pytest.MonkeyPatch, policies: list[dict[str, Any]], own_key: bool
-) -> None:
-    """Read a budgeted run's own-key flag from its calls, not from its BYOK reflection setting."""
-    records = [_op(policy=policy, cents="0", evidence=_subscription_call()) for policy in policies]
+# A local CLI-subscription run: local mode makes the reflection model, and so the run, byok.
+_LOCAL_JOB: dict[str, Any] = {
+    "optimization_id": "run-1",
+    "status": "success",
+    "execution_budget_id": "budget-1",
+    "payload_overview": {
+        "reflection_model_name": "openai/gpt-4o-mini",
+        "token_source": "byok",
+        "token_sources_by_model": {"openai/gpt-4o-mini": "byok"},
+    },
+    "result": {},
+}
+
+
+def _local_store(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, records: list[OperationRecord], *step_agents: str
+) -> SimpleNamespace:
+    """Serve the run's operation records and commit one ``model`` step for each given agent."""
     monkeypatch.setattr(usage_route, "load_records", lambda _engine, _budget_id: records)
     monkeypatch.setattr(usage_route, "billed_cents", lambda _engine, _budget_id: 0)
-    # A local CLI-subscription run: local mode makes the reflection model, and so the run, byok.
-    job = {
-        "status": "success",
-        "execution_budget_id": "budget-1",
-        "payload_overview": {"token_source": "byok", "token_sources_by_model": {"openai/gpt-4o-mini": "byok"}},
-        "result": {},
-    }
-    store = SimpleNamespace(engine=object())
-    assert run_usage(store, job)["own_key"] is own_key
+    with Session(engine) as session, session.begin():
+        for seq, agent_id in enumerate(step_agents):
+            session.add(
+                AgentStepModel(
+                    step_id=f"run-1:{agent_id}:{seq}",
+                    run_id="run-1",
+                    agent_id=agent_id,
+                    seq=seq,
+                    kind="model",
+                    execution_generation=1,
+                    grant_list_id="grants",
+                    pack_key="pack",
+                    pack_offset=0,
+                    pack_length=1,
+                )
+            )
+    return SimpleNamespace(engine=engine, step_log_shards=ShardMap(engine))
+
+
+def _loop_records() -> list[OperationRecord]:
+    """Return an engine loop run's lease slice and its two subscription CLI calls."""
+    lease = _op(role=None, cost_kind=LEASE_COST_KIND, policy={}, cents="5")
+    cli = [_op(role="optimization", policy=_SUBSCRIPTION, cents="0", evidence=_subscription_call()) for _ in "ab"]
+    return [lease, *cli]
+
+
+@pytest.mark.parametrize(
+    ("step_agents", "own_key"),
+    [
+        ((), False),
+        # The run agent's model steps are generation checkpoints, not model calls.
+        ((RUN_AGENT_ID,), False),
+        ((ROOT_AGENT_ID,), True),
+    ],
+)
+def test_engine_loop_run_flags_the_owners_key_only_after_a_model_step(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, step_agents: tuple[str, ...], own_key: bool
+) -> None:
+    """Read an engine loop run's own-key flag from a committed call to its BYOK model."""
+    store = _local_store(monkeypatch, engine, _loop_records(), *step_agents)
+    assert run_usage(store, _LOCAL_JOB)["own_key"] is own_key
+
+
+def test_engine_loop_model_step_on_a_managed_model_is_no_own_key_call(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine
+) -> None:
+    """Leave the flag off when the loop's model runs on Skynet's key."""
+    store = _local_store(monkeypatch, engine, _loop_records(), ROOT_AGENT_ID)
+    overview = {**_LOCAL_JOB["payload_overview"], "token_sources_by_model": {"openai/gpt-4o-mini": "managed"}}
+    assert run_usage(store, {**_LOCAL_JOB, "payload_overview": overview})["own_key"] is False
+
+
+@pytest.mark.parametrize(("byok_call", "own_key"), [(False, False), (True, True)])
+def test_budgeted_run_flags_the_owners_key_after_a_gateway_byok_call(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, byok_call: bool, own_key: bool
+) -> None:
+    """Read a budgeted run's own-key flag from its calls, not from its BYOK reflection setting."""
+    records = [_op(policy=_SUBSCRIPTION, cents="0", evidence=_subscription_call())]
+    if byok_call:
+        records.append(_op(policy=_BYOK, cents="0", evidence=_call()))
+    store = _local_store(monkeypatch, engine, records)
+    assert run_usage(store, _LOCAL_JOB)["own_key"] is own_key
 
 
 @pytest.fixture
