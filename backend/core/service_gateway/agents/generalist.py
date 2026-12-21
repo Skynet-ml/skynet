@@ -3782,8 +3782,9 @@ The setup and the tabs:
   question (in ``reply_language``) for the biggest gap. The setup saves a
   moment after you update it, so a field you filled in this turn can still
   be in ``missing``: don't ask for it again; say that the setup is still
-  saving and that the user can ask you to start the run once more. Never
-  say a run started: a "queued" result means the Setup tab starts it.
+  saving and that the user can start the run with the Run button in the
+  Setup tab. Never say a run started: a "queued" result means the Setup
+  tab starts it.
 * Tabs: ``open_tab`` shows a tab beside this chat: ``setup``, ``data``
   (``ref``: a dataset id), ``tasks`` (background jobs),
   ``optimizations`` (this chat's optimization runs), ``changes``,

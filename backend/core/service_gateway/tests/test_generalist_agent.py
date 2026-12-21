@@ -1095,6 +1095,11 @@ def test_system_prompt_launches_a_run_and_works_on_after_an_error() -> None:
     assert "only when the user asks to run it, call launch_optimization" in prompt
     # The page saves the draft on a timer, and the launch check reads the saved draft.
     assert "a field you filled in this turn can still be in ``missing``: don't ask for it again" in prompt
+    # Once the draft is stored, the next turn belongs to its setup screen, which has no launch tool.
+    assert (
+        "the setup is still saving and that the user can start the run with the Run button in the Setup tab" in prompt
+    )
+    assert "ask you to start the run" not in prompt
     # Full access mode shows no approval card, so the prompt must not promise one.
     assert "asks the user first" not in prompt
     assert "except in Full access mode, where it runs at once" in prompt
