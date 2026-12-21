@@ -5,7 +5,9 @@ Each test that starts a shell sets ``HOME`` to a temp folder, so no dotfile of t
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 import threading
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,7 +21,7 @@ from core.api.auth import get_authenticated_user
 from core.api.routers import local_terminal
 from core.api.routers.local_runtime import require_local_mode
 from core.local import app_terminal
-from core.local.shell_integration import MarkReader
+from core.local.shell_integration import MarkReader, launch
 from core.service_gateway.agents.generalist import _needs_approval, chat_rule_allowed
 
 _SHELLS = [s for s in ("/bin/bash", "/bin/zsh") if shutil.which(s)]
@@ -47,6 +49,35 @@ def test_mark_reader_joins_a_split_mark_and_skips_a_foreign_nonce() -> None:
     assert reader.scan(whole[:cut]) == [("P", 3)]
     assert reader.scan(whole[cut:]) == [("C", None)]
     assert reader.rest == ""
+
+
+@pytest.mark.skipif(not shutil.which("/bin/bash"), reason="needs bash")
+def test_bash_keeps_the_users_debug_trap(tmp_path: Path) -> None:
+    """A DEBUG trap from the user's files still runs, with ``$_`` as it was, and the marks still print."""
+    (tmp_path / ".bash_profile").write_text('trap \'echo "user $_" >> "$HOME/log"\' DEBUG\n')
+    argv, env, nonce = launch("/bin/bash", {"HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+    out = subprocess.run(
+        argv, check=False, input="true lastarg\necho hi\nexit\n", env=env, capture_output=True, text=True, timeout=30
+    )
+    assert "user lastarg" in (tmp_path / "log").read_text().splitlines()
+    assert _mark(nonce or "", "C") + "hi" in out.stdout
+
+
+@pytest.mark.skipif(not shutil.which("/bin/zsh"), reason="needs zsh")
+def test_zsh_history_stays_in_the_users_folder(tmp_path: Path) -> None:
+    """``/etc/zshrc`` reads HISTFILE from the hook folder; the tab points it back at the user's folder."""
+    argv, env, _ = launch("/bin/zsh", {"HOME": str(tmp_path), "PATH": os.environ["PATH"]})
+    out = subprocess.run(
+        [*argv, "-i"],
+        check=False,
+        input="print -r -- HF=$HISTFILE\nexit\n",
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    histfile = out.stdout.split("HF=", 1)[1].split("\n", 1)[0]
+    assert histfile in ("", str(tmp_path / ".zsh_history"))
 
 
 @pytest.mark.parametrize(

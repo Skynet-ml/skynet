@@ -27,8 +27,11 @@ _START = r"""printf '\033]6973;%s;C\007' "$__sk_nonce" """
 
 # Each zsh file loads the user's file of the same name from the user's ZDOTDIR, then points
 # ZDOTDIR back here, so zsh reads our next file. ``.zlogin`` comes last and restores it.
+# ``/etc/zshrc`` runs while ZDOTDIR points here and can set HISTFILE from it; point the
+# history back at the user's folder, so the tab keeps the user's history.
 _ZSH_LOAD = """\
 ZDOTDIR=${{{env}:-$HOME}}
+[[ $HISTFILE == {here}/* ]] && HISTFILE=$ZDOTDIR/.zsh_history
 [[ -f "$ZDOTDIR/{name}" ]] && builtin source "$ZDOTDIR/{name}"
 {env}=$ZDOTDIR
 ZDOTDIR={here}
@@ -49,7 +52,8 @@ unset {_USER_ZDOTDIR_ENV}
 
 # bash reads no login files with ``--rcfile``, so the rc file loads them as a login shell would.
 # The DEBUG trap marks the first command after the prompt; the prompt hook runs first (so it
-# sees the command's exit code) and the arm runs last.
+# sees the command's exit code) and the arm runs last. A DEBUG trap from the user's files
+# (bash-preexec, starship, atuin) still runs first, with ``$_`` as it was.
 _BASH_RC = f"""\
 [ -r /etc/profile ] && . /etc/profile
 for __sk_f in ~/.bash_profile ~/.bash_login ~/.profile; do
@@ -61,13 +65,17 @@ unset {_NONCE_ENV}
 __sk_armed=
 __sk_prompt() {{ local s=$?; __sk_armed=; {_PROMPT.replace('"$1"', '"$s"')}; }}
 __sk_arm() {{ __sk_armed=1; }}
+__sk_prev_trap() {{ __sk_prev=${{3-}}; }}
+eval "__sk_prev_trap $(trap -p DEBUG)"
+unset -f __sk_prev_trap
 __sk_debug() {{
+  if [ -n "$__sk_prev" ]; then : "$1"; eval "$__sk_prev"; fi
   [ -n "$__sk_armed" ] || return 0
   case "$BASH_COMMAND" in __sk_prompt*|__sk_arm*) return 0 ;; esac
   __sk_armed=
   {_START}
 }}
-trap '__sk_debug' DEBUG
+trap '__sk_debug "$_"' DEBUG
 PROMPT_COMMAND="__sk_prompt${{PROMPT_COMMAND:+; $PROMPT_COMMAND}}; __sk_arm"
 """
 
