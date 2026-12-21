@@ -28,6 +28,7 @@ from sqlalchemy import create_engine, inspect, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...billing.mcp_oauth_client import configure_mcp_connections
 from ...config import settings
 from ...connectors.vault import ConnectorVault
@@ -49,6 +50,7 @@ from ..desktop_auth import DesktopPrincipal, get_desktop_principal
 from ..errors import DomainError
 from ..routers import desktop_link
 from ..routers.api_tokens import create_api_tokens_router
+from ..routers.billing import create_billing_router
 from ..routers.desktop_link import create_desktop_link_router
 from ..routers.mcp_connections import create_mcp_connections_router
 from ..routers.model_privacy import create_model_privacy_router
@@ -672,7 +674,9 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/billing/checkout", False),
     ("/billing/portal", False),
     ("/billing/payment-methods/{payment_method_id}", False),
-    ("/billing/byok/keys", False),
+    ("/billing/byok/keys", True),
+    ("/billing/byok/keys/{key_id}", True),
+    ("/billing/byok/keys/{key_id}/routing", False),
     ("/billing/byok/openrouter/oauth/start", False),
     ("/connectors/{provider}", True),
     ("/connectors/{provider}/credentials", False),
@@ -713,9 +717,14 @@ _SENSITIVE_SEGMENTS = frozenset(
 
 # Reviewed open routes that carry a sensitive path word. A web session may
 # share, claim and export the account's own items, so the Mac token may too.
-# None of them returns a stored credential.
+# None of them returns a stored credential. The provider key routes are open
+# for the two-way key sync (Gilad, SKY-1363); they return masked keys only.
 _REVIEWED_SENSITIVE_OPEN = frozenset(
     {
+        "/billing/byok/keys",
+        "/billing/byok/keys/reorder",
+        "/billing/byok/keys/{key_id}",
+        "/billing/byok/keys/{key_id}/verify",
         "/agent/conversations/{conversation_id}/sharing",
         "/agent/conversations/{conversation_id}/sharing/members",
         "/agent/conversations/{conversation_id}/sharing/members/{username}",
@@ -1647,3 +1656,123 @@ def test_email_start_reports_a_failed_send(harness: Any, monkeypatch: pytest.Mon
     response = client.post("/desktop/link/email/start", json={"email": "alice@example.test"})
 
     assert (response.status_code, _code(response)) == (502, "accounts.email_send_failed")
+
+
+_SECRET = "sk-test-desktop-export-0001"
+
+
+def _stored_key(engine: Any) -> str:
+    """Store one OpenAI key for Alice with no provider probe and return its id.
+
+    Args:
+        engine: The harness engine.
+
+    Returns:
+        The key id.
+    """
+    vault = ProviderKeyVault(engine=engine)
+    key = SyncedKey(
+        id="",
+        provider="openai",
+        label="Work",
+        api_base=None,
+        params={},
+        secret=_SECRET,
+        status="verified",
+        disabled=False,
+    )
+    vault.store_synced_key("alice@example.test", key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a")
+    return vault.list_keys("alice@example.test").keys[0].id
+
+
+def test_byok_export_gives_secrets_to_a_desktop_token(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A desktop ``sync`` token reads the account's keys with secrets, and nothing caches them (SKY-1363)."""
+    client, engine, _ = harness
+    key_id = _stored_key(engine)
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+
+    response = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"]))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["account"].startswith("alice@example.test|")
+    [key] = response.json()["keys"]
+    assert key["id"] == key_id
+    assert key["secret"] == _SECRET
+    assert (key["provider"], key["label"], key["status"], key["disabled"]) == ("openai", "Work", "verified", False)
+
+
+def test_byok_export_names_a_recreated_account_as_another_account(
+    harness: Any, connector_vault: ConnectorVault
+) -> None:
+    """The same email after an account delete and a new sign-up gives a new account id, so the Mac deletes nothing."""
+    client, engine, _ = harness
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    first = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+    with Session(engine) as session:
+        user = session.get(UserModel, "alice@example.test")
+        assert user is not None
+        user.created_at = user.created_at + timedelta(days=1)
+        session.commit()
+
+    again = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+
+    assert again.startswith("alice@example.test|")
+    assert again != first
+
+
+def test_byok_export_refuses_web_sessions_and_api_tokens(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A web session, an API token or a refresh token never reads a stored secret (SKY-1363)."""
+    client, engine, _ = harness
+    _stored_key(engine)
+    pat = client.post("/settings/api-token").json()["token"]
+    pair = _link(client)
+
+    session = client.get("/desktop/v1/byok-keys")
+    assert session.status_code == 401
+    assert _SECRET not in session.text
+    client.app.dependency_overrides.clear()
+    for token in (pat, "eyJhbGciOiJIUzI1NiJ9.e30.sig", pair["refresh_token"]):
+        response = client.get("/desktop/v1/byok-keys", headers=_bearer(token))
+        assert response.status_code == 401
+        assert _SECRET not in response.text
+
+
+def test_byok_export_needs_the_sync_scope(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A link without ``sync`` cannot read the keys."""
+    client, engine, _ = harness
+    _stored_key(engine)
+    pair = _link(client, scope="identity")
+    client.app.dependency_overrides.clear()
+
+    response = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"]))
+
+    assert response.status_code == 403
+    assert _code(response) == "desktop.scope_missing"
+
+
+def test_sync_token_writes_byok_keys_but_not_their_routing(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A desktop ``sync`` token changes and deletes keys, but cannot reroute their spend (SKY-1363)."""
+    client, engine, _ = harness
+    store = _Store(engine)
+    client.app.include_router(create_billing_router(job_store=store))
+    client.app.include_router(create_model_privacy_router(job_store=store))
+    key_id = _stored_key(engine)
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    headers = _bearer(pair["access_token"])
+
+    listed = client.get("/billing/byok/keys", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert _SECRET not in listed.text
+    renamed = client.patch(f"/billing/byok/keys/{key_id}", json={"label": "Home", "disabled": True}, headers=headers)
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["label"], renamed.json()["disabled"]) == ("Home", True)
+    routing = client.patch(f"/billing/byok/keys/{key_id}/routing", json={"mode": "byok_only"}, headers=headers)
+    assert routing.status_code == 401
+    assert _code(routing) == "auth.desktop_token_not_allowed"
+    deleted = client.delete(f"/billing/byok/keys/{key_id}", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["keys"] == []

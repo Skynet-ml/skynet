@@ -18,13 +18,14 @@ import logging
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Literal, NamedTuple
+from typing import Annotated, Any, Literal, NamedTuple
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request
+from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from ...billing.byok_vault import ProviderKeyVault
 from ...billing.service import StripeBillingService
 from ...notifications.email_render import EmailContent, absolute_url, render_account_email, render_email_html
 from ...storage.models import (
@@ -79,6 +80,7 @@ _DEVICE_HASH_DOC = "Hashed hardware id of the Mac; a new link from the same Mac 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 IdentityDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("identity"))]
 BalanceDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("balance:read"))]
+SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
 
 
 # Consent-page request; sent with the browser session JWT.
@@ -165,6 +167,24 @@ class DesktopBalance(BaseModel):
     available_cents: int
     currency: Literal["usd"] = "usd"
     low_balance: bool
+
+
+# One provider key of the linked account, with its plaintext secret, for the
+# Mac app's key sync (SKY-1363). Only a desktop token reads it.
+class DesktopProviderKey(BaseModel):
+    id: str
+    provider: str
+    label: str | None = None
+    api_base: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    secret: str | None = None
+    status: str
+    disabled: bool
+
+
+class DesktopProviderKeys(BaseModel):
+    account: str
+    keys: list[DesktopProviderKey]
 
 
 # One row of the linked Macs list in Settings > Security.
@@ -527,10 +547,11 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
     Returns:
         A FastAPI ``APIRouter`` with the link, token, revoke, whoami,
-        balance and Linked Macs routes.
+        balance, provider key export and Linked Macs routes.
     """
     router = APIRouter()
     billing = StripeBillingService(engine=job_store.engine)
+    vault = ProviderKeyVault(engine=job_store.engine)
 
     def exchange_code(body: CodeGrantRequest, request: Request, tasks: BackgroundTasks) -> LinkTokenResponse:
         """Exchange a link code and PKCE verifier for a new link and token pair.
@@ -906,6 +927,50 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         """
         available = billing.spendable_cents(principal.username)
         return DesktopBalance(available_cents=available, low_balance=available < LOW_BALANCE_CENTS)
+
+    @router.get(
+        "/desktop/v1/byok-keys",
+        response_model=DesktopProviderKeys,
+        summary="Provider keys of the linked account, for the Mac app's key sync",
+    )
+    def byok_keys(principal: SyncDep, response: Response) -> DesktopProviderKeys:
+        """Return the account's provider keys with their plaintext secrets.
+
+        Only a desktop token with the ``sync`` scope reaches this route, so a
+        web session never reads a stored secret. A key that the vault key
+        cannot decrypt comes without a secret. Nothing here logs a secret.
+
+        Args:
+            principal: Desktop principal with the ``sync`` scope.
+            response: The answer, marked as not cacheable.
+
+        Returns:
+            The account id, so the Mac can tell one linked account from
+            another, and the keys in key order. The id holds the user row's
+            creation time: an account deleted and made again with the same
+            email is another account, so the Mac reads none of its old pairs
+            as deletes.
+        """
+        response.headers["Cache-Control"] = "no-store"
+        with Session(job_store.engine) as session:
+            user = session.get(UserModel, principal.username)
+            account = principal.username if user is None else f"{principal.username}|{user.created_at.isoformat()}"
+        return DesktopProviderKeys(
+            account=account,
+            keys=[
+                DesktopProviderKey(
+                    id=key.id,
+                    provider=key.provider,
+                    label=key.label,
+                    api_base=key.api_base,
+                    params=key.params,
+                    secret=key.secret,
+                    status=key.status,
+                    disabled=key.disabled,
+                )
+                for key in vault.export_keys(principal.username)
+            ],
+        )
 
     @router.get(
         "/settings/desktop-links",

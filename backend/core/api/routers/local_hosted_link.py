@@ -13,11 +13,11 @@ import re
 import subprocess
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
 
 from ...config import settings
-from ...local import hosted_link
+from ...local import byok_sync, hosted_link
 from ..auth import AuthenticatedUser, get_authenticated_user
 from .local_runtime import require_local_mode
 
@@ -138,17 +138,19 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         return {"authorize_url": url}
 
     @router.post("/local/hosted-link/finish", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def finish(user: AuthenticatedUserDep, body: HostedLinkFinishRequest) -> dict[str, Any]:
+    def finish(user: AuthenticatedUserDep, body: HostedLinkFinishRequest, tasks: BackgroundTasks) -> dict[str, Any]:
         """Finish the link from the ``skynet://`` URL the Mac app received.
 
         Args:
             user: The signed-in local user (the Mac app).
             body: The code and state from the URL.
+            tasks: Background tasks; the provider keys sync after the answer (SKY-1363).
 
         Returns:
             ``{"linked": true, "account_email": ...}``.
         """
         view = hosted_link.finish_link(engine, code=body.code, state=body.state)
+        tasks.add_task(byok_sync.sync_keys, engine, user.username)
         return {"linked": True, "account_email": view.account_label}
 
     @router.post("/local/hosted-link/email/start", include_in_schema=False, dependencies=_LOCAL_ONLY)
@@ -165,12 +167,15 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
         return {"expires_in": hosted_link.start_email_sign_in(body.email)}
 
     @router.post("/local/hosted-link/email/verify", include_in_schema=False, dependencies=_LOCAL_ONLY)
-    def email_verify(user: AuthenticatedUserDep, body: HostedEmailVerifyRequest) -> dict[str, Any]:
+    def email_verify(
+        user: AuthenticatedUserDep, body: HostedEmailVerifyRequest, tasks: BackgroundTasks
+    ) -> dict[str, Any]:
         """Sign the Mac in with the emailed code and any second factor.
 
         Args:
             user: The signed-in local user (the Mac app).
             body: The address, its code, and an authenticator or recovery code.
+            tasks: Background tasks; the provider keys sync after the answer (SKY-1363).
 
         Returns:
             ``{"linked": true, "account_email": ...}``.
@@ -185,6 +190,7 @@ def create_local_hosted_link_router(*, job_store: Any) -> APIRouter:
             totp_code=body.totp_code,
             recovery_code=body.recovery_code,
         )
+        tasks.add_task(byok_sync.sync_keys, engine, user.username)
         return {"linked": True, "account_email": view.account_label}
 
     @router.get("/local/hosted-link/status", include_in_schema=False, dependencies=_LOCAL_ONLY)

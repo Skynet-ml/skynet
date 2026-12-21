@@ -24,7 +24,7 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
@@ -40,7 +40,7 @@ from ...billing.service import (
 )
 from ...brand import APP_NAME
 from ...config import settings
-from ...local import hosted_link
+from ...local import byok_sync, hosted_link
 from ...provider_registry import BYOK_TO_LITELLM_PROVIDER
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -68,6 +68,10 @@ USAGE_DEFAULT_WINDOW_DAYS = 30
 # The agent's wallet tool sends only the newest ledger rows: the full list
 # fills the agent's context, and the chat card shows a short list (SKY-798).
 AGENT_WALLET_USAGE_ROWS = 3
+
+# A key read in the Mac app pulls the linked account's keys at most this
+# often, so a page that loads keys and models does not call hosted each time.
+BYOK_PULL_INTERVAL_SECONDS = 30.0
 
 
 def _parse_instant(value: str | None, default: datetime) -> datetime:
@@ -735,6 +739,28 @@ def create_billing_router(*, job_store) -> APIRouter:
     # so the web wallet page keeps the full list on /billing/wallet (SKY-798).
     local = settings.local_mode
 
+    def sync_keys(username: str, min_interval: float = 0.0) -> None:
+        """Sync the Mac app's keys with the linked account (SKY-1363).
+
+        A no-op on hosted and on a Mac that is not linked.
+
+        Args:
+            username: The local user.
+            min_interval: See :func:`byok_sync.sync_keys`.
+        """
+        if local and byok_sync.sync_keys(job_store.engine, username, min_interval=min_interval):
+            _invalidate_byok_user_catalog(username)
+
+    def push_keys(tasks: BackgroundTasks, username: str) -> None:
+        """Sync the Mac app's keys after the answer, so a key write does not wait for hosted.
+
+        Args:
+            tasks: The request's background tasks.
+            username: The local user.
+        """
+        if local:
+            tasks.add_task(sync_keys, username)
+
     def wallet_response(username: str, usage_rows: int | None = None) -> WalletResponse:
         """Build the caller's wallet: one balance and the newest ledger rows.
 
@@ -1089,7 +1115,8 @@ def create_billing_router(*, job_store) -> APIRouter:
         """Return the caller's stored BYOK keys as masked, secret-free views.
 
         A pure DB read — no decryption, no provider call — so it serves even when
-        the vault key is unconfigured.
+        the vault key is unconfigured. A linked Mac app first pulls the
+        account's keys.
 
         Args:
             user: Authenticated caller whose keys are listed.
@@ -1097,6 +1124,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The masked keys in key order.
         """
+        sync_keys(user.username, BYOK_PULL_INTERVAL_SECONDS)
         return _keys_response(user.username)
 
     def _keys_response(username: str) -> ProviderKeysResponse:
@@ -1127,6 +1155,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The account-scoped BYOK model catalog.
         """
+        sync_keys(user.username, BYOK_PULL_INTERVAL_SECONDS)
         return byok_catalog_for_user(vault, user.username)
 
     @router.put(
@@ -1134,7 +1163,9 @@ def create_billing_router(*, job_store) -> APIRouter:
         response_model=ProviderKeyResponse,
         summary="Save (or rotate) a BYOK provider key; encrypt at rest and verify on entry",
     )
-    def save_provider_key(body: SaveProviderKeyRequest, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+    def save_provider_key(
+        body: SaveProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> ProviderKeyResponse:
         """Encrypt and store a provider secret, verifying it on entry.
 
         The secret is encrypted before it touches the database and never echoed
@@ -1144,6 +1175,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug and its plaintext secret.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked Mac app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the stored key.
@@ -1157,6 +1189,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             params=body.params,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1165,7 +1198,9 @@ def create_billing_router(*, job_store) -> APIRouter:
         status_code=201,
         summary="Add one more BYOK key; encrypt at rest and verify on entry",
     )
-    def add_provider_key(body: AddProviderKeyRequest, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+    def add_provider_key(
+        body: AddProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> ProviderKeyResponse:
         """Encrypt, verify and store a new key after the caller's other keys.
 
         Unlike the PUT route, this never replaces a saved key, so the caller
@@ -1174,6 +1209,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug, its plaintext secret and options.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked Mac app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the new key.
@@ -1188,6 +1224,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             disabled=body.disabled,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1215,7 +1252,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         summary="Change one BYOK key: label, on or off, or a new secret",
     )
     def update_provider_key(
-        key_id: str, body: UpdateProviderKeyRequest, user: AuthenticatedUserDep
+        key_id: str, body: UpdateProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
     ) -> ProviderKeyResponse:
         """Change one stored key by id.
 
@@ -1223,6 +1260,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             key_id: Id of the key to change.
             body: The fields to change.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked Mac app syncs the key after the answer.
 
         Returns:
             The masked view of the changed key.
@@ -1243,6 +1281,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             keep_api_base="api_base" not in sent,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1349,7 +1388,9 @@ def create_billing_router(*, job_store) -> APIRouter:
         status_code=204,
         summary="Finish 'Continue with OpenRouter' and save the minted key",
     )
-    def finish_openrouter_oauth(body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep) -> Response:
+    def finish_openrouter_oauth(
+        body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> Response:
         """Trade the code for a key when the caller started this sign-in.
 
         OpenRouter mints the key once, and the code cannot be traded again. So
@@ -1359,6 +1400,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The state and code from the callback.
             user: Authenticated caller.
+            tasks: Background tasks; a linked Mac app syncs the key after the answer.
 
         Returns:
             An empty 204 answer.
@@ -1374,6 +1416,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         key = openrouter_oauth.exchange_code(body.code, payload["v"])
         vault.save_key(user.username, openrouter_oauth.PROVIDER, key, keep_unverified=True)
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return Response(status_code=204)
 
     @router.delete(
@@ -1381,7 +1424,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         response_model=ProviderKeysResponse,
         summary="Forget a stored BYOK provider key",
     )
-    def remove_provider_key(key_id: str, user: AuthenticatedUserDep) -> ProviderKeysResponse:
+    def remove_provider_key(key_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks) -> ProviderKeysResponse:
         """Forget one stored key and return the remaining keys.
 
         The path segment is a key id; a provider slug still works for old
@@ -1392,12 +1435,14 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             key_id: Key id, or provider slug whose first active key is removed.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked Mac app syncs the delete after the answer.
 
         Returns:
             The caller's remaining masked keys.
         """
         vault.remove_key(user.username, key_id)
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return _keys_response(user.username)
 
     return router
