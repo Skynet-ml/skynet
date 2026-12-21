@@ -23,7 +23,6 @@ const {
   cliModelOptions,
   cliModelProposer,
   customEndpointCatalog,
-  customFallbackModel,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
@@ -38,6 +37,10 @@ const {
   hostCliProvider,
   isHostCliModelId,
   isOpenRouterModelId,
+  localMenuModels,
+  localRequestModel,
+  openRouterKeyCatalog,
+  ownKeyName,
   replacedPickEffort,
   RETIRED_AUTO_MODEL,
   SUBSCRIPTION_HARNESSES,
@@ -45,7 +48,6 @@ const {
   subscriptionProposer,
   webAgentModel,
   webMenuModels,
-  withCustomEndpointRows,
 } = await import("./local-models.ts");
 const {
   SUBSCRIPTION_CLIS,
@@ -682,32 +684,73 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   assert.equal(menuListable(custom[0]), true);
   assert.equal(menuListable(keyRow(silk, plainSilk)), false);
 
-  const menu = webMenuModels([keyRow(SONNET, { featured: true })], null, true);
-  const merged = withCustomEndpointRows(menu, custom);
-  assert.deepEqual(values(merged.models), [SONNET, silk]);
-  assert.deepEqual(values(merged.allModels), [SONNET, silk]);
-  assert.equal(withCustomEndpointRows(menu, []), menu);
-  assert.equal(withCustomEndpointRows(merged, custom).allModels.length, 2);
+  // The custom row names its key by the endpoint's own name.
+  assert.equal(ownKeyName(custom[0]), "Silk");
+
+  const menu = localMenuModels(null, custom, [keyRow(SONNET, { byok_provider: null, featured: true })]);
+  assert.deepEqual(values(menu), [silk, SONNET]);
 
   // The Local menu holds the custom pick, so it is neither hidden nor stale there.
   assert.equal(otherSidePick(silk, "local"), true);
-  assert.deepEqual(menuPickState(silk, merged.allModels, "local"), { unlisted: false, stale: false });
-  assert.deepEqual(menuPickState(silk, menu.allModels, "local"), { unlisted: true, stale: false });
+  assert.equal(otherSidePick(silk, "web"), true);
+  assert.deepEqual(menuPickState(silk, menu, "local"), { unlisted: false, stale: false });
 
-  // Custom rows alone do not clear a pick while the other lists still load.
-  const early = withCustomEndpointRows(webMenuModels(null, SONNET, true), custom);
-  assert.deepEqual(values(early.allModels), [silk]);
+  // Key rows alone do not clear a pick while the other lists still load.
+  const early = localMenuModels(null, custom, null);
+  assert.deepEqual(values(early), [silk]);
   for (const pick of [SONNET, "claude-code/opus"]) {
-    assert.deepEqual(menuPickState(pick, early.allModels, "local"), { unlisted: false, stale: false });
+    assert.deepEqual(menuPickState(pick, early, "local"), { unlisted: false, stale: false });
   }
-  assert.deepEqual(menuPickState("openrouter/x/gone", merged.allModels, "local"), {
+  assert.deepEqual(menuPickState("openrouter/x/gone", menu, "local"), {
     unlisted: true,
     stale: true,
   });
+});
 
-  // With only custom rows, a request sends the row the chip names, and never swaps a kept pick.
-  assert.equal(customFallbackModel(null, custom), early.models[0]?.value);
-  assert.equal(customFallbackModel("silk::openai/silk-old", custom), silk);
-  assert.equal(customFallbackModel(SONNET, custom), null);
-  assert.equal(customFallbackModel(null, null), null);
+// SKY-1361: Managed and the OpenRouter key can list one model, each under its own id.
+test("the Local menu lists CLIs, then keys, then Managed, with one model under two ids", () => {
+  const catalog = {
+    providers: [{ slug: "openrouter", label: "OpenRouter", has_env_key: true }],
+    models: [
+      keyRow(SONNET),
+      keyRow(MINI, { available: false }),
+      keyRow("openai/gpt-5", { provider: "openai", byok_provider: "openai" }),
+    ],
+  } as Parameters<typeof openRouterKeyCatalog>[0];
+  const keyed = `openrouter::${SONNET}`;
+  const keys = openRouterKeyCatalog(catalog);
+  assert.deepEqual(values(keys), [keyed]);
+  assert.equal(keys[0].byok_provider, "openrouter");
+  assert.equal(ownKeyName(keys[0]), "OpenRouter");
+  assert.deepEqual(openRouterKeyCatalog(null), []);
+
+  const cli = hostCliCatalog([
+    { value: "claude-code/opus", label: "Opus", provider: "anthropic", reasoning_efforts: ["low", "high"] },
+  ]);
+  const hosted = [
+    keyRow(MINI, { byok_provider: null }),
+    keyRow(SONNET, { byok_provider: null, featured: true }),
+    // The web account's own keys run on the web, not on this Mac.
+    keyRow("openrouter/lab/web-key", { byok_provider: "openrouter" }),
+  ];
+  const rows = localMenuModels(cli, keys, hosted);
+  assert.deepEqual(values(rows), ["claude-code/opus", keyed, SONNET, MINI]);
+  assert.equal(menuModelGroup(rows[1]), "byok");
+  assert.equal(menuModelGroup(rows[2]), "credits");
+
+  // With no linked account there is no Managed row.
+  assert.deepEqual(values(localMenuModels(cli, keys, null)), ["claude-code/opus", keyed]);
+
+  // A plain id saved before SKY-1361 keeps its key row when Managed does not list it.
+  const legacy = localMenuModels(cli, keys, null, SONNET);
+  assert.deepEqual(values(legacy), ["claude-code/opus", SONNET]);
+  assert.equal(ownKeyName(legacy[1]), "OpenRouter");
+  assert.deepEqual(menuPickState(SONNET, legacy, "local"), { unlisted: false, stale: false });
+  // It still runs on the key: the request sends the keyed id.
+  assert.equal(localRequestModel(SONNET, legacy), `openrouter::${SONNET}`);
+  assert.equal(localRequestModel("claude-code/opus", legacy), "claude-code/opus");
+  assert.equal(localRequestModel("gone/model", legacy), "claude-code/opus");
+  assert.equal(localRequestModel(null, []), null);
+  // Managed lists it, so the plain pick runs managed and the key row keeps its keyed id.
+  assert.deepEqual(values(localMenuModels(cli, keys, hosted, SONNET)), values(rows));
 });

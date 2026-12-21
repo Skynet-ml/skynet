@@ -271,6 +271,52 @@ def test_save_route_and_clear_the_key(local: list[object]) -> None:
     assert caught.value.code == "models.managed_unavailable_local"
 
 
+def test_a_picks_id_says_whether_it_runs_managed_or_on_the_key(
+    local: list[object], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run a plain OpenRouter id on the linked account and a keyed id on the saved key (SKY-1361).
+
+    The Mac menu lists one model under Managed and under the key, so a saved
+    key must not take over a Managed pick.
+
+    Args:
+        local: The blocked remote addresses.
+        monkeypatch: Stands in for the account link.
+    """
+    linked: list[str | None] = []
+
+    def hosted(_engine: Engine, _username: str, model: str | None) -> ModelConfig:
+        """Answer as a linked account: a managed config for the pick."""
+        linked.append(model)
+        return ModelConfig(name=model or _MODEL, token_source=TOKEN_SOURCE_MANAGED)
+
+    monkeypatch.setattr(model_router, "hosted_model_config", hosted)
+    store = SimpleNamespace(engine=_engine())
+    keyed = model_router.keyed_custom_pick("openrouter", _MODEL)
+    assert keyed == f"openrouter::{_MODEL}"
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model(keyed, job_store=store, username=_USER)
+    assert (caught.value.status_code, caught.value.code) == (400, "billing.byok_missing_connection")
+
+    _save(_client(store))
+    managed = model_router.route_local_byok_model(_MODEL, job_store=store, username=_USER)
+    assert managed is not None
+    assert (managed.name, managed.token_source) == (_MODEL, TOKEN_SOURCE_MANAGED)
+    assert linked == [_MODEL]
+    on_key = model_router.route_local_byok_model(keyed, job_store=store, username=_USER)
+    assert on_key is not None
+    assert (on_key.name, on_key.token_source, on_key.byok_provider) == (_MODEL, TOKEN_SOURCE_BYOK, "openrouter")
+    assert on_key.extra["api_key"] == _FAKE_KEY
+    # An empty pick keeps running on the saved key, and the link is not asked.
+    empty = model_router.route_local_byok_model(None, job_store=store, username=_USER)
+    assert empty is not None
+    assert empty.token_source == TOKEN_SOURCE_BYOK
+    assert linked == [_MODEL]
+    with pytest.raises(DomainError) as caught:
+        model_router.route_local_byok_model("openrouter::gpt-5", job_store=store, username=_USER)
+    assert caught.value.status_code == 422
+
+
 @pytest.mark.parametrize("stored", [None, "openrouter", "droid"])
 def test_empty_pick_runs_on_the_saved_key(local: list[object], stored: str | None) -> None:
     """Keep an empty pick empty, so the router runs it on the saved key; turns never run on a CLI (SKY-1208).

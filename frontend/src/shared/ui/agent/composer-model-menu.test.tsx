@@ -109,16 +109,25 @@ void describe("modelSections", () => {
   });
   const keys = (rows: CatalogModel[]) => modelSections(rows).map(({ key, rows }) => [key, rows.map((m) => m.value)]);
 
-  void it("groups Web rows by lab and keeps the first row's lab first", () => {
+  void it("groups rows by lab, own-key rows by key, and keeps the first row's group first", () => {
     const rows = [
       web("openrouter/anthropic/claude-haiku-5.5"),
       web("openrouter/google/gemini-4"),
       web("openrouter/anthropic/claude-opus-5.5"),
       web("anthropic/claude-sonnet-5.5", { provider: "anthropic", byok_provider: "anthropic" }),
+      web("openrouter::openrouter/anthropic/claude-haiku-5.5", { byok_provider: "openrouter" }),
+      web("silk::openai/silk-large", { provider: "silk", byok_provider: "silk" }),
+      web("openrouter::openrouter/google/gemini-4", { byok_provider: "openrouter" }),
     ];
     assert.deepEqual(keys(rows), [
-      ["lab:anthropic", ["openrouter/anthropic/claude-haiku-5.5", "openrouter/anthropic/claude-opus-5.5", "anthropic/claude-sonnet-5.5"]],
+      ["lab:anthropic", ["openrouter/anthropic/claude-haiku-5.5", "openrouter/anthropic/claude-opus-5.5"]],
       ["lab:google", ["openrouter/google/gemini-4"]],
+      ["key:anthropic", ["anthropic/claude-sonnet-5.5"]],
+      [
+        "key:openrouter",
+        ["openrouter::openrouter/anthropic/claude-haiku-5.5", "openrouter::openrouter/google/gemini-4"],
+      ],
+      ["key:silk", ["silk::openai/silk-large"]],
     ]);
   });
 });
