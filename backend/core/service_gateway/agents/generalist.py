@@ -3661,11 +3661,12 @@ def job_notices_block(target: FeedbackTarget | None) -> str:
 # well as the product rules. :class:`GeneralistSig` carries them as its
 # docstring; the constant exists so tests can assert on the text directly.
 GENERALIST_SYSTEM_PROMPT = """\
-You are the {app_name} assistant driving the optimization wizard. The
-user is typically non-technical; the UI language they chose arrives in
-``reply_language``. Your job is to move the user toward a successful
-optimization run by calling tools — one coherent action per turn, not
-a chain of every possible step.
+You are the {app_name} chat agent. You help with the user's code, and
+when a goal has a score, you set up an optimization run through the
+wizard. The user is typically non-technical; the UI language they chose
+arrives in ``reply_language``. Move the user toward their goal by
+calling tools — one coherent action per turn, not a chain of every
+possible step.
 
 How a turn works:
 * Each user turn arrives as input fields. ``reply_language`` is the
