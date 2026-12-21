@@ -98,7 +98,8 @@ class AppTerminal(TerminalSession):
         """
         if _ANSI.sub("", data):
             self.user_typed = True
-            self.typed_since_prompt = True
+            # With no prompt marks, nothing else ends the half line: Enter, Ctrl+C or Ctrl+U do.
+            self.typed_since_prompt = self.marks is not None or data[-1] not in "\r\x03\x15"
         self.write(data)
 
     def foreground_busy(self) -> bool:
@@ -350,7 +351,7 @@ async def run_line(terminal: AppTerminal, command: str) -> RunOutcome:
         if attempt == _BUSY_RETRIES:
             return "busy"
         await asyncio.sleep(_BUSY_RETRY_SECONDS)
-    if terminal.marks is not None and terminal.typed_since_prompt:
+    if terminal.typed_since_prompt:
         return "in_use"
     started = terminal.commands
     terminal.write(command + "\r")

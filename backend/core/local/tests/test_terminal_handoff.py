@@ -180,10 +180,11 @@ def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
     assert reply["terminal"]["last_exit"] == 130
 
 
-def test_agent_write_refuses_ctrl_c_in_the_users_shell(client: TestClient) -> None:
+@pytest.mark.parametrize("key", ["\u0003", "\u0004", "\u001a", "\u001c", "\u0019"])
+def test_agent_write_refuses_signal_keys_in_the_users_shell(client: TestClient, key: str) -> None:
     """``terminal_write`` cannot stop a command in a shell the user opened, as ``terminal_stop`` cannot."""
     client.post("/local/terminal/chat-route/run", json={"command": "sleep 30"})
-    body = {"conversation_id": "chat-route", "data": "\u0003", "wait_seconds": 0}
+    body = {"conversation_id": "chat-route", "data": f"x{key}", "wait_seconds": 0}
     reply = client.post("/agent/terminal/write", json=body).json()
     assert (reply["status"], reply["code"]) == ("error", "not_yours")
     terminal = app_terminal.get("chat-route")
@@ -200,6 +201,19 @@ def test_agent_write_never_types_over_the_users_half_line(client: TestClient) ->
     body = {"conversation_id": "chat-route", "data": "rm -rf ~\r", "wait_seconds": 0}
     reply = client.post("/agent/terminal/write", json=body).json()
     assert (reply["status"], reply["code"]) == ("error", "in_use")
+
+
+def test_half_line_guard_holds_in_a_shell_with_no_prompt_marks(client: TestClient) -> None:
+    """With no prompt marks, the user's half line blocks the agent until Enter, Ctrl+C or Ctrl+U ends it."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "true", "wait_seconds": 5})
+    terminal = app_terminal.get("chat-route")
+    assert terminal is not None
+    terminal.marks = None
+    body = {"conversation_id": "chat-route", "data": "echo agent\r", "wait_seconds": 0}
+    terminal.user_input("ech")
+    assert client.post("/agent/terminal/write", json=body).json()["code"] == "in_use"
+    terminal.user_input("\u0015")
+    assert client.post("/agent/terminal/write", json=body).json()["status"] == "queued"
 
 
 @pytest.mark.parametrize("tool", ["terminal_run", "terminal_write"])
