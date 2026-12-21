@@ -641,7 +641,7 @@ class ProviderKeyVault:
                     try:
                         secret = cipher.decrypt(row.secret_ciphertext).decode("utf-8")
                     except InvalidToken:
-                        logger.warning("Skipping an undecryptable %s key in the key export", row.provider)
+                        logger.warning("Exporting an undecryptable %s key without its secret", row.provider)
                 keys.append(
                     SyncedKey(
                         id=row.id,
@@ -727,9 +727,19 @@ class ProviderKeyVault:
                 row = self._owned_row(session, username, key_id, lock=True)
                 if expect is not None and not _row_matches(row, expect, self._cipher()):
                     return False
+            params = safe_connection_params(key.params)
+            try:
+                same_secret = (
+                    key_id is not None and self._cipher().decrypt(row.secret_ciphertext).decode("utf-8") == secret
+                )
+            except InvalidToken:
+                same_secret = False
+            used_by_runs_changed = (
+                not same_secret or row.api_base != api_base or row.params != params or row.disabled != key.disabled
+            )
             row.label = key.label[:120] if key.label else None
             row.api_base = api_base
-            row.params = safe_connection_params(key.params)
+            row.params = params
             row.secret_ciphertext = ciphertext
             row.last4 = key_last4(secret)
             row.status = status
@@ -737,8 +747,10 @@ class ProviderKeyVault:
             row.hosted_key_id = hosted_key_id
             row.hosted_sync_digest = digest
             row.hosted_account = hosted_account
-            # The preflight fingerprint reads updated_at.
-            row.updated_at = now
+            # The preflight fingerprint reads updated_at; as in update_key, a label
+            # alone does not change what a run uses, so a rename keeps preflights fresh.
+            if used_by_runs_changed:
+                row.updated_at = now
             session.commit()
         return True
 

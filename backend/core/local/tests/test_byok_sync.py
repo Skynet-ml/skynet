@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
@@ -541,3 +542,25 @@ def test_key_routes_trigger_the_sync(
     removed = client.delete(f"/billing/byok/keys/{added.json()['id']}")
     assert removed.status_code == 200, removed.text
     assert _remote(store) == [(_HOSTED_SECRET, None, False)]
+
+
+def test_a_synced_rename_keeps_saved_preflights_fresh(engine: Engine, store: FakeKeyStore) -> None:
+    """A pulled label change keeps ``updated_at``; a pulled secret change moves it."""
+    vault = _vault(engine)
+    view = vault.add_key(_USER, "openai", _LOCAL_SECRET)
+    [snapshot] = vault.export_keys(_USER)
+
+    def updated_at() -> object:
+        """Return the stored key's ``updated_at``."""
+        with Session(engine) as session:
+            row = session.get(BillingProviderKeyModel, view.id)
+            assert row is not None
+            return row.updated_at
+
+    before = updated_at()
+    for change, moved in (({"label": "Web"}, False), ({"secret": _HOSTED_SECRET}, True)):
+        stored = vault.store_synced_key(
+            _USER, replace(snapshot, **change), key_id=view.id, hosted_key_id="h", digest="d", hosted_account="a"
+        )
+        assert stored is True
+        assert (updated_at() != before) is moved

@@ -6,7 +6,7 @@ Create Date: 2026-12-21 12:00:00.000000
 
 SKY-1363: the Mac app syncs its provider keys with the linked hosted account.
 Each local key records the hosted key it mirrors, a digest of its synced
-fields at the last sync, and a tag of the hosted account. Both columns are nullable and only the Mac app sets
+fields at the last sync, and a tag of the hosted account. All three columns are nullable and only the Mac app sets
 them, so there is no backfill and no key changes.
 """
 
