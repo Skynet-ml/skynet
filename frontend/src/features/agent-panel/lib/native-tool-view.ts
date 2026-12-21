@@ -126,19 +126,25 @@ export function webHits(result: unknown): WebHit[] {
     return fromList(result);
   }
   const body = resultText(result);
-  // Claude's WebSearch result names its hits as "Links: [{"title":…,"url":…}]".
-  const json = /\[\s*\{[\s\S]*?"url"[\s\S]*?\}\s*\]/.exec(body);
-  if (json) {
+  // Claude's WebSearch result names its hits as "Links: [{"title":…,"url":…}]",
+  // one such list for each search it ran.
+  const seen = new Set<string>();
+  const listed = [...body.matchAll(/\[\s*\{[\s\S]*?"url"[\s\S]*?\}\s*\]/g)].flatMap((json) => {
     try {
       const parsed: unknown = JSON.parse(json[0]);
-      if (Array.isArray(parsed)) {
-        const hits = fromList(parsed);
-        if (hits.length) return hits;
-      }
+      return Array.isArray(parsed) ? fromList(parsed) : [];
     } catch {
       // Not a JSON list: the markdown links below still apply.
+      return [];
     }
-  }
+  });
+  const hits = listed.filter((hit) => {
+    const key = hit.url ?? hit.title;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  if (hits.length) return hits;
   return [...body.matchAll(LINK_RE)].map((m) => ({ title: m[1]!, url: m[2]! }));
 }
 
@@ -218,12 +224,13 @@ export function nativeToolView(
     if (!target) return null;
     const hits = webHits(result);
     // A hit list carries no prose. Text keeps the answer around its links: only
-    // Claude's "Links: [...]" block and the header that repeats the query go.
+    // Claude's "Links: [...]" blocks and the header that repeats the query go.
     const text = Array.isArray(result)
       ? ""
       : resultText(result)
           .replace(/^Web search results for query: "[^"\n]*"\s*/, "")
-          .replace(/Links:\s*\[\s*\{[\s\S]*?\}\s*\]/, "")
+          .replace(/Links:\s*\[\s*\{[\s\S]*?\}\s*\]/g, "")
+          .replace(/\n{3,}/g, "\n\n")
           .trim();
     return { type: "web", target, hits, text };
   }

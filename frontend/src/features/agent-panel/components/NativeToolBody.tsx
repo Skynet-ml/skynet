@@ -71,7 +71,7 @@ export function NativeToolBody({
         <div className="flex min-w-0 flex-col gap-1.5" data-testid="tool-native-web">
           <QueryLine icon={Globe} query={view.target} />
           {!failed && view.hits.length > 0 && <FoldedList items={view.hits} render={(hit) => <WebHitRow hit={hit} />} />}
-          {!failed && view.text && <FoldedText text={view.text} />}
+          {!failed && view.text && <FoldedText text={view.text} prose />}
         </div>
       );
     case "todo":

@@ -375,9 +375,7 @@ function ResultBody({ result, isError }: { result: unknown; isError: boolean }) 
     }
     return (
       <dl className="space-y-1.5">
-        {entries.map(([k, v]) => (
-          <EntryRow key={k} argKey={k} value={v} />
-        ))}
+        <FoldedRows entries={entries} />
       </dl>
     );
   }
