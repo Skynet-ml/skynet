@@ -211,7 +211,10 @@ export function ToolCallRow({
           ) : (
             <>
               {view?.type === "mcp" && <McpHeader server={view.server} tool={view.tool} />}
-              {nativeView && <NativeToolBody view={nativeView} status={call.status} />}
+              {nativeView && (
+                // A stopped subagent ends as a done call flagged stopped, as the Subagents tab reads it.
+                <NativeToolBody view={nativeView} status={payload.stopped === true ? "stopped" : call.status} />
+              )}
               {hasArgs && !nativeView && !changesBody && (
                 <Section label={msg("auto.features.agent.panel.components.toolcallrow.literal.3")}>
                   <dl className="space-y-1.5">

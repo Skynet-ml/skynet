@@ -17,6 +17,7 @@ const SUBAGENT_STATUS = {
   running: "agent.subagents.status.running",
   done: "agent.subagents.status.done",
   error: "agent.subagents.status.failed",
+  stopped: "agent.subagents.status.stopped",
 } as const;
 
 /**
@@ -29,7 +30,7 @@ export function NativeToolBody({
   status,
 }: {
   view: Exclude<NativeToolView, { type: "mcp" }>;
-  status: "running" | "done" | "error";
+  status: "running" | "done" | "error" | "stopped";
 }) {
   // A failed call's result is its error, which the row shows on its own.
   const failed = status === "error";
@@ -97,9 +98,11 @@ export function NativeToolBody({
                 "shrink-0 text-[0.6875rem]",
                 status === "error"
                   ? "text-[var(--status-failed)]"
-                  : status === "running"
+                  : status === "stopped"
+                    ? "text-[var(--status-cancelled)]"
+                    : status === "running"
                     ? "text-[var(--status-running)]"
-                    : "text-[var(--status-success)]",
+                      : "text-[var(--status-success)]",
               )}
             >
               {msg(SUBAGENT_STATUS[status])}

@@ -184,6 +184,19 @@ void test("a to-do list opens to a checklist and a subagent to a nested card wit
   assert.match(card?.textContent ?? "", /Find the bug.*Explore.*Done.*Look in src/);
   assert.match(sub.container.textContent ?? "", /Found it in a\.ts/);
   await sub.unmount();
+
+  const stopped = await open(
+    call("subagent", {
+      kind: "subagent",
+      arguments: { description: "Find the bug", prompt: "Look in src" },
+      result: "Stopped by the user",
+      stopped: true,
+    }),
+  );
+  const stoppedCard = stopped.container.querySelector("[data-testid=tool-native-subagent]")?.textContent ?? "";
+  assert.match(stoppedCard, /Stopped/);
+  assert.doesNotMatch(stoppedCard, /Done/);
+  await stopped.unmount();
 });
 
 void test("an MCP tool and an unknown tool show nested arguments and JSON results as key/value rows", async () => {
