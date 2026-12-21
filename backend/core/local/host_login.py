@@ -402,11 +402,12 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
     if provider is None or not (isinstance(provider, RegistryProviderFactory) or provider_id in commands):
         raise LoginError("unknown_provider")
     # Swap the sessions with no ``await`` in between, so an overlapping start replaces this one
-    # (and cancels its task) instead of leaving a shell that nothing tracks.
+    # (and cancels its task) instead of leaving a shell that nothing tracks. Attach the task
+    # before the session is visible: ``cancel`` runs in a worker thread and must find it.
     previous = _SESSIONS.pop(provider_id, None)
     session = _Session(provider_id, kind)
-    _SESSIONS[provider_id] = session
     session.task = asyncio.create_task(_run(session, provider, previous))
+    _SESSIONS[provider_id] = session
     # Let a fast failure (a missing binary) show in the first answer.
     await asyncio.sleep(0.2)
     return session.state()

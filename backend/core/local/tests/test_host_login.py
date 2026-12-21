@@ -171,6 +171,27 @@ async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: py
         raise AssertionError("a replaced sign-in shell still runs")
 
 
+async def test_a_visible_sign_in_has_its_task(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``cancel`` that finds a sign-in can always cancel its task too."""
+
+    class Checked(dict):
+        """The sign-ins, refusing one that has no task yet."""
+
+        def __setitem__(self, key: str, value: Any) -> None:
+            """Store a sign-in only when its task is attached.
+
+            Args:
+                key: The provider.
+                value: The sign-in.
+            """
+            assert value.task is not None, "a cancel in this gap would leave the task running"
+            super().__setitem__(key, value)
+
+    monkeypatch.setattr(host_login, "_SESSIONS", Checked())
+    await host_login.start(fake_cli)
+    host_login.cancel(fake_cli)
+
+
 async def test_missing_binary_and_unknown_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing CLI fails with ``not_installed``; a provider with no sign-in is refused."""
     monkeypatch.setattr(host_login, "find_cli", lambda name: None)
