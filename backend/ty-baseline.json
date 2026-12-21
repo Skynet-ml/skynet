@@ -907,30 +907,6 @@
     ],
     "core/api/routers/optimizations/usage.py": [
       {
-        "rule": "missing-union-attribute",
-        "startColumn": 15,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 65,
-        "endColumn": 75,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 13,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 22,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 48,
         "endColumn": 54,
@@ -7232,12 +7208,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 20,
         "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 63,
-        "endColumn": 67,
         "lineCount": 1
       },
       {
