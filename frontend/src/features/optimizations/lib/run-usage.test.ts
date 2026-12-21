@@ -96,10 +96,13 @@ describe("groupUsage", () => {
   });
 
   it("sums provider charges and leaves them null when no row has one", () => {
-    const withByok = [row({ billing: "byok", provider_cents: 3 }), row({ billing: "byok", provider_cents: 4 })];
-    assert.equal(groupUsage(withByok, "role")[0].providerCents, 7);
+    const direct = [
+      row({ billing: "direct", provider_cents: 3 }),
+      row({ billing: "direct", provider_cents: 4 }),
+    ];
+    assert.equal(groupUsage(direct, "role")[0].providerCents, 7);
     assert.equal(groupUsage(rows, "role")[0].providerCents, null);
-    assert.equal(hasProviderSpend(withByok), true);
+    assert.equal(hasProviderSpend(direct), true);
     assert.equal(hasProviderSpend(rows), false);
   });
 });

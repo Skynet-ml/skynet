@@ -14,8 +14,6 @@ from ....constants import (
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_REFLECTION_MODEL,
     PAYLOAD_OVERVIEW_TASK_MODEL,
-    PAYLOAD_OVERVIEW_TOKEN_SOURCE,
-    TOKEN_SOURCE_BYOK,
 )
 from ...auth import AuthenticatedUser, get_authenticated_user
 from ...converters import parse_overview
@@ -55,7 +53,6 @@ def run_usage(job_store: Any, job_data: dict[str, Any]) -> dict[str, Any]:
                 task_model=overview.get(PAYLOAD_OVERVIEW_TASK_MODEL) or overview.get(PAYLOAD_OVERVIEW_MODEL_NAME),
                 reflection_model=overview.get(PAYLOAD_OVERVIEW_REFLECTION_MODEL),
                 proposer=blackbox,
-                byok=overview.get(PAYLOAD_OVERVIEW_TOKEN_SOURCE) == TOKEN_SOURCE_BYOK,
             ),
             *rows,
         ]

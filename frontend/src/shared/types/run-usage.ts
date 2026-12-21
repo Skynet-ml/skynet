@@ -11,10 +11,10 @@ type UsageRole =
   | "other";
 
 /**
- * How a row was paid: through Skynet, through the owner's key with a fee, straight to the provider,
- * or by the owner's CLI subscription (local build).
+ * How a row was paid: through Skynet, straight to the provider, or by the owner's CLI subscription
+ * (local build). The app does not track BYOK usage (SKY-1362).
  */
-type UsageBilling = "skynet" | "byok" | "direct" | "subscription";
+type UsageBilling = "skynet" | "direct" | "subscription";
 
 /** One row of `GET /optimizations/{id}/usage`. */
 export interface RunUsageRow {

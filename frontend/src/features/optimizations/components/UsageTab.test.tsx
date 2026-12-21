@@ -83,7 +83,7 @@ void describe("Summary budget tiles", () => {
     model: "gpt",
     stage: null,
     candidate: null,
-    billing: "byok",
+    billing: "direct",
     charged_cents: 123,
     provider_cents: 456,
     calls: 2,
