@@ -2508,6 +2508,63 @@ def _summary_key(summary: str | None) -> str | None:
     return hashlib.sha256(summary.encode()).hexdigest()[:16] if summary else None
 
 
+def _count(value: Any) -> int | None:
+    """Return ``value`` when it is a token count: an int of 0 or more, and not a bool.
+
+    Args:
+        value: A field of a ``context_usage`` event.
+
+    Returns:
+        The count, or ``None``.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _ring_total(data: Any) -> int | None:
+    """Count the total that the chat's context ring shows for a ``context_usage`` report (SKY-1355).
+
+    The ring shows the larger of the reported total and the sum of the
+    reported rows (``contextPanel`` in ``context-usage.ts``).
+
+    Args:
+        data: The ``context_usage`` event data.
+
+    Returns:
+        The shown total, or ``None`` when the report has no total.
+    """
+    used = _count(data.get("used_tokens")) if isinstance(data, dict) else None
+    if used is None:
+        return None
+    rows = data.get("rows")
+    split = sum(
+        tokens
+        for row in (rows if isinstance(rows, list) else [])
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and row["id"]
+        and (tokens := _count(row.get("tokens"))) is not None
+    )
+    return max(used, split)
+
+
+def _shown_before(state: dict[str, Any] | None, estimate: int) -> int:
+    """Pick a compaction's ``tokens_before``: the ring's last total, else the estimate (SKY-1355).
+
+    The live marker shows the ring's total, so the saved entry must show it
+    too, or the number changes after a reload.
+
+    Args:
+        state: The last reply's context state when it applies to this
+            compaction (the same model and summary), else ``None``.
+        estimate: The router's estimate of the prompt tokens.
+
+    Returns:
+        The reported total of the last turn, or ``estimate`` when none was reported.
+    """
+    reported = _count(state.get("reported_tokens")) if state else None
+    return estimate if reported is None else reported
+
+
 def _last_context_state(job_store, conversation_id: str, username: str | None = None) -> dict[str, Any] | None:
     """Read the context state that the chat's latest reply stored (SKY-1334).
 
@@ -2924,8 +2981,9 @@ async def _compaction_events(
             entry's ``context_window`` shows it.
         compact_window: The window that the turn's clearing and compaction use:
             ``window``, or ``DEFAULT_CONTEXT_WINDOW`` when it is unknown.
-        tokens_before: The estimated prompt tokens before the compaction, after
-            old tool results are cleared, as the next turn would send them.
+        tokens_before: The prompt tokens before the compaction: the ring's last
+            reported total, or else the estimate after old tool results are
+            cleared, as the next turn would send them.
         kept_history: The history entries that stay after the cut, with their
             tool results in full: ``tokens_after`` clears them as the next turn does.
         user_message: The new user message, or ``""`` for no new turn.
@@ -3580,7 +3638,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                             instructions=None,
                             window=window,
                             compact_window=compact_window,
-                            tokens_before=tokens,
+                            tokens_before=_shown_before(context_state, tokens),
                             kept_history=full_history[cut:],
                             user_message=req.user_message,
                             reason="threshold",
@@ -3626,6 +3684,7 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 "summary": _summary_key(summary),
                 "turn_model": model_config.name,
             }
+            reported: int | None = None
             if media_references:
                 reference_ids = [held_media.get(row.id, row.id) for row in media_references]
                 yield {"event": "media_notice", "data": {"reference_ids": reference_ids}}
@@ -3659,8 +3718,12 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                 turn_context=turn_context,
                 subagents=subagents,
             ):
+                if event.get("event") == "context_usage":
+                    reported = _ring_total(event.get("data"))
                 if event.get("event") == "context_state" and isinstance(event.get("data"), dict):
-                    event = {"event": "context_state", "data": {**event["data"], **sent_state}}
+                    # A later compaction shows the ring's total as its "before" count (SKY-1355).
+                    shown = {"reported_tokens": reported} if reported is not None else {}
+                    event = {"event": "context_state", "data": {**event["data"], **sent_state, **shown}}
                 yield event
 
         async def _charge_sandbox() -> int:
@@ -3852,18 +3915,22 @@ def create_generalist_agent_router(*, job_store=None) -> APIRouter:
                     instructions=req.instructions,
                     window=window,
                     compact_window=compact_window,
-                    tokens_before=compaction.context_tokens(
-                        compaction.clear_tool_results(
-                            history,
+                    tokens_before=_shown_before(
+                        # The ring's total counts the messages under the summary that the last reply used.
+                        last if last and last.get("summary") == _summary_key(req.compaction_summary) else None,
+                        compaction.context_tokens(
+                            compaction.clear_tool_results(
+                                history,
+                                "",
+                                req.compaction_summary,
+                                compact_window,
+                                overhead=overhead,
+                                max_output=max_output,
+                            ),
                             "",
                             req.compaction_summary,
-                            compact_window,
-                            overhead=overhead,
-                            max_output=max_output,
+                            overhead,
                         ),
-                        "",
-                        req.compaction_summary,
-                        overhead,
                     ),
                     kept_history=history[cut:],
                     user_message="",
