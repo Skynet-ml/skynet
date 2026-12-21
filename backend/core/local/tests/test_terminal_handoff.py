@@ -150,6 +150,25 @@ async def test_run_line_never_types_over_the_users_half_line(chat: str) -> None:
     assert await app_terminal.run_line(terminal, "echo agent") == "in_use"
 
 
+@pytest.mark.parametrize("key", ["\x1b[A", "\x1b[3~", "\x1b[H"])
+async def test_run_line_counts_an_edit_key_as_typing(chat: str, key: str) -> None:
+    """An arrow, Delete or Home key edits the prompt line, so the run is ``in_use``."""
+    terminal = app_terminal.ensure(chat, "user")
+    assert await app_terminal.run_line(terminal, "true") == "typed"
+    await app_terminal.wait_for_end(terminal, 5.0)
+    terminal.user_input(key)
+    assert await app_terminal.run_line(terminal, "echo agent") == "in_use"
+
+
+@pytest.mark.parametrize("reply", ["\x1b[12;40R", "\x1b[I", "\x1b[O", "\x1b[?1;2c", "\x1b]11;rgb:0/0/0\x1b\\"])
+def test_terminal_replies_do_not_count_as_typing(reply: str) -> None:
+    """A cursor, focus, device or color reply from the tab is not the user's key."""
+    terminal = app_terminal.AppTerminal()
+    terminal.write = lambda data: None  # type: ignore[method-assign]
+    terminal.user_input(reply)
+    assert not terminal.user_typed
+
+
 @pytest.fixture
 def client(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[TestClient]:
     """Serve the terminal routes with a fake user who owns every chat, and ``/bin/bash`` as the shell.
@@ -209,6 +228,16 @@ def test_agent_stop_ends_its_own_command(client: TestClient) -> None:
     reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route"}).json()
     assert reply["terminal"]["phase"] == "idle"
     assert reply["terminal"]["last_exit"] == 130
+
+
+def test_agent_close_keeps_the_ended_shell_for_the_tab(client: TestClient) -> None:
+    """After ``close`` the tab still reads the shell as exited, so it shows Restart, not a dead view."""
+    client.post("/agent/terminal/run", json={"conversation_id": "chat-route", "command": "sleep 30", "wait_seconds": 0})
+    reply = client.post("/agent/terminal/stop", json={"conversation_id": "chat-route", "close": True}).json()
+    assert reply["terminal"]["phase"] == "exited"
+    output = client.get("/local/terminal/chat-route/output")
+    assert output.status_code == 200
+    assert output.json()["status"] != "running"
 
 
 @pytest.mark.parametrize("key", ["\u0003", "\u0004", "\u001a", "\u001c", "\u0019"])

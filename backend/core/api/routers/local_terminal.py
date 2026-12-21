@@ -434,7 +434,7 @@ def create_local_terminal_router(*, job_store: Any) -> APIRouter:
         if terminal.opened_by != "agent" or terminal.user_typed:
             return {"status": "error", "code": "not_yours"}
         if req.close:
-            app_terminal.close(req.conversation_id)
+            app_terminal.end(req.conversation_id)
             await app_terminal.settle(terminal, 2.0)
         else:
             await app_terminal.stop(terminal)

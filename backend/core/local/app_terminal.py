@@ -44,6 +44,12 @@ _PARSE_SECONDS = 5.0
 _MAX_LINE = 4000
 # A trailing single ``&`` sends the command to the background; the tab would not show it.
 _BACKGROUND = re.compile(r"(?<!&)&\s*$")
+# What the tab sends on its own, not the user: cursor position, focus, device attribute,
+# mode, OSC and DCS replies. Every other key, arrows and Delete too, edits the shell's line.
+_TERMINAL_REPLY = re.compile(
+    r"\x1b\[\d+;\d+R|\x1b\[[IO]|\x1b\[[?>][\d;]*c|\x1b\[\??[\d;]*\$y"
+    r"|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\"
+)
 
 
 class AppTerminal(TerminalSession):
@@ -91,12 +97,12 @@ class AppTerminal(TerminalSession):
     def user_input(self, data: str) -> None:
         """Send the user's keys, and note that the user typed.
 
-        Terminal replies (cursor reports, focus events) are escape sequences only; they do not count.
+        Terminal replies (cursor reports, focus events) do not count; arrow keys do.
 
         Args:
             data: The keys from the tab.
         """
-        if _ANSI.sub("", data):
+        if _TERMINAL_REPLY.sub("", data):
             self.user_typed = True
             # With no prompt marks, nothing else ends the half line: Enter, Ctrl+C or Ctrl+U do.
             self.typed_since_prompt = self.marks is not None or data[-1] not in "\r\x03\x15"
@@ -181,6 +187,17 @@ def ensure(chat_id: str, opened_by: Literal["agent", "user"] = "user") -> AppTer
         terminal.start(env, argv=argv)
         _TERMINALS[chat_id] = terminal
         return terminal
+
+
+def end(chat_id: str) -> None:
+    """Stop the chat's shell and keep it, so an open tab sees it ended and offers Restart.
+
+    Args:
+        chat_id: The chat.
+    """
+    found = get(chat_id)
+    if found is not None:
+        found.kill()
 
 
 def close(chat_id: str) -> None:

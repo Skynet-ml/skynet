@@ -713,15 +713,18 @@ def test_fork_metadata_keeps_each_document_original_card() -> None:
 
 
 def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Deleting a chat stops its file workspace; a skipped id stops nothing."""
+    """Deleting a chat stops its file workspace and its Terminal tab shell; a skipped id stops nothing."""
     stopped: list[str] = []
+    closed: list[str] = []
     monkeypatch.setattr(agent_history, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(agent_history.app_terminal, "close", closed.append)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
     assert client.delete("/agent/conversations/c-1").status_code < 300
     resp = client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3"]})
     assert resp.status_code == 200, resp.text
     assert stopped == ["c-1", "c-2"]
+    assert closed == ["c-1", "c-2"]
 
 
 def test_fork_points_file_paths_at_its_own_copies() -> None:
