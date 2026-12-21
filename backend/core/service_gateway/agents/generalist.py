@@ -2510,7 +2510,9 @@ _SCREEN_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
     "budget": frozenset({"update_wizard_state", "get_wallet_for_agent"}),
     "metric": frozenset({"update_wizard_state", "validate_code_validate_code_post", DATASET_ROWS_TOOL}),
     "check": frozenset({"update_wizard_state", "validate_code_validate_code_post"}),
-    "overview": frozenset({"get_wallet_for_agent"}),
+    # A stored setup always puts a screen on the turn, so without the launch
+    # here the chat could never start the run (SKY-1367). It still asks first.
+    "overview": frozenset({"get_wallet_for_agent", "launch_optimization"}),
 }
 REMEMBER_TOOL = "remember_for_later"
 CONTINUE_TOOL = "continue_to_next_screen"
@@ -2729,7 +2731,7 @@ def _screen_problems(screen: str, state: WizardState) -> list[str]:
             missing.append(f"ascent.toml has {omitted} more {noun}; call {SETUP_CHECK_TOOL} after the fix.")
         return missing
     if screen == "overview":
-        return ["this is the last screen; the user starts the run from it"]
+        return ["this is the last screen; only starting the run comes after it"]
     return []
 
 
@@ -4586,8 +4588,15 @@ SCREEN_FOCUS: dict[str, str] = {
         "``continue_to_next_screen`` while the check runs or after it failed."
     ),
     "overview": (
-        "Overview: answer questions about the run as configured. You cannot start the run: the user starts "
-        "it with this screen's start slider. Send changes back to their screen with ``go_back_to_screen``."
+        "Overview: answer questions about the run as configured. The user can start the run with this "
+        "screen's start slider; with no launch tool, point them to it. Send changes back to their screen "
+        "with ``go_back_to_screen``.\n"
+        "* When the user asks to run, start or launch this setup, call ``launch_optimization``, and only then: "
+        'it spends the user\'s balance. A general yes such as "approved" or "send it" counts only when it '
+        "answers your question about starting this run. The app asks the user to approve the launch, except in "
+        "Full access mode, where it runs at once, so do not ask for a second yes yourself. When it returns "
+        "``setup_incomplete``, no run started: name its ``missing`` fields and offer to go back to the screen "
+        'that sets them. Never say a run started: a "queued" result means the Setup tab starts it.'
     ),
 }
 

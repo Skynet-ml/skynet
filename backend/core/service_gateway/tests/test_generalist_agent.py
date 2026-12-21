@@ -1201,13 +1201,67 @@ def test_chat_tab_tools_have_their_approval_tiers() -> None:
     assert generalist_module.chat_rule_allowed("launch_optimization") is False
 
 
-def test_chat_tab_tools_bind_the_chat_and_leave_screen_agents() -> None:
-    """The tab tools get the turn's chat id, and a wizard screen agent never sees them."""
+def test_chat_tab_tools_bind_the_chat_and_only_the_overview_launches() -> None:
+    """The tab tools get the turn's chat id; of the screens, only the Overview gets one, the launch (SKY-1367)."""
     names = {"open_tab", "start_optimization", "launch_optimization"}
     assert names <= generalist_module._CHAT_ARTIFACT_TOOLS
     assert names <= generalist_module._ARTIFACT_TOOLS
-    state: WizardState = {"wizard_screen": "task"}
-    assert not names & screen_tools(tools_for(state), state)
+    for screen in _SCREEN_ORDER:
+        state = WizardState(wizard_screen=screen)
+        expected = {"launch_optimization"} if screen == "overview" else set()
+        assert names & screen_tools(tools_for(state), state) == expected, screen
+
+
+def test_overview_prompt_launches_only_on_request_and_only_with_the_tool() -> None:
+    """The Overview explains the launch when the turn has the tool, else it points to the slider (SKY-1367)."""
+    with_tool = " ".join(screen_signature("overview", tool_names={"launch_optimization"}).instructions.split())
+    assert (
+        "When the user asks to run, start or launch this setup, call ``launch_optimization``, and only then"
+        in with_tool
+    )
+    assert "counts only when it answers your question about starting this run" in with_tool
+    assert "name its ``missing`` fields" in with_tool
+    assert "Never say a run started" in with_tool
+    without_tool = " ".join(screen_signature("overview", tool_names=set()).instructions.split())
+    assert "launch_optimization" not in without_tool
+    assert "with no launch tool, point them to it" in without_tool
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("mode", "asks"), [("supervised", True), ("auto", True), ("full_access", False)])
+async def test_overview_launch_asks_except_in_full_access(mode: str, asks: bool) -> None:
+    """A launch from the Overview shows the approval card in every mode but Full access (SKY-1367).
+
+    Args:
+        mode: The chat mode.
+        asks: Whether the launch waits for the user's approval.
+    """
+    events: list[dict] = []
+    registry = ApprovalRegistry()
+    flag = _TurnAuthoringFlag()
+    if mode == "auto":
+        flag.auto_review = cast(Any, _CountingReviewer())
+    tool = _wrap_tool_with_approval(
+        _make_fake_tool("launch_optimization", return_value="queued"),
+        trust_mode=cast(Any, mode),
+        registry=registry,
+        emit=events.append,
+        outer_loop=asyncio.get_running_loop(),
+        wizard_state=WizardState(wizard_screen="overview"),
+        authoring_flag=flag,
+    )
+    call = asyncio.create_task(cast(Any, tool.func)._async_body())
+    for _ in range(100):
+        if call.done() or any(event["event"] == "pending_approval" for event in events):
+            break
+        await asyncio.sleep(0.01)
+    pending = [event["data"] for event in events if event["event"] == "pending_approval"]
+    assert len(pending) == int(asks)
+    if asks:
+        assert registry.resolve(pending[0]["id"], False)
+        assert await call == "User declined"
+    else:
+        assert await call == "queued"
 
 
 def test_setup_draft_write_tools_are_registered_chat_tools() -> None:
@@ -1732,7 +1786,7 @@ def test_screen_snapshot_of_a_clone_names_notes_and_what_blocks_continue() -> No
         ("brief", {"update_wizard_state"}),
         ("metric", {"update_wizard_state", "validate_code_validate_code_post"}),
         ("budget", {"update_wizard_state", "get_wallet_for_agent"}),
-        ("overview", {"get_wallet_for_agent"}),
+        ("overview", {"get_wallet_for_agent", "launch_optimization"}),
     ],
 )
 def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str]) -> None:
@@ -1741,6 +1795,7 @@ def test_screen_tools_keep_only_the_screens_own_tools(screen: str, kept: set[str
         "update_wizard_state",
         "validate_code_validate_code_post",
         "get_wallet_for_agent",
+        "launch_optimization",
         "list_jobs",
         _SUBMIT,
     }
