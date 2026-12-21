@@ -330,13 +330,17 @@ async def _install_cli(session: _Session, provider: Any) -> None:
         session.status, session.error = "failed", "install_failed"
 
 
-async def _run(session: _Session, provider: Any) -> None:
-    """Start the sign-in, then stop it at the time limit.
+async def _run(session: _Session, provider: Any, previous: _Session | None = None) -> None:
+    """Stop the sign-in this one replaces, start this one, then stop it at the time limit.
 
     Args:
         session: The sign-in.
         provider: The chat provider.
+        previous: The provider's earlier sign-in, if one was registered.
     """
+    if previous is not None:
+        # ``_stop`` waits for the old shell to end, so it runs off the event loop.
+        await asyncio.to_thread(_stop, previous)
     loop = asyncio.get_running_loop()
 
     def on_exit() -> None:
@@ -397,10 +401,12 @@ async def start(provider_id: str, kind: Literal["login", "install"] = "login") -
     commands = provider_choices.INSTALL_COMMANDS if kind == "install" else COMMANDS
     if provider is None or not (isinstance(provider, RegistryProviderFactory) or provider_id in commands):
         raise LoginError("unknown_provider")
-    await asyncio.to_thread(cancel, provider_id)
+    # Swap the sessions with no ``await`` in between, so an overlapping start replaces this one
+    # (and cancels its task) instead of leaving a shell that nothing tracks.
+    previous = _SESSIONS.pop(provider_id, None)
     session = _Session(provider_id, kind)
     _SESSIONS[provider_id] = session
-    session.task = asyncio.create_task(_run(session, provider))
+    session.task = asyncio.create_task(_run(session, provider, previous))
     # Let a fast failure (a missing binary) show in the first answer.
     await asyncio.sleep(0.2)
     return session.state()
@@ -480,12 +486,20 @@ def cancel(provider_id: str) -> None:
         provider_id: The provider.
     """
     session = _SESSIONS.pop(provider_id, None)
-    if session is None:
-        return
+    if session is not None:
+        _stop(session)
+
+
+def _stop(session: _Session) -> None:
+    """Mark a sign-in cancelled, kill its shell and cancel its task.
+
+    Args:
+        session: The sign-in, already removed from ``_SESSIONS``.
+    """
     if session.status == "running":
         session.status, session.error = "failed", "cancelled"
     session.kill()
     if session.task is not None:
-        # ``start`` runs this in a worker thread; a task is cancelled only on its own loop.
+        # Callers run this in a worker thread; a task is cancelled only on its own loop.
         with contextlib.suppress(RuntimeError):
             session.task.get_loop().call_soon_threadsafe(session.task.cancel)

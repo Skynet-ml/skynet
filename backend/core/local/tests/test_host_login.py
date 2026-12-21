@@ -139,6 +139,38 @@ async def test_cancel_stops_the_command(fake_cli: str) -> None:
     assert proc.poll() is not None
 
 
+async def test_overlapping_starts_leave_one_shell(fake_cli: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two starts at once for one provider leave only the tracked sign-in's shell running."""
+    made: list[Any] = []
+
+    class Recorded(host_login._Session):
+        """A sign-in that the test can find after ``start`` replaces it."""
+
+        def __init__(self, *args: Any) -> None:
+            """Record the new sign-in.
+
+            Args:
+                *args: The sign-in's arguments.
+            """
+            super().__init__(*args)
+            made.append(self)
+
+    monkeypatch.setattr(host_login, "_Session", Recorded)
+    await host_login.start(fake_cli)
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    await asyncio.gather(host_login.start(fake_cli), host_login.start(fake_cli))
+    await _wait(fake_cli, lambda s: _shown(fake_cli, "Type yes"))
+    tracked = host_login._SESSIONS[fake_cli]
+    others = [session for session in made if session is not tracked]
+    assert len(others) == 2
+    for _ in range(100):
+        if all(session.proc is None or session.proc.poll() is not None for session in others):
+            break
+        await asyncio.sleep(0.05)
+    else:
+        raise AssertionError("a replaced sign-in shell still runs")
+
+
 async def test_missing_binary_and_unknown_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing CLI fails with ``not_installed``; a provider with no sign-in is refused."""
     monkeypatch.setattr(host_login, "find_cli", lambda name: None)
