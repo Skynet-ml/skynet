@@ -1466,6 +1466,7 @@ async def run_host_cli_turn(
     owner: str | None = None,
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
+    typed_commands: bool = True,
 ) -> str:
     """Run one turn on the host CLI that the composer pick names.
 
@@ -1486,6 +1487,7 @@ async def run_host_cli_turn(
         owner: The user who can stop the turn's subagents, when the provider declares ``stop_subagent``.
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents, which name none of ``subagent_excluded``.
+        typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
 
     Returns:
         The CLI's reply.
@@ -1547,6 +1549,7 @@ async def run_host_cli_turn(
             owner=owner,
             subagent_excluded=subagent_excluded,
             subagent_prompt=subagent_prompt,
+            typed_commands=typed_commands,
             # The CLI sends events only once its session runs, so the fork exists by its first one.
             on_event=functools.partial(_release_source, source_held),
         )
@@ -1645,6 +1648,7 @@ async def _run_host_cli_turn(
     owner: str | None,
     subagent_excluded: frozenset[str] = frozenset(),
     subagent_prompt: str = "",
+    typed_commands: bool = True,
     on_event: Callable[[], None] | None = None,
 ) -> str:
     """Run one turn on a resolved host CLI while the chat's turn is marked as running.
@@ -1667,6 +1671,7 @@ async def _run_host_cli_turn(
         owner: The user who can stop the turn's subagents.
         subagent_excluded: The served tools that the CLI's subagents do not get.
         subagent_prompt: The instructions of the CLI's subagents.
+        typed_commands: Whether a message that starts with ``/`` goes to the CLI as its own command.
         on_event: Called on each event the CLI sends.
 
     Returns:
@@ -1730,7 +1735,7 @@ async def _run_host_cli_turn(
                 # A resumed session already holds the earlier turns.
                 prompt = turn_prompt([] if resume else history, fields)
                 message = str(list(fields.values())[-1]) if fields else ""
-                typed = message.startswith("/") and bool(resume or not history)
+                typed = typed_commands and message.startswith("/") and bool(resume or not history)
                 if typed:
                     # The CLI runs its own slash command (T3 sends ``/goal`` and ``/compact`` as typed).
                     prompt = message

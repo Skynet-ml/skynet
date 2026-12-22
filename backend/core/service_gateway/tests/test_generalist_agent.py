@@ -6,7 +6,7 @@ import asyncio
 import json
 import re
 import threading
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,10 +35,18 @@ from core.api.routers.artifact_library import LibrarySaveRequest, create_artifac
 from core.api.routers.artifacts import ArtifactCreateRequest, create_artifacts_router
 from core.api.routers.setup_draft import SETUP_DRAFT_WRITE_TOOLS
 from core.config import settings
+from core.local.chat_providers.base import (
+    InputQuestion,
+    ProviderEvent,
+    SessionConfig,
+    TurnCompleted,
+    UserInputRequested,
+)
 from core.local.picked_folders import is_picked
+from core.service_gateway.agents import cli_turn as cli_turn_module
 from core.service_gateway.agents import docs_tools, mcp_connector_tools, pi_bridge, pi_react
 from core.service_gateway.agents import generalist as generalist_module
-from core.service_gateway.agents.agent_program import AgentProgram
+from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
 from core.service_gateway.agents.cli_turn import TurnInterruptedError, _ToolServer
 from core.service_gateway.agents.code import (
     AgentStoppedError,
@@ -101,7 +109,7 @@ from core.service_gateway.agents.pi_bridge import PiEventTranslator
 from core.service_gateway.agents.pi_react import ReactOnPi
 from core.service_gateway.agents.secret_import import checked_save_hosts
 from core.service_gateway.agents.secret_manage import checked_secret_hosts
-from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentRouting, build_catalog
+from core.service_gateway.agents.subagents import SUBAGENT_TOOL, SubagentCatalog, SubagentRouting, build_catalog
 from core.service_gateway.agents.tool_output import FLUSH_SECONDS, TOOL_OUTPUT_EVENT, ToolOutputStream, tool_stream
 from core.service_gateway.agents.workspace_tools import FOLDER_SHELL_TOOLS
 from core.service_gateway.artifacts import runtime as artifact_runtime
@@ -114,6 +122,8 @@ from core.storage.models import (
     Base,
 )
 
+from .test_cli_turn import _events as _fake_cli_events
+from .test_cli_turn import _install as _install_fake_cli
 from .test_pi_react import _ScriptedLM as _PiScriptedLM
 from .test_pi_react import _simulated_pi
 
@@ -2827,6 +2837,241 @@ async def test_a_cli_turn_offers_the_subagent_tool_and_the_clis_own_subagents_do
 
     assert SUBAGENT_TOOL in seen["tools"]
     assert SUBAGENT_TOOL in seen["excluded"]
+
+
+async def _run_cli_subagent(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    child: Callable[..., Awaitable[str]],
+    *,
+    task: str = "look around",
+    model: str = "codex-cli/gpt-5",
+    events: list[dict[str, Any]] | None = None,
+) -> str:
+    """Run a Mac app turn whose parent CLI starts one subagent on a host CLI model.
+
+    The route and the wallet hold fail the test: a host CLI pick takes neither.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turns' folder.
+        child: Runs the child CLI turn, with the arguments of ``run_host_cli_turn``.
+        task: The subagent's task.
+        model: The subagent's host CLI model.
+        events: Receives the turn's events, or ``None``.
+
+    Returns:
+        The parent's reply: the subagent's report.
+    """
+
+    @asynccontextmanager
+    async def fake_session(mcp_url: str, *, auth_header: str | None = None) -> AsyncGenerator[_FakeSession]:
+        """Yield the fake session in place of a Streamable-HTTP client.
+
+        Args:
+            mcp_url: Ignored.
+            auth_header: Ignored.
+        """
+        yield _FakeSession(["list_models_for_agent"])
+
+    async def cli_turn(react: Any, **kwargs: Any) -> str:
+        """Act as the parent CLI, which starts one subagent, and pass the child's turn to ``child``.
+
+        Args:
+            react: The turn's program.
+            **kwargs: The turn's options.
+
+        Returns:
+            The CLI's reply: the subagent's report for the parent.
+        """
+        if "task" in kwargs["fields"]:
+            return await child(react, **kwargs)
+        return await asyncio.to_thread(react.tools[SUBAGENT_TOOL], task=task, model=model)
+
+    async def route(model: str | None, effort: str | None) -> Any:
+        """Fail: a host CLI pick takes no route.
+
+        Args:
+            model: Ignored.
+            effort: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("routed a pick")
+
+    def hold(config: Any) -> Any:
+        """Fail: a host CLI pick holds no wallet headroom.
+
+        Args:
+            config: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("held the wallet")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(generalist_module, "_mcp_session", fake_session)
+    monkeypatch.setattr(dspy.Tool, "from_mcp_tool", staticmethod(lambda session, spec: _make_fake_tool(spec.name)))
+    monkeypatch.setattr(generalist_module, "_cli_folder", lambda state, target: (tmp_path, None))
+    monkeypatch.setattr(generalist_module, "run_host_cli_turn", cli_turn)
+    cli_models = frozenset({"claude-code/sonnet", model})
+    catalog = SubagentCatalog(dict.fromkeys(cli_models, ()), "claude-code/sonnet", None, cli_models=cli_models)
+
+    return await generalist_module._drive_generalist_agent(
+        mcp_url="http://unused/mcp/",
+        wizard_state=WizardState(),
+        chat_history=[],
+        user_message="send a subagent",
+        trust_mode="full_access",
+        registry=ApprovalRegistry(),
+        emit=(events if events is not None else []).append,
+        lm=None,
+        reply_language="English",
+        cli_model="claude-code/sonnet",
+        subagents=SubagentRouting(catalog, route=route, hold=hold),
+        subagent_lm=lambda config: None,
+    )
+
+
+async def test_a_cli_subagent_runs_as_a_child_cli_turn_with_no_hold_and_no_session_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac app subagent on a host CLI model runs a child CLI turn; its reply is the report (SKY-1373).
+
+    Before, a host CLI pick was refused: the picker offered models a subagent could not use.
+    The child turn gets the parent's folder, no session file, and no ``subagent`` or ``submit``
+    tool. It takes no route and no wallet hold, because the CLI bills the user's own account.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turns' folder.
+    """
+    seen: dict[str, Any] = {}
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """Record the child turn and reply.
+
+        Args:
+            react: The child's program.
+            **kwargs: The child turn's options.
+
+        Returns:
+            The child's reply.
+        """
+        seen.update(tools=set(_ToolServer(react, "token").names), **kwargs)
+        return "child report"
+
+    assert await _run_cli_subagent(monkeypatch, tmp_path, child) == "child report"
+    assert (seen["model"], seen["cwd"], seen["state_file"]) == ("codex-cli/gpt-5", tmp_path, None)
+    assert seen["fields"] == {"task": "look around"}
+    assert not seen["tools"] & {SUBAGENT_TOOL, SUBMIT_TOOL}
+    assert "list_models_for_agent" in seen["tools"]
+
+
+async def test_a_cli_subagents_task_that_starts_with_a_slash_is_never_a_cli_command(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A subagent task such as ``/review the diff`` reaches the child CLI in the task wrapper, never as typed.
+
+    A chat message that starts with ``/`` goes to the CLI as its own command.
+    Before, a subagent's task did the same, as the child turn has no history.
+
+    Args:
+        monkeypatch: Installs the fake provider and replaces the MCP session and the parent's CLI turn.
+        tmp_path: The CLI turns' folder.
+    """
+    factory = _install_fake_cli(monkeypatch, _fake_cli_events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+
+    await _run_cli_subagent(
+        monkeypatch, tmp_path, cli_turn_module.run_host_cli_turn, task="/review the diff", model="fake/m1"
+    )
+
+    (session,) = factory.sessions
+    assert session.prompts[0] != "/review the diff"
+    assert "<task>\n/review the diff\n</task>" in session.prompts[0]
+
+
+async def test_a_cli_subagents_question_gets_no_answers_at_once_and_no_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI subagent's question gets no answers at once, and the main chat shows no question card.
+
+    A Pi subagent cannot ask the user. Before, a CLI subagent's question
+    opened a card with no parent row and waited up to 900 s (SKY-1373).
+
+    Args:
+        monkeypatch: Installs the fake provider and replaces the MCP session and the parent's CLI turn.
+        tmp_path: The CLI turns' folder.
+    """
+    answers: list[tuple[str, dict[str, list[str]]]] = []
+    answered = asyncio.Event()
+
+    async def script(_config: SessionConfig, provider: Any) -> AsyncIterator[ProviderEvent]:
+        """Ask one question, wait for its answers, then end the turn.
+
+        Args:
+            _config: Unused.
+            provider: The fake session, which records the answers.
+
+        Yields:
+            The events.
+        """
+
+        async def respond_input(request_id: str, given: dict[str, list[str]]) -> None:
+            """Record the answers.
+
+            Args:
+                request_id: The request.
+                given: The answers.
+            """
+            answers.append((request_id, given))
+            answered.set()
+
+        provider.respond_input = respond_input
+        yield UserInputRequested(request_id="q", questions=(InputQuestion(id="q1", question="Which?"),))
+        await asyncio.wait_for(answered.wait(), 5)
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    _install_fake_cli(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+
+    await asyncio.wait_for(
+        _run_cli_subagent(monkeypatch, tmp_path, cli_turn_module.run_host_cli_turn, model="fake/m1", events=events),
+        10,
+    )
+
+    assert answers == [("q", {})]
+    assert not [event for event in events if event.get("event") == "user_input_request"]
+
+
+async def test_a_cli_subagent_that_the_user_cancels_reports_its_reply_so_far(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Cancel on a CLI subagent's approval ends the child turn; its reply so far is the report, and the row is ok.
+
+    Args:
+        monkeypatch: Replaces the MCP session and the CLI turn.
+        tmp_path: The CLI turns' folder.
+    """
+    events: list[dict[str, Any]] = []
+
+    async def child(react: Any, **kwargs: Any) -> str:
+        """End the child turn as a Cancel on an approval does.
+
+        Args:
+            react: Ignored.
+            **kwargs: Ignored.
+
+        Raises:
+            TurnInterruptedError: Always, with the reply so far.
+        """
+        raise TurnInterruptedError("found two files")
+
+    assert await _run_cli_subagent(monkeypatch, tmp_path, child, events=events) == "found two files"
+    end = next(e for e in events if e["event"] == "tool_end" and e["data"]["tool"] == SUBAGENT_TOOL)
+    assert (end["data"]["status"], end["data"]["result"]) == ("ok", "found two files")
 
 
 @pytest.mark.parametrize(("message", "takes_notices"), [("/compact", False), ("run the tests", True)])
